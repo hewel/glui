@@ -1,0 +1,23 @@
+[package]
+name = "ibex-blitz-prototype"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["system-fonts"] }
+blitz-html = "=0.3.0-beta.7"
+blitz-shell = { version = "=0.3.0-beta.7", default-features = false }
+blitz-traits = "=0.3.0-beta.7"
+winit = "=0.31.0-beta.5"
+anyrender_vello_cpu = { version = "0.20", features = ["softbuffer_window_renderer"] }
+ibex-compile = { path = "../../js-runtime/ibex/crates/ibex-compile" }
+ibex-vm = { path = "../../js-runtime/ibex/crates/ibex-vm" }
+ibex-web-core = { path = "../../js-runtime/ibex/crates/ibex-web-core" }
+ibex-value = { path = "../../js-runtime/ibex/crates/ibex-value" }
+ibex-seam = { path = "../../js-runtime/ibex/crates/ibex-seam" }
+
+[profile.dev]
+debug = 0

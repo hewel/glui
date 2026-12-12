@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "es2022",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "effect/*": ["../../ui/packages/ui/node_modules/effect/dist/*"]
+    }
+  },
+  "include": ["app.ts"]
+}
