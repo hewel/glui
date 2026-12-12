@@ -265,6 +265,34 @@ fn scroll_commands_use_final_layout_and_ignore_retired_targets() -> Result<()> {
 }
 
 #[test]
+fn fractional_scale_preserves_one_device_pixel_on_every_input_edge() -> Result<()> {
+    use blitz_traits::shell::{ColorScheme, Viewport};
+
+    let mut ui = App::new(
+        r#"
+        globalThis.blitzTurn = kind => kind === 'mount' ? [
+            ['el',1,'input'],['insert',0,1,null]
+        ] : kind === 'dispose' ? [['remove',1]] : [];"#,
+    )
+    .mount()?;
+    let field = ui.nodes.native(1).unwrap();
+    // The native input's 1 CSS px border snaps to 1 device pixel at these scales.
+    for scale in [1.25, 1.5, 1.75] {
+        ui.document
+            .set_viewport(Viewport::new(640, 180, scale, ColorScheme::Light));
+        ui.document.resolve_at_time_origin();
+        let border = ui.document.get_node(field).unwrap().final_layout().border;
+        let px = border.map(|width| (width * scale).round());
+        assert_eq!(
+            [px.top, px.right, px.bottom, px.left],
+            [1.; 4],
+            "input border at {scale}x: {border:?}"
+        );
+    }
+    ui.dispose()
+}
+
+#[test]
 fn placeholder_paints_author_color_but_never_enters_the_editor() -> Result<()> {
     let mut app = App::new(
         r#"
