@@ -55,10 +55,10 @@ export function subscriptions(write: (id: number, mask: number) => void) {
   function update(node: Handle, mask: number) {
     if ((node.mask ?? 0) === mask) return
     node.mask = mask
-    write(node.id, mask)
+    write(node.id, mask | (node.extensionMask ?? 0))
   }
 
-  function watch(node: Handle, names: readonly string[], synchronous: readonly string[]) {
+  function maskFor(names: readonly string[], synchronous: readonly string[]) {
     let mask = 0
     for (const name of names) {
       if (!isEvent(name)) throw Error(`Unsupported native event: ${name}`)
@@ -67,7 +67,19 @@ export function subscriptions(write: (id: number, mask: number) => void) {
     for (const name of synchronous) {
       if (isEvent(name) && (bits[name] & 63)) mask |= bits[name] << 16
     }
-    update(node, mask)
+    return mask
+  }
+
+  function watch(node: Handle, names: readonly string[], synchronous: readonly string[]) {
+    update(node, maskFor(names, synchronous))
+  }
+
+  // Framework renderers can replace their listener set on every commit.
+  function watchExtension(node: Handle, names: readonly EventName[], synchronous: readonly EventName[]) {
+    const mask = maskFor(names, synchronous)
+    if ((node.extensionMask ?? 0) === mask) return
+    node.extensionMask = mask
+    write(node.id, mask | (node.mask ?? 0))
   }
 
   function listen<K extends EventName>(node: Handle, name: K,
@@ -89,7 +101,7 @@ export function subscriptions(write: (id: number, mask: number) => void) {
     node.listeners = undefined
     update(node, 0)
   }
-  return { listen, clearEvents, watch }
+  return { listen, clearEvents, watch, watchExtension }
 }
 
 export function deliver(node: Handle, ...[type, payload]: Notification): boolean | EventResult {

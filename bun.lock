@@ -6,16 +6,22 @@
       "name": "ibex-blitz-frontends",
       "dependencies": {
         "@solidjs/universal": "2.0.5",
+        "@ui-sdk/core": "0.1.0-beta.25",
         "react": "19.3.1",
         "react-reconciler": "0.34.0",
         "solid-js": "2.0.5",
       },
     },
   },
+  "patchedDependencies": {
+    "@ui-sdk/core@0.1.0-beta.25": "patches/@ui-sdk%2Fcore@0.1.0-beta.25.patch",
+  },
   "packages": {
     "@solidjs/signals": ["@solidjs/signals@2.0.5", "", {}, "sha512-oiqlo1pQYs6YjXqmdHv7Iw8K8LPUeez0JHrLCViZg7JfPGyF+0yTjPLoI9tsW6GIla6dPwFuVX+1ChSWpuGugQ=="],
 
     "@solidjs/universal": ["@solidjs/universal@2.0.5", "", { "peerDependencies": { "solid-js": "^2.0.5" } }, "sha512-FzGxoxW5qUMtwL1+PDUv2Hw1zcsEHG74kn4UhBkKku1jca8NP0CND32SyhFbD7dlIwkX1OahodFlxaNKDlzIrQ=="],
+
+    "@ui-sdk/core": ["@ui-sdk/core@0.1.0-beta.25", "", {}, "sha512-hKF2mFYdD+nzW8j6M38wXeLPWz/EP1D3DsoXN0XEjnRxTXNgTJvoAiL+MOl7xoqMPqMGQAeKx2shNeRB0xh7yg=="],
 
     "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
 

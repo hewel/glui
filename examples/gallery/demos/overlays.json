@@ -1,0 +1,87 @@
+{
+  "alert-dialog": [
+    ["click", "demo-alert-dialog-trigger"],
+    ["attr", "demo-alert-dialog-content", "role", "alertdialog"],
+    ["key", "demo-alert-dialog-cancel", "Escape"],
+    ["expect", "demo-alert-dialog-draft", "旧版草稿"],
+    ["click", "demo-alert-dialog-trigger"],
+    ["click", "demo-alert-dialog-confirm"],
+    ["missing", "demo-alert-dialog-draft"],
+    ["expect", "demo-alert-dialog-current", "当前版本"]
+  ],
+  "dialog": [
+    ["click", "demo-dialog-trigger"],
+    ["click", "demo-dialog-create"],
+    ["expect", "demo-dialog-error", "请输入资料夹名称"],
+    ["input", "demo-dialog-name", "印刷交付"],
+    ["key", "demo-dialog-name", "Enter"],
+    ["expect", "demo-dialog-folder-2", "印刷交付"],
+    ["missing", "demo-dialog-content"]
+  ],
+  "drawer": [
+    ["click", "demo-drawer-trigger"],
+    ["attr", "demo-drawer-content", "data-side", "right"],
+    ["click", "demo-drawer-modified"],
+    ["key", "demo-drawer-modified", "Escape"],
+    ["missing", "demo-drawer-head-date"],
+    ["expect", "demo-status", "当前显示 2 列"],
+    ["missing", "demo-drawer-content"]
+  ],
+  "hover-card": [
+    ["click", "demo-hover-card-trigger"],
+    ["expect", "demo-hover-card-preview", "图片授权"],
+    ["click", "demo-hover-card-pin"],
+    ["key", "demo-hover-card-pin", "Escape"],
+    ["missing", "demo-hover-card-preview"],
+    ["expect", "demo-status", "常用联系人：周宁"]
+  ],
+  "popover": [
+    ["click", "demo-popover-trigger"],
+    ["click", "demo-popover-size-2"],
+    ["computed", "demo-popover-sign-title", "font-size", "25px"],
+    ["missing", "demo-popover-options"]
+  ],
+  "toast": [
+    ["click", "demo-toast-archive"],
+    ["missing", "demo-toast-task"],
+    ["expect", "demo-toast-notice", "已归档「展柜尺寸复核」"],
+    ["click", "demo-toast-undo"],
+    ["expect", "demo-toast-task", "展柜尺寸复核"],
+    ["missing", "demo-toast-notice"]
+  ],
+  "tooltip": [
+    ["click", "demo-tooltip-trigger"],
+    ["attr", "demo-tooltip-trigger", "aria-describedby", "demo-tooltip-text"],
+    ["expect", "demo-tooltip-text", "不会覆盖已发布版本"],
+    ["key", "demo-tooltip-trigger", "Escape"],
+    ["missing", "demo-tooltip-text"]
+  ],
+  "menu": [
+    ["key", "demo-menu-trigger", "ArrowDown"],
+    ["key", "demo-menu-choices-0", "End"],
+    ["key", "demo-menu-choices-2", "Enter"],
+    ["expect", "demo-status", "星标优先"],
+    ["click", "demo-menu-trigger"],
+    ["attr", "demo-menu-choices-2", "aria-checked", "true"],
+    ["key", "demo-menu-choices-2", "Escape"],
+    ["missing", "demo-menu-choices"]
+  ],
+  "menubar": [
+    ["key", "demo-menubar-trigger-0", "ArrowDown"],
+    ["key", "demo-menubar-choices-0-0", "ArrowRight"],
+    ["key", "demo-menubar-choices-1-0", "ArrowDown"],
+    ["key", "demo-menubar-choices-1-1", "Enter"],
+    ["expect", "demo-menubar-category-0", "草稿"],
+    ["missing", "demo-menubar-choices-1"]
+  ],
+  "navigation-menu": [
+    ["click", "demo-navigation-menu-trigger-1"],
+    ["click", "demo-navigation-menu-handoff"],
+    ["expect", "demo-navigation-menu-title", "交付清单"],
+    ["expect", "demo-navigation-menu-page", "现场安装说明"],
+    ["click", "demo-navigation-menu-trigger-1"],
+    ["attr", "demo-navigation-menu-handoff", "aria-current", "page"],
+    ["key", "demo-navigation-menu-trigger-1", "Escape"],
+    ["missing", "demo-navigation-menu-links-1"]
+  ]
+}

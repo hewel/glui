@@ -29,18 +29,21 @@ function script(outputs) {
   return chunks[0].code
 }
 
+// The native guest consumes a standalone ESM projection of the same rules
+// that Blitz receives as its author stylesheet.
+export async function compileAppearance(input) {
+  const output = await generate({
+    input, plugins: [lusxPlugin({ lightningcss: false, onUnsupported: "error" })]
+  }, { format: "esm" })
+  const css = output.find(file => file.type === "asset" && file.fileName === "lusx.css")?.source
+  if (typeof css !== "string" || !css) throw new Error(`No Lusx stylesheet emitted for ${input}`)
+  return { code: script(output), css }
+}
+
 export async function buildStyles() {
   // Extract all rules in one pass before either variant tree-shakes the static
   // style declarations. Neither variant needs a runtime class-to-ID table.
-  const stylesheet = await generate({
-    input: appearance,
-    plugins: [lusxPlugin({ lightningcss: false })]
-  }, { format: "esm" })
-  const compiledAppearance = script(stylesheet)
-  const generatedCss = stylesheet.find((file) => file.type === "asset" && file.fileName === "lusx.css")
-  if (typeof generatedCss?.source !== "string" || !generatedCss.source) {
-    throw new Error("Lusx did not emit the fixture stylesheet")
-  }
+  const { code: compiledAppearance, css } = await compileAppearance(appearance)
   const { resolveStaticStyles } = await import(`data:text/javascript;base64,${Buffer.from(compiledAppearance).toString("base64")}`)
   const entries = Object.entries(resolveStaticStyles())
   // These are the two mapped bindings (controls and sample rows). Singleton
@@ -75,5 +78,5 @@ export async function buildStyles() {
   const [plain, compact, authoredCss] = await Promise.all([
     bundle(false), bundle(true), readFile(new URL("fixture.css", import.meta.url), "utf8")
   ])
-  return { plain, compact, css: `${generatedCss.source}\n${authoredCss}`, classes }
+  return { plain, compact, css: `${css}\n${authoredCss}`, classes }
 }

@@ -1,0 +1,18 @@
+{
+  "accordion": [["click", "demo-quiet"], ["expect", "demo-panel-quiet", "22:00"], ["missing", "demo-panel-focus"], ["click", "demo-quiet"], ["missing", "demo-panel-quiet"]],
+  "avatar": [["click", "demo-clear"], ["expect", "demo-avatar", "访客"], ["input", "demo-name", "Ming Lin"], ["expect", "demo-avatar", "ML"]],
+  "button": [["click", "demo-copy"], ["click", "demo-copy"], ["click", "demo-copy"], ["expect", "demo-status", "上限"], ["click", "demo-undo"], ["expect", "demo-status", "2 份"]],
+  "carousel": [["click", "demo-back"], ["expect", "demo-slide", "山峰"], ["key", "demo-forward", "ArrowRight"], ["expect", "demo-slide", "波形"]],
+  "collapsible": [["click", "demo-battery"], ["expect", "demo-panel-battery", "屏幕"], ["attr", "demo-battery", "aria-expanded", "true"]],
+  "meter": [["click", "demo-drive-1"], ["attr", "demo-gauge", "aria-valuenow", "87"], ["expect", "demo-status", "13 GB"]],
+  "pagination": [["click", "demo-page-4"], ["expect", "demo-inks", "石墨灰"], ["click", "demo-previous-page"], ["expect", "demo-inks", "靛蓝"]],
+  "preferences": [["click", "demo-roomy"], ["attr", "demo-files", "data-density", "roomy"]],
+  "progress": [["click", "demo-export"], ["attr", "demo-gauge", "aria-valuenow", "40"], ["click", "demo-restart"], ["attr", "demo-gauge", "aria-valuenow", "0"]],
+  "segmented-control": [["key", "demo-left", "ArrowRight"], ["computed", "demo-alignment", "text-align", "center"]],
+  "separator": [["click", "demo-orientation"], ["attr", "demo-separator", "aria-orientation", "vertical"]],
+  "switch": [["click", "demo-switch"], ["expect", "demo-status", "静音"], ["attr", "demo-switch", "aria-checked", "true"]],
+  "tabs": [["key", "demo-tab-0", "End"], ["expect", "demo-tab-panel", "电源策略"], ["attr", "demo-tab-panel", "aria-labelledby", "demo-tab-2"]],
+  "timeline": [["click", "demo-event-2"], ["expect", "demo-status", "深海蓝"]],
+  "toggle": [["click", "demo-pin"], ["expect", "demo-status", "已置顶"], ["attr", "demo-pin", "aria-pressed", "true"]],
+  "toolbar": [["key", "demo-tool-0", "ArrowRight"], ["attr", "demo-tool-1", "tabindex", "0"], ["key", "demo-tool-1", "Enter"], ["computed", "demo-format", "font-style", "italic"], ["click", "demo-tool-0"], ["computed", "demo-format", "font-weight", "700"]]
+}

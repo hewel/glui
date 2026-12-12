@@ -1,0 +1,74 @@
+{
+  "autocomplete": [
+    ["input", "demo-autocomplete-input", "权限"],
+    ["missing", "demo-autocomplete-option-release"],
+    ["key", "demo-autocomplete-input", "ArrowDown"],
+    ["key", "demo-autocomplete-input", "Enter"],
+    ["click", "demo-autocomplete-save"],
+    ["expect", "demo-status", "已保存标题：申请仓库权限"]
+  ],
+  "combobox": [
+    ["input", "demo-combobox-input", "平台"],
+    ["missing", "demo-combobox-option-lin-design"],
+    ["key", "demo-combobox-input", "ArrowDown"],
+    ["key", "demo-combobox-input", "Enter"],
+    ["click", "demo-combobox-option-lin-design"],
+    ["click", "demo-combobox-remove-lin-platform"],
+    ["missing", "demo-combobox-remove-lin-platform"],
+    ["expect", "demo-status", "将抄送给 林晓（设计团队）"]
+  ],
+  "command": [
+    ["input", "demo-command-input", "行号"],
+    ["missing", "demo-command-option-wrap"],
+    ["key", "demo-command-input", "Enter"],
+    ["expect", "demo-status", "隐藏行号"],
+    ["click", "demo-command-option-wrap"],
+    ["expect", "demo-status", "自动换行，隐藏行号"]
+  ],
+  "listbox": [
+    ["key", "demo-listbox-list", "ArrowDown"],
+    ["attr", "demo-listbox-option-build", "aria-selected", "true"],
+    ["attr", "demo-listbox-list", "aria-activedescendant", "demo-listbox-option-review"],
+    ["key", "demo-listbox-list", "Enter"],
+    ["expect", "demo-status", "订阅「评审请求」"],
+    ["attr", "demo-listbox-option-review", "aria-selected", "true"]
+  ],
+  "select": [
+    ["click", "demo-select-trigger"],
+    ["key", "demo-select-trigger", "ArrowDown"],
+    ["key", "demo-select-trigger", "Enter"],
+    ["expect", "demo-status", "下次发送：周一 09:00"],
+    ["click", "demo-select-trigger"],
+    ["key", "demo-select-trigger", "ArrowDown"],
+    ["key", "demo-select-trigger", "Enter"],
+    ["expect", "demo-status", "不自动发送，摘要只保存为草稿"],
+    ["attr", "demo-select-trigger", "aria-expanded", "false"]
+  ],
+  "tree": [
+    ["key", "demo-tree-src", "ArrowRight"],
+    ["attr", "demo-tree-views", "aria-level", "2"],
+    ["key", "demo-tree-views", "ArrowRight"],
+    ["key", "demo-tree-gallery", "Enter"],
+    ["expect", "demo-status", "已打开 src/views/gallery.ts"],
+    ["click", "demo-tree-src"],
+    ["missing", "demo-tree-gallery"]
+  ],
+  "trigger-menu": [
+    ["input", "demo-trigger-menu-input", "请关注 @平台"],
+    ["missing", "demo-trigger-menu-option-design"],
+    ["key", "demo-trigger-menu-input", "Enter"],
+    ["attr", "demo-trigger-menu-input", "aria-expanded", "false"],
+    ["expect", "demo-status", "已插入项目引用：请关注 @平台迁移"]
+  ],
+  "token-input": [
+    ["input", "demo-token-text-start", "请复核"],
+    ["click", "demo-token-add-build-log"],
+    ["click", "demo-token-add-deploy-list"],
+    ["expect", "demo-status", "请复核构建报告 部署清单"],
+    ["click", "demo-token-remove-ref-1"],
+    ["missing", "demo-token-remove-ref-1"],
+    ["expect", "demo-status", "请复核 部署清单"],
+    ["click", "demo-token-undo"],
+    ["expect", "demo-status", "请复核构建报告 部署清单"]
+  ]
+}

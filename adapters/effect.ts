@@ -4,7 +4,7 @@ import * as Scope from "effect/Scope"
 import * as Renderer from "../../../ui/packages/ui/src/Renderer.ts"
 import * as View from "../../../ui/packages/ui/src/View.ts"
 import { CurrentExecutor } from "../../../ui/packages/ui/src/internal/executor.ts"
-import { createHost, isEvent, type EventMap, type EventName, type EventResult, type Handle } from "../host/index.ts"
+import { createHost, isEvent, type EventMap, type EventName, type EventResult, type Handle, type HostExtension } from "../host/index.ts"
 
 type EventOptions = View.EventOptions & {
   readonly capturePointer?: boolean
@@ -28,7 +28,7 @@ class Input<Msg, R = never> extends View.ElementBuilder<Msg, R, EventMap> {
   }
 }
 
-const containers = ["button", "div", "h1", "header", "label", "main", "nav", "p", "section", "span"] as const
+const containers = ["button", "div", "h1", "h2", "header", "label", "main", "nav", "p", "section", "span"] as const
 
 type Tags<Msg> = { readonly [K in (typeof containers)[number]]: View.Shorthand<Container<Msg>> } & {
   readonly input: Input<Msg>
@@ -59,7 +59,7 @@ type Mount = (container: unknown) => Effect.Effect<unknown, never, Renderer.Rend
 
 /** Mount an Effect UI root in a scope that closes when the native tree is disposed. */
 export function start(mount: Mount, vocabulary: View.Vocabulary = blitz,
-  mapScroll?: (viewport: EventMap["scroll"]) => unknown) {
+  mapScroll?: (viewport: EventMap["scroll"]) => unknown, extension?: HostExtension) {
   const native = createHost()
   const executor = { scheduler: undefined, schedule: native.schedule }
   let scope: Scope.Closeable
@@ -96,6 +96,7 @@ export function start(mount: Mount, vocabulary: View.Vocabulary = blitz,
   }
 
   native.start({
+    extension,
     mount() {
       scope = Scope.makeUnsafe()
       Effect.runSync(mount(native.root).pipe(

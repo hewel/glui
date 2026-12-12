@@ -11,7 +11,7 @@ fn main() -> Result<()> {
         (None, None) => app.run(),
         (Some("--smoke"), None) => gui::smoke(app.mount()?),
         _ => bail!(
-            "usage: ./run.sh [--frontend effect|solid|lui|react | --gallery effect|solid|lui | --entry FILE] [--smoke]"
+            "usage: ./run.sh [--frontend effect|solid|lui|react | --gallery effect|solid|lui|react | --entry FILE] [--smoke]"
         ),
     }
 }

@@ -6,6 +6,7 @@ export type Handle = {
   readonly tag?: string
   listeners?: Listeners
   mask?: number
+  extensionMask?: number
   value?: string
   checked?: boolean
   commands?: Record<string, string | undefined>

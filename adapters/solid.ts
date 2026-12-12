@@ -1,6 +1,6 @@
 import { createRenderer } from "@solidjs/universal"
 import { flush } from "solid-js"
-import { createHost, isEvent, type EventMap, type EventName, type EventResult, type Handle } from "../host/index.ts"
+import { createHost, isEvent, type EventMap, type EventName, type EventResult, type Handle, type HostExtension } from "../host/index.ts"
 
 const host = createHost()
 
@@ -103,9 +103,10 @@ export function h(tag: string, props?: Props | null, children?: Child): Handle {
   return node
 }
 
-export function start(view: () => Handle): void {
+export function start(view: () => Handle, extension?: HostExtension): void {
   let stop: (() => void) | undefined
   host.start({
+    extension,
     mount() {
       stop = renderer.render(view, host.root)
     },

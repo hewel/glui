@@ -158,11 +158,12 @@ function rendererFor(host) {
   )
 }
 
-export function start(component, props) {
+export function start(component, props, extension) {
   const host = createHost()
   const renderer = rendererFor(host)
   let mounted
   host.start({
+    extension,
     mount() { mounted = mount_root(renderer, host.root, component, props, options) },
     dispose() { dispose(mounted); mounted = undefined }
   })

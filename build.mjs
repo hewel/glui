@@ -37,7 +37,8 @@ const counters = new Map([
 const galleries = new Map([
   ["effect", "examples/gallery/effect.ts"],
   ["solid", "examples/gallery/solid.ts"],
-  ["lui", "adapters/lui/src/gallery.gleam"]
+  ["lui", "adapters/lui/src/gallery.gleam"],
+  ["react", "examples/gallery/react.js"]
 ])
 
 function prepare(cmd, cwd = root) {
@@ -65,6 +66,15 @@ const native = {
   name: "native-application",
   setup(build) {
     build.onResolve({ filter: /^ibex-blitz:host$/ }, () => ({ path: root + "host/index.ts" }))
+    build.onResolve({ filter: /^ibex-blitz:ui-sdk$/ }, () => ({ path: root + "adapters/ui-sdk.ts" }))
+    build.onResolve({ filter: /^ibex-blitz:gallery$/ }, () => ({ path: root + "examples/gallery/showcase.ts" }))
+    build.onResolve({ filter: /^ibex-blitz:appearance$/ }, () => ({ path: root + "examples/gallery/appearance.ts" }))
+    build.onLoad({ filter: /\/examples\/gallery\/appearance\.ts$/ }, async ({ path }) => {
+      const { compileAppearance } = await import("./styles/build.mjs")
+      const { code, css } = await compileAppearance(path)
+      writeFileSync(outdir + "gallery.lusx.css", css)
+      return { contents: code, loader: "js" }
+    })
     build.onLoad({ filter: /\.gleam$/ }, ({ path }) => ({
       contents: `import { main } from ${JSON.stringify(compileGleam(path))}; main()`, loader: "js"
     }))
@@ -120,7 +130,7 @@ if (!profile) {
   const frontend = options.gallery ?? options.frontend ?? "effect"
   const entry = options.entry ?? choices.get(frontend)
   if (!entry) throw Error(`Expected a frontend: ${[...choices.keys()].join(", ")}`)
-  if (frontend === "solid" || frontend === "react" || (options.entry && !entry.endsWith(".gleam"))) installFrontends()
+  if (options.gallery || options.entry || frontend === "solid" || frontend === "react") installFrontends()
   const [output] = await bundle([entry])
   const name = options.gallery ? `gallery-${frontend}` : options.entry ? "entry" : options.frontend ? `counter-${frontend}` : "app"
   writeFileSync(`${outdir}${name}.js`, await output.text())

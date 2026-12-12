@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 case "${1:-}" in
     --frontend|--entry|--gallery)
         if [ "$#" -lt 2 ]; then
-            echo 'usage: ./run.sh [--frontend effect|solid|lui|react | --gallery effect|solid|lui | --entry FILE] [--smoke]' >&2
+            echo 'usage: ./run.sh [--frontend effect|solid|lui|react | --gallery effect|solid|lui|react | --entry FILE] [--smoke]' >&2
             exit 2
         fi
         bun ./build.mjs "$1" "$2"

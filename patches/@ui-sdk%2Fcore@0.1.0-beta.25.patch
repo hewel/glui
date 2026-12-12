@@ -1,0 +1,70 @@
+diff --git a/dist/components/carousel/carousel-autoplay.js b/dist/components/carousel/carousel-autoplay.js
+index e2fa9660d8fde15aa86a694f1e9862f55616cb23..4d896f5acf846d9d414bfe9f5ae61e97241cb2c1 100644
+--- a/dist/components/carousel/carousel-autoplay.js
++++ b/dist/components/carousel/carousel-autoplay.js
+@@ -8,7 +8,7 @@ function createAutoplay(options) {
+   let startedAt = 0;
+   const isPaused = () => running && pauses.size > 0;
+   function arm() {
+-    clearTimeout(timer);
++    if (timer !== void 0) clearTimeout(timer);
+     timer = void 0;
+     if (!running || pauses.size > 0) {
+       return;
+@@ -32,7 +32,7 @@ function createAutoplay(options) {
+         remaining = Math.max(0, remaining - (now() - startedAt));
+       }
+       pauses.add(cause);
+-      clearTimeout(timer);
++      if (timer !== void 0) clearTimeout(timer);
+       timer = void 0;
+     } else {
+       pauses.delete(cause);
+@@ -65,7 +65,7 @@ function createAutoplay(options) {
+     isPaused,
+     destroy() {
+       running = false;
+-      clearTimeout(timer);
++      if (timer !== void 0) clearTimeout(timer);
+     }
+   };
+ }
+diff --git a/dist/foundation/kernel/action.js b/dist/foundation/kernel/action.js
+index adb40bf794f6731dfd19a70e096c94f56ff14b64..a1ded1b5831b79cc32cccb771dacaeae34e8b7b4 100644
+--- a/dist/foundation/kernel/action.js
++++ b/dist/foundation/kernel/action.js
+@@ -60,14 +60,14 @@ function announcePending(context, isPending) {
+       return;
+     }
+     wasPending = pending;
+-    clearTimeout(timer);
++    if (timer !== void 0) clearTimeout(timer);
+     if (pending) {
+       timer = setTimeout(say, PENDING_ANNOUNCE_DELAY);
+     }
+   });
+   context.onDestroy(() => {
+     wasPending = false;
+-    clearTimeout(timer);
++    if (timer !== void 0) clearTimeout(timer);
+     unsubscribe();
+   });
+ }
+diff --git a/dist/foundation/text/match.js b/dist/foundation/text/match.js
+index ab0a360c7b7b47678bae227bb4055a7f51d4d68c..fbe0d27a2838a786c7778a45c6a6cee72c74d4a9 100644
+--- a/dist/foundation/text/match.js
++++ b/dist/foundation/text/match.js
+@@ -1,11 +1,12 @@
+ // src/foundation/text/match.ts
+ import { userLocale } from "./locale.js";
+ var latinLetters = "abcdefghijklmnopqrstuvwxyz";
+-var diacritics = /\p{Diacritic}/gu;
+ var latin = /\p{Script=Latin}/u;
+ var ascii = /^[\u0000-\u007f]*$/;
+ var specialCase = /^(tr|az|lt)\b/i;
+ function createFolder(locale) {
++  // Non-Intl hosts can supply a list filter without compiling this Unicode property.
++  const diacritics = /\p{Diacritic}/gu;
+   const collator = new Intl.Collator(locale, {
+     sensitivity: "base",
+     usage: "search"

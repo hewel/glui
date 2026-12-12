@@ -1,6 +1,6 @@
 import Reconciler from "react-reconciler"
 import { ConcurrentRoot, DefaultEventPriority, NoEventPriority } from "react-reconciler/constants"
-import { createHost } from "../host/index.ts"
+import { createHost, isEvent } from "../host/index.ts"
 
 const host = createHost()
 
@@ -12,12 +12,18 @@ const context = {}
 let priority = NoEventPriority
 
 function setProp(node, name, value) {
-  switch (name) {
-    case "children": break
-    case "click":
-    case "input":
-    case "scroll": host.listen(node, name, value ?? undefined); break
-    default: host.attr(node, name, value ?? null)
+  if (name === "children") return
+  if (isEvent(name)) {
+    if (typeof value === "function") host.listen(node, name, value)
+    else host.listen(node, name, value?.handler, value)
+  } else if (name === "value") {
+    host.setProp(node, name, value)
+  } else if (name === "checked") {
+    // Existing native-style callers also express checkedness with a presence attribute.
+    host.setProp(node, name, typeof value === "string" ? true : value)
+  } else {
+    host.attr(node, name.startsWith("attr:") ? name.slice(5) : name,
+      typeof value === "boolean" ? value ? "" : null : value ?? null)
   }
 }
 
@@ -99,9 +105,10 @@ function reportError(error) {
   host.schedule(() => { throw error })
 }
 
-export function start(element) {
+export function start(element, extension) {
   let container
   host.start({
+    extension,
     mount() {
       container = renderer.createContainer(
         host.root, ConcurrentRoot, null, false, null, "", reportError, reportError, reportError, null

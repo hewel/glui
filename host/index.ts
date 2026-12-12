@@ -7,6 +7,24 @@ export type { Handle } from "./tree.ts"
 export { isEvent, type EventMap, type EventName, type EventOptions, type EventResult } from "./events.ts"
 
 type Task = () => void
+
+type SetAttribute = (node: Handle, name: string, value?: string | null) => void
+
+export type HostExtension = (host: {
+  /** An extension may own the descendants of an otherwise empty renderer node. */
+  tree: Omit<ReturnType<typeof createTree>, "nodes" | "ops">
+  listen: ReturnType<typeof subscriptions>["listen"]
+  attr: SetAttribute
+  focus: (node: Handle) => void
+  watch: (node: Handle, names: readonly EventName[], synchronous: readonly EventName[]) => void
+  alive: (node: Handle) => boolean
+  notify: Notify
+}) => {
+  attr: SetAttribute
+  notify: Notify
+  flush: (disposing: boolean) => void
+}
+
 interface Lifecycle {
   mount: Task
   dispose: Task
@@ -14,6 +32,7 @@ interface Lifecycle {
   run?: (action: Task) => void
   /** Opaque renderer records need not allocate a closure per listener. */
   notify?: Notify
+  extension?: HostExtension
 }
 
 declare global {
@@ -28,7 +47,16 @@ export function createHost() {
   const { nodes, ops, ...tree } = createTree()
   const scheduler = createScheduler(ops)
 
-  function start({ mount, dispose, run = sync, notify = deliver }: Lifecycle) {
+  const { watchExtension, ...events } = subscriptions(ops.listen)
+  let attr = tree.attr
+
+  function start({ mount, dispose, run = sync, notify = deliver, extension }: Lifecycle) {
+    const hooks = extension?.({
+      tree, listen: events.listen, attr: tree.attr, focus: tree.focus, watch: watchExtension,
+      alive: (node) => nodes.has(node.id), notify,
+    })
+    attr = hooks?.attr ?? tree.attr
+    const dispatch = hooks?.notify ?? notify
     let mounted = false
     globalThis.blitzTurn = (type, id, value, synchronous, words) => {
       ops.begin(words)
@@ -54,7 +82,7 @@ export function createHost() {
               while (other && other !== node) other = other.parent
               payload = { relatedTargetInside: other === node }
             }
-            const result = notify(node, ...[type, payload] as Notification)
+            const result = dispatch(node, ...[type, payload] as Notification)
             if (result === false) continue
             if (result === true) break
             if (synchronous) {
@@ -72,11 +100,16 @@ export function createHost() {
         })
       }
       scheduler.settle()
+      // Resolve parts against the final tree, never a transient keyed move.
+      hooks?.flush(type === "dispose")
       // The reply is metadata about this event, not a mutation the renderer must commit.
       if (decision) ops.decide(listener, decision)
       return ops.finish()
     }
   }
 
-  return { ...tree, ...subscriptions(ops.listen), schedule: scheduler.schedule, commit: scheduler.commit, start }
+  return {
+    ...tree, ...events, schedule: scheduler.schedule, commit: scheduler.commit, start,
+    attr(node: Handle, name: string, value?: string | null) { attr(node, name, value) },
+  }
 }

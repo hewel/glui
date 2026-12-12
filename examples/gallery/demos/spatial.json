@@ -1,0 +1,50 @@
+{
+  "color-picker": [
+    ["click", "demo-ink-clay"],
+    ["expect", "demo-ink-proof", "#BF634E"],
+    ["key", "demo-ink-red", "ArrowRight"],
+    ["expect", "demo-status", "#C0634E"]
+  ],
+  "image-cropper": [
+    ["click", "demo-crop-more"],
+    ["expect", "demo-status", "缩放 150%"],
+    ["key", "demo-crop-source", "ArrowRight"],
+    ["expect", "demo-status", "X 31 / Y 46"],
+    ["click", "demo-crop-reset"],
+    ["expect", "demo-status", "缩放 125% · 取景 X 16 / Y 35"]
+  ],
+  "resizable": [
+    ["key", "demo-split-divider", "ArrowDown"],
+    ["attr", "demo-split-divider", "aria-valuenow", "55"],
+    ["expect", "demo-status", "音轨 55% · 笔记 45%"]
+  ],
+  "scroll-area": [
+    ["click", "demo-scroll-end"],
+    ["expect", "demo-status", "已到底部 · 14:27 发布完成"],
+    ["key", "demo-log-scroll", "ArrowUp"],
+    ["expect", "demo-status", "14:21–14:26"],
+    ["click", "demo-scroll-start"],
+    ["expect", "demo-status", "日志开头"]
+  ],
+  "slider": [
+    ["key", "demo-volume", "ArrowRight"],
+    ["expect", "demo-status", "监听音量 45%"],
+    ["key", "demo-volume", "End"],
+    ["attr", "demo-volume", "aria-valuenow", "100"]
+  ],
+  "waterfall": [
+    ["click", "demo-span-select-fonts"],
+    ["expect", "demo-status", "加载字库 · 96–276 ms · 耗时 180 ms"],
+    ["click", "demo-span-toggle-startup"],
+    ["missing", "demo-span-select-fonts"],
+    ["expect", "demo-status", "主窗口启动 · 0–400 ms"]
+  ],
+  "rating": [
+    ["click", "demo-rating-3"],
+    ["key", "demo-rating-3", "ArrowRight"],
+    ["attr", "demo-rating-4", "aria-checked", "true"],
+    ["expect", "demo-status", "4 / 5 星 · 现场层次清晰"],
+    ["click", "demo-rating-clear"],
+    ["expect", "demo-status", "尚未评分"]
+  ]
+}

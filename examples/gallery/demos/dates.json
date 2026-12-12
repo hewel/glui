@@ -1,0 +1,65 @@
+{
+  "calendar": [
+    ["click", "demo-calendar-next"],
+    ["expect", "demo-calendar-month", "2027年1月"],
+    ["click", "demo-calendar-2027-01-06"],
+    ["attr", "demo-calendar-2027-01-09", "aria-disabled", "true"],
+    ["click", "demo-calendar-2027-01-09"],
+    ["expect", "demo-status", "起始日 2027-01-06"],
+    ["key", "demo-calendar-2027-01-06", "ArrowRight"],
+    ["attr", "demo-calendar-2027-01-07", "tabindex", "0"],
+    ["key", "demo-calendar-2027-01-07", "Enter"],
+    ["expect", "demo-status", "2027-01-06 至 2027-01-07（2 天）"],
+    ["attr", "demo-calendar-2027-01-06-cell", "aria-selected", "true"]
+  ],
+  "date-input": [
+    ["input", "demo-date-year", "2028"],
+    ["input", "demo-date-month", "02"],
+    ["input", "demo-date-day", "30"],
+    ["attr", "demo-date-day", "aria-invalid", "true"],
+    ["key", "demo-date-day", "ArrowDown"],
+    ["expect", "demo-status", "归档保留至 2028-02-29"],
+    ["key", "demo-date-year", "ArrowDown"],
+    ["expect", "demo-status", "归档保留至 2027-02-28"]
+  ],
+  "date-picker": [
+    ["input", "demo-picker-input", "2027-02-29"],
+    ["key", "demo-picker-input", "Enter"],
+    ["attr", "demo-picker-input", "aria-invalid", "true"],
+    ["click", "demo-picker-trigger"],
+    ["click", "demo-picker-next"],
+    ["click", "demo-picker-2027-01-12"],
+    ["missing", "demo-picker-popup"],
+    ["expect", "demo-status", "将导出 2027-01-12 的报表"],
+    ["key", "demo-picker-trigger", "ArrowDown"],
+    ["attr", "demo-picker-trigger", "aria-expanded", "true"],
+    ["key", "demo-picker-2027-01-12", "Escape"],
+    ["missing", "demo-picker-popup"]
+  ],
+  "time-input": [
+    ["input", "demo-time-hour", "23"],
+    ["input", "demo-time-minute", "59"],
+    ["input", "demo-time-second", "60"],
+    ["attr", "demo-time-second", "aria-invalid", "true"],
+    ["key", "demo-time-second", "ArrowDown"],
+    ["expect", "demo-status", "每日备份于北京时间 23:59:59 开始"]
+  ],
+  "number-input": [
+    ["input", "demo-number-input", "２．７"],
+    ["key", "demo-number-input", "Enter"],
+    ["expect", "demo-status", "2.5 dB"],
+    ["click", "demo-number-increment"],
+    ["expect", "demo-status", "3 dB"],
+    ["key", "demo-number-input", "End"],
+    ["attr", "demo-number-input", "aria-valuenow", "10"]
+  ],
+  "otp-input": [
+    ["input", "demo-otp-1", "481-925"],
+    ["click", "demo-otp-verify"],
+    ["expect", "demo-status", "验证码不匹配"],
+    ["click", "demo-otp-clear"],
+    ["input", "demo-otp-1", "481926"],
+    ["key", "demo-otp-6", "Enter"],
+    ["expect", "demo-status", "验证码校验通过"]
+  ]
+}
