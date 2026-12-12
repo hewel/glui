@@ -1,0 +1,277 @@
+Use the full pseudo style for backgrounds, opacity, shadows and decorations.
+The value and placeholder share the upstream editor selection and painter.
+
+--- a/src/text/parley.rs
++++ b/src/text/parley.rs
+@@ -5,6 +5,7 @@
+ use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
+ use peniko::Fill;
+ use std::sync::Arc;
++use style::properties::ComputedValues;
+ 
+ use crate::color::{Color, ToColorColor as _};
+ use crate::text_decorations::{
+@@ -29,6 +30,7 @@
+     doc: &BaseDocument,
+     transform: Affine,
+     inline_root_id: NodeId,
++    style_override: Option<&ComputedValues>,
+ ) {
+     for line in lines {
+         for item in line.items() {
+@@ -37,12 +39,18 @@
+             };
+ 
+             let node_id = glyph_run.style().brush.id;
+-            if node_id == inline_root_id {
+-                continue;
+-            }
+-
+-            let Some(styles) = doc.get_node(node_id).and_then(|node| node.primary_styles()) else {
+-                continue;
++            let primary;
++            let styles = if let Some(styles) = style_override {
++                styles
++            } else {
++                if node_id == inline_root_id {
++                    continue;
++                }
++                let Some(styles) = doc.get_node(node_id).and_then(|node| node.primary_styles()) else {
++                    continue;
++                };
++                primary = styles;
++                &*primary
+             };
+ 
+             let current_color = styles.clone_color();
+@@ -94,9 +102,10 @@
+ }
+ 
+ #[derive(Clone, Copy)]
+-pub(crate) struct TextPaintOptions {
++pub(crate) struct TextPaintOptions<'a> {
+     pub scale: f64,
+     pub brush_override: Option<Color>,
++    pub style_override: Option<&'a ComputedValues>,
+ }
+ 
+ pub(crate) fn stroke_text<'a>(
+@@ -104,13 +113,14 @@
+     lines: impl Iterator<Item = Line<'a, TextBrush>>,
+     doc: &BaseDocument,
+     transform: Affine,
+-    options: TextPaintOptions,
++    options: TextPaintOptions<'_>,
+     inline_root_id: NodeId,
+     context: &mut DrawTextContext,
+ ) {
+     let TextPaintOptions {
+         scale,
+         brush_override,
++        style_override,
+     } = options;
+     let DrawTextContext {
+         stack,
+@@ -178,7 +188,8 @@
+                 .count();
+             stack.truncate(shared);
+             for &node_id in &path_scratch[shared..] {
+-                let entry = resolve_decoration_entry(doc, node_id, stack.last(), scale);
++                let entry =
++                    resolve_decoration_entry(doc, node_id, stack.last(), scale, style_override);
+                 stack.push(entry);
+             }
+ 
+--- a/src/text_decorations.rs
++++ b/src/text_decorations.rs
+@@ -8,6 +8,7 @@
+ use std::collections::HashMap;
+ use std::sync::Arc;
+ use style::properties::generated::longhands::text_decoration_style::computed_value::T as TextDecorationStyle;
++use style::properties::ComputedValues;
+ use style::values::computed::{
+     Length, LengthPercentage, TextDecorationLength, TextDecorationLine, TextUnderlinePosition,
+ };
+@@ -143,8 +144,16 @@
+     node_id: NodeId,
+     parent: Option<&DecorationStackEntry>,
+     scale: f64,
++    style_override: Option<&ComputedValues>,
+ ) -> DecorationStackEntry {
+-    let Some(styles) = doc.get_node(node_id).and_then(|node| node.primary_styles()) else {
++    let primary;
++    let styles = if let Some(style) = style_override {
++        Some(style)
++    } else {
++        primary = doc.get_node(node_id).and_then(|node| node.primary_styles());
++        primary.as_deref().map(|style| &**style)
++    };
++    let Some(styles) = styles else {
+         return DecorationStackEntry {
+             node_id,
+             fill_color: Color::BLACK,
+@@ -450,7 +459,7 @@
+ pub(crate) fn flush_line_decorations(
+     scene: &mut impl PaintScene,
+     transform: Affine,
+-    options: TextPaintOptions,
++    options: TextPaintOptions<'_>,
+     deco_boxes: &[LineDecoration],
+     win_ascent_ratios: &mut WinAscentCache,
+     inline_root_id: NodeId,
+@@ -460,6 +469,7 @@
+     let TextPaintOptions {
+         scale,
+         brush_override,
++        ..
+     } = options;
+     let (transform, brush_override) = match shadow {
+         Some((shadow, _)) => (
+@@ -660,7 +670,7 @@
+     deco_boxes: &[LineDecoration],
+     win_ascent_ratios: &mut WinAscentCache,
+     transform: Affine,
+-    options: TextPaintOptions,
++    options: TextPaintOptions<'_>,
+     inline_root_id: NodeId,
+ ) {
+     let line_metrics = line.metrics();
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -423,6 +423,7 @@
+                     TextPaintOptions {
+                         scale: self.scale,
+                         brush_override: Some(Color::BLACK),
++                        style_override: None,
+                     },
+                     node.id,
+                     &mut self.draw_text_context.borrow_mut(),
+@@ -1048,6 +1049,7 @@
+                 self.context.dom,
+                 transform,
+                 self.node.id,
++                None,
+             );
+ 
+             // Render text selection highlight (if any) using cached selection ranges
+@@ -1071,6 +1073,7 @@
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
++                    style_override: None,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+@@ -1103,6 +1106,66 @@
+             let transform = self.transform
+                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
+ 
++            // Render text, or the placeholder in the color of its `::placeholder` while there is none
++            let placeholder = input_data
++                .placeholder
++                .as_ref()
++                .filter(|_| input_data.editor.raw_text().is_empty());
++            let (layout, style_override) = match placeholder {
++                Some(hint) => (hint.editor.try_layout(), Some(&*hint.style)),
++                None => (input_data.editor.try_layout(), None),
++            };
++            let Some(layout) = layout else {
++                return;
++            };
++            let draw_text = |scene: &mut _, origin| {
++                crate::text::stroke_text(
++                    scene,
++                    layout.lines(),
++                    self.context.dom,
++                    origin,
++                    TextPaintOptions {
++                        scale: self.scale,
++                        brush_override: None,
++                        style_override,
++                    },
++                    self.node.id,
++                    &mut self.context.draw_text_context.borrow_mut(),
++                );
++            };
++            // Draw the hint behind the real caret. Its font and opacity can differ from the input's.
++            if let Some(style) = style_override {
++                let opacity = style.clone_opacity();
++                if opacity > 0.0 {
++                    let offset = if input_data.is_multiline {
++                        0.0
++                    } else {
++                        let height = f64::from(self.node.final_layout().content_box_height());
++                        ((height - f64::from(layout.height()) / self.scale) / 2.0).max(0.0)
++                    };
++                    let origin = self.transform * Affine::translate((
++                        pos.x * self.scale,
++                        (pos.y - y_offset + offset) * self.scale,
++                    ));
++                    self.context.layer_manager.maybe_with_layer(
++                        scene,
++                        opacity < 1.0,
++                        BlendMode::default(),
++                        opacity,
++                        self.transform,
++                        &self.frame.text_input_clip_shape(),
++                        None,
++                        None,
++                        |scene| {
++                            crate::text::draw_inline_backgrounds(
++                                scene, layout.lines(), self.context.dom, origin, self.node.id, Some(style),
++                            );
++                            draw_text(scene, origin);
++                        },
++                    );
++                }
++            }
++
+             if self.node.is_focussed() {
+                 // Render selection/caret
+                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
+@@ -1133,34 +1196,9 @@
+                 };
+             }
+ 
+-            // Render text, or the placeholder in the color of its `::placeholder` while there is none
+-            let placeholder = input_data
+-                .placeholder
+-                .as_ref()
+-                .filter(|_| input_data.editor.raw_text().is_empty());
+-            let (layout, brush_override) = match placeholder {
+-                Some(placeholder) => (
+-                    placeholder.editor.try_layout(),
+-                    Some(placeholder.style.get_inherited_text().color.as_srgb_color()),
+-                ),
+-                None => (input_data.editor.try_layout(), None),
+-            };
+-            let Some(layout) = layout else {
+-                return;
+-            };
+-            let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+-            crate::text::stroke_text(
+-                scene,
+-                layout.lines(),
+-                self.context.dom,
+-                transform,
+-                TextPaintOptions {
+-                    scale: self.scale,
+-                    brush_override,
+-                },
+-                self.node.id,
+-                &mut draw_text_context,
+-            );
++            if placeholder.is_none() {
++                draw_text(scene, transform);
++            }
+         }
+     }
+ 
+@@ -1216,6 +1254,7 @@
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
++                    style_override: None,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,

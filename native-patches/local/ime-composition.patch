@@ -1,0 +1,53 @@
+Report committed text only and cancel outstanding preedit when focus leaves.
+The commit-side clear_compose from #1086 already exists in beta.7.
+
+--- a/src/document.rs
++++ b/src/document.rs
+@@ -1969,6 +1969,20 @@
+         node.set_restyle_hint(RestyleHint::RESTYLE_SELF);
+     }
+ 
++    fn clear_text_input_composition(&mut self, node_id: NodeId) {
++        if let Some(input) = self.nodes[node_id]
++            .element_data_mut()
++            .and_then(ElementData::text_input_data_mut)
++            .filter(|input| input.editor.is_composing())
++        {
++            input
++                .editor
++                .driver(&mut self.font_ctx.lock().unwrap(), &mut self.layout_ctx)
++                .clear_compose();
++            self.sync_placeholder_shown(node_id);
++        }
++    }
++
+     /// Returns whether any style rule depends on any of the given [`ElementState`] bits.
+     /// If not, changing those bits cannot affect styling and snapshotting can be skipped.
+     pub fn style_depends_on_state(&self, state: ElementState) -> bool {
+@@ -2114,6 +2128,7 @@
+ 
+     pub(crate) fn clear_focus_at(&mut self, timestamp: Timestamp) {
+         if let Some(id) = self.focus_node_id {
++            self.clear_text_input_composition(id);
+             let shell_provider = self.shell_provider.clone();
+             self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
+                 node.blur(shell_provider)
+@@ -2162,6 +2177,7 @@
+         // Remove focus from the old node
+         let old_focus_node_id = self.focus_node_id;
+         if let Some(id) = old_focus_node_id {
++            self.clear_text_input_composition(id);
+             self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
+                 node.blur(shell_provider.clone())
+             });
+--- a/src/events/keyboard.rs
++++ b/src/events/keyboard.rs
+@@ -105,7 +105,7 @@
+                     .and_then(|element| element.text_input_data())
+                     .unwrap()
+                     .editor
+-                    .raw_text()
++                    .text()
+                     .to_string();
+                 self.queue_ua_event(
+                     node_id,

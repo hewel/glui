@@ -61,7 +61,12 @@ fn search_state(mount: &Mount, search: NodeId, expected: &str, hint: bool) -> Re
         "search value diverged: expected {expected:?}"
     );
     ensure!(
-        input.placeholder().is_some() == hint,
+        input
+            .placeholder
+            .as_ref()
+            .and_then(|hint| hint.editor.try_layout())
+            .is_some()
+            == hint,
         "unexpected placeholder layout"
     );
     ensure!(

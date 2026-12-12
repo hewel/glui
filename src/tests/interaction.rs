@@ -282,13 +282,81 @@ fn fractional_scale_preserves_one_device_pixel_on_every_input_edge() -> Result<(
             .set_viewport(Viewport::new(640, 180, scale, ColorScheme::Light));
         ui.document.resolve_at_time_origin();
         let border = ui.document.get_node(field).unwrap().final_layout().border;
-        let px = border.map(|width| (width * scale).round());
-        assert_eq!(
-            [px.top, px.right, px.bottom, px.left],
-            [1.; 4],
+        let px = border.map(|width| width * scale);
+        assert!(
+            [px.top, px.right, px.bottom, px.left]
+                .iter()
+                .all(|width| (width - 1.).abs() < 1e-5),
             "input border at {scale}x: {border:?}"
         );
     }
+    ui.dispose()
+}
+
+#[test]
+fn changed_value_places_the_next_ime_commit_after_the_replacement() -> Result<()> {
+    let mut ui = App::new(
+        r#"
+        globalThis.blitzTurn = (kind, id, value) => {
+            if (kind === 'mount') return [['el',1,'input'],['insert',0,1,null],['focus',1]];
+            if (kind === 'click') return [['prop',1,'value','新标题']];
+            if (kind === 'input') return [['prop',1,'value',value]];
+            if (kind === 'dispose') return [['remove',1]];
+            return [];
+        }"#,
+    )
+    .mount()?;
+    let field = ui.nodes.native(1).unwrap();
+    ui.send(ui.target(field).unwrap(), Event::Click)?;
+    dispatch(
+        &mut ui,
+        UiEventData::Ime(BlitzImeEvent::Commit("！".into())),
+    )?;
+    assert_eq!(input(&ui, field).editor.text(), "新标题！");
+    ui.dispose()
+}
+
+#[test]
+fn placeholder_reflows_and_returns_after_composition_loses_focus() -> Result<()> {
+    let mut ui = App::new(
+        r#"
+        globalThis.blitzTurn = kind => {
+            if (kind === 'mount') return [
+                ['el',1,'input'],['attr',1,'placeholder','A\r\nB'],['insert',0,1,null],
+                ['el',2,'textarea'],['attr',2,'placeholder','A\nB'],['insert',0,2,null],['focus',1]
+            ];
+            if (kind === 'click') return [['attr',1,'placeholder','C'],['focus',2]];
+            if (kind === 'dispose') return [['remove',1],['remove',2]];
+            return [];
+        }"#,
+    )
+    .mount()?;
+    let [field, area] = [1, 2].map(|id| ui.nodes.native(id).unwrap());
+    let hint = |id| input(&ui, id).placeholder.as_ref().unwrap().editor.as_ref();
+    assert_eq!(hint(field).raw_text(), "AB");
+    assert_eq!(hint(area).try_layout().unwrap().lines().count(), 2);
+    dispatch(
+        &mut ui,
+        UiEventData::Ime(BlitzImeEvent::Preedit("新".into(), Some((3, 3)))),
+    )?;
+    assert!(
+        ui.document
+            .query_selector("input:placeholder-shown")
+            .unwrap()
+            .is_none()
+    );
+    ui.send(ui.target(field).unwrap(), Event::Click)?;
+    ui.document.resolve_at_time_origin();
+    assert_eq!(input(&ui, field).editor.raw_text(), "");
+    let restored = input(&ui, field).placeholder.as_ref().unwrap();
+    assert_eq!(restored.editor.raw_text(), "C");
+    assert!(restored.editor.try_layout().is_some());
+    assert_eq!(
+        ui.document
+            .query_selector("input:placeholder-shown")
+            .unwrap(),
+        Some(field)
+    );
     ui.dispose()
 }
 

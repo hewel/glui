@@ -8,8 +8,22 @@ import { fileURLToPath } from "node:url"
 // normalized manifests. The generated source trees are disposable build output.
 const version = "0.3.0-beta.7"
 const packages = {
-  "blitz-dom": "6ea79505496cf8419bf0e6709dbc7fc6a937d8740f432bb0f6f861e09cda4182",
-  "blitz-paint": "3e2899b9d1f52a9e96654b14b81a7ccef6cd8ba7a7d2b1e878ca1d8ca5bcb324",
+  "blitz-dom": {
+    checksum: "6ea79505496cf8419bf0e6709dbc7fc6a937d8740f432bb0f6f861e09cda4182",
+    patches: [
+      "upstream/1919-device-pixel-rounding",
+      "upstream/1651-scroll-client-rect",
+      "upstream/1815-placeholder-dom",
+      "upstream/1519-value-caret",
+      "local/controlled-input",
+      "local/placeholder-shown",
+      "local/ime-composition",
+    ],
+  },
+  "blitz-paint": {
+    checksum: "3e2899b9d1f52a9e96654b14b81a7ccef6cd8ba7a7d2b1e878ca1d8ca5bcb324",
+    patches: ["upstream/1815-placeholder-paint", "local/placeholder-paint"],
+  },
 }
 const root = fileURLToPath(new URL("./", import.meta.url))
 const output = join(root, "build", "native-patches")
@@ -34,11 +48,11 @@ function run(command, cwd, stdin) {
 }
 
 export async function prepareNativePatches() {
-  for (const [name, checksum] of Object.entries(packages)) {
+  for (const [name, { checksum, patches }] of Object.entries(packages)) {
     const stem = `${name}-${version}`
     const dest = join(output, stem)
-    const patch = readFileSync(join(root, "native-patches", `${stem}.patch`))
-    const stamp = `${checksum} ${sha256(patch)}\n`
+    const series = patches.map(path => readFileSync(join(root, "native-patches", `${path}.patch`)))
+    const stamp = [checksum, ...series.map(sha256)].join(" ") + "\n"
     const stampPath = join(dest, ".ibex-blitz-patch")
     if (existsSync(stampPath) && readFileSync(stampPath, "utf8") === stamp) continue
 
@@ -50,7 +64,9 @@ export async function prepareNativePatches() {
     const tmp = mkdtempSync(join(output, `${stem}.`))
     try {
       run(["tar", "-xzf", "-", "--strip-components=1"], tmp, bytes)
-      run(["patch", "-p1", "-F", "0", "-t", "-N"], tmp, patch)
+      for (const patch of series) {
+        run(["patch", "-p1", "-F", "0", "-t", "-N"], tmp, patch)
+      }
       writeFileSync(join(tmp, ".ibex-blitz-patch"), stamp)
       rmSync(dest, { recursive: true, force: true })
       renameSync(tmp, dest)

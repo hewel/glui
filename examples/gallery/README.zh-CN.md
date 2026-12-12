@@ -11,7 +11,7 @@
 
 需要 Bun、Rust、`tar`、`patch` 和宿主引用的 `../../js-runtime/ibex`。四端共用 `../../lui/packages/lusx-ts` 的 Rolldown 插件；如果缺少 `dist`，先在 `../../lui` 安装工作区依赖，再执行 `pnpm --filter lusx-ts run build`。其余 JS 依赖使用仓库的 `bun.lock`。Effect UI 另需已安装依赖的 `../../ui`；Lui 需要 Gleam ≥ 1.14。中文使用系统字体。
 
-`run.sh` 会构建对应的 Gallery 入口。直接用 Cargo 时，以 Solid 为例，先运行 `bun ./build.mjs --gallery solid`，再运行 `IBEX_BLITZ_APP=build/gallery-solid.js cargo run --locked --features gallery --example gallery`。构建还会为 Blitz 0.3.0-beta.7 准备[本地补丁](../../native-patches.mjs)：优先使用缓存的发布包，缺失时从 crates.io 下载，校验 SHA-256 后在 `build/` 下解包并应用补丁，不改 Cargo 缓存。
+`run.sh` 会构建对应的 Gallery 入口。直接用 Cargo 时，以 Solid 为例，先运行 `bun ./build.mjs --gallery solid`，再运行 `IBEX_BLITZ_APP=build/gallery-solid.js cargo run --locked --features gallery --example gallery`。构建会校验 Blitz 0.3.0-beta.7 发布包的 SHA-256，在 `build/` 下依次应用[固定提交的上游补丁](../../native-patches/upstream/)和[本地差异](../../native-patches/local/)。有缓存时无需下载 Blitz，缺失时只从 crates.io 获取发布包，不跟踪 PR 分支或修改 Cargo 缓存。
 
 [Effect UI](effect.ts)、[Solid](solid.ts)、[Lui](../../adapters/lui/src/gallery.gleam) 和 [React](react.js) 各自管理视图和编辑状态，共用 [Lusx 样式](appearance.ts)与 [UI SDK 原生适配器](../../adapters/ui-sdk.ts)。明暗色板在 [theme.ts](theme.ts)，海报、编辑器和各组示例使用 `*.styles.ts`。构建 Gallery 时自动生成 `build/gallery.lusx.css` 和对应的类名，动态尺寸与颜色也由 Lusx 生成，不直接编辑 CSS。
 

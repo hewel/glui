@@ -1,0 +1,81 @@
+Upstream: https://github.com/DioxusLabs/blitz/pull/1651
+Revision: cd2da8987b0d9aea377f5d59ee236a7a549069ac
+Keep beta.7 client_scroll_offset for viewport-anchored inline fragments.
+
+--- a/src/document.rs
++++ b/src/document.rs
+@@ -2923,8 +2923,14 @@
+         let mut current = Some(node_id);
+         while let Some(id) = current {
+             let node = &self.nodes[id];
+-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
+-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
++            // A scroll offset moves the node's contents, not its own border box.
++            let (scroll_x, scroll_y) = if id == node_id {
++                (0.0, 0.0)
++            } else {
++                (node.scroll_offset().x as f32, node.scroll_offset().y as f32)
++            };
++            pos.x += node.unrounded_layout().location.x - scroll_x;
++            pos.y += node.unrounded_layout().location.y - scroll_y;
+             current = node.containing_block();
+         }
+         (pos, *self.nodes[node_id].unrounded_layout())
+@@ -3010,8 +3016,10 @@
+         if let Some(parent) = offset_parent.filter(|parent| !parent.is_static_body()) {
+             let (parent_pos, parent_layout) = self.physical_unrounded_geometry(parent.id);
+             let border = parent_layout.border;
+-            x -= (parent_pos.x + border.left) as f64;
+-            y -= (parent_pos.y + border.top) as f64;
++            // The fragments are scrolled by the offset parent's scroll offset, but
++            // offsetLeft/offsetTop are not.
++            x -= (parent_pos.x + border.left) as f64 - parent.scroll_offset().x;
++            y -= (parent_pos.y + border.top) as f64 - parent.scroll_offset().y;
+         }
+ 
+         Some(BoundingRect {
+@@ -3049,9 +3057,10 @@
+ 
+         // Fragment boxes are relative to the inline root's border box.
+         let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
++        // The fragments are part of the root's contents, so its scroll offset moves them.
+         let scroll = self.client_scroll_offset(inline_root);
+-        let origin_x = root_pos.x as f64 - scroll.x;
+-        let origin_y = root_pos.y as f64 - scroll.y;
++        let origin_x = root_pos.x as f64 - inline_root.scroll_offset().x - scroll.x;
++        let origin_y = root_pos.y as f64 - inline_root.scroll_offset().y - scroll.y;
+ 
+         Some(fragments.map(move |rect| BoundingRect {
+             x: snap_to_layout_unit(origin_x + rect.left as f64),
+--- a/src/layout/writing_mode.rs
++++ b/src/layout/writing_mode.rs
+@@ -481,8 +481,14 @@
+         let mut current = Some(node_id);
+         while let Some(id) = current {
+             let node = &self.nodes[id];
+-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
+-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
++            // A scroll offset moves the node's contents, not its own border box.
++            let (scroll_x, scroll_y) = if id == node_id {
++                (0.0, 0.0)
++            } else {
++                (node.scroll_offset().x as f32, node.scroll_offset().y as f32)
++            };
++            pos.x += node.unrounded_layout().location.x - scroll_x;
++            pos.y += node.unrounded_layout().location.y - scroll_y;
+             has_vertical |= node.layout_data().writing_mode.is_vertical();
+             current = node.containing_block();
+         }
+@@ -500,8 +506,10 @@
+             placer_size,
+             overflow.x.is_scroll_container() || overflow.y.is_scroll_container(),
+         );
+-        pos.x += layout.location.x - node.scroll_offset().x as f32;
+-        pos.y += layout.location.y - node.scroll_offset().y as f32;
++        // `placer_geometry` already applied the ancestors' scroll offsets, and the
++        // node's own scroll offset moves its contents, not its border box.
++        pos.x += layout.location.x;
++        pos.y += layout.location.y;
+         (pos, layout)
+     }
+ 
