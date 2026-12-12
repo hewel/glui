@@ -1,6 +1,18 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+if [ "${1:-}" = frontends ]; then
+    shift
+    bun ./build.mjs --frontends
+    if [ "$#" -gt 0 ]; then
+        export BLITZ_FRONTEND="$1"
+        shift
+        exec cargo run --release --locked --features frontends --example dashboard -- --scenario "$@"
+    fi
+    cargo test --release --locked --features frontends --lib runtime::profile::dashboard_frontends \
+        -- --ignored --exact --test-threads=1
+    exec bun ./profile/frontends.mjs
+fi
 bun ./build.mjs --profile
 if [ "$#" -gt 0 ]; then
     case "$1" in

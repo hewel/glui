@@ -1,9 +1,9 @@
-use blitz_dom::{DocumentConfig, LocalName};
+use blitz_dom::LocalName;
 
 use super::*;
 
 fn fixture() -> (BaseDocument, Nodes) {
-    let (document, body) = crate::new_document(DocumentConfig::default(), "");
+    let (document, body) = crate::host::document((420, 220), "");
     (document, Nodes::new(body))
 }
 

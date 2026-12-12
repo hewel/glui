@@ -25,7 +25,7 @@ pub(super) enum Codec {
 #[derive(Clone, Copy)]
 pub(super) struct Bundle {
     codec: Codec,
-    code: &'static [u8],
+    pub(super) code: &'static [u8],
     #[cfg(test)]
     pub(super) name: &'static str,
     #[cfg(test)]
@@ -144,6 +144,19 @@ impl Program {
             _ => bail!("expected json, direct, numeric or frame"),
         };
         Self::prepare(bundle, Some(payload), codec == "json", false, false)
+    }
+
+    /// Select the native renderer independently from the transport experiment.
+    #[cfg(feature = "frontends")]
+    pub fn frontend(name: &str, payload: &serde_json::Value) -> Result<Self> {
+        let bundle = match name {
+            "effect" => DASHBOARD,
+            "lui" => DASHBOARD_LUI,
+            "solid" => DASHBOARD_SOLID,
+            "react" => DASHBOARD_REACT,
+            _ => bail!("expected effect, lui, solid or react"),
+        };
+        Self::prepare(bundle, Some(payload), false, false, false)
     }
 
     pub fn disclosure(compact: bool) -> Result<Self> {

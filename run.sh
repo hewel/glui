@@ -1,5 +1,20 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-bun ./build.mjs
+case "${1:-}" in
+    --frontend|--entry)
+        if [ "$#" -lt 2 ]; then
+            echo 'usage: ./run.sh [--frontend effect|solid|lui|react | --entry FILE] [--smoke]' >&2
+            exit 2
+        fi
+        bun ./build.mjs "$1" "$2"
+        if [ "$1" = --frontend ]; then
+            export IBEX_BLITZ_APP="build/counter-$2.js"
+        else
+            export IBEX_BLITZ_APP=build/entry.js
+        fi
+        shift 2
+        ;;
+    *) bun ./build.mjs ;;
+esac
 exec cargo run --locked --quiet -- "$@"

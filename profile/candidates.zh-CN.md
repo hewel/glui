@@ -26,11 +26,38 @@ cargo test --release --locked --features gui-bench --lib --example dashboard --e
 ./profile.sh memory --rows 300    # Linux，单独启动一个原生窗口，采样后退出
 ```
 
+### 单独运行原生应用
+
+```sh
+./run.sh                              # 默认 Effect UI，入口 app.ts
+./run.sh --frontend solid             # examples/solid.ts
+./run.sh --frontend lui               # adapters/lui/src/counter.gleam
+./run.sh --frontend react             # 可选对照
+./run.sh --entry examples/solid.ts
+./run.sh --entry adapters/lui/src/counter.gleam
+```
+
+上述计数器均可追加 `--smoke`，检查原生指针命中、节点复用和卸载。每个应用只打包自己的依赖，不需要 `gui-bench`。Solid 使用 `adapters/solid.ts` 的 `start` 和 `h`；Effect UI 使用 `adapters/effect.ts` 的 `start` 和 `blitz`。两者可用 `--entry` 指定自己的 JS/TS 入口。
+
+Gleam 需要安装 Gleam 1.14 或更高版本，并保留 `../../lui`。在 Gleam 项目中将 `ibex_blitz_lui` 和 `lui` 分别设为指向本仓库 `adapters/lui` 和同一份 Lui 源码的路径依赖。入口放在项目 `src/` 下，`main` 中用 `ibex_blitz.start(component, props)` 挂载。`--entry` 直接接受 `.gleam` 文件，无需额外编写 JS。示例中的 `Model`、`Msg`、`update`、`view` 均为 Gleam 代码。
+
+原生程序按事件同步更新，支持点击、文本输入和滚动通知；不提供浏览器 DOM 或浏览器事件循环。
+
+### 前端对照
+
+```sh
+./profile.sh frontends                         # 另需 Gleam；离屏比较 Effect、Lui、Solid、React
+./profile.sh frontends lui app --rows 300      # 原生窗口；可替换为 effect、solid、react
+./profile.sh frontends solid list --rows 10000
+```
+
+四端共享 Ibex、Direct 指令、Blitz 和 CSS。Lui 使用 Gleam 编译的运行时，视图由 JS 调用其组件和 VDOM API；Solid 使用 universal 渲染器，React 使用 mutation reconciler。比较的是同步交互，非浏览器或异步任务性能。每个场景轮换顺序跑 8 次，每步核对有序 DOM、属性、文本和 CPU 绘制的 RGBA。原始值见 `build/frontends.jsonl`，中位数见 `build/frontends.csv`。`total_ms` 从事件分发计到离屏绘制结束，挂载的 `cold_plus_total_ms` 另含 VM、脚本、数据、文档与绘制器初始化，不含编译或窗口呈现。`heap_MiB` 是该步结束时 Ibex 计费堆，不是 RSS。
+
 `build/turns.jsonl` 含逐轮纳秒数据，`build/comparison.csv` 对应本文的 `candidates.csv`。`build/variables.csv` 与 `build/style.csv` 是变量原始值与汇总。`build/*.rgba` 是 1280×800 的离屏帧；`build/native/` 保存窗口截图、每个步骤的 JSON、错误和有效性，`build/native.csv` 为原始响应与滚动计数。探针使用 `build/probes/` 中独立的 runner 包，复用原 runner 的依赖锁、启动、布局、输入和计时逻辑，不替换原应用。计数器和普通 `App::new` 不需要这些候选构建。
 
 内置示例由 Cargo 在构建时预编译为 Ibex 字节码。切换行数或场景只传入 JSON 数据，不重新编译脚本。`App::new` 仍接收动态 JS；已有匹配版本的 `.ibc` 可用 `App::from_bytecode`。配对报告的 `script_B` 统计脚本源码与计时包装，不含独立传入的数据。
 
-`build/memory.csv` 是当前进程在各阶段结束时的 `/proc/self/smaps_rollup` 快照（KiB），不是峰值或显存。PSS 按比例分摊共享页，私有内存为 `Private_Clean + Private_Dirty`；增量相对上一行，可能为负。探针先创建空窗口，`bytecode` 为准备模块字节，`ibex` 为初始化 VM 和 Web Core，`effect` 包含加载模块和解析数据。随后创建 Blitz 文档与样式、挂载和布局。`mount` 同时包含 JS 组件、桥接和 DOM 写入。`gpu_init` 与 `cpu_init` 按实际后端区分；首帧单列，GPU 等待提交完成后采样。基线包含测试进程，内存复用与延迟分配都会影响增量，不能直接当成各组件的存活堆大小。
+`build/memory.csv` 是当前进程在各阶段结束时的 `/proc/self/smaps_rollup` 快照（KiB），不是峰值或显存。PSS 按比例分摊共享页，私有内存为 `Private_Clean + Private_Dirty`；增量相对上一行，可能为负。探针先创建空窗口，`bytecode` 为准备模块字节，`ibex` 为初始化 VM 和 Web Core，`script` 包含加载模块和解析数据。随后创建 Blitz 文档与样式、挂载和布局。`mount` 同时包含 JS 组件、桥接和 DOM 写入。`gpu_init` 与 `cpu_init` 按实际后端区分；首帧单列，GPU 等待提交完成后采样。基线包含测试进程，内存复用与延迟分配都会影响增量，不能直接当成各组件的存活堆大小。
 
 GPU 初始化按实例与驱动、窗口表面、适配器、设备、交换链、中间纹理、拷贝管线、Vello 拆分。`gpu_vello` 包含 Vello 计算着色器的编译；初始化总增量看 `gpu_init` 与 `layout` 的差值，不是 `gpu_init` 单行增量。只有主后端不可用时才尝试允许的次级后端，因此失败重试可能重复部分阶段。`WGPU_BACKEND` 可限制候选后端。`stage_us` 不含采样时间；`wgpu_allocated_bytes` / `wgpu_reserved_bytes` 是 wgpu 分配器报告的已分配与预留字节，后端不提供报告时留空。预留包含已分配，不等于驻留显存，也不要与进程 PSS 相加。
 

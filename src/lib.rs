@@ -1,10 +1,11 @@
-//! Synchronous Effect UI mounts backed by a private Ibex VM and persistent Blitz DOM.
+//! Framework-independent native mounts backed by a private Ibex VM and persistent Blitz DOM.
 #![forbid(unsafe_code)]
 
 mod compile;
-mod nodes;
+mod host;
 mod protocol;
 mod runtime;
+mod scheduler;
 mod window;
 
 use std::cell::RefCell;
@@ -12,26 +13,18 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use blitz_dom::{BaseDocument, DocumentConfig, NodeId, QualName, local_name, ns};
-use blitz_traits::shell::Viewport;
-use nodes::Nodes;
+use blitz_dom::{BaseDocument, NodeId};
+use host::nodes::Nodes;
 use protocol::Id;
-use runtime::{Request, Runtime};
+use runtime::{Request, Runtime, Script};
+use scheduler::Scheduler;
 
 #[cfg(feature = "gui-bench")]
 pub use runtime::candidates::Program;
 #[cfg(feature = "gui-bench")]
 use runtime::candidates::Transport;
 
-#[derive(Clone, Copy)]
-enum Script<'a> {
-    Source(&'a str),
-    Bytecode(&'a [u8]),
-    #[cfg(feature = "gui-bench")]
-    Program(&'a Program),
-}
-
-/// A bundled script registered with `start` from `bridge.ts`, plus native window settings.
+/// A bundled native application that registers `blitzTurn`, plus window settings.
 pub struct App<'a> {
     script: Script<'a>,
     /// Loaded once as an author stylesheet, alongside Blitz's default UA styles.
@@ -58,7 +51,7 @@ impl<'a> App<'a> {
         Self {
             script,
             css: "",
-            title: "Effect UI · Ibex + Blitz",
+            title: "Ibex + Blitz",
             size: (420, 220),
             decorations: true,
             fuel: 5_000_000,
@@ -86,18 +79,7 @@ impl<'a> App<'a> {
             Transport::new(self).with_context(|| format!("validating mount {generation}"))?;
         let runtime = Runtime::initialize(self.script, self.fuel, sample)
             .with_context(|| format!("initializing mount {generation}"))?;
-        let (document, body) = new_document(
-            DocumentConfig {
-                #[cfg(feature = "parallel-layout")]
-                font_ctx: Some(layout_fonts()),
-                viewport: Some(Viewport {
-                    window_size: self.size,
-                    ..Viewport::default()
-                }),
-                ..DocumentConfig::default()
-            },
-            self.css,
-        );
+        let (document, body) = host::document(self.size, self.css);
         Ok(Mount {
             generation,
             #[cfg(feature = "gui-bench")]
@@ -105,54 +87,10 @@ impl<'a> App<'a> {
             document,
             runtime: Some(runtime),
             nodes: Nodes::new(body),
-            pending: Vec::new(),
+            scheduler: Scheduler::default(),
             error: Rc::default(),
         })
     }
-}
-
-#[cfg(feature = "parallel-layout")]
-fn layout_fonts() -> blitz_dom::FontContext {
-    use fontique::{Blob, Script};
-    use std::sync::Arc;
-
-    let mut fonts = blitz_dom::FontContext::new();
-    // Supplying our own context bypasses Blitz's registration of the marker font.
-    fonts
-        .collection
-        .register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
-
-    // Blitz clones this cache for each worker. Resolve Latin, numbers/punctuation
-    // and Fontique's unconditional Han fallback once, before the clones would
-    // contend on the system-font lock. Leave the system's choices intact.
-    for script in [*b"Latn", *b"Zyyy", *b"Hani"] {
-        fonts
-            .collection
-            .fallback_families(Script::from_bytes(script))
-            .next();
-    }
-    fonts
-}
-
-// The host owns a fixed, standards-mode shell. Only the body receives bridge operations.
-fn new_document(config: DocumentConfig, css: &str) -> (BaseDocument, NodeId) {
-    let mut document = BaseDocument::new(config);
-    let root = document.root_node().id;
-    let mut dom = document.mutate();
-    let tag = |name| QualName::new(None, ns!(html), name);
-    let html = dom.create_element(tag(local_name!("html")), Vec::new());
-    let head = dom.create_element(tag(local_name!("head")), Vec::new());
-    let body = dom.create_element(tag(local_name!("body")), Vec::new());
-    dom.append_children(root, &[html]);
-    dom.append_children(html, &[head, body]);
-    if !css.is_empty() {
-        let style = dom.create_element(tag(local_name!("style")), Vec::new());
-        let text = dom.create_text_node(css);
-        dom.append_children(style, &[text]);
-        dom.append_children(head, &[style]);
-    }
-    drop(dom);
-    (document, body)
 }
 
 /// Capture at event creation, not delivery: native slots and logical IDs can recur on remount.
@@ -177,7 +115,7 @@ pub struct Mount {
     document: BaseDocument,
     runtime: Option<Runtime>,
     nodes: Nodes,
-    pending: Vec<(Target, Event)>,
+    scheduler: Scheduler,
     error: Rc<RefCell<Option<anyhow::Error>>>,
 }
 
@@ -209,7 +147,7 @@ impl Mount {
         self.error.take()
     }
 
-    /// Close the Effect scope once. A failed or paused VM is dropped without another JS call.
+    /// Unmount the renderer once. A failed or paused VM is dropped without another JS call.
     pub fn dispose(&mut self) -> Result<()> {
         if self.runtime.is_some() {
             self.turn(Request::Dispose)?;
@@ -223,7 +161,6 @@ impl Mount {
             .with_context(|| format!("mount {}: {}", self.generation, request.name()));
         if result.is_err() || matches!(request, Request::Dispose) {
             self.runtime = None;
-            self.pending.clear();
         }
         result
     }
@@ -241,22 +178,12 @@ impl Mount {
         };
         #[cfg(not(feature = "gui-bench"))]
         let ops = runtime.turn(request)?;
-        let remaining = if ops.is_empty() {
-            self.nodes.len()
-        } else {
-            self.nodes
-                .preflight(&self.document, &ops)
-                .context("preflight")?
-        };
-        if matches!(request, Request::Dispose) {
-            ensure!(remaining == 1, "preflight: incomplete disposal");
-        }
-        if !ops.is_empty() {
-            self.nodes
-                .replay(&mut self.document, &ops)
-                .context("replay")?;
-        }
-        Ok(ops.len())
+        host::publish(
+            &mut self.nodes,
+            &mut self.document,
+            &ops,
+            matches!(request, Request::Dispose),
+        )
     }
 }
 

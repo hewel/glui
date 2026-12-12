@@ -9,7 +9,7 @@ pub fn smoke(mut mount: Mount) -> Result<()> {
     let body = dom.find_body_node().context("missing Blitz body")?;
     ensure!(
         body.children.is_empty() && dom.get_node(button).is_none() && dom.get_node(text).is_none(),
-        "disposing the Effect scope did not remove the mounted Blitz subtree"
+        "disposing the application did not remove the mounted Blitz subtree"
     );
     println!(
         "Smoke passed: Blitz pointer click updated Count: 0 → Count: 1 in place; dispose removed the subtree."

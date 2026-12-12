@@ -1,10 +1,17 @@
 import { fileURLToPath } from "node:url"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, resolve } from "node:path"
+import { parseArgs } from "node:util"
 import { artifactHash, digest as protocolDigest, generate, version } from "./schema.mjs"
 
 const root = fileURLToPath(new URL("./", import.meta.url))
 const outdir = root + "build/"
-const profile = process.argv[2] === "--profile"
+const { values: options } = parseArgs({ options: {
+  profile: { type: "boolean" }, frontends: { type: "boolean" },
+  frontend: { type: "string" }, entry: { type: "string" }
+} })
+if (Object.keys(options).length > 1) throw Error("Choose one of --profile, --frontends, --frontend NAME or --entry FILE")
+const profile = options.frontends || options.profile
 mkdirSync(outdir, { recursive: true })
 const artifacts = []
 
@@ -19,17 +26,58 @@ function register(name, codec, script, css = "", classes = []) {
   console.log(`Built ${name}.js (${Buffer.byteLength(script)} bytes)`)
 }
 
-async function bundle(codec, edition = "", probe) {
-  const entries = edition ? ["profile/dashboard.ts"] : profile ? ["app.ts", "profile/dashboard.ts", "profile/workload.js"] : ["app.ts"]
+const counters = new Map([
+  ["effect", "app.ts"],
+  ["solid", "examples/solid.ts"],
+  ["lui", "adapters/lui/src/counter.gleam"],
+  ["react", "examples/react.js"]
+])
+
+function prepare(cmd, cwd = root) {
+  const result = Bun.spawnSync(cmd, { cwd, stdout: "inherit", stderr: "inherit" })
+  if (!result.success) throw Error(`${cmd.join(" ")} failed in ${cwd}`)
+}
+
+function installFrontends() {
+  prepare(["bun", "install", "--frozen-lockfile", "--ignore-scripts"])
+}
+
+// The JS bridge and the application must use the same Gleam dependency graph.
+// Load main() from the caller's package, without a JS entry file per program.
+function compileGleam(file) {
+  const split = file.lastIndexOf("/src/")
+  if (split < 0) throw Error("Gleam entries must be under the package's src/ directory")
+  const cwd = file.slice(0, split)
+  const { name } = Bun.TOML.parse(readFileSync(`${cwd}/gleam.toml`, "utf8"))
+  prepare(["gleam", "build", "--target", "javascript"], cwd)
+  const module = file.slice(split + 5, -".gleam".length)
+  return `${cwd}/build/dev/javascript/${name}/${module}.mjs`
+}
+
+const native = {
+  name: "native-application",
+  setup(build) {
+    build.onResolve({ filter: /^ibex-blitz:host$/ }, () => ({ path: root + "host/index.ts" }))
+    build.onLoad({ filter: /\.gleam$/ }, ({ path }) => ({
+      contents: `import { main } from ${JSON.stringify(compileGleam(path))}; main()`, loader: "js"
+    }))
+  }
+}
+
+async function bundle(entries, codec = "Direct", edition = "", probe) {
   const result = await Bun.build({
-    entrypoints: entries.map((path) => root + path),
+    entrypoints: entries.map((path) => resolve(root, path)),
     naming: "[name].[ext]",
     format: "iife",
     target: "browser",
-    conditions: ["production"],
+    conditions: ["production", "browser"],
     minify: true,
-    define: { BLITZ_STYLE_OPS: "false", EFFECT_BENCH_TUNED: String(edition !== "plain") },
-    plugins: probe ? [probe] : codec === "Direct" ? [] : [{
+    define: {
+      BLITZ_STYLE_OPS: "false",
+      EFFECT_BENCH_TUNED: String(edition !== "plain"),
+      "process.env.NODE_ENV": '"production"'
+    },
+    plugins: probe ? [probe] : codec === "Direct" ? [native] : [{
       name: "select-encoder",
       setup(build) {
         build.onResolve({ filter: /\/encoder\.ts$/ }, () => ({ path: "encoder", namespace: "candidate" }))
@@ -41,11 +89,16 @@ async function bundle(codec, edition = "", probe) {
     }]
   })
   if (!result.success) throw new AggregateError(result.logs, "Bundle failed")
-  for (const output of result.outputs) {
-    const name = output.path.split("/").pop().slice(0, -3)
-    const suffix = edition ? `-${edition}` : codec === "Direct" ? "" : `-${codec.toLowerCase()}`
+  return result.outputs
+}
+
+async function benchmarks(codec, edition = "", probe) {
+  const entries = edition ? ["profile/dashboard.ts"] : ["app.ts", "profile/dashboard.ts", "profile/workload.js"]
+  const suffix = edition ? `-${edition}` : codec === "Direct" ? "" : `-${codec.toLowerCase()}`
+  for (const output of await bundle(entries, codec, edition, probe)) {
+    const name = basename(output.path, ".js")
     const script = await output.text()
-    if (name === "app" && codec === "Direct" && profile) {
+    if (name === "app" && codec === "Direct") {
       writeFileSync(outdir + "app.js", script)
       register("app-direct", codec, script)
     } else register(name + suffix, codec, script)
@@ -53,17 +106,37 @@ async function bundle(codec, edition = "", probe) {
 }
 
 generate(outdir)
-await bundle("Direct")
-if (profile) {
-  await bundle("Numeric")
-  await bundle("Frame")
+if (!profile) {
+  const frontend = options.frontend ?? "effect"
+  const entry = options.entry ?? counters.get(frontend)
+  if (!entry) throw Error(`Expected a frontend: ${[...counters.keys()].join(", ")}`)
+  if (frontend === "solid" || frontend === "react" || (options.entry && !entry.endsWith(".gleam"))) installFrontends()
+  const [output] = await bundle([entry])
+  const name = options.entry ? "entry" : options.frontend ? `counter-${frontend}` : "app"
+  writeFileSync(`${outdir}${name}.js`, await output.text())
+  console.log(`Built ${name}.js (${output.size} bytes)`)
+} else {
+  await benchmarks("Direct")
+  await benchmarks("Numeric")
+  await benchmarks("Frame")
   const { phaseProbe } = await import("./profile/probe.mjs")
-  await bundle("Direct", "plain")
-  for (const name of ["phases", "host"]) await bundle("Direct", name, phaseProbe(name))
+  await benchmarks("Direct", "plain")
+  for (const name of ["phases", "host"]) await benchmarks("Direct", name, phaseProbe(name))
   const { buildStyles } = await import("./styles/build.mjs")
   const { plain, compact, css, classes } = await buildStyles()
   writeFileSync(outdir + "disclosure.css", css)
   register("disclosure", "Plain", plain, css)
   register("disclosure-compact", "Compact", compact, css, classes)
   writeFileSync(outdir + "artifacts.rs", `(${version}, "${protocolDigest}", [${artifacts.join(",\n")}])\n`)
+}
+
+if (options.frontends) {
+  installFrontends()
+  prepare(["gleam", "build", "--target", "javascript"], root + "adapters/lui")
+  artifacts.length = 0
+  const entries = ["lui", "solid", "react"].map((name) => `profile/frontends/${name}.js`)
+  for (const output of await bundle(entries)) {
+    register(`dashboard-${basename(output.path, ".js")}`, "Direct", await output.text())
+  }
+  writeFileSync(outdir + "frontends.rs", `[${artifacts.join(",\n")}]\n`)
 }

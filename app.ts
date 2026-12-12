@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema"
 import * as Component from "../../ui/packages/ui/src/Component.ts"
 import * as Renderer from "../../ui/packages/ui/src/Renderer.ts"
-import { blitz, start } from "./bridge.ts"
+import { blitz, start } from "./adapters/effect.ts"
 
 const Counter = Component.define({
   name: "Counter",

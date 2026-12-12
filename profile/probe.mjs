@@ -60,7 +60,7 @@ export function phaseProbe(name) {
       instrument(/\/packages\/ui\/src\/internal\/kernel\.ts$/, (source) => kernel(source, detailed))
       instrument(/\/effect-shared\/orders\.ts$/, (source) => orders(source, detailed))
       if (detailed) {
-        instrument(/\/bridge\.ts$/, (source) => replace(source, /Renderer\.layer\(host\)/g,
+        instrument(/\/adapters\/effect\.ts$/, (source) => replace(source, /Renderer\.layer\(host\)/g,
           () => "Renderer.layer(timeHost(host))"))
       }
     }

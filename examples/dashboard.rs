@@ -7,8 +7,17 @@ use scene::{cli, dashboard};
 
 fn main() -> Result<()> {
     let scenario = cli::from_env("dashboard");
-    let codec = std::env::var("BLITZ_CODEC").unwrap_or_else(|_| "direct".into());
-    let program = Program::dashboard(&codec, &scene::data(scenario))?;
+    let payload = scene::data(scenario);
+    let program = match std::env::var("BLITZ_FRONTEND") {
+        #[cfg(feature = "frontends")]
+        Ok(name) => Program::frontend(&name, &payload)?,
+        #[cfg(not(feature = "frontends"))]
+        Ok(_) => anyhow::bail!("use ./profile.sh frontends <name> app|list --rows N"),
+        Err(_) => {
+            let codec = std::env::var("BLITZ_CODEC").unwrap_or_else(|_| "direct".into());
+            Program::dashboard(&codec, &payload)?
+        }
+    };
     let mut app = scene::app(&program);
     app.title = scenario.title();
     app.run()
@@ -22,7 +31,24 @@ mod tests {
 
     #[test]
     fn committed_ime_text_filters_the_dashboard_without_replacing_the_editor() -> Result<()> {
-        let program = Program::dashboard("direct", &scene::data(cli::Scenario::App { count: 30 }))?;
+        for program in programs(cli::Scenario::App { count: 30 })? {
+            check_ime(program)?;
+        }
+        Ok(())
+    }
+
+    fn programs(scenario: cli::Scenario) -> Result<Vec<Program>> {
+        let data = scene::data(scenario);
+        #[cfg(feature = "frontends")]
+        return ["effect", "lui", "solid", "react"]
+            .map(|name| Program::frontend(name, &data))
+            .into_iter()
+            .collect();
+        #[cfg(not(feature = "frontends"))]
+        Ok(vec![Program::dashboard("direct", &data)?])
+    }
+
+    fn check_ime(program: Program) -> Result<()> {
         let mut mount = scene::app(&program).mount()?;
         mount.inner_mut().resolve_at_time_origin();
         let input = mount.document().query_selector(".search").unwrap().unwrap();
@@ -46,10 +72,13 @@ mod tests {
 
     #[test]
     fn pending_scroll_replaces_only_the_virtual_window() -> Result<()> {
-        let program = Program::dashboard(
-            "direct",
-            &scene::data(cli::Scenario::List { count: 10_000 }),
-        )?;
+        for program in programs(cli::Scenario::List { count: 10_000 })? {
+            check_scroll(program)?;
+        }
+        Ok(())
+    }
+
+    fn check_scroll(program: Program) -> Result<()> {
         let mut mount = scene::app(&program).mount()?;
         mount.inner_mut().resolve_at_time_origin();
         let page = mount

@@ -178,6 +178,7 @@ impl Trial {
         let mut sample = json!({
             "codec": format!("{codec:?}").to_lowercase(),
             "bundle": self.bundle.name,
+            "app_js_B": self.bundle.source_bytes, "app_ibc_B": self.bundle.code.len(),
             "vocab_B": vocabulary, "manifest_B": manifest, "css_B": self.css_bytes,
             "script_B": self.bundle.source_bytes + include_str!("../../profile/timed.js").len(),
             "class_B": classes, "variables": variables, "words": words, "capacity_B": capacity * 4,
@@ -254,8 +255,30 @@ fn string_bytes(ops: &[Op<'_>], codec: Codec) -> (usize, usize, usize, usize) {
     (bytes, owned, classes, variables)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Experiment {
+    Micro,
+    Disclosure,
+    Codecs,
+    Phases,
+    Frontends,
+}
+
+impl Experiment {
+    fn index(self, i: usize, round: usize, n: usize) -> usize {
+        if self == Self::Frontends {
+            (i + round) % n
+        } else if round.is_multiple_of(2) {
+            i
+        } else {
+            n - 1 - i
+        }
+    }
+}
+
 struct Pair<'a> {
     name: String,
+    experiment: Experiment,
     run: usize,
     trials: Vec<Trial>,
     output: &'a mut BufWriter<File>,
@@ -266,31 +289,33 @@ impl<'a> Pair<'a> {
         name: String,
         payload: Option<&serde_json::Value>,
         variants: &[(Bundle, bool)],
-        gui: bool,
+        experiment: Experiment,
         run: usize,
         output: &'a mut BufWriter<File>,
     ) -> Result<Self> {
         let mut trials = Vec::with_capacity(variants.len());
         for i in 0..variants.len() {
-            let idx = if run.is_multiple_of(2) {
-                i
-            } else {
-                variants.len() - 1 - i
-            };
+            let idx = experiment.index(i, run, variants.len());
             let (bundle, json) = variants[idx];
-            trials.push(Trial::new(
-                bundle,
-                payload,
-                json,
-                gui,
-                !gui && name != "disclosure",
-            )?);
+            trials.push(
+                Trial::new(
+                    bundle,
+                    payload,
+                    json,
+                    !matches!(experiment, Experiment::Micro | Experiment::Disclosure),
+                    experiment == Experiment::Micro,
+                )
+                .with_context(|| format!("{name} loading {}", bundle.name))?,
+            );
         }
-        if !run.is_multiple_of(2) {
+        if experiment == Experiment::Frontends {
+            trials.rotate_right(run % variants.len());
+        } else if !run.is_multiple_of(2) {
             trials.reverse();
         }
         let mut pair = Self {
             name,
+            experiment,
             run,
             trials,
             output,
@@ -300,16 +325,28 @@ impl<'a> Pair<'a> {
     }
 
     fn step(&mut self, action: &str, request: Request<'_>, group: usize) -> Result<()> {
+        self.step_with(action, group, |_| request)
+    }
+
+    fn event(&mut self, action: &str, targets: &[Id], event: &Event, group: usize) -> Result<()> {
+        self.step_with(action, group, |index| Request::Event(targets[index], event))
+    }
+
+    fn step_with<'event>(
+        &mut self,
+        action: &str,
+        group: usize,
+        make_request: impl Fn(usize) -> Request<'event>,
+    ) -> Result<()> {
         for i in 0..self.trials.len() {
-            let index = if (group + self.run).is_multiple_of(2) {
-                i
-            } else {
-                self.trials.len() - 1 - i
-            };
+            let index = self
+                .experiment
+                .index(i, group + self.run, self.trials.len());
             let trial = &mut self.trials[index];
+            let request = make_request(index);
             let mut sample = trial
                 .measure(request)
-                .with_context(|| format!("{} {action} codec {index}", self.name))?;
+                .with_context(|| format!("{} {action} {}", self.name, trial.bundle.name))?;
             sample["case"] = json!(self.name);
             sample["run"] = json!(self.run);
             sample["action"] = json!(action);
@@ -330,15 +367,52 @@ impl<'a> Pair<'a> {
     fn compare(&self) {
         let a = &self.trials[0];
         for b in &self.trials[1..] {
-            comparison::same_tree(&a.mount, &b.mount);
-            assert!(a.pixels == b.pixels, "{}: RGBA frames diverged", self.name);
+            comparison::compare_tree(&a.mount, &b.mount, self.experiment != Experiment::Frontends);
+            assert!(
+                a.pixels == b.pixels,
+                "{}: {} RGBA frame diverged",
+                self.name,
+                b.bundle.name
+            );
         }
     }
 
-    fn target(&self, selector: &str) -> Id {
-        let mount = &self.trials[0].mount;
-        let node = mount.document.query_selector(selector).unwrap().unwrap();
-        mount.nodes.logical(node).unwrap()
+    fn targets(&self, selector: &str) -> Vec<Id> {
+        self.trials
+            .iter()
+            .map(|trial| {
+                let mount = &trial.mount;
+                let node = mount
+                    .document
+                    .query_selector(selector)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{} missing {selector}", trial.bundle.name));
+                mount.nodes.logical(node).unwrap()
+            })
+            .collect()
+    }
+
+    fn row_ids(&self) -> Vec<Vec<(String, Id)>> {
+        self.trials
+            .iter()
+            .map(|trial| {
+                let mount = &trial.mount;
+                let mut rows: Vec<_> = mount
+                    .document
+                    .query_selector_all(".order")
+                    .unwrap()
+                    .into_iter()
+                    .map(|node| {
+                        (
+                            mount.document.get_node(node).unwrap().text_content(),
+                            mount.nodes.logical(node).unwrap(),
+                        )
+                    })
+                    .collect();
+                rows.sort_unstable();
+                rows
+            })
+            .collect()
     }
 
     fn finish(mut self) -> Result<()> {
@@ -379,7 +453,7 @@ fn micro(output: &mut BufWriter<File>, workload: &str, count: usize) -> Result<(
             (WORKLOAD_NUMERIC, false),
             (WORKLOAD_FRAME, false),
         ],
-        false,
+        Experiment::Micro,
         0,
         output,
     )?;
@@ -407,7 +481,24 @@ fn dashboard_phases() -> Result<()> {
         Scenario::List { count: 10_000 },
     ] {
         for run in 0..6 {
-            dashboard(&mut output, scenario, run, true)?;
+            dashboard(&mut output, scenario, run, Experiment::Phases)?;
+        }
+    }
+    output.flush()?;
+    Ok(())
+}
+
+#[cfg(feature = "frontends")]
+#[test]
+#[ignore = "run with ./profile.sh frontends on an otherwise idle host"]
+fn dashboard_frontends() -> Result<()> {
+    let mut output = BufWriter::new(File::create("build/frontends.jsonl")?);
+    for scenario in [
+        Scenario::App { count: 300 },
+        Scenario::List { count: 10_000 },
+    ] {
+        for run in 0..8 {
+            dashboard(&mut output, scenario, run, Experiment::Frontends)?;
         }
     }
     output.flush()?;
@@ -418,32 +509,39 @@ fn dashboard(
     output: &mut BufWriter<File>,
     scenario: Scenario,
     run: usize,
-    split: bool,
+    experiment: Experiment,
 ) -> Result<()> {
     let name = match scenario {
         Scenario::App { count } => format!("app-{count}"),
         Scenario::List { count } => format!("list-{count}"),
     };
-    let variants: &[_] = if split {
-        &[
+    let variants: &[_] = match experiment {
+        #[cfg(feature = "frontends")]
+        Experiment::Frontends => &[
+            (DASHBOARD, false),
+            (DASHBOARD_LUI, false),
+            (DASHBOARD_SOLID, false),
+            (DASHBOARD_REACT, false),
+        ],
+        Experiment::Phases => &[
             (DASHBOARD_PLAIN, false),
             (DASHBOARD, false),
             (DASHBOARD_PHASES, false),
             (DASHBOARD_HOST, false),
-        ]
-    } else {
-        &[
+        ],
+        Experiment::Codecs => &[
             (DASHBOARD, true),
             (DASHBOARD, false),
             (DASHBOARD_NUMERIC, false),
             (DASHBOARD_FRAME, false),
-        ]
+        ],
+        _ => unreachable!(),
     };
     let mut pair = Pair::new(
         name,
         Some(&scene::data(scenario)),
         variants,
-        true,
+        experiment,
         run,
         output,
     )?;
@@ -457,12 +555,18 @@ fn dashboard(
         )
     };
     capture(&pair, "mount")?;
-    let sort = pair.target(".sort");
-    pair.step("sort", Request::Event(sort, &Event::Click), 1)?;
-    assert_eq!(pair.target(".sort.sorted"), sort);
+    let sort = pair.targets(".sort");
+    let frontends = experiment == Experiment::Frontends;
+    let identities =
+        (frontends && matches!(scenario, Scenario::App { .. })).then(|| pair.row_ids());
+    pair.event("sort", &sort, &Event::Click, 1)?;
+    assert_eq!(pair.targets(".sort.sorted"), sort);
+    if let Some(before) = identities {
+        assert_eq!(pair.row_ids(), before, "sorting replaced a keyed order");
+    }
     if let Scenario::App { count } = scenario {
-        let input = pair.target(".search");
-        pair.step("input", Request::Event(input, &Event::Input("z".into())), 0)?;
+        let input = pair.targets(".search");
+        pair.event("input", &input, &Event::Input("z".into()), 0)?;
         assert!(
             pair.trials[0]
                 .mount
@@ -471,12 +575,8 @@ fn dashboard(
                 .unwrap()
                 .is_none()
         );
-        pair.step(
-            "clear",
-            Request::Event(input, &Event::Input(String::new())),
-            1,
-        )?;
-        assert_eq!(pair.target(".search"), input);
+        pair.event("clear", &input, &Event::Input(String::new()), 1)?;
+        assert_eq!(pair.targets(".search"), input);
         assert_eq!(
             pair.trials[0]
                 .mount
@@ -488,21 +588,23 @@ fn dashboard(
         );
     }
     let list = matches!(scenario, Scenario::List { .. });
-    let scroller = pair.target(if list { ".list__rows" } else { ".content" });
+    let selector = if list { ".list__rows" } else { ".content" };
+    let scroller = pair.targets(selector);
     let scroll = |pair: &mut Pair<'_>, delta, action, group| {
         let mut viewport = None;
-        for trial in &mut pair.trials {
-            let id = trial.mount.nodes.native(scroller).unwrap();
+        for (trial, &target) in pair.trials.iter_mut().zip(&scroller) {
+            let id = trial.mount.nodes.native(target).unwrap();
             let dom = &mut trial.mount.document;
             dom.scroll_node_by(id, 0., delta);
             let data = dom.get_node(id).unwrap().scroll_event_data();
             assert!(data.scroll_top > 0.);
-            viewport = Some(Event::Scroll {
-                top: data.scroll_top,
-                height: data.client_height,
-            });
+            let bounds = (data.scroll_top, data.client_height);
+            assert_eq!(*viewport.get_or_insert(bounds), bounds);
         }
-        pair.step(action, Request::Event(scroller, &viewport.unwrap()), group)
+        let (top, height) = viewport.unwrap();
+        pair.event(action, &scroller, &Event::Scroll { top, height }, group)?;
+        assert_eq!(pair.targets(selector), scroller);
+        Ok::<_, anyhow::Error>(())
     };
     scroll(&mut pair, if list { -5200. } else { -520. }, "scroll", 0)?;
     capture(&pair, "scroll")?;
@@ -517,11 +619,47 @@ fn dashboard(
             (25..40).contains(&rows),
             "expected a window plus overscan, got {rows}"
         );
-        if split {
+        if experiment != Experiment::Codecs {
             // A second, overlapping viewport exercises reuse, unlike the large jump.
             let row = scene::dashboard::ORDER_ROW_HEIGHT;
+            let before = frontends.then(|| pair.row_ids());
             scroll(&mut pair, -f64::from(row), "scroll-row", 1)?;
+            if let Some(before) = before {
+                for (old, new) in before.iter().zip(pair.row_ids()) {
+                    assert_eq!(old.iter().filter(|r| new.contains(r)).count(), rows - 1);
+                }
+            }
         }
+        if frontends {
+            pair.event("unsort", &sort, &Event::Click, 0)?;
+        }
+    } else if frontends {
+        let search = pair.targets(".search");
+        for (group, (action, selector)) in [
+            ("menu", ".export__button"),
+            ("close-menu", ".menu__item"),
+            ("live", ".live .switch"),
+            ("stop", ".live .switch"),
+            ("series", ".segment:nth-child(2)"),
+            ("compare", ".compare .switch"),
+            ("filter", ".check__box"),
+            ("reset", ".button--secondary"),
+            ("messages", ".nav__item:nth-child(7)"),
+            ("empty", ".nav__item:nth-child(2)"),
+            ("overview", ".nav__item:first-child"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let targets = pair.targets(selector);
+            // Prepending the previous period must not repurpose the current bar.
+            let bar = (action == "compare").then(|| pair.targets(".slot > .bar:last-child"));
+            pair.event(action, &targets, &Event::Click, group)?;
+            if let Some(current) = bar {
+                assert_eq!(pair.targets(".slot > .bar:last-child"), current);
+            }
+        }
+        assert_eq!(pair.targets(".search"), search);
     }
     pair.finish()
 }
@@ -531,7 +669,7 @@ fn disclosure(output: &mut BufWriter<File>, run: usize) -> Result<()> {
         "disclosure".into(),
         None,
         &[(DISCLOSURE, false), (DISCLOSURE_COMPACT, false)],
-        false,
+        Experiment::Disclosure,
         run,
         output,
     )?;
@@ -541,13 +679,13 @@ fn disclosure(output: &mut BufWriter<File>, run: usize) -> Result<()> {
     .iter()
     .enumerate()
     {
-        let target = pair.target(&format!("#style-{action}"));
+        let targets = pair.targets(&format!("#style-{action}"));
         let action = match group {
             7 => "restore",
             8 => "close",
             _ => action,
         };
-        pair.step(action, Request::Event(target, &Event::Click), group)?;
+        pair.event(action, &targets, &Event::Click, group)?;
         if run == 0 && matches!(action, "trigger" | "unset") {
             fs::write(
                 format!("build/disclosure-{action}.rgba"),
@@ -619,7 +757,7 @@ fn paired_turns() -> Result<()> {
         Scenario::List { count: 10_000 },
     ] {
         for run in 0..4 {
-            dashboard(&mut output, scenario, run, false)?;
+            dashboard(&mut output, scenario, run, Experiment::Codecs)?;
         }
     }
     for run in 0..4 {

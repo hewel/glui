@@ -7,9 +7,24 @@ use crate::{App, Mount};
 const JSON_ENTRY: &str = include_str!("../../profile/json.js");
 
 pub(super) fn same_tree(left: &Mount, right: &Mount) {
-    fn visit(a: &Mount, b: &Mount, id: Id) -> usize {
-        let x = a.document.get_node(a.nodes.native(id).unwrap()).unwrap();
-        let y = b.document.get_node(b.nodes.native(id).unwrap()).unwrap();
+    compare_tree(left, right, true)
+}
+
+// Different renderers can create children before or after parents. Compare the
+// actual ordered tree, not allocation order. Codec comparisons must match both.
+pub(super) fn compare_tree(left: &Mount, right: &Mount, strict: bool) {
+    fn visit(a: &Mount, b: &Mount, left_id: Id, right_id: Id, strict: bool) -> usize {
+        if strict {
+            assert_eq!(left_id, right_id);
+        }
+        let x = a
+            .document
+            .get_node(a.nodes.native(left_id).unwrap())
+            .unwrap();
+        let y = b
+            .document
+            .get_node(b.nodes.native(right_id).unwrap())
+            .unwrap();
         assert_eq!(
             x.element_data().map(|el| &el.name),
             y.element_data().map(|el| &el.name)
@@ -18,23 +33,39 @@ pub(super) fn same_tree(left: &Mount, right: &Mount) {
             x.text_data().map(|t| &t.content),
             y.text_data().map(|t| &t.content)
         );
-        assert_eq!(x.attrs(), y.attrs());
-        assert_eq!(x.children.len(), y.children.len());
+        if !strict && let (Some(xs), Some(ys)) = (x.attrs(), y.attrs()) {
+            assert!(
+                xs.len() == ys.len() && xs.iter().all(|attr| ys.contains(attr)),
+                "attribute mismatch at {left_id}/{right_id}: {xs:?} vs {ys:?}"
+            );
+        } else {
+            assert_eq!(x.attrs(), y.attrs());
+        }
+        assert_eq!(
+            x.children.len(),
+            y.children.len(),
+            "at {left_id}/{right_id} {:?}",
+            x.attrs()
+        );
         let mut seen = 1;
         for (&u, &v) in x.children.iter().zip(&y.children) {
-            let child = a.nodes.logical(u).unwrap();
-            assert_eq!(b.nodes.logical(v), Some(child));
-            seen += visit(a, b, child);
+            seen += visit(
+                a,
+                b,
+                a.nodes.logical(u).unwrap(),
+                b.nodes.logical(v).unwrap(),
+                strict,
+            );
         }
         seen
     }
     assert_eq!(left.nodes.len(), right.nodes.len());
-    assert_eq!(visit(left, right, 0), left.nodes.len());
+    assert_eq!(visit(left, right, 0, 0, strict), left.nodes.len());
 }
 
 #[test]
 fn counter_has_identical_commits_and_stable_identity_across_collections() -> Result<()> {
-    let bundle = include_str!("../../build/app.js");
+    let bundle = include_str!(env!("IBEX_BLITZ_SOURCE"));
     let mut direct =
         App::from_bytecode(include_bytes!(concat!(env!("OUT_DIR"), "/app.ibc"))).initialize()?;
     let mut json = App::new(&format!("{bundle}\n{JSON_ENTRY}")).initialize()?;

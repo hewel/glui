@@ -6,7 +6,15 @@ use ibex_vm::{Vm, VmConfig, VmError, object::get_prop_result};
 use serde_json::json;
 
 use crate::protocol::{self, Id, Op};
-use crate::{Event, Script, compile::compile};
+use crate::{Event, compile::compile};
+
+#[derive(Clone, Copy)]
+pub(super) enum Script<'a> {
+    Source(&'a str),
+    Bytecode(&'a [u8]),
+    #[cfg(feature = "gui-bench")]
+    Program(&'a candidates::Program),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Request<'a> {
@@ -119,7 +127,7 @@ impl Runtime {
                 Ok(vm.pin_host_root(Value::from_string(string), 0))
             })
             .collect::<Result<_>>()?;
-        sample("effect")?;
+        sample("script")?;
         Ok(Self {
             vm,
             dispatcher,

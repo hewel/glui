@@ -9,9 +9,15 @@ use std::{env, error::Error, fs};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-changed=build/app.js");
-    let source = fs::read_to_string("build/app.js")?;
-    fs::write(out.join("app.ibc"), compile(&source, "app.js")?)?;
+    println!("cargo:rerun-if-env-changed=IBEX_BLITZ_APP");
+    let app = env::var("IBEX_BLITZ_APP").unwrap_or_else(|_| "build/app.js".into());
+    println!("cargo:rerun-if-changed={app}");
+    let source = fs::read_to_string(&app)?;
+    fs::write(out.join("app.ibc"), compile(&source, &app)?)?;
+    println!(
+        "cargo:rustc-env=IBEX_BLITZ_SOURCE={}",
+        fs::canonicalize(app)?.display()
+    );
     #[cfg(feature = "gui-bench")]
     build_bundles(&out)?;
     Ok(())
@@ -32,6 +38,8 @@ fn build_bundles(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
 
     // Bun records the source bindings. Verify them before binding the same metadata to IBC.
     let (version, protocol, inputs) = include!("build/artifacts.rs");
+    #[cfg(feature = "frontends")]
+    let inputs = inputs.into_iter().chain(include!("build/frontends.rs"));
     let mut declarations = String::new();
     for Input {
         name,

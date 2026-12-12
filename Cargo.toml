@@ -18,6 +18,7 @@ gpu = ["dep:anyrender_vello", "dep:bytemuck", "dep:pollster", "dep:smallvec", "d
 parallel-raster = ["anyrender_vello_cpu/multithreading"]
 parallel-layout = ["blitz-dom/parallel-construct", "dep:fontique"]
 gui-bench = ["dep:ibex-heap", "dep:serde_json", "dep:sha2"]
+frontends = ["gui-bench"]
 
 [dependencies]
 anyhow = "1"
