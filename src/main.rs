@@ -10,6 +10,8 @@ fn main() -> Result<()> {
     match (args.next().as_deref(), args.next()) {
         (None, None) => app.run(),
         (Some("--smoke"), None) => gui::smoke(app.mount()?),
-        _ => bail!("usage: ./run.sh [--frontend effect|solid|lui|react | --entry FILE] [--smoke]"),
+        _ => bail!(
+            "usage: ./run.sh [--frontend effect|solid|lui|react | --gallery effect|solid|lui | --entry FILE] [--smoke]"
+        ),
     }
 }

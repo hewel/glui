@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 
 [[example]]
+name = "gallery"
+path = "examples/gallery/main.rs"
+required-features = ["gallery"]
+
+[[example]]
 name = "dashboard"
 required-features = ["gui-bench"]
 
@@ -17,6 +22,7 @@ default = ["gpu", "parallel-raster", "parallel-layout"]
 gpu = ["dep:anyrender_vello", "dep:bytemuck", "dep:pollster", "dep:smallvec", "dep:vello", "dep:vello_shaders"]
 parallel-raster = ["anyrender_vello_cpu/multithreading"]
 parallel-layout = ["blitz-dom/parallel-construct", "dep:fontique"]
+gallery = ["dep:parley"]
 gui-bench = ["dep:ibex-heap", "dep:serde_json", "dep:sha2"]
 frontends = ["gui-bench"]
 
@@ -26,6 +32,8 @@ blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["
 blitz-shell = { version = "=0.3.0-beta.7", default-features = false }
 blitz-traits = "=0.3.0-beta.7"
 fontique = { version = "0.14", optional = true }
+# Enable Chinese word segmentation for the gallery without changing the benchmark binaries.
+parley = { version = "0.14", default-features = false, features = ["complex-scripts"], optional = true }
 winit = "=0.31.0-beta.5"
 anyrender = "0.16"
 anyrender_vello = { version = "0.17", optional = true }

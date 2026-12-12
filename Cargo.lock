@@ -1212,6 +1212,7 @@ dependencies = [
  "ibex-value",
  "ibex-vm",
  "ibex-web-core",
+ "parley",
  "pollster",
  "serde_json",
  "sha2",

@@ -8,9 +8,9 @@ const root = fileURLToPath(new URL("./", import.meta.url))
 const outdir = root + "build/"
 const { values: options } = parseArgs({ options: {
   profile: { type: "boolean" }, frontends: { type: "boolean" },
-  frontend: { type: "string" }, entry: { type: "string" }
+  frontend: { type: "string" }, gallery: { type: "string" }, entry: { type: "string" }
 } })
-if (Object.keys(options).length > 1) throw Error("Choose one of --profile, --frontends, --frontend NAME or --entry FILE")
+if (Object.keys(options).length > 1) throw Error("Choose one of --profile, --frontends, --frontend NAME, --gallery NAME or --entry FILE")
 const profile = options.frontends || options.profile
 mkdirSync(outdir, { recursive: true })
 const artifacts = []
@@ -31,6 +31,11 @@ const counters = new Map([
   ["solid", "examples/solid.ts"],
   ["lui", "adapters/lui/src/counter.gleam"],
   ["react", "examples/react.js"]
+])
+const galleries = new Map([
+  ["effect", "examples/gallery/effect.ts"],
+  ["solid", "examples/gallery/solid.ts"],
+  ["lui", "adapters/lui/src/gallery.gleam"]
 ])
 
 function prepare(cmd, cwd = root) {
@@ -107,12 +112,13 @@ async function benchmarks(codec, edition = "", probe) {
 
 generate(outdir)
 if (!profile) {
-  const frontend = options.frontend ?? "effect"
-  const entry = options.entry ?? counters.get(frontend)
-  if (!entry) throw Error(`Expected a frontend: ${[...counters.keys()].join(", ")}`)
+  const choices = options.gallery === undefined ? counters : galleries
+  const frontend = options.gallery ?? options.frontend ?? "effect"
+  const entry = options.entry ?? choices.get(frontend)
+  if (!entry) throw Error(`Expected a frontend: ${[...choices.keys()].join(", ")}`)
   if (frontend === "solid" || frontend === "react" || (options.entry && !entry.endsWith(".gleam"))) installFrontends()
   const [output] = await bundle([entry])
-  const name = options.entry ? "entry" : options.frontend ? `counter-${frontend}` : "app"
+  const name = options.gallery ? `gallery-${frontend}` : options.entry ? "entry" : options.frontend ? `counter-${frontend}` : "app"
   writeFileSync(`${outdir}${name}.js`, await output.text())
   console.log(`Built ${name}.js (${output.size} bytes)`)
 } else {

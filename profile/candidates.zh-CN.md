@@ -43,6 +43,8 @@ Gleam 需要安装 Gleam 1.14 或更高版本，并保留 `../../lui`。在 Glea
 
 原生程序按事件同步更新，支持点击、文本输入和滚动通知；不提供浏览器 DOM 或浏览器事件循环。
 
+用 `./run.sh --gallery effect`（或 `solid`、`lui`）打开交互式组件画廊。三端的操作、冒烟检查和原生适配限制见 [Gallery](../examples/gallery/README.zh-CN.md)。
+
 ### 前端对照
 
 ```sh
