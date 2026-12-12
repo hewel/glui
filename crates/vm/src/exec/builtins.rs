@@ -1,8 +1,78 @@
 use super::{Execution, Registers, read, target};
 use crate::{Closure, Sequence, Value};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::rc::Rc;
-use ui_bytecode::{Builtin, Id, Program, Reg};
+use ui_bytecode::{Builtin, Function, Id, Op, Program, Reg};
+
+#[derive(Clone, Copy, PartialEq)]
+enum IntKey {
+    Identity,
+    Field(u16),
+    Function(Id),
+}
+
+// Match the verified operations, never function names. Only a symmetric,
+// captureless projection of the two arguments can be evaluated once per item.
+fn integer_order(program: &Program, function: &Function) -> Option<(IntKey, bool)> {
+    if function.arity != 2 {
+        return None;
+    }
+    let [
+        prefix @ ..,
+        Op::Builtin(dst, Builtin::IntCompare, args),
+        Op::Return(ret),
+    ] = function.code.as_slice()
+    else {
+        return None;
+    };
+    if dst != ret {
+        return None;
+    }
+    let project = |op: &Op| match op {
+        Op::Field(dst, src, field) => Some((*dst, *src, IntKey::Field(*field))),
+        Op::Call(dst, id, args) if args.len() == 1 => Some((*dst, args[0], IntKey::Function(*id))),
+        _ => None,
+    };
+    let (key, left, right) = match prefix {
+        [] => (IntKey::Identity, args[0], args[1]),
+        [a, b] => {
+            let (x, left, key) = project(a)?;
+            let (y, right, second) = project(b)?;
+            // Register allocation may overwrite a parameter or reuse a result.
+            if x == right || x == y || key != second || args.as_slice() != [x, y] {
+                return None;
+            }
+            (key, left, right)
+        }
+        _ => return None,
+    };
+    if let IntKey::Function(id) = key {
+        // General Gleam functions may call random or arbitrary closures. Only
+        // hoist straight-line projections that cannot observe repeated calls.
+        let [body @ .., Op::Return(_)] = program.functions[usize::from(id)].code.as_slice() else {
+            return None;
+        };
+        if !body.iter().all(|op| {
+            matches!(
+                op,
+                Op::Int(..)
+                    | Op::Move(..)
+                    | Op::Field(..)
+                    | Op::Add(..)
+                    | Op::Sub(..)
+                    | Op::Mul(..)
+                    | Op::Binary(..)
+            )
+        }) {
+            return None;
+        }
+    }
+    match (left, right) {
+        (0, 1) => Some((key, false)),
+        (1, 0) => Some((key, true)),
+        _ => None,
+    }
+}
 
 impl Execution {
     pub(super) fn builtin(
@@ -15,6 +85,14 @@ impl Execution {
     ) -> Result<Value> {
         let get = |arg: usize| read(registers, args[arg]);
         let first = get(0);
+        if let Builtin::IntCompare = builtin {
+            let tag = match first.int()?.cmp(&get(1).int()?) {
+                std::cmp::Ordering::Less => 0,
+                std::cmp::Ordering::Equal => 1,
+                std::cmp::Ordering::Greater => 2,
+            };
+            return Value::variant(tag, vec![]);
+        }
         if let Builtin::Trim = builtin {
             let text = first.text()?;
             self.spend(text.len())?;
@@ -146,7 +224,7 @@ impl Execution {
                     _ => unreachable!(),
                 }
             }
-            Builtin::Trim => unreachable!(),
+            Builtin::Trim | Builtin::IntCompare => unreachable!(),
         };
         Value::sequence(result)
     }
@@ -166,6 +244,43 @@ impl Execution {
         if items.len() < 2 {
             return Ok(original.clone());
         }
+        self.spend(items.len())?;
+        let compare = &program.functions[usize::from(function)];
+        if depth + 1 < super::CALL_DEPTH_LIMIT
+            && let Some((key, descending)) = integer_order(program, compare)
+        {
+            // Keep keys in input order. Compute them on first comparison, so
+            // a trap is reported at the same call site as the original closure.
+            let mut rows: Vec<_> = items.iter().map(|v| (v, None)).collect();
+            let mut project = |vm: &mut Self, i: usize, pc| -> Result<i64> {
+                let (value, cached) = &mut rows[i];
+                if let Some(n) = *cached {
+                    return Ok(n);
+                }
+                let n = match key {
+                    IntKey::Identity => value.int(),
+                    IntKey::Field(index) => vm.field(value, index).and_then(|v| v.int()),
+                    IntKey::Function(id) => vm
+                        .call(program, id, &[], std::iter::once(*value), depth + 2)
+                        .and_then(|v| v.int()),
+                }
+                .with_context(|| super::site(compare, pc))?;
+                *cached = Some(n);
+                Ok(n)
+            };
+            let sorted = self.merge_runs((0..items.len()).collect(), |vm, a, b| {
+                vm.spend(1)?;
+                let (left, right) = if descending { (b, a) } else { (a, b) };
+                Ok(project(vm, left, 0)?
+                    > project(vm, right, usize::from(key != IntKey::Identity))?)
+            })?;
+            return match sorted {
+                Some(indices) => {
+                    Value::sequence(indices.into_iter().map(|i| rows[i].0.clone()).collect())
+                }
+                None => Ok(original.clone()),
+            };
+        }
         let greater = |vm: &mut Self, a: &Value, b: &Value| -> Result<bool> {
             let order = vm.call(
                 program,
@@ -180,8 +295,17 @@ impl Execution {
                 _ => anyhow::bail!("list.sort comparator must return an Order"),
             }
         };
-        self.spend(items.len())?;
-        let mut values: Vec<_> = items.iter().collect();
+        match self.merge_runs(items.iter().collect(), greater)? {
+            Some(rows) => Value::sequence(rows.into_iter().cloned().collect()),
+            None => Ok(original.clone()),
+        }
+    }
+
+    fn merge_runs<T: Copy>(
+        &mut self,
+        mut values: Vec<T>,
+        mut greater: impl FnMut(&mut Self, T, T) -> Result<bool>,
+    ) -> Result<Option<Vec<T>>> {
         let mut ends = Vec::new();
         let mut start = 0;
         while start < values.len() {
@@ -198,7 +322,7 @@ impl Execution {
                     // Strictly descending runs never reverse equal elements.
                     values[start..end].reverse();
                 } else if start == 0 && end == values.len() {
-                    return Ok(original.clone());
+                    return Ok(None);
                 }
             }
             ends.push(end);
@@ -216,7 +340,7 @@ impl Execution {
                 let end = ends[2 * pair + 1];
                 let (mut left, mut right) = (&values[start..mid], &values[mid..end]);
                 while let ([a, ..], [b, ..]) = (left, right) {
-                    if greater(self, a, b)? {
+                    if greater(self, *a, *b)? {
                         merged.push(*b);
                         right = &right[1..];
                     } else {
@@ -237,7 +361,7 @@ impl Execution {
             std::mem::swap(&mut values, &mut merged);
             merged.clear();
         }
-        Value::sequence(values.into_iter().cloned().collect())
+        Ok(Some(values))
     }
 
     pub(super) fn reverse_list(&mut self, prefix: &Value, tail: Option<&Value>) -> Result<Value> {

@@ -310,7 +310,8 @@ fn builtin_arity(builtin: &Builtin) -> usize {
         | Builtin::Any
         | Builtin::All
         | Builtin::Append
-        | Builtin::Sort => 2,
+        | Builtin::Sort
+        | Builtin::IntCompare => 2,
         Builtin::Reverse | Builtin::Length | Builtin::IsEmpty | Builtin::Trim => 1,
     }
 }

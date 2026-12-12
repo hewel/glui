@@ -244,4 +244,5 @@ pub enum Builtin {
     IsEmpty,
     Trim,
     Sort,
+    IntCompare,
 }

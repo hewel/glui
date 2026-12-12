@@ -708,6 +708,138 @@ fn stable_sort_keeps_equal_keys_in_input_order_and_propagates_comparison_errors(
 }
 
 #[test]
+fn projected_integer_sort_is_stable_and_fits_a_large_list_in_one_turn() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions.push(function(
+        "sort",
+        1,
+        2,
+        vec![
+            Op::Closure(1, 3, vec![]),
+            Op::Builtin(0, Builtin::Sort, vec![0, 1]),
+            Op::Return(0),
+        ],
+    ));
+    p.functions.push(function(
+        "descending",
+        2,
+        2,
+        vec![
+            Op::Call(1, 4, vec![1]),
+            Op::Call(0, 4, vec![0]),
+            Op::Builtin(0, Builtin::IntCompare, vec![1, 0]),
+            Op::Return(0),
+        ],
+    ));
+    p.functions.push(function(
+        "key",
+        1,
+        2,
+        vec![
+            Op::Int(1, 131),
+            Op::Binary(0, Binary::Rem, 0, 1),
+            Op::Return(0),
+        ],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let input = Value::sequence((0..10_000).map(Value::Int).collect()).unwrap();
+    let sorted = vm.call(2, &[&input]).unwrap();
+    let mut expected: Vec<_> = (0..10_000).collect();
+    expected.sort_by_key(|x| std::cmp::Reverse(x % 131));
+    assert!(
+        sorted
+            .list_iter()
+            .unwrap()
+            .map(|x| x.int().unwrap())
+            .eq(expected)
+    );
+}
+
+#[test]
+fn projected_sort_skips_singletons_and_stops_at_the_first_failing_projection() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions.push(function(
+        "sort",
+        1,
+        2,
+        vec![
+            Op::Closure(1, 3, vec![]),
+            Op::Builtin(0, Builtin::Sort, vec![0, 1]),
+            Op::Return(0),
+        ],
+    ));
+    p.functions.push(function(
+        "by_key",
+        2,
+        2,
+        vec![
+            Op::Call(1, 4, vec![1]),
+            Op::Call(0, 4, vec![0]),
+            Op::Builtin(0, Builtin::IntCompare, vec![1, 0]),
+            Op::Return(0),
+        ],
+    ));
+    p.functions.push(function(
+        "double",
+        1,
+        1,
+        vec![Op::Add(0, 0, 0), Op::Return(0)],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let singleton = Value::sequence(vec![Value::Int(i64::MAX)]).unwrap();
+    assert_eq!(
+        vm.call(2, &[&singleton])
+            .unwrap()
+            .list_iter()
+            .unwrap()
+            .next()
+            .unwrap()
+            .int()
+            .unwrap(),
+        i64::MAX
+    );
+    let pair = Value::sequence(vec![Value::Bool(false), Value::Int(i64::MAX)]).unwrap();
+    let error = format!("{:#}", vm.call(2, &[&pair]).unwrap_err());
+    assert!(
+        error.contains("integer addition overflow")
+            && error.contains("by_key")
+            && error.contains("double"),
+        "{error}"
+    );
+}
+
+#[test]
+fn integer_comparator_with_overwritten_second_argument_keeps_its_semantics() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions.push(function(
+        "sort",
+        1,
+        2,
+        vec![
+            Op::Closure(1, 3, vec![]),
+            Op::Builtin(0, Builtin::Sort, vec![0, 1]),
+            Op::Return(0),
+        ],
+    ));
+    p.functions.push(function(
+        "compare_nested",
+        2,
+        2,
+        vec![
+            Op::Field(1, 0, 0),
+            Op::Field(0, 1, 0),
+            Op::Builtin(0, Builtin::IntCompare, vec![1, 0]),
+            Op::Return(0),
+        ],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let row = |key| Value::variant(0, vec![Value::Int(key)]).unwrap();
+    let items = Value::sequence(vec![row(2), row(1)]).unwrap();
+    let error = vm.call(2, &[&items]).unwrap_err();
+    assert!(format!("{error:#}").contains("compare_nested"));
+}
+
+#[test]
 fn list_tail_splicing_mapping_and_fold_preserve_order() {
     let mut program = program(function(
         "init",

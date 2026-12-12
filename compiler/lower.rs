@@ -268,6 +268,7 @@ impl Intrinsic {
         }
         Some(match (module, name) {
             ("gleam/int", "to_string") => (Self::IntToString, 1),
+            ("gleam/int", "compare") => (Self::Builtin(Builtin::IntCompare), 2),
             ("gleam/list", "reverse") => (Self::Builtin(Builtin::Reverse), 1),
             ("gleam/list", "length") => (Self::Builtin(Builtin::Length), 1),
             ("gleam/list", "append") => (Self::Builtin(Builtin::Append), 2),
