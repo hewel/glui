@@ -1,0 +1,73 @@
+--- a/compiler-cli/src/lib.rs
++++ b/compiler-cli/src/lib.rs
+@@ -1042,7 +1042,11 @@
+         Options {
+             root_target_support: TargetSupport::Enforced,
+             warnings_as_errors: false,
+-            codegen: Codegen::DepsOnly,
++            codegen: if std::env::var_os("GLEAM_VM_ENTRY").is_some() {
++                Codegen::None
++            } else {
++                Codegen::DepsOnly
++            },
+             compile: Compile::All,
+             mode: Mode::Dev,
+             target,
+--- a/compiler-cli/src/build.rs
++++ b/compiler-cli/src/build.rs
+@@ -52,7 +52,7 @@
+     let io = fs::ProjectIO::new();
+     // Initialise the BEAM compiler instance eagerly, so we don't have to wait
+     // for it to boot when we come to use it for the first time.
+-    if target.is_erlang() {
++    if target.is_erlang() && !matches!(perform_codegen, Codegen::None) {
+         io.initialise_beam_compiler()?;
+     }
+     let start = Instant::now();
+--- a/compiler-core/src/build/package_compiler.rs
++++ b/compiler-core/src/build/package_compiler.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: 2020 The Gleam contributors
+ 
++mod native_ui;
++
+ #[cfg(test)]
+ mod tests;
+ 
+@@ -217,6 +219,15 @@
+ 
+         tracing::debug!("performing_code_generation");
+ 
++        if !self.perform_codegen && self.write_entrypoint
++            && let Ok(entry) = std::env::var("GLEAM_VM_ENTRY")
++            && let Some(module) = modules.iter().find(|m| m.name == entry.as_str())
++        {
++            if let Err(error) = native_ui::lower(module, self.root, &self.io) {
++                return error.into();
++            }
++        }
++
+         if let Err(error) = self.perform_codegen(&modules, &cached_module_names) {
+             return error.into();
+         }
+--- a/compiler-core/src/error.rs
++++ b/compiler-core/src/error.rs
+@@ -127,6 +127,9 @@
+ 
+ #[derive(Debug, Eq, PartialEq, Error, Clone)]
+ pub enum Error {
++    #[error("cannot lower native UI template")]
++    NativeView(Box<Diagnostic>),
++
+     #[error("failed to parse Gleam source code")]
+     Parse {
+         path: Utf8PathBuf,
+@@ -1077,6 +1080,7 @@
+ 
+     pub fn to_diagnostics(&self) -> Vec<Diagnostic> {
+         match self {
++            Error::NativeView(diagnostic) => vec![*diagnostic.clone()],
+             Error::HexSessionRevoked => vec![Diagnostic {
+                 title: "Hex session revoked".into(),
+                 text: "Your Hex session has been revoked or has expired.

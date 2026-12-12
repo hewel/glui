@@ -1,5 +1,0 @@
-codec,phase,n,p50_us,p95_us,min_group_p95_us,max_group_p95_us
-Compact,update,500,342.183,363.653,359.573,414.475
-Compact,style,500,8.960,10.260,9.931,16.140
-Plain,update,500,342.682,366.733,356.793,425.186
-Plain,style,500,8.910,11.120,10.210,15.070

@@ -1,8 +1,0 @@
-name = "ibex_blitz_lui"
-version = "0.1.0"
-target = "javascript"
-gleam = ">= 1.14.0"
-
-[dependencies]
-gleam_stdlib = ">= 0.51.0 and < 2.0.0"
-lui = { path = "../../../../lui" }

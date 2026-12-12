@@ -1,4 +1,3 @@
 /build/
 /target/
-/node_modules/
-/adapters/lui/build/
+/app/build/

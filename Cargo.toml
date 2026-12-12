@@ -1,78 +1,18 @@
 [package]
-name = "ibex-blitz"
+name = "gleam-vm"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
-[[example]]
-name = "gallery"
-path = "examples/gallery/main.rs"
-required-features = ["gallery"]
-
-[[example]]
-name = "dashboard"
-required-features = ["gui-bench"]
-
-[[example]]
-name = "disclosure"
-required-features = ["gui-bench"]
-
-[features]
-default = ["gpu", "parallel-raster", "parallel-layout"]
-gpu = ["dep:anyrender_vello", "dep:bytemuck", "dep:pollster", "dep:smallvec", "dep:vello", "dep:vello_shaders"]
-parallel-raster = ["anyrender_vello_cpu/multithreading"]
-parallel-layout = ["blitz-dom/parallel-construct", "dep:fontique"]
-complex-scripts = ["dep:parley"]
-gallery = ["complex-scripts"]
-gui-bench = ["dep:ibex-heap", "dep:serde_json", "dep:sha2"]
-frontends = ["gui-bench"]
-
 [dependencies]
 anyhow = "1"
-blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["system-fonts"] }
-blitz-shell = { version = "=0.3.0-beta.7", default-features = false }
-blitz-traits = "=0.3.0-beta.7"
-fontique = { version = "0.14", optional = true }
-keyboard-types = "0.8.3"
-# Enable Chinese word segmentation for the gallery without changing the benchmark binaries.
-parley = { version = "0.14", default-features = false, features = ["complex-scripts"], optional = true }
-winit = "=0.31.0-beta.5"
 anyrender = "0.16"
-anyrender_vello = { version = "0.17", optional = true }
 anyrender_vello_cpu = { version = "0.20", features = ["softbuffer_window_renderer"] }
-bytemuck = { version = "1", optional = true }
-pollster = { version = "1", optional = true }
-smallvec = { version = "1", optional = true }
-# Keep the recording format, buffer names and shader bindings in sync.
-vello = { version = "=0.12.1", optional = true }
-vello_shaders = { version = "=0.12.1", default-features = false, features = ["wgsl"], optional = true }
-ibex-compile = { path = "../../js-runtime/ibex/crates/ibex-compile" }
-ibex-vm = { path = "../../js-runtime/ibex/crates/ibex-vm" }
-ibex-web-core = { path = "../../js-runtime/ibex/crates/ibex-web-core" }
-ibex-value = { path = "../../js-runtime/ibex/crates/ibex-value" }
-ibex-seam = { path = "../../js-runtime/ibex/crates/ibex-seam" }
-ibex-heap = { path = "../../js-runtime/ibex/crates/ibex-heap", optional = true }
-serde_json = { version = "1", optional = true }
-sha2 = { version = "0.10", optional = true }
-
-[build-dependencies]
-ibex-compile = { path = "../../js-runtime/ibex/crates/ibex-compile" }
-sha2 = { version = "0.10", optional = true }
-
-[dev-dependencies]
-blitz-paint = { version = "=0.3.0-beta.7", default-features = false }
-serde_json = "1"
-stats_alloc = "0.1.10"
-
-# Materialized by native-patches.mjs from checksum-pinned crates.io archives.
-[patch.crates-io]
-blitz-dom = { path = "build/native-patches/blitz-dom-0.3.0-beta.7" }
-blitz-paint = { path = "build/native-patches/blitz-paint-0.3.0-beta.7" }
-
-[profile.dev]
-debug = 0
-
-# Stylo's generated CSS code accounts for much of the executable paged
-# in by a new document. Keep the hot Blitz layout path at full speed.
-[profile.release.package.stylo]
-opt-level = "s"
+bitcode = { version = "=0.6.9", features = ["serde"] }
+bytemuck = "1"
+kurbo = "0.13"
+parley = { version = "0.14", features = ["bytemuck", "complex-scripts"] }
+peniko = "0.6"
+serde = { version = "1", features = ["derive"] }
+taffy = "0.16"
+winit = "=0.31.0-beta.5"
