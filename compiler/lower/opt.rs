@@ -12,7 +12,18 @@ pub(super) fn program(program: &mut Program) {
     for function in &mut program.functions {
         simplify(function);
     }
-    let leaves: Vec<_> = program.functions.iter().map(Leaf::new).collect();
+    let mut leaves: Vec<_> = program.functions.iter().map(Leaf::new).collect();
+    // Collapse tiny forwarding functions (e.g. left(px) -> value("left", px))
+    // before inlining at their call sites. Only straight-line leaves qualify.
+    for (id, function) in program.functions.iter_mut().enumerate() {
+        if function.code.len() <= 5
+            && matches!(function.code.last(), Some(Op::TailCall(..)))
+            && inline(function, &leaves)
+        {
+            simplify(function);
+            leaves[id] = Leaf::new(function);
+        }
+    }
     for function in &mut program.functions {
         if inline(function, &leaves) {
             simplify(function);
@@ -336,7 +347,7 @@ impl Leaf {
         if body.len() > 5
             || !body.iter().all(|op| match op {
                 Op::Text(_, value) => value.len() <= 128,
-                Op::MakeVariant(_, _, fields) => fields.len() <= 4,
+                Op::MakeVariant(_, _, fields) => fields.len() <= 5,
                 Op::Int(..)
                 | Op::Float(..)
                 | Op::Bool(..)

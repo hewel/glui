@@ -228,23 +228,43 @@ impl Value {
 pub struct Vm {
     program: Program,
     execution: exec::Execution,
+    row_work: usize,
 }
+
+// Deferred row renderers share one finite pool, not a fresh turn per key.
+// A single renderer, event handler or slot still gets at most WORK_LIMIT.
+const ROW_WORK_LIMIT: usize = 4 * exec::WORK_LIMIT;
 
 impl Vm {
     /// Verifies the complete program, including functions not called by an entry point.
     pub fn new(program: Program) -> Result<Self> {
         verify::program(&program)?;
         let execution = exec::Execution::new(&program);
-        Ok(Self { program, execution })
+        Ok(Self {
+            program,
+            execution,
+            row_work: ROW_WORK_LIMIT,
+        })
     }
 
     pub fn program(&self) -> &Program {
         &self.program
     }
 
-    /// Starts a new work budget shared by calls, applications, and comparisons.
+    /// Start a turn with separate limits for ordinary execution and deferred rows.
     pub fn begin(&mut self) {
         self.execution.begin();
+        self.row_work = ROW_WORK_LIMIT;
+    }
+
+    /// Evaluate a deferred keyed row. All rows across slots, including nested
+    /// lists, draw from the same turn allowance, even when a renderer fails.
+    pub fn render_row(&mut self, renderer: &Value) -> Result<Value> {
+        let allowance = self.row_work.min(exec::WORK_LIMIT);
+        let saved = self.execution.swap_allowance(allowance);
+        let result = self.apply(renderer, &[]);
+        self.row_work -= allowance - self.execution.swap_allowance(saved);
+        result
     }
 
     pub fn call(&mut self, id: Id, args: &[&Value]) -> Result<Value> {
@@ -285,7 +305,12 @@ impl Vm {
 fn builtin_arity(builtin: &Builtin) -> usize {
     match builtin {
         Builtin::Fold => 3,
-        Builtin::Map | Builtin::Filter | Builtin::Any | Builtin::All | Builtin::Append => 2,
+        Builtin::Map
+        | Builtin::Filter
+        | Builtin::Any
+        | Builtin::All
+        | Builtin::Append
+        | Builtin::Sort => 2,
         Builtin::Reverse | Builtin::Length | Builtin::IsEmpty | Builtin::Trim => 1,
     }
 }

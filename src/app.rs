@@ -50,7 +50,7 @@ struct Node {
     placeholder: String,
     click: Option<Value>,
     input: Option<Value>,
-    render: Option<Value>,
+    render: Option<fragment::Row>,
     attrs: Attributes,
 }
 
@@ -486,7 +486,7 @@ impl App {
                 Target::Fragment(site) => {
                     let nodes = &self.scene.nodes[self.scene.range(site)];
                     count -= nodes.len();
-                    bytes -= nodes.iter().map(budget::retained_bytes).sum::<usize>();
+                    bytes -= fragment::retained_size(nodes);
                 }
                 Target::Label(site) => {
                     bytes -= self.scene.nodes[self.scene.offsets[site]].text.len()

@@ -22,16 +22,40 @@ pub(super) enum Identity {
     Key(i64),
 }
 
-// Retained ranges borrow no scene storage: we can prepare several fragments
-// transactionally, then move unchanged subtrees without cloning text or handlers.
-enum Edit {
-    Place(Node),
-    Retain { old: Range<usize>, parent: usize },
+// Keyed rows are contiguous in preorder. The whole range is immutable until
+// its renderer changes, including any nested keyed lists.
+pub(super) struct Row {
+    renderer: Value,
+    len: usize,
+    bytes: usize,
 }
 
+pub(super) fn retained_size(mut nodes: &[Node]) -> usize {
+    let mut bytes = 0;
+    while let Some(node) = nodes.first() {
+        if let Some(row) = &node.render {
+            bytes += row.bytes;
+            nodes = &nodes[row.len..];
+        } else {
+            bytes += retained_bytes(node);
+            nodes = &nodes[1..];
+        }
+    }
+    bytes
+}
+
+struct Retain {
+    at: usize,
+    old: Range<usize>,
+    parent: usize,
+}
+
+// Keep ranges separate so retaining a row doesn't reserve space for a Node.
 #[derive(Default)]
 pub(super) struct Fragment {
-    edits: Vec<Edit>,
+    placed: Vec<Node>,
+    retained: Vec<Retain>,
+    moved: bool,
     pub(super) len: usize,
 }
 
@@ -55,17 +79,6 @@ impl Fragment {
         value: &Value,
         budget: &mut Budget,
     ) -> Result<Self> {
-        let children = old
-            .clone()
-            .skip(1)
-            .map(|i| {
-                let node = &nodes[i];
-                (
-                    (node.parent.expect("fragment descendant"), node.identity),
-                    i,
-                )
-            })
-            .collect();
         let previous = (!old.is_empty()).then_some(old.start);
         let mut builder = Reconciler {
             vm,
@@ -73,90 +86,72 @@ impl Fragment {
             budget,
             nodes,
             old,
-            children,
+            children: HashMap::new(),
             plan: Fragment::default(),
         };
-        builder.visit(value, Identity::Root, parent, previous, None, 0)?;
+        builder.index_children(builder.old.clone());
+        builder.visit(value, Identity::Root, parent, previous, 0)?;
         Ok(builder.plan)
     }
 
     pub(super) fn mount(self, nodes: &mut Vec<Node>) {
-        for edit in self.edits {
-            let Edit::Place(node) = edit else {
-                unreachable!("first mount has no old rows")
-            };
-            nodes.push(node);
-        }
+        debug_assert!(self.retained.is_empty());
+        nodes.extend(self.placed);
     }
 
     pub(super) fn commit(self, site: usize, scene: &mut Scene, painter: &mut Painter) -> bool {
         let range = scene.range(site);
-        let mut at = range.start;
-        let same_order = self.len == range.len()
-            && self.edits.iter().all(|edit| match edit {
-                Edit::Place(node) => {
-                    let old = &scene.nodes[at];
-                    at += 1;
-                    old.id == node.id && old.parent == node.parent
+        let structural = self.moved || self.len != range.len();
+        let mut interaction_changed = false;
+        // Commits run right-to-left, so the old ID index is still valid here.
+        for node in &self.placed {
+            if let Some(old) = scene.node(node.id) {
+                interaction_changed |= old.attrs.modal != node.attrs.modal
+                    || old.attrs.disabled != node.attrs.disabled;
+                if old.style != node.style
+                    || old.text != node.text
+                    || old.placeholder != node.placeholder
+                    || old.attrs != node.attrs
+                {
+                    painter.invalidate(node.id);
                 }
-                Edit::Retain { old, parent } => {
-                    let same = at == old.start && scene.nodes[at].parent == Some(*parent);
-                    at += old.len();
-                    same
-                }
-            });
-        if same_order {
-            let mut interaction_changed = false;
-            let mut at = range.start;
-            for edit in self.edits {
-                match edit {
-                    Edit::Retain { old, .. } => at += old.len(),
-                    Edit::Place(node) => {
-                        let previous = &mut scene.nodes[at];
-                        interaction_changed |= previous.attrs.modal != node.attrs.modal
-                            || previous.attrs.disabled != node.attrs.disabled;
-                        if previous.style != node.style
-                            || previous.text != node.text
-                            || previous.placeholder != node.placeholder
-                            || previous.attrs != node.attrs
-                        {
-                            painter.invalidate(node.id);
-                        }
-                        *previous = node;
-                        at += 1;
-                    }
-                }
+            }
+        }
+        if !structural {
+            for node in self.placed {
+                let index = scene.index[&node.id];
+                scene.nodes[index] = node;
             }
             return interaction_changed;
         }
 
-        let mut replacement = Vec::with_capacity(self.len);
-        let mut old_nodes: Vec<_> = scene.nodes.drain(range.clone()).map(Some).collect();
-        for edit in self.edits {
-            match edit {
-                Edit::Place(node) => {
-                    painter.invalidate(node.id);
+        if self.retained.is_empty() {
+            scene.nodes.splice(range.clone(), self.placed);
+        } else {
+            let mut replacement = Vec::with_capacity(self.len);
+            let mut old_nodes: Vec<_> = scene.nodes.drain(range.clone()).map(Some).collect();
+            let mut placed = self.placed.into_iter();
+            for Retain { at, old, parent } in self.retained {
+                replacement.extend(placed.by_ref().take(at - replacement.len()));
+                let new_start = range.start + at;
+                for i in old.clone() {
+                    let mut node = old_nodes[i - range.start].take().expect("key used once");
+                    node.parent = Some(if i == old.start {
+                        parent
+                    } else {
+                        new_start + (node.parent.expect("descendant") - old.start)
+                    });
                     replacement.push(node);
                 }
-                Edit::Retain { old, parent } => {
-                    let new_start = range.start + replacement.len();
-                    for i in old.clone() {
-                        let mut node = old_nodes[i - range.start].take().expect("key used once");
-                        node.parent = Some(if i == old.start {
-                            parent
-                        } else {
-                            new_start + (node.parent.expect("descendant") - old.start)
-                        });
-                        replacement.push(node);
-                    }
-                }
             }
+            replacement.extend(placed);
+            scene.nodes.splice(range.start..range.start, replacement);
         }
         if self.len != range.len() {
             for offset in &mut scene.offsets[site + 1..] {
                 *offset = *offset - range.len() + self.len;
             }
-            for node in &mut scene.nodes[range.start..] {
+            for node in &mut scene.nodes[range.start + self.len..] {
                 if let Some(p) = &mut node.parent
                     && *p >= range.end
                 {
@@ -164,25 +159,38 @@ impl Fragment {
                 }
             }
         }
-        scene.nodes.splice(range.start..range.start, replacement);
         true
     }
 }
 
 impl Reconciler<'_> {
+    // Children inside keyed rows aren't needed unless a row is re-rendered.
+    fn index_children(&mut self, range: Range<usize>) {
+        let mut i = range.start + 1;
+        while i < range.end {
+            let node = &self.nodes[i];
+            self.children.insert(
+                (node.parent.expect("fragment descendant"), node.identity),
+                i,
+            );
+            i += node.render.as_ref().map_or(1, |row| row.len);
+        }
+    }
+
     fn visit(
         &mut self,
         value: &Value,
         identity: Identity,
         parent: Option<usize>,
         previous: Option<usize>,
-        render: Option<Value>,
         depth: usize,
     ) -> Result<()> {
         ensure!(depth < 128, "component nesting limit exceeded");
         self.budget.charge_nodes(1)?;
         let mut node = value;
         let mut click = None;
+        // Most nodes have exactly one style layer. Only stack outer overrides.
+        let mut base = None;
         let mut layers = Vec::new();
         let mut decorations = Vec::new();
         let (tag, args) = loop {
@@ -197,7 +205,9 @@ impl Reconciler<'_> {
             match tag {
                 ViewTag::Styled => {
                     self.budget.charge_style_work(1)?;
-                    layers.push(&v.fields[1]);
+                    if let Some(outer) = base.replace(&v.fields[1]) {
+                        layers.push(outer);
+                    }
                 }
                 ViewTag::Handle | ViewTag::Decorated => decorations.push((tag, &v.fields)),
                 ViewTag::OnClick => ensure!(
@@ -243,7 +253,10 @@ impl Reconciler<'_> {
                 || attrs.disabled,
             "button requires a click handler"
         );
-        let style = apply_styles(layers.into_iter().rev(), self.budget)?;
+        let style = apply_styles(
+            base.into_iter().chain(layers.into_iter().rev()),
+            self.budget,
+        )?;
         let text = match kind {
             Kind::Text | Kind::Button | Kind::Input => args[0].text()?,
             _ => "",
@@ -268,8 +281,9 @@ impl Reconciler<'_> {
             id
         };
         let index = self.old.start + self.plan.len;
+        self.plan.moved |= previous != Some(index);
         self.plan.len += 1;
-        self.plan.edits.push(Edit::Place(Node {
+        self.plan.placed.push(Node {
             id,
             identity,
             parent,
@@ -279,9 +293,9 @@ impl Reconciler<'_> {
             placeholder: placeholder.to_owned(),
             click,
             input,
-            render,
+            render: None,
             attrs,
-        }));
+        });
         if !matches!(kind, Kind::Column | Kind::Row) {
             return Ok(());
         }
@@ -297,38 +311,38 @@ impl Reconciler<'_> {
             };
             let before = previous.and_then(|p| self.children.get(&(p, key)).copied());
             if tag != ViewTag::Keyed {
-                self.visit(item, key, Some(index), before, None, depth + 1)?;
+                self.visit(item, key, Some(index), before, depth + 1)?;
                 continue;
             }
             let renderer = item.field(1)?;
             if let Some(i) = before
-                && let Some(old_render) = &self.nodes[i].render
-                && self.vm.same(old_render, renderer)?
+                && let Some(row) = &self.nodes[i].render
             {
-                let mut end = i + 1;
-                let mut bytes = retained_bytes(&self.nodes[i]);
-                while end < self.old.end && self.nodes[end].parent.is_some_and(|p| p >= i) {
-                    bytes += retained_bytes(&self.nodes[end]);
-                    end += 1;
+                let old = i..i + row.len;
+                if self.vm.same(&row.renderer, renderer)? {
+                    self.budget.charge_nodes(row.len)?;
+                    self.budget.charge_bytes(row.bytes)?;
+                    self.plan.moved |= i != self.old.start + self.plan.len;
+                    self.plan.retained.push(Retain {
+                        at: self.plan.len,
+                        old,
+                        parent: index,
+                    });
+                    self.plan.len += row.len;
+                    continue;
                 }
-                self.budget.charge_nodes(end - i)?;
-                self.budget.charge_bytes(bytes)?;
-                self.plan.edits.push(Edit::Retain {
-                    old: i..end,
-                    parent: index,
-                });
-                self.plan.len += end - i;
-                continue;
+                self.index_children(old);
             }
-            let row = self.vm.apply(renderer, &[])?;
-            self.visit(
-                &row,
-                key,
-                Some(index),
-                before,
-                Some(renderer.clone()),
-                depth + 1,
-            )?;
+            let row = self.vm.render_row(renderer)?;
+            let root = self.plan.placed.len();
+            let start = self.plan.len;
+            let bytes = self.budget.bytes();
+            self.visit(&row, key, Some(index), before, depth + 1)?;
+            self.plan.placed[root].render = Some(Row {
+                renderer: renderer.clone(),
+                len: self.plan.len - start,
+                bytes: self.budget.bytes() - bytes,
+            });
         }
         Ok(())
     }

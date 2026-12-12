@@ -17,6 +17,8 @@ use crate::app::style::{TextAlign, TextStyle, TextWrap};
 #[derive(Default)]
 pub(super) struct Shaper {
     fonts: FontContext,
+    #[cfg(target_os = "linux")]
+    latin_fallback_cached: bool,
     faces: HashMap<String, Option<usize>>,
     families: Vec<String>,
     context: LayoutContext<()>,
@@ -36,6 +38,10 @@ impl Shaper {
         self.labels.clear();
         if !self.faces.is_empty() {
             self.fonts = FontContext::default();
+            #[cfg(target_os = "linux")]
+            {
+                self.latin_fallback_cached = false;
+            }
             self.faces.clear();
             self.families.clear();
         }
@@ -83,6 +89,17 @@ impl Shaper {
         scale: f32,
         underline: Option<Range<usize>>,
     ) {
+        #[cfg(target_os = "linux")]
+        if style.locale.is_some() && !self.latin_fallback_cached {
+            // Fontique 0.14 strips the locale from Latin fallback keys but
+            // doesn't cache those lookups. The script-only key selects the
+            // same family and caches it, avoiding FcFontMatch for every label.
+            let _ = self
+                .fonts
+                .collection
+                .fallback_families(parley::fontique::Script::from_bytes(*b"Latn"));
+            self.latin_fallback_cached = true;
+        }
         let mut builder = self
             .context
             .ranged_builder(&mut self.fonts, value, scale, true);
@@ -167,9 +184,10 @@ pub(super) struct TextBlock {
     pub layout: Layout<()>,
     ellipsis: Option<Layout<()>>,
     use_ellipsis: bool,
-    bounds_at: Option<f32>,
+    frame_at: Option<Rect>,
     line_width: Option<f32>,
     broken: bool,
+    measurements: [Option<(Option<f32>, Size<f32>)>; 2],
     min: f32,
     max: f32,
     pub offset: Vec2,
@@ -237,7 +255,8 @@ impl TextBlock {
         self.min = widths.min;
         self.max = widths.max;
         self.broken = false;
-        self.bounds_at = None;
+        self.frame_at = None;
+        self.measurements = [None; 2];
         self.use_ellipsis = false;
         self.caret = None;
         *self.fragment.get_mut() = None;
@@ -303,7 +322,6 @@ impl TextBlock {
 
     fn reflow(&mut self, width: Option<f32>) {
         if !self.broken || self.line_width != width {
-            *self.fragment.get_mut() = None;
             self.layout.break_all_lines(width);
             self.line_width = width;
             self.broken = true;
@@ -333,13 +351,35 @@ impl TextBlock {
         };
         // Taffy snaps both edges to physical pixels. Don't hand back a
         // fractional intrinsic width that can wrap to another line on paint.
-        self.reflow(limit.map(f32::floor));
-        let natural = self.layout.full_width().ceil();
+        let limit = limit.map(f32::floor);
+        let measured = if let Some((_, size)) = self
+            .measurements
+            .iter()
+            .flatten()
+            .find(|(width, _)| *width == limit)
+        {
+            *size
+        } else {
+            self.reflow(limit);
+            let size = Size {
+                width: self.layout.full_width().ceil(),
+                height: self.layout.height().ceil(),
+            };
+            self.measurements[1] = self.measurements[0];
+            self.measurements[0] = Some((limit, size));
+            size
+        };
         Size {
-            width: room.filter(|_| wrap).map_or(natural, |w| natural.min(w))
+            width: room
+                .filter(|_| wrap)
+                .map_or(measured.width, |w| measured.width.min(w))
                 + if reserve_caret { scale } else { 0.0 },
-            height: self.layout.height().ceil(),
+            height: measured.height,
         }
+    }
+
+    pub fn needs_fit(&self, content: Rect, wrap: bool) -> bool {
+        self.frame_at != Some(content) || self.line_width != wrap.then_some(content.width() as f32)
     }
 
     pub fn fit(
@@ -348,14 +388,20 @@ impl TextBlock {
         value: &str,
         style: TextStyle,
         scale: f32,
-        width: f32,
+        content: Rect,
         wrap: bool,
     ) {
-        let can_truncate = style.wrap == TextWrap::Truncate;
-        let changed = self.bounds_at != Some(width);
+        let width = content.width() as f32;
+        let changed = self
+            .frame_at
+            .is_none_or(|rect| rect.width() as f32 != width);
         self.reflow(wrap.then_some(width));
-        if can_truncate && changed {
+        // Measuring an alternate width does not invalidate the painted glyphs
+        // if the final line breaks are restored before drawing.
+        if changed && (wrap || style.wrap == TextWrap::Truncate) {
             *self.fragment.get_mut() = None;
+        }
+        if changed && style.wrap == TextWrap::Truncate {
             self.use_ellipsis = self.max > width || self.layout.len() > 1;
             if self.use_ellipsis {
                 shaper.ellipsize(
@@ -367,7 +413,7 @@ impl TextBlock {
                 );
             }
         }
-        self.bounds_at = Some(width);
+        self.frame_at = Some(content);
     }
 
     pub fn draw(&self, target: &mut impl PaintScene, origin: Affine, ink: Color) {
@@ -532,12 +578,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_intrinsic_measurement_preserves_wrapped_paint_layout() {
+        let mut shaper = Shaper::default();
+        let mut label = TextBlock::default();
+        let style = TextStyle {
+            wrap: TextWrap::Wrap,
+            ..TextStyle::default()
+        };
+        let value = "one two three four five six seven";
+        label.rebuild(
+            &mut shaper,
+            ValueForText {
+                value,
+                password: false,
+                placeholder: false,
+            },
+            style,
+            1.0,
+            false,
+        );
+        let narrow = label.measure(Some(32.0), AvailableSpace::MaxContent, true, 1.0, false);
+        let wide = Rect::new(0.0, 0.0, 440.0, 100.0);
+        label.fit(&mut shaper, value, style, 1.0, wide, true);
+        assert!(narrow.height > label.visible().height());
+        assert_eq!(
+            label.measure(Some(32.0), AvailableSpace::MaxContent, true, 1.0, false),
+            narrow
+        );
+        assert_eq!(label.visible().len(), 1);
+
+        let narrow = Rect::new(0.0, 0.0, 32.0, 100.0);
+        assert!(label.needs_fit(narrow, true));
+        label.fit(&mut shaper, value, style, 1.0, narrow, true);
+        assert!(label.visible().len() > 1);
+    }
+
+    #[test]
     fn explicitly_selected_bundled_font_supplies_the_glyphs() {
         let bytes = include_bytes!("../../../app/priv/assets/lusx-grid.ttf");
         crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
         let mut shaper = Shaper::default();
         let style = TextStyle {
             font: shaper.font("asset:test-grid.ttf"),
+            locale: Some(parley::Language::parse("en").unwrap()),
             ..Default::default()
         };
         let mut layout = Layout::default();

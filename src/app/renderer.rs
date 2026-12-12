@@ -58,54 +58,84 @@ impl Renderer {
         window: Arc<dyn WindowHandle>,
         width: u32,
         height: u32,
+        prepare: impl FnOnce(),
     ) -> Result<()> {
         self.suspend();
         self.size = (width, height);
         #[cfg(feature = "gpu")]
         if self.prefer_gpu {
-            self.window = Some(window.clone());
-            // Upstream Vello's native WindowRenderer reports adapter/surface
-            // setup failure by panicking. Isolate it from UI state and use a
-            // separate CPU surface rather than requesting a software GPU.
-            if let Some((gpu, lost)) = crate::diagnostics::probe_gpu(|| {
-                let options = anyrender_vello::VelloRendererOptions::new()
-                    .base_color(if self.transparent {
-                        peniko::Color::TRANSPARENT
-                    } else {
-                        peniko::Color::WHITE
-                    })
-                    .composite_alpha_mode(if self.transparent {
-                        anyrender::CompositeAlphaMode::Transparent
-                    } else {
-                        anyrender::CompositeAlphaMode::Opaque
-                    });
-                let mut gpu = Box::new(anyrender_vello::VelloWindowRenderer::with_options(options));
-                gpu.resume(window.clone(), width, height, || {});
-                if !gpu.complete_resume() {
-                    return None;
-                }
-                let handle = gpu.current_device_handle()?;
-                if handle.adapter.get_info().device_type == anyrender_vello::wgpu::DeviceType::Cpu {
-                    return None;
-                }
-                let lost = Arc::new(AtomicBool::new(false));
-                let flag = lost.clone();
-                handle
-                    .device
-                    .set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
-                Some((gpu, lost))
-            }) {
+            let probe = || Self::probe(&window, width, height, self.transparent);
+            // Linux exposes the surface handles directly. Other platforms can
+            // marshal handle access back to the event loop, so never join a
+            // worker there. Gleam, input and layout stay on the UI thread.
+            #[cfg(target_os = "linux")]
+            let backend = std::thread::scope(|scope| {
+                let worker = scope.spawn(probe);
+                prepare();
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            });
+            #[cfg(not(target_os = "linux"))]
+            let backend = {
+                let backend = probe();
+                prepare();
+                backend
+            };
+            if let Some((gpu, lost)) = backend {
+                self.window = Some(window);
                 self.backend = Some(Backend::Gpu(gpu, lost));
                 self.gpu_size = (width, height);
-            } else {
-                eprintln!("Gleam UI: hardware GPU unavailable, using CPU rendering");
-                self.prefer_gpu = false;
+                return Ok(());
             }
+            eprintln!("Gleam UI: hardware GPU unavailable, using CPU rendering");
+            self.prefer_gpu = false;
+        } else {
+            prepare();
         }
-        if self.backend.is_none() {
-            self.backend = Some(Backend::Cpu(Cpu::new(window)?));
-        }
+        #[cfg(not(feature = "gpu"))]
+        prepare();
+        self.backend = Some(Backend::Cpu(Cpu::new(window)?));
         Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    fn probe(
+        window: &Arc<dyn WindowHandle>,
+        width: u32,
+        height: u32,
+        transparent: bool,
+    ) -> Option<(Box<anyrender_vello::VelloWindowRenderer>, Arc<AtomicBool>)> {
+        // Native Vello reports adapter/surface failures by panicking. Keep
+        // this boundary on the probing thread, separate from UI failures.
+        crate::diagnostics::probe_gpu(|| {
+            let options = anyrender_vello::VelloRendererOptions::new()
+                .base_color(if transparent {
+                    peniko::Color::TRANSPARENT
+                } else {
+                    peniko::Color::WHITE
+                })
+                .composite_alpha_mode(if transparent {
+                    anyrender::CompositeAlphaMode::Transparent
+                } else {
+                    anyrender::CompositeAlphaMode::Opaque
+                });
+            let mut gpu = Box::new(anyrender_vello::VelloWindowRenderer::with_options(options));
+            gpu.resume(window.clone(), width, height, || {});
+            if !gpu.complete_resume() {
+                return None;
+            }
+            let handle = gpu.current_device_handle()?;
+            if handle.adapter.get_info().device_type == anyrender_vello::wgpu::DeviceType::Cpu {
+                return None;
+            }
+            let lost = Arc::new(AtomicBool::new(false));
+            let flag = lost.clone();
+            handle
+                .device
+                .set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
+            Some((gpu, lost))
+        })
     }
 
     pub(crate) fn is_gpu(&self) -> bool {

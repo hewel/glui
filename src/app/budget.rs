@@ -236,6 +236,53 @@ mod tests {
     }
 
     #[test]
+    fn inserting_and_reordering_rows_preserves_descendant_identity_and_budget() {
+        use crate::app::{Scene, fragment::retained_size, paint::Painter};
+
+        let (mut vm, renderer) = runtime();
+        let keyed = |keys: &[i64]| {
+            let rows = keys
+                .iter()
+                .map(|&key| variant(0, vec![Value::Int(key), renderer.clone()]))
+                .collect();
+            variant(ViewTag::Keyed as u16, vec![list(rows)])
+        };
+        let mut scene = Scene::default();
+        let mut id = 1;
+        let mut painter = Painter::default();
+        for keys in [&[1, 2][..], &[2, 3, 1], &[3, 1], &[3, 1]] {
+            let mut budget = Budget::new(0, 0).unwrap();
+            let plan = Fragment::plan(
+                &mut vm,
+                &mut id,
+                &scene.nodes,
+                0..scene.nodes.len(),
+                None,
+                &keyed(keys),
+                &mut budget,
+            )
+            .unwrap();
+            if scene.nodes.is_empty() {
+                plan.mount(&mut scene.nodes);
+                scene.offsets = vec![0, scene.nodes.len()];
+            } else {
+                plan.commit(0, &mut scene, &mut painter);
+            }
+            scene.reindex();
+            assert_eq!(scene.range(0).len(), 1 + 2 * keys.len());
+            assert_eq!(retained_size(&scene.nodes), keys.len() * "retained".len());
+            assert_eq!(budget.bytes(), retained_size(&scene.nodes));
+            for (position, &key) in keys.iter().enumerate() {
+                let row = 1 + 2 * position;
+                let child = &scene.nodes[row + 1];
+                assert_eq!(child.id, 2 * key as u64 + 1);
+                assert_eq!(child.parent, Some(row));
+                assert_eq!(scene.nodes[row].parent, Some(0));
+            }
+        }
+    }
+
+    #[test]
     fn repeated_style_rule_subtrees_share_the_work_budget_between_bindings() {
         let mut rules = list(vec![variant(Utility::Gap as u16, vec![Value::Int(2)])]);
         for _ in 0..3 {

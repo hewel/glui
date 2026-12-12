@@ -648,6 +648,66 @@ fn detecting_closures_in_hot_reload_values_follows_the_logical_list_slice() {
 }
 
 #[test]
+fn stable_sort_keeps_equal_keys_in_input_order_and_propagates_comparison_errors() {
+    let mut p = program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Closure(0, 2, vec![]), Op::Return(0)],
+    ));
+    p.functions.push(function(
+        "sort",
+        1,
+        2,
+        vec![
+            Op::Closure(1, 3, vec![]),
+            Op::Builtin(0, Builtin::Sort, vec![0, 1]),
+            Op::Return(0),
+        ],
+    ));
+    p.functions.push(function(
+        "by_key",
+        2,
+        3,
+        vec![
+            Op::Field(0, 0, 0),
+            Op::Field(1, 1, 0),
+            Op::Le(2, 0, 1),
+            Op::SwitchTag(2, vec![(1, 6)], Some(4)),
+            Op::MakeVariant(2, 2, vec![]),
+            Op::Return(2),
+            Op::Lt(2, 0, 1),
+            Op::SwitchTag(2, vec![(1, 10)], Some(8)),
+            Op::MakeVariant(2, 1, vec![]),
+            Op::Return(2),
+            Op::MakeVariant(2, 0, vec![]),
+            Op::Return(2),
+        ],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let sort = vm.call(0, &[]).unwrap();
+    let items = [3, 2, 2, 1, 3, 2, 3, 0, 3];
+    let rows = Value::sequence(
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| Value::variant(0, vec![Value::Int(key), Value::Int(i as i64)]).unwrap())
+            .collect(),
+    )
+    .unwrap();
+    let ordered = vm.apply(&sort, &[&rows]).unwrap();
+    let positions = ordered
+        .list_iter()
+        .unwrap()
+        .map(|row| row.field(1).unwrap().int().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [7, 3, 1, 2, 5, 0, 4, 6, 8]);
+    let invalid = Value::sequence(vec![Value::Int(1), Value::Int(2)]).unwrap();
+    let error = vm.apply(&sort, &[&invalid]).unwrap_err();
+    assert!(format!("{error:#}").contains("by_key"));
+}
+
+#[test]
 fn list_tail_splicing_mapping_and_fold_preserve_order() {
     let mut program = program(function(
         "init",
@@ -1039,6 +1099,33 @@ fn rejects_source_labels_that_amplify_recursive_error_messages() {
         error.contains("diagnostic label at instruction 0 exceeds the size limit"),
         "{error}"
     );
+}
+
+#[test]
+fn deferred_rows_share_a_finite_turn_without_spending_the_event_budget() {
+    let mut p = program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Closure(0, 2, vec![]), Op::Return(0)],
+    ));
+    p.functions.push(function(
+        "row",
+        0,
+        4096,
+        vec![Op::Int(0, 42), Op::Return(0)],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let row = vm.call(0, &[]).unwrap();
+    // Together these rows cost more than a single call can spend.
+    for _ in 0..256 {
+        assert_eq!(vm.render_row(&row).unwrap().int().unwrap(), 42);
+    }
+    let err = (0..1024).find_map(|_| vm.render_row(&row).err()).unwrap();
+    assert!(format!("{err:#}").contains("execution budget exceeded"));
+    assert!(vm.same(&Value::Int(42), &Value::Int(42)).unwrap());
+    vm.begin();
+    assert_eq!(vm.render_row(&row).unwrap().int().unwrap(), 42);
 }
 
 #[test]

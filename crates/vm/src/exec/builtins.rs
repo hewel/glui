@@ -63,6 +63,10 @@ impl Execution {
                 return Ok(Value::List(appended));
             }
             Builtin::Reverse => return self.reverse_list(first, None),
+            Builtin::Sort => {
+                let (closure, function) = callback(program, get(1), 2)?;
+                return self.sort(program, first, items, closure, function, depth);
+            }
             Builtin::Fold => {
                 let (closure, function) = callback(program, get(2), 2)?;
                 let mut iter = items.iter();
@@ -145,6 +149,95 @@ impl Execution {
             Builtin::Trim => unreachable!(),
         };
         Value::sequence(result)
+    }
+
+    // A natural merge sort like gleam/list's, but move references rather than
+    // constructing cons cells. Comparisons can fail, so stop immediately on a
+    // trap or exhausted budget instead of feeding a partial order to sort_by.
+    fn sort(
+        &mut self,
+        program: &Program,
+        original: &Value,
+        items: &Sequence,
+        closure: &Closure,
+        function: Id,
+        depth: usize,
+    ) -> Result<Value> {
+        if items.len() < 2 {
+            return Ok(original.clone());
+        }
+        let greater = |vm: &mut Self, a: &Value, b: &Value| -> Result<bool> {
+            let order = vm.call(
+                program,
+                function,
+                closure.captures(),
+                [a, b].into_iter(),
+                depth + 1,
+            )?;
+            match order {
+                // gleam/order.{Lt, Eq, Gt}
+                Value::Variant(v) if v.fields.is_empty() && v.tag <= 2 => Ok(v.tag == 2),
+                _ => anyhow::bail!("list.sort comparator must return an Order"),
+            }
+        };
+        self.spend(items.len())?;
+        let mut values: Vec<_> = items.iter().collect();
+        let mut ends = Vec::new();
+        let mut start = 0;
+        while start < values.len() {
+            let mut end = start + 1;
+            if end < values.len() {
+                let descending = greater(self, values[start], values[end])?;
+                end += 1;
+                while end < values.len()
+                    && greater(self, values[end - 1], values[end])? == descending
+                {
+                    end += 1;
+                }
+                if descending {
+                    // Strictly descending runs never reverse equal elements.
+                    values[start..end].reverse();
+                } else if start == 0 && end == values.len() {
+                    return Ok(original.clone());
+                }
+            }
+            ends.push(end);
+            start = end;
+        }
+
+        let mut merged = Vec::new();
+        while ends.len() > 1 {
+            self.spend(values.len())?;
+            merged.reserve(values.len());
+            let mut start = 0;
+            let pairs = ends.len() / 2;
+            for pair in 0..pairs {
+                let mid = ends[2 * pair];
+                let end = ends[2 * pair + 1];
+                let (mut left, mut right) = (&values[start..mid], &values[mid..end]);
+                while let ([a, ..], [b, ..]) = (left, right) {
+                    if greater(self, a, b)? {
+                        merged.push(*b);
+                        right = &right[1..];
+                    } else {
+                        merged.push(*a);
+                        left = &left[1..];
+                    }
+                }
+                merged.extend_from_slice(left);
+                merged.extend_from_slice(right);
+                ends[pair] = end;
+                start = end;
+            }
+            if start < values.len() {
+                merged.extend_from_slice(&values[start..]);
+                ends[pairs] = values.len();
+            }
+            ends.truncate(ends.len().div_ceil(2));
+            std::mem::swap(&mut values, &mut merged);
+            merged.clear();
+        }
+        Value::sequence(values.into_iter().cloned().collect())
     }
 
     pub(super) fn reverse_list(&mut self, prefix: &Value, tail: Option<&Value>) -> Result<Value> {

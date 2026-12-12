@@ -271,6 +271,13 @@ impl Intrinsic {
             ("gleam/list", "reverse") => (Self::Builtin(Builtin::Reverse), 1),
             ("gleam/list", "length") => (Self::Builtin(Builtin::Length), 1),
             ("gleam/list", "append") => (Self::Builtin(Builtin::Append), 2),
+            ("gleam/list", "is_empty") => (Self::Builtin(Builtin::IsEmpty), 1),
+            ("gleam/list", "map") => (Self::Builtin(Builtin::Map), 2),
+            ("gleam/list", "filter") => (Self::Builtin(Builtin::Filter), 2),
+            ("gleam/list", "fold") => (Self::Builtin(Builtin::Fold), 3),
+            ("gleam/list", "any") => (Self::Builtin(Builtin::Any), 2),
+            ("gleam/list", "all") => (Self::Builtin(Builtin::All), 2),
+            ("gleam/list", "sort") => (Self::Builtin(Builtin::Sort), 2),
             _ => return None,
         })
     }

@@ -615,18 +615,22 @@ impl Surface {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
+        let started = Instant::now();
+        let mut prepare = || {
+            if let Err(error) = self.input.prepare_frame(&mut self.app, window) {
+                self.app.handle_error(error);
+            }
+        };
         if self.surface_size.is_none() {
             self.renderer
-                .resume(self.handle.clone(), size.width, size.height)?;
-            self.surface_size = Some(size);
-        } else if self.surface_size != Some(size) {
-            self.renderer.set_size(size.width, size.height);
-            self.surface_size = Some(size);
+                .resume(self.handle.clone(), size.width, size.height, prepare)?;
+        } else {
+            if self.surface_size != Some(size) {
+                self.renderer.set_size(size.width, size.height);
+            }
+            prepare();
         }
-        let started = Instant::now();
-        if let Err(error) = self.input.prepare_frame(&mut self.app, window) {
-            self.app.handle_error(error);
-        }
+        self.surface_size = Some(size);
         let app = &mut self.app;
         window.pre_present_notify();
         self.renderer

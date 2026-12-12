@@ -24,6 +24,7 @@ struct PaintedNode {
     taffy: TaffyId,
     children: Vec<TaffyId>,
     parent: Option<NodeId>,
+    parent_changed: bool,
     depth: usize,
     index: usize,
     subtree_end: usize,
@@ -63,6 +64,7 @@ impl PaintedNode {
             taffy,
             children: Vec::new(),
             parent: None,
+            parent_changed: false,
             depth: 0,
             index: 0,
             subtree_end: 0,
@@ -1226,6 +1228,56 @@ mod tests {
         painter.prepare(&scene, (80, 48), 1.0);
         assert_eq!(painter.hit(20.0, 12.0), Some(3));
         assert!(!painter.scroll_at(20.0, 36.0, 100.0));
+    }
+
+    #[test]
+    fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
+        let mut root = node(1, Kind::Row, None, &[("start", 0)]);
+        root.attrs.contrast = "normal".into();
+        let mut button = node(3, Kind::Button, Some(1), &[]);
+        button.text = "Open".into();
+        let mut modal = node(
+            4,
+            Kind::Column,
+            Some(0),
+            &[("width", 112), ("text_size", 32), ("text_color", 0x2478aa)],
+        );
+        modal.attrs.modal = true;
+        let mut scene = Scene {
+            nodes: vec![
+                root,
+                node(2, Kind::Column, Some(0), &[("width", 112)]),
+                button,
+                modal,
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (256, 108), 1.0);
+
+        let before = painter.rect(3).unwrap().height();
+        let (x, y) = painter.center(3);
+        assert_eq!(painter.hit(x, y), None);
+
+        scene.nodes.swap(2, 3);
+        scene.nodes[3].parent = Some(2);
+        scene.reindex();
+        painter.structure_changed();
+        painter.prepare(&scene, (256, 108), 1.0);
+
+        assert!(painter.rect(3).unwrap().height() > before);
+        assert_eq!(
+            painter.nodes[&3].style.ink,
+            Some(Color::from_rgb8(0x24, 0x78, 0xaa))
+        );
+        let (x, y) = painter.center(3);
+        assert_eq!(painter.hit(x, y), Some(3));
+
+        scene.nodes[2].attrs.disabled = true;
+        painter.invalidate(4);
+        painter.prepare(&scene, (256, 108), 1.0);
+        assert_eq!(painter.hit(x, y), None);
     }
 
     #[test]

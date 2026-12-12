@@ -243,4 +243,5 @@ pub enum Builtin {
     Append,
     IsEmpty,
     Trim,
+    Sort,
 }

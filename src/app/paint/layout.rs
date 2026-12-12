@@ -77,7 +77,7 @@ struct LayoutPass {
     zoom: f32,
     logical_width: f64,
     scroll_scale: Option<f64>,
-    structure_changed: bool,
+    modal: Option<Range<usize>>,
     viewport_changed: bool,
     refresh_sources: bool,
     resolve_all: bool,
@@ -86,10 +86,8 @@ struct LayoutPass {
 }
 
 impl Painter {
-    fn sync_tree(&mut self, scene: &Scene) {
-        self.order.clear();
-        for node in &scene.nodes {
-            self.order.push(node.id);
+    fn sync_tree(&mut self, scene: &Scene) -> bool {
+        for (index, node) in scene.nodes.iter().enumerate() {
             let item = self.nodes.entry(node.id).or_insert_with(|| {
                 PaintedNode::new(
                     self.tree
@@ -98,70 +96,84 @@ impl Painter {
                 )
             });
             item.seen = true;
-        }
-        self.nodes.retain(|_, item| {
-            if std::mem::take(&mut item.seen) {
-                item.children.clear();
-                true
-            } else {
-                self.tree.remove(item.taffy).unwrap();
-                false
-            }
-        });
-        // Detach moved nodes first, to avoid transient cycles after reconciliation.
-        for (index, node) in scene.nodes.iter().enumerate() {
-            let id = self.nodes[&node.id].taffy;
+            item.children.clear();
+            let id = item.taffy;
             let parent = node.parent.map(|index| scene.nodes[index].id);
-            if let Some(old) = self.tree.parent(id)
-                && Some(old) != parent.map(|parent| self.nodes[&parent].taffy)
-            {
-                self.tree.remove_child(old, id).unwrap();
-            }
             let depth = parent.map_or(0, |parent| {
                 let item = self.nodes.get_mut(&parent).unwrap();
                 item.children.push(id);
                 item.depth + 1
             });
             let item = self.nodes.get_mut(&node.id).unwrap();
+            item.parent_changed = item.parent != parent;
             item.parent = parent;
             item.depth = depth;
             item.index = index;
             item.subtree_end = index + 1;
         }
-        for &id in self.order.iter().rev() {
-            let item = &self.nodes[&id];
+        for node in scene.nodes.iter().rev() {
+            let item = &self.nodes[&node.id];
             if let Some(parent) = item.parent {
                 let end = item.subtree_end;
                 let item = self.nodes.get_mut(&parent).unwrap();
                 item.subtree_end = item.subtree_end.max(end);
             }
         }
-        for item in self.nodes.values() {
+        let mut changed = self.order.first().copied() != scene.nodes.first().map(|node| node.id);
+        // Detach changed sibling lists in bulk before removing or reparenting
+        // nodes. Taffy's per-child removal rescans siblings and shifts the
+        // list, and attaching before detaching can create transient cycles.
+        for &id in &self.order {
+            let item = &self.nodes[&id];
             let id = item.taffy;
-            if self.tree.child_count(id) != item.children.len()
-                || item
-                    .children
-                    .iter()
-                    .enumerate()
-                    .any(|(index, &child)| self.tree.child_at_index(id, index).unwrap() != child)
+            let old_len = self.tree.child_count(id);
+            if old_len != 0
+                && (!item.seen
+                    || old_len != item.children.len()
+                    || item.children.iter().enumerate().any(|(index, &child)| {
+                        self.tree.child_at_index(id, index).unwrap() != child
+                    }))
             {
-                self.tree.set_children(id, &item.children).unwrap();
+                self.tree.set_children(id, &[]).unwrap();
+                changed = true;
             }
         }
+        self.nodes.retain(|_, item| {
+            if std::mem::take(&mut item.seen) {
+                true
+            } else {
+                self.tree.remove(item.taffy).unwrap();
+                false
+            }
+        });
+        self.order.clear();
+        for node in &scene.nodes {
+            self.order.push(node.id);
+            let item = &self.nodes[&node.id];
+            if !item.children.is_empty() && self.tree.child_count(item.taffy) == 0 {
+                self.tree.set_children(item.taffy, &item.children).unwrap();
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub(super) fn layout(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
         let structure_changed =
             std::mem::take(&mut self.structure_dirty) || self.viewport.is_none();
         let viewport_changed = self.viewport != Some((size, scale));
-        let layout_changed = structure_changed || viewport_changed;
-        let resolve_all = layout_changed || self.system_dark != self.resolved_dark;
-        let refresh_sources = std::mem::take(&mut self.layout_dirty) || resolve_all;
+        let logical_width = f64::from(size.0) / scale;
+        let resolve_all = self
+            .viewport
+            .is_none_or(|(size, scale)| f64::from(size.0) / scale != logical_width)
+            || self.system_dark != self.resolved_dark;
+        let refresh_sources = std::mem::take(&mut self.layout_dirty)
+            || structure_changed
+            || viewport_changed
+            || resolve_all;
         let previous = std::mem::replace(&mut self.styled_interaction, self.interaction);
         self.resolved_dark = self.system_dark;
-        if structure_changed {
-            self.sync_tree(scene);
-        }
+        let tree_changed = structure_changed && self.sync_tree(scene);
         let zoom = scale as f32;
         let viewport = Size {
             width: size.0 as f32,
@@ -180,23 +192,21 @@ impl Painter {
             root,
             viewport,
             zoom,
-            logical_width: f64::from(size.0) / scale,
+            logical_width,
             scroll_scale: (old_zoom != scale).then(|| scale / old_zoom),
-            structure_changed,
+            modal: scene
+                .modal
+                .map(|start| start..self.nodes[&scene.nodes[start].id].subtree_end),
             viewport_changed,
             refresh_sources,
             resolve_all,
-            layout_changed,
+            layout_changed: tree_changed || viewport_changed,
             geometry_changed: false,
         };
         if refresh_sources {
             for node in &scene.nodes {
-                let item = &self.nodes[&node.id];
-                let inherited = item
-                    .parent
-                    .is_some_and(|id| self.nodes[&id].inherited_changed);
-                self.refresh_node(scene, node, &mut pass, inherited);
-                if !self.nodes[&node.id].blocked && focusable(node) {
+                self.refresh_node(node, &mut pass, false);
+                if focusable(node) && !self.nodes[&node.id].blocked {
                     self.hits.push(node.id);
                 }
             }
@@ -288,9 +298,16 @@ impl Painter {
             item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
             item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
             item.clamp_scroll();
-            let content = content_rect(item, scale);
-            if let Some(label) = &mut item.label {
-                let value = ValueForText::new(node, false).map_or("", |v| v.value);
+            let Some(label) = &mut item.label else {
+                continue;
+            };
+            let content = content_rect_parts(item.rect, &item.style, scale);
+            if label.needs_fit(content, item.wrap) {
+                let actual_asset = item
+                    .asset
+                    .as_ref()
+                    .is_some_and(|slot| slot.ready().is_some());
+                let value = ValueForText::new(node, actual_asset).map_or("", |v| v.value);
                 // Editable text keeps all its indices even when visually clipped.
                 let mut text_style = item.style.text;
                 if node.kind == super::Kind::Input && text_style.wrap == TextWrap::Truncate {
@@ -301,7 +318,7 @@ impl Painter {
                     value,
                     text_style,
                     zoom,
-                    content.width() as f32,
+                    content,
                     item.wrap,
                 );
                 label.offset = super::text::frame(
@@ -309,7 +326,7 @@ impl Painter {
                     content,
                     text_style,
                     item.wrap,
-                    node.attrs.mode == "multiline",
+                    item.multiline,
                     None,
                 );
             }
@@ -330,7 +347,7 @@ impl Painter {
             }
             last = index;
             let node = &scene.nodes[index];
-            if !self.refresh_node(scene, node, pass, false) {
+            if !self.refresh_node(node, pass, false) {
                 continue;
             }
             // Preorder ensures any parent state change is applied before a
@@ -339,7 +356,7 @@ impl Painter {
             let end = self.nodes[&node.id].subtree_end;
             while at < end {
                 let child = &scene.nodes[at];
-                if self.refresh_node(scene, child, pass, true) {
+                if self.refresh_node(child, pass, true) {
                     at += 1;
                 } else {
                     at = self.nodes[&child.id].subtree_end;
@@ -348,22 +365,21 @@ impl Painter {
         }
     }
 
-    fn refresh_node(
-        &mut self,
-        scene: &Scene,
-        node: &Node,
-        pass: &mut LayoutPass,
-        inherited: bool,
-    ) -> bool {
+    fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, inherited: bool) -> bool {
         let old = &self.nodes[&node.id];
         let parent = old.parent.map(|id| &self.nodes[&id]);
         let parent_style = parent.map(|item| &item.style);
         let stacking = parent_style.is_some_and(|style| style.stack);
+        let inherited = inherited
+            || (pass.refresh_sources && parent.is_some_and(|item| item.inherited_changed));
         let (disabled, blocked) = if pass.refresh_sources {
-            (
-                node.attrs.disabled || parent.is_some_and(|item| item.disabled),
-                scene.blocked(node.id),
-            )
+            let disabled = node.attrs.disabled || parent.is_some_and(|item| item.disabled);
+            let blocked = disabled
+                || pass
+                    .modal
+                    .as_ref()
+                    .is_some_and(|range| !range.contains(&old.index));
+            (disabled, blocked)
         } else {
             (old.disabled, old.blocked)
         };
@@ -372,17 +388,38 @@ impl Painter {
         } else {
             old.state_mask
         };
-        let states = (if blocked {
+        let states = if state_mask == 0 {
             0
         } else {
-            self.interaction.states(node.id)
-        } | flag(disabled, StyleRule::DISABLED)
-            | flag(node.attrs.selected, StyleRule::SELECTED)
-            | flag(node.attrs.checked, StyleRule::CHECKED)
-            | flag(node.attrs.invalid, StyleRule::INVALID))
-            & state_mask;
-        let resolve = pass.resolve_all || old.dirty || old.states != states || inherited;
-        if !pass.refresh_sources && !resolve && old.stacking == stacking {
+            (if blocked {
+                0
+            } else {
+                self.interaction.states(node.id)
+            } | flag(disabled, StyleRule::DISABLED)
+                | flag(node.attrs.selected, StyleRule::SELECTED)
+                | flag(node.attrs.checked, StyleRule::CHECKED)
+                | flag(node.attrs.invalid, StyleRule::INVALID))
+                & state_mask
+        };
+        let resolve = pass.resolve_all
+            || old.dirty
+            || old.kind != Some(node.kind)
+            || old.states != states
+            || old.parent_changed
+            || inherited;
+        let asset_completed = old.asset.as_ref().is_some_and(|slot| slot.completed());
+        let root_resized = node.id == pass.root && pass.viewport_changed;
+        if !resolve
+            && pass.scroll_scale.is_none()
+            && !root_resized
+            && old.stacking == stacking
+            && old.disabled == disabled
+            && old.blocked == blocked
+            && old.asset_completed == asset_completed
+        {
+            if old.inherited_changed {
+                self.nodes.get_mut(&node.id).unwrap().inherited_changed = false;
+            }
             return false;
         }
         let resolved = resolve.then(|| {
@@ -393,17 +430,18 @@ impl Painter {
             style
         });
         let item = self.nodes.get_mut(&node.id).unwrap();
+        let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
-        let style_changed = *style != item.style;
+        let style_changed = resolved.as_ref().is_some_and(|style| *style != item.style);
         // Stacking also changes the placement of direct children, even when
         // the inherited text and palette are unchanged.
         item.inherited_changed =
             style_changed && (!item.style.inherits_like(style) || item.style.stack != style.stack);
         item.states = states;
         item.state_mask = state_mask;
-        let needs_flex = pass.structure_changed
+        let needs_flex = parent_changed
             || pass.scroll_scale.is_some()
-            || (node.id == pass.root && pass.viewport_changed)
+            || root_resized
             || item.kind != Some(node.kind)
             || item.stacking != stacking
             || (style_changed && !flex_like(&item.style, style));
@@ -435,9 +473,9 @@ impl Painter {
             || pass.scroll_scale.is_some()
             || item.style.text != style.text
             || item.kind != Some(node.kind);
-        item.wrap = wraps(node, style);
-        item.multiline = node.attrs.mode == "multiline";
         if needs_rebuild {
+            item.wrap = wraps(node, style);
+            item.multiline = node.attrs.mode == "multiline";
             *item.fragment.get_mut() = None;
             item.dirty = false;
             item.kind = Some(node.kind);

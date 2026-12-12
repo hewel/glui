@@ -1,16 +1,19 @@
 use super::{Captures, Closure, Metadata, Sequence, VALUE_DEPTH_LIMIT, Value};
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 use ui_bytecode::{Binary, Function, Id, Op, Program, Reg};
 
 mod bits;
 mod builtins;
+mod literals;
 mod stdlib;
+
+use literals::Literals;
 
 pub use bits::BitArray;
 pub use stdlib::Dict;
 
-const WORK_LIMIT: usize = 1_000_000;
+pub(super) const WORK_LIMIT: usize = 1_000_000;
 const CALL_DEPTH_LIMIT: usize = 64;
 // Oversized frames are legal but shouldn't remain pinned in the recycler.
 const CACHED_REGISTER_LIMIT: usize = 4096;
@@ -26,7 +29,7 @@ pub(super) enum Comparison {
 pub(super) struct Execution {
     frames: Vec<Registers>,
     tail_args: Vec<Value>,
-    literals: Vec<Vec<(usize, Value)>>,
+    literals: Vec<Literals>,
     remaining: usize,
 }
 
@@ -66,56 +69,34 @@ pub(super) fn target(program: &Program, id: Id, arity: usize) -> Result<&Functio
 
 impl Execution {
     pub(super) fn new(program: &Program) -> Self {
-        let mut text = HashMap::new();
-        let mut closures = HashMap::new();
-        let mut variants = HashMap::new();
-        let literals = program
-            .functions
-            .iter()
-            .map(|function| {
-                function
-                    .code
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(pc, op)| {
-                        let value = match op {
-                            Op::Text(_, value) => text
-                                .entry(value.as_str())
-                                .or_insert_with(|| Value::string(value.as_str()))
-                                .clone(),
-                            Op::Closure(_, id, captures) if captures.is_empty() => closures
-                                .entry(*id)
-                                .or_insert_with(|| {
-                                    Value::Closure(Rc::new(Closure::captureless(*id)))
-                                })
-                                .clone(),
-                            Op::MakeVariant(_, tag, fields) if fields.is_empty() => variants
-                                .entry(*tag)
-                                .or_insert_with(|| {
-                                    Value::variant(*tag, Vec::new()).expect("nullary variant")
-                                })
-                                .clone(),
-                            _ => return None,
-                        };
-                        Some((pc, value))
-                    })
-                    .collect()
-            })
-            .collect();
         Self {
             frames: Vec::new(),
             tail_args: Vec::new(),
-            literals,
+            literals: Literals::prepare(program),
             remaining: WORK_LIMIT,
         }
     }
 
     fn literal(&self, id: Id, pc: usize) -> Value {
-        let constants = &self.literals[usize::from(id)];
-        let index = constants
-            .binary_search_by_key(&pc, |&(pc, _)| pc)
-            .expect("prepared literal");
-        constants[index].1.clone()
+        self.literals[usize::from(id)]
+            .get(pc)
+            .expect("prepared literal")
+            .value
+            .clone()
+    }
+
+    fn prepared(&mut self, id: Id, pc: usize, depth: usize) -> Result<Option<Value>> {
+        let Some(literal) = self.literals[usize::from(id)].get(pc) else {
+            return Ok(None);
+        };
+        let work = literal.cost.work as usize;
+        if work > self.remaining || depth + usize::from(literal.cost.depth) >= CALL_DEPTH_LIMIT {
+            // Execute normally so a limit error retains its original location.
+            return Ok(None);
+        }
+        let value = literal.value.clone();
+        self.spend(work)?;
+        Ok(Some(value))
     }
 
     pub(super) fn begin(&mut self) {
@@ -129,6 +110,10 @@ impl Execution {
         }
         self.remaining -= work;
         Ok(())
+    }
+
+    pub(super) fn swap_allowance(&mut self, allowance: usize) -> usize {
+        std::mem::replace(&mut self.remaining, allowance)
     }
 
     fn equal(&mut self, left: &Value, right: &Value, nesting: usize) -> Result<bool> {
@@ -381,11 +366,20 @@ impl Execution {
                 Op::MakeVariant(dst, _, fields) if fields.is_empty() => {
                     (*dst, self.literal(id, *pc))
                 }
-                Op::MakeVariant(dst, tag, fields) => (
-                    *dst,
-                    Value::variant(*tag, self.collect(fields, registers)?)?,
-                ),
-                Op::List(dst, items, tail) => (*dst, self.list(items, tail.map(get), registers)?),
+                Op::MakeVariant(dst, tag, fields) => {
+                    let value = match self.prepared(id, *pc, depth)? {
+                        Some(value) => value,
+                        None => Value::variant(*tag, self.collect(fields, registers)?)?,
+                    };
+                    (*dst, value)
+                }
+                Op::List(dst, items, tail) => {
+                    let value = match self.prepared(id, *pc, depth)? {
+                        Some(value) => value,
+                        None => self.list(items, tail.map(get), registers)?,
+                    };
+                    (*dst, value)
+                }
                 Op::Closure(dst, _, captures) if captures.is_empty() => {
                     (*dst, self.literal(id, *pc))
                 }
@@ -428,16 +422,19 @@ impl Execution {
                     *pc = usize::from(*target);
                     continue;
                 }
-                Op::Call(dst, id, args) => (
-                    *dst,
-                    self.call(
-                        program,
-                        *id,
-                        &[],
-                        args.iter().map(|&reg| get(reg)),
-                        depth + 1,
-                    )?,
-                ),
+                Op::Call(dst, callee, args) => {
+                    let value = match self.prepared(id, *pc, depth)? {
+                        Some(value) => value,
+                        None => self.call(
+                            program,
+                            *callee,
+                            &[],
+                            args.iter().map(|&reg| get(reg)),
+                            depth + 1,
+                        )?,
+                    };
+                    (*dst, value)
+                }
                 Op::Apply(dst, fun, args) => {
                     let (id, captures) = closure_target(program, get(*fun), args.len())?;
                     (
