@@ -16,7 +16,7 @@ function setProp(node, name, value) {
     case "children": break
     case "click":
     case "input":
-    case "scroll": node[name] = value ?? undefined; break
+    case "scroll": host.listen(node, name, value ?? undefined); break
     default: host.attr(node, name, value ?? null)
   }
 }

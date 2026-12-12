@@ -1,11 +1,14 @@
 import { encoder } from "../encoder.ts"
+import type { Listeners } from "./events.ts"
 
 export type Handle = {
   readonly id: number
   readonly tag?: string
-  click?: () => void
-  input?: (value: string) => void
-  scroll?: (viewport: { top: number; height: number }) => void
+  listeners?: Listeners
+  mask?: number
+  value?: string
+  checked?: boolean
+  commands?: Record<string, string | undefined>
   parent?: Handle
   first?: Handle
   last?: Handle
@@ -49,8 +52,50 @@ export function createTree() {
     ops.remove(node.id)
   }
 
+  function setProp(node: Handle, name: string, value: unknown) {
+    if (name === "value") {
+      if (value != null && typeof value !== "string") throw TypeError("value requires a string")
+      if (node.value === (value ?? undefined)) return
+      node.value = value ?? undefined
+    } else if (name === "checked") {
+      if (value != null && typeof value !== "boolean") throw TypeError("checked requires a boolean")
+      if (node.checked === (value ?? undefined)) return
+      node.checked = value ?? undefined
+    } else {
+      throw Error(`Unsupported native property: ${name}`)
+    }
+    ops.prop(node.id, name, value == null ? null : String(value))
+  }
+
+  function scrollTo(node: Handle, x: number, y: number) {
+    if (![x, y].every(v => Number.isInteger(v) && v >= 0 && v <= 0xffffffff)) {
+      throw RangeError("scrollTo expects unsigned CSS pixel offsets")
+    }
+    ops.scrollTo(node.id, x, y)
+  }
+
+  function attr(node: Handle, name: string, value?: string | null) {
+    // Renderer-friendly one-shot commands. A redraw with the same token must
+    // never steal focus or fight the user's scrolling.
+    if (name === "blitz:scroll-reset" || name === "blitz:focus" || name === "blitz:scroll-into-view") {
+      const tokens = node.commands ??= {}
+      if (tokens[name] === (value ?? undefined)) return
+      tokens[name] = value ?? undefined
+      if (value != null) {
+        if (name === "blitz:scroll-reset") scrollTo(node, 0, 0)
+        else if (name === "blitz:focus") ops.focus(node.id)
+        else ops.scrollIntoView(node.id)
+      }
+      return
+    }
+    ops.attr(node.id, name, value ?? null)
+  }
+
   return {
-    root, nodes, ops,
+    root, nodes, ops, attr, setProp, scrollTo,
+    removeProp(node: Handle, name: string) { setProp(node, name, undefined) },
+    focus(node: Handle) { ops.focus(node.id) },
+    scrollIntoView(node: Handle) { ops.scrollIntoView(node.id) },
     // Framework comment anchors participate in sibling order but are not Blitz nodes.
     marker(): Handle { return { id: -1 } },
     element(tag: string) {
@@ -64,7 +109,6 @@ export function createTree() {
       return node
     },
     setText(node: Handle, value: string) { ops.setText(node.id, value) },
-    attr(node: Handle, name: string, value?: string | null) { ops.attr(node.id, name, value ?? null) },
     insert(parent: Handle, node: Handle, anchor?: Handle | null) {
       let before = anchor ?? undefined
       if (node === before || (node.parent === parent && node.next === before)) return

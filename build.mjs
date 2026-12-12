@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { artifactHash, digest as protocolDigest, generate, version } from "./schema.mjs"
+import { generateSamples } from "./examples/gallery/generate.mjs"
+import { prepareNativePatches } from "./native-patches.mjs"
 
 const root = fileURLToPath(new URL("./", import.meta.url))
 const outdir = root + "build/"
@@ -110,6 +112,8 @@ async function benchmarks(codec, edition = "", probe) {
   }
 }
 
+await prepareNativePatches()
+generateSamples()
 generate(outdir)
 if (!profile) {
   const choices = options.gallery === undefined ? counters : galleries

@@ -179,6 +179,50 @@ fn repeated_inline_styles_are_independent_before_and_after_layout() {
 }
 
 #[test]
+fn malformed_commands_cannot_publish_a_control_or_a_layout_prefix() {
+    let (mut document, mut nodes) = fixture();
+    commit(
+        &mut document,
+        &mut nodes,
+        &[element(1, "input"), append(ROOT, 1)],
+    );
+    let focus = document.get_focussed_node_id();
+    for (op, reason) in [
+        (
+            Op::Prop(1, "checked".into(), Some("true".into())),
+            "invalid property for control",
+        ),
+        (
+            Op::Prop(1, "checked".into(), Some("True".into())),
+            "unsupported property or invalid value",
+        ),
+        (
+            Op::Prop(1, "innerHTML".into(), None),
+            "unsupported property or invalid value",
+        ),
+        (Op::Decide(1, 1), "decision outside synchronous event"),
+        (Op::Listen(1, u32::MAX), "invalid listener mask"),
+        (Op::ScrollTo(2, 0, 0), "unknown node reference"),
+    ] {
+        let ops = [
+            Op::Focus(1),
+            Op::Prop(1, "value".into(), Some("bad".into())),
+            op,
+        ];
+        let error = crate::host::publish(&mut nodes, &mut document, &ops, false).unwrap_err();
+        assert!(format!("{error:#}").contains(reason));
+        assert_eq!(document.get_focussed_node_id(), focus);
+        assert!(
+            dom_node(&document, &nodes, 1)
+                .element_data()
+                .unwrap()
+                .text_input_data()
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn invalid_suffix_leaves_the_entire_prefix_unpublished() {
     let (mut document, mut nodes) = fixture();
     commit(

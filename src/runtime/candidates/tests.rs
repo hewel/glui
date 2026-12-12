@@ -146,6 +146,58 @@ fn frame_rebuilds_large_dashboard_after_filtering() -> Result<()> {
 }
 
 #[test]
+fn scroll_viewport_changes_reach_virtual_rows_across_transports_and_renderers() -> Result<()> {
+    use crate::{Event, cli::Scenario, scene};
+    use blitz_traits::events::BlitzScrollEvent;
+
+    let data = scene::data(Scenario::List { count: 100 });
+    let programs = ["direct", "json", "numeric", "frame"]
+        .into_iter()
+        .map(|codec| Program::dashboard(codec, &data));
+    #[cfg(feature = "frontends")]
+    let programs = programs.chain(
+        ["solid", "lui", "react"]
+            .into_iter()
+            .map(|name| Program::frontend(name, &data)),
+    );
+    for program in programs {
+        let mut mount = scene::app(&program?).mount()?;
+        let target = mount
+            .target(
+                mount
+                    .document
+                    .query_selector(".list__rows")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        // A resize at fixed scrollTop must change the visible range, not the first row.
+        for (height, last) in [(104, 49), (260, 52)] {
+            mount.send(
+                target,
+                Event::Scroll(BlitzScrollEvent {
+                    scroll_top: 40.0 * 52.0,
+                    scroll_left: 0.0,
+                    scroll_height: 5200,
+                    scroll_width: 800,
+                    client_height: height,
+                    client_width: 800,
+                }),
+            )?;
+            let rows = mount.document.query_selector_all(".order__number").unwrap();
+            for (row, index) in [(rows[0], 32), (*rows.last().unwrap(), last)] {
+                assert_eq!(
+                    mount.document.get_node(row).unwrap().text_content(),
+                    scene::dashboard::order(index).number_text()
+                );
+            }
+        }
+        mount.dispose()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn sorted_virtual_rows_preserve_ties_and_restore_input_order() -> Result<()> {
     use crate::{Event, cli::Scenario, scene};
     // At one million rows every amount occurs twice, including the highest.

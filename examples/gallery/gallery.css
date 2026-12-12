@@ -50,6 +50,18 @@ input, .secondary {
   padding: 0 16px;
 }
 input { width: 100%; min-width: 0; padding: 0 12px; }
+input::placeholder { color: var(--muted); }
+input[type="checkbox"], input[type="radio"] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+input[type="checkbox"] { border-radius: 4px; }
+input[type="radio"] { border-radius: 50%; width: 16px; height: 16px; }
+label.toggle, .segments label { cursor: pointer; }
 .row input { flex: 1; }
 .secondary { flex-shrink: 0; font-weight: 500; }
 
@@ -127,7 +139,11 @@ h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.6px; }
 .label { display: block; margin-bottom: 10px; font-weight: 600; }
 .row .label { margin-bottom: 0; }
 .segments { border-radius: 10px; padding: 4px; background: var(--base); gap: 4px; }
-.segments button { border-radius: 6px; }
+.segments button, .segments label { border-radius: 6px; }
+.segments label { display: flex; flex: 1; align-items: center; justify-content: center; min-height: 40px; gap: 8px; }
+.segments label:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.segments label input:focus { outline: none; }
+.segments label[data-selected="true"] { background: var(--surface); color: var(--accent); font-weight: 600; }
 .segments button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); font-weight: 600; }
 .stepper { gap: 0; }
 .stepper button { width: 42px; border: 1px solid var(--line); background: var(--surface); border-radius: 7px; font-size: 20px; }

@@ -1,3 +1,4 @@
+import gallery_inks.{type Ink}
 import gleam/float
 import gleam/int
 import gleam/list
@@ -27,10 +28,6 @@ type Alignment {
   Right
 }
 
-type Ink {
-  Ink(name: String, hex: String)
-}
-
 type Model {
   Model(
     tab: Tab,
@@ -42,6 +39,7 @@ type Model {
     inverted: Bool,
     ink: Ink,
     query: String,
+    search_focus_request: Int,
     reversed: Bool,
     scrolled: Bool,
     title: String,
@@ -57,11 +55,12 @@ type Msg {
   Reset
   SelectPattern(Pattern)
   ChangeCount(Int)
-  ToggleRound
+  SetRound(Bool)
   ToggleOptions
   ToggleInvert
   SelectInk(Ink)
   Search(String)
+  ClearSearch
   Reverse
   PaletteScrolled(Bool)
   SetTitle(String)
@@ -74,23 +73,6 @@ const min_count = 4
 
 const max_count = 32
 
-const default_ink = Ink("深海蓝", "#155E75")
-
-const inks = [
-  default_ink,
-  Ink("松石绿", "#08756B"),
-  Ink("苔藓绿", "#526B35"),
-  Ink("赭石", "#94512D"),
-  Ink("朱砂红", "#B43D36"),
-  Ink("桑葚紫", "#813D69"),
-  Ink("鸢尾紫", "#634AA1"),
-  Ink("靛蓝", "#354B96"),
-  Ink("湖蓝", "#176D96"),
-  Ink("松针绿", "#236044"),
-  Ink("可可棕", "#70483D"),
-  Ink("石墨灰", "#35404C"),
-]
-
 const initial =
   Model(
     tab: Controls,
@@ -100,8 +82,9 @@ const initial =
     round: True,
     expanded: False,
     inverted: False,
-    ink: default_ink,
+    ink: gallery_inks.default_ink,
     query: "",
+    search_focus_request: 0,
     reversed: False,
     scrolled: False,
     title: "潮汐 Tides",
@@ -113,7 +96,11 @@ const initial =
 fn update(model: Model, msg: Msg) -> Model {
   case msg {
     SelectTab(tab) ->
-      Model(..model, tab: tab, scrolled: tab == model.tab && model.scrolled)
+      case tab == model.tab {
+        True -> model
+        False ->
+          Model(..model, tab: tab, scrolled: False, search_focus_request: 0)
+      }
     ToggleTheme -> Model(..model, dark: !model.dark)
     Reset -> initial
     SelectPattern(pattern) -> Model(..model, pattern: pattern)
@@ -122,7 +109,7 @@ fn update(model: Model, msg: Msg) -> Model {
         ..model,
         count: int.clamp(model.count + delta, min_count, max_count),
       )
-    ToggleRound -> Model(..model, round: !model.round)
+    SetRound(round) -> Model(..model, round: round)
     ToggleOptions -> Model(..model, expanded: !model.expanded)
     ToggleInvert -> Model(..model, inverted: !model.inverted)
     SelectInk(ink) -> Model(..model, ink: ink)
@@ -131,6 +118,13 @@ fn update(model: Model, msg: Msg) -> Model {
         ..model,
         query: query,
         scrolled: query == model.query && model.scrolled,
+      )
+    ClearSearch ->
+      Model(
+        ..model,
+        query: "",
+        scrolled: False,
+        search_focus_request: model.search_focus_request + 1,
       )
     Reverse -> Model(..model, reversed: !model.reversed)
     PaletteScrolled(scrolled) -> Model(..model, scrolled: scrolled)
@@ -166,14 +160,6 @@ fn render(model: Model) -> Node(Msg) {
   |> html.attr("data-theme", theme)
 }
 
-// ARIA and the shared data selectors use lowercase tokens, not Gleam's True/False.
-fn bool_attr(value: Bool) -> String {
-  case value {
-    True -> "true"
-    False -> "false"
-  }
-}
-
 fn poster(model: Model) -> Node(Msg) {
   let #(pattern, pattern_label) = pattern_details(model.pattern)
   let #(alignment, _) = alignment_details(model.alignment)
@@ -192,8 +178,8 @@ fn poster(model: Model) -> Node(Msg) {
     html.div(list.repeat(html.span([]) |> html.class("bar"), model.count))
       |> html.id("bars")
       |> html.attr("data-pattern", pattern)
-      |> html.attr("data-round", bool_attr(model.round))
-      |> html.attr("aria-hidden", "true"),
+      |> ibex_blitz.data_bool("round", model.round)
+      |> ibex_blitz.aria_bool("hidden", True),
     html.div([
       html.span([
         html.text(pattern_label <> " / " <> int.to_string(model.count)),
@@ -207,7 +193,7 @@ fn poster(model: Model) -> Node(Msg) {
   |> html.id("poster")
   |> html.attr("aria-label", "海报预览")
   |> html.attr("style", "--ink:" <> model.ink.hex)
-  |> html.attr("data-inverted", bool_attr(model.inverted))
+  |> ibex_blitz.data_bool("inverted", model.inverted)
 }
 
 fn editor(model: Model) -> Node(Msg) {
@@ -251,7 +237,17 @@ fn controls(model: Model) -> List(Node(Msg)) {
       "图案",
       list.map([Wave, Steps, Peak], fn(pattern) {
         let #(id, label) = pattern_details(pattern)
-        choice(id, label, model.pattern == pattern, SelectPattern(pattern))
+        html.label([
+          html.input()
+            |> html.id(id)
+            |> html.attr("type", "radio")
+            |> html.attr("name", "pattern")
+            |> html.value(id)
+            |> html.checked(model.pattern == pattern)
+            |> html.on_checked(fn(_) { SelectPattern(pattern) }),
+          html.span([html.text(label)]),
+        ])
+        |> ibex_blitz.data_bool("selected", model.pattern == pattern)
       }),
     ),
     html.div([
@@ -290,7 +286,16 @@ fn controls(model: Model) -> List(Node(Msg)) {
         |> html.attr("aria-valuemax", int.to_string(max_count)),
     ])
       |> html.class("field"),
-    toggle("round", "圆角端点", model.round, ToggleRound),
+    html.label([
+      html.span([html.text("圆角端点")]),
+      html.input()
+        |> html.id("round")
+        |> html.attr("type", "checkbox")
+        |> html.checked(model.round)
+        |> ibex_blitz.aria_bool("checked", model.round)
+        |> html.on_checked(SetRound),
+    ])
+      |> html.class("toggle"),
     button("options", [
       html.span([html.text("更多选项")]),
       text_span("action", action),
@@ -320,8 +325,8 @@ fn colors(model: Model) -> List(Node(Msg)) {
     html.div([
       field_label("search", "按名称或色值筛选"),
       html.div([
-        text_input("search", "颜色名称或十六进制色值", model.query, Search),
-        available_button("clear", "清空", Search(""), model.query == "")
+        search_input(model),
+        available_button("clear", "清空", ClearSearch, model.query == "")
           |> html.class("secondary"),
       ])
         |> html.class("row"),
@@ -336,7 +341,8 @@ fn colors(model: Model) -> List(Node(Msg)) {
       |> html.class("row"),
     html.div(rows)
       |> html.id("palette")
-      |> html.key("palette:" <> model.query)
+      |> html.key("palette")
+      |> html.attr("blitz:scroll-reset", model.query)
       |> html.on_scroll(fn(payload) {
         case payload {
           view.ScrollPayload(scroll_top: top, ..) ->
@@ -348,13 +354,13 @@ fn colors(model: Model) -> List(Node(Msg)) {
 }
 
 fn matching_inks(query: String, reversed: Bool) -> List(Ink) {
-  let query = query |> string.trim |> string.lowercase
+  let query = query |> string.trim |> string.uppercase
   let matching = case query {
-    "" -> inks
+    "" -> gallery_inks.inks
     _ ->
-      list.filter(inks, fn(ink) {
-        string.contains(string.lowercase(ink.name), query)
-        || string.contains(string.lowercase(ink.hex), query)
+      list.filter(gallery_inks.inks, fn(ink) {
+        string.contains(string.uppercase(ink.name), query)
+        || string.contains(ink.hex, query)
       })
   }
   case reversed {
@@ -379,7 +385,7 @@ fn swatch(ink: Ink, selected: Bool) -> Node(Msg) {
   ])
   |> html.key(ink.hex)
   |> html.class("swatch")
-  |> html.attr("aria-pressed", bool_attr(selected))
+  |> ibex_blitz.aria_bool("pressed", selected)
   |> html.on_click(SelectInk(ink))
 }
 
@@ -452,14 +458,14 @@ fn available_button(
   disabled: Bool,
 ) -> Node(Msg) {
   case disabled {
-    True -> button(id, [html.text(label)]) |> html.attr("disabled", "")
+    True -> button(id, [html.text(label)]) |> html.disabled(True)
     False -> text_button(id, label, msg)
   }
 }
 
 fn choice(id: String, label: String, selected: Bool, msg: Msg) -> Node(Msg) {
   text_button(id, label, msg)
-  |> html.attr("aria-pressed", bool_attr(selected))
+  |> ibex_blitz.aria_bool("pressed", selected)
 }
 
 fn toggle(id: String, label: String, checked: Bool, msg: Msg) -> Node(Msg) {
@@ -467,11 +473,11 @@ fn toggle(id: String, label: String, checked: Bool, msg: Msg) -> Node(Msg) {
     html.span([html.text(label)]),
     html.span([html.span([]) |> html.class("knob")])
       |> html.class("track")
-      |> html.attr("aria-hidden", "true"),
+      |> ibex_blitz.aria_bool("hidden", True),
   ])
   |> html.class("toggle")
   |> html.attr("role", "switch")
-  |> html.attr("aria-checked", bool_attr(checked))
+  |> ibex_blitz.aria_bool("checked", checked)
   |> html.on_click(msg)
 }
 
@@ -490,6 +496,30 @@ fn field_label(id: String, label: String) -> Node(Msg) {
   html.label([html.text(label)]) |> html.class("label") |> html.attr("for", id)
 }
 
+fn search_input(model: Model) -> Node(Msg) {
+  let options =
+    view.EventOptions(
+      ..view.default_event_options(),
+      prevent_default: view.PreventOnHandled,
+    )
+  let input =
+    text_input("search", "颜色名称或十六进制色值", model.query, Search)
+    |> view.with_event(
+      view.on("keydown", options, fn(payload) {
+        case payload {
+          view.KeyPayload(key: "Escape", is_composing: False, ..)
+            if model.query != ""
+          -> Some(Search(""))
+          _ -> None
+        }
+      }),
+    )
+  case model.search_focus_request {
+    0 -> input
+    request -> html.attr(input, "blitz:focus", int.to_string(request))
+  }
+}
+
 fn text_input(
   id: String,
   placeholder: String,
@@ -500,7 +530,7 @@ fn text_input(
   |> html.id(id)
   |> html.attr("type", "text")
   |> html.attr("placeholder", placeholder)
-  |> html.attr("value", value)
+  |> html.value(value)
   |> html.on_input(on_input)
 }
 

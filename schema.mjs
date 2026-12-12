@@ -9,6 +9,8 @@ const constant = (name) => name.replace(/[A-Z]/g, (c) => "_" + c).toUpperCase()
 const types = {
   id: ["number", "read_id(&tuple, #)?"],
   "id?": ["number | null", "read_anchor(&tuple, #)?"],
+  u32: ["number", "read_u32(&tuple, #)?"],
+  name: ["string", "self.read_name(&mut tuple, #)?"],
   tag: ["number | string", "self.numeric_name(&mut tuple, #, &*TAGS)?"],
   attr: ["number | string", "self.numeric_name(&mut tuple, #, &*ATTRIBUTES)?"],
   string: ["string", "self.read_string(&mut tuple, #, MAX_STRING_BYTES)?"],
@@ -22,7 +24,10 @@ const rs = [
   `pub(crate) const VERSION: u32 = ${version};`,
   `pub(crate) const DIGEST: &str = "${digest}";`,
   `const _: () = assert!(MAX_OPS == ${maxOps});`,
-  `pub(crate) const ARITY: &[usize] = &[${arity}];`
+  `pub(crate) const ARITY: &[usize] = &[${arity}];`,
+  `pub(crate) const MIN_ARITY: usize = ${Math.min(...arity)};`,
+  `pub(crate) const MAX_ARITY: usize = ${Math.max(...arity)};`,
+  "const _: () = assert!(MAX_FIELDS == MAX_ARITY);"
 ]
 const tuples = [], arms = []
 for (const [opcode, [name, fields]] of entries.entries()) {

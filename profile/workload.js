@@ -2,7 +2,7 @@ import { encoder } from "../encoder.ts"
 const { workload, count } = JSON.parse(globalThis.blitzPayload)
 const ops = encoder()
 let flip = false
-globalThis.blitzTurn = function(type, target, value, height, words) {
+globalThis.blitzTurn = function(type, target, value, synchronous, words) {
   ops.begin(words)
   if (type === "mount") {
     ops.el(1, "div")

@@ -34,10 +34,20 @@ fn preserves_string_content_and_nullable_fields() {
             ["setText", 2, "漢字\uD83D\uDE80"],
             ["insert", 4294967295, 2, null],
             ["insert", 0, 4294967295, 3],
+            ["prop", 4294967295, "value", "typed"],
+            ["prop", 4294967295, "checked", null],
+            ["scrollTo", 2, 4294967295, 0],
+            ["focus", 2],
+            ["scrollIntoView", 2],
+            ["listen", 2, 4294967295],
+            ["decide", 2, 0],
         ];
         "#,
     );
     let ops = decode(&vm, value).unwrap();
+    assert!(matches!(ops[3], Op::Text(_, Cow::Borrowed("ASCII"))));
+    let ops: Vec<_> = ops.into_iter().map(Op::into_owned).collect();
+    drop(vm);
     assert_eq!(
         ops,
         [
@@ -49,9 +59,15 @@ fn preserves_string_content_and_nullable_fields() {
             Op::SetText(2, "漢字🚀".into()),
             Op::Insert(u32::MAX, 2, None),
             Op::Insert(0, u32::MAX, Some(3)),
+            Op::Prop(u32::MAX, "value".into(), Some("typed".into())),
+            Op::Prop(u32::MAX, "checked".into(), None),
+            Op::ScrollTo(2, u32::MAX, 0),
+            Op::Focus(2),
+            Op::ScrollIntoView(2),
+            Op::Listen(2, u32::MAX),
+            Op::Decide(2, 0),
         ]
     );
-    assert!(matches!(ops[3], Op::Text(_, Cow::Borrowed("ASCII"))));
 }
 
 #[test]
@@ -75,6 +91,17 @@ fn rejects_malformed_and_sparse_tuples_with_operation_index() {
         "['el', 1, 'private-payload>']",
         "['attr', 1, 'data x', 'value']",
         "['attr', 1, 'class', undefined]",
+        "['prop', 1, 0, null]",
+        "['prop', 1, 'data x', null]",
+        "['prop', 1, 'checked', true]",
+        "['prop', 1, 'checked', undefined]",
+        "['scrollTo', 1, -1, 0]",
+        "['scrollTo', 1, 0, 4294967296]",
+        "['scrollTo', 1, 0, 1.5]",
+        "['scrollTo', 1, NaN, Infinity]",
+        "['scrollIntoView', 1, null]",
+        "['listen', 1, '1']",
+        "['decide', 1, null]",
         "['insert', 0, 1, undefined]",
         "['insert', 0, 1, ,]",
         "['text', 1, null]",
@@ -98,6 +125,47 @@ fn rejects_malformed_and_sparse_tuples_with_operation_index() {
         "const batch = [['remove', 1]]; batch.length = 3; return batch;",
         "operation 1:",
     );
+}
+
+#[cfg(feature = "gui-bench")]
+#[test]
+fn numeric_operations_keep_property_names_and_full_width_operands() {
+    use crate::protocol::schema::*;
+
+    let mut vm = Vm::new(VmConfig::default()).unwrap();
+    let value = eval(
+        &mut vm,
+        &format!(
+            "return [[{PROP}, 1, 'value', ''], [{PROP}, 1, 'checked', null],
+                     [{SCROLL_TO}, 1, 4294967295, 0], [{FOCUS}, 1], [{SCROLL_INTO_VIEW}, 1],
+                     [{LISTEN}, 1, 4294967295], [{DECIDE}, 1, 2147483648]];"
+        ),
+    );
+    assert_eq!(
+        decode_numeric(&vm, value).unwrap(),
+        [
+            Op::Prop(1, "value".into(), Some("".into())),
+            Op::Prop(1, "checked".into(), None),
+            Op::ScrollTo(1, u32::MAX, 0),
+            Op::Focus(1),
+            Op::ScrollIntoView(1),
+            Op::Listen(1, u32::MAX),
+            Op::Decide(1, 1 << 31),
+        ]
+    );
+
+    for tuple in [
+        format!("[{PROP}, 1, 0, null]"),
+        format!("[{PROP}, 1, 'value', false]"),
+        format!("[{SCROLL_TO}, 1, 1]"),
+        format!("[{SCROLL_TO}, 1, 0, 4294967296]"),
+        format!("[{LISTEN}, 1, -1]"),
+        format!("[{DECIDE}, 1, 0.5]"),
+    ] {
+        let value = eval(&mut vm, &format!("return [[{REMOVE}, 1], {tuple}];"));
+        let error = decode_numeric(&vm, value).unwrap_err().to_string();
+        assert!(error.starts_with("operation 1:"), "{tuple}: {error}");
+    }
 }
 
 #[test]

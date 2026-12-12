@@ -63,8 +63,8 @@ function OrderList() {
   const [{ first, end }, setRange] = useState(() => range())
   const [sorted, setSorted] = useState(null)
   const sort = useCallback(() => setSorted((current) => current === null ? byAmount(spec.count) : null), [])
-  const scroll = useCallback(({ top, height }) => {
-    const next = range(top, height)
+  const scroll = useCallback(({ top, clientHeight }) => {
+    const next = range(top, clientHeight)
     setRange((current) => current.first === next.first && current.end === next.end ? current : next)
   }, [])
 

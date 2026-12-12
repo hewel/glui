@@ -4,8 +4,9 @@ use anyhow::{Context, Result, ensure};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{Document, NodeId};
-use blitz_traits::events::{BlitzImeEvent, UiEvent, UiEventData};
+use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use ibex_blitz::{App, Mount};
+use keyboard_types::{Code, Key, Location, NamedKey};
 
 fn id(mount: &Mount, name: &str) -> Result<NodeId> {
     mount
@@ -48,6 +49,47 @@ fn type_text(mount: &mut Mount, name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+fn search_state(mount: &Mount, search: NodeId, expected: &str, hint: bool) -> Result<()> {
+    let input = mount
+        .document()
+        .get_node(search)
+        .and_then(|n| n.element_data())
+        .and_then(|e| e.text_input_data())
+        .context("search editor missing")?;
+    ensure!(
+        input.editor.text() == expected,
+        "search value diverged: expected {expected:?}"
+    );
+    ensure!(
+        input.placeholder().is_some() == hint,
+        "unexpected placeholder layout"
+    );
+    ensure!(
+        mount
+            .document()
+            .query_selector("#search:placeholder-shown")
+            .unwrap()
+            .is_some()
+            == hint,
+        "placeholder selector does not match rendered state"
+    );
+    Ok(())
+}
+
+fn escape(mount: &mut Mount, composing: bool) -> Result<()> {
+    mount.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
+        key: Key::Named(NamedKey::Escape),
+        code: Code::Escape,
+        location: Location::Standard,
+        modifiers: Default::default(),
+        is_auto_repeating: false,
+        is_composing: composing,
+        state: KeyState::Pressed,
+        text: None,
+    })));
+    settle(mount)
+}
+
 fn capture(mount: &mut Mount, (w, h): (u32, u32), name: &str) -> Result<()> {
     let Some(dir) = std::env::var_os("GALLERY_CAPTURE") else {
         return Ok(());
@@ -76,6 +118,13 @@ pub(super) fn run(mut app: App<'_>) -> Result<()> {
     );
     capture(&mut ui, app.size, "controls")?;
     click(&mut ui, "peak")?;
+    ensure!(
+        ui.document()
+            .query_selector_all("input[type=radio]:checked")
+            .unwrap()
+            .as_slice()
+            == [id(&ui, "peak")?]
+    );
     for (button, steps, count) in [("more", 3, 32), ("less", 7, 4)] {
         for _ in 0..steps {
             click(&mut ui, button)?;
@@ -92,6 +141,12 @@ pub(super) fn run(mut app: App<'_>) -> Result<()> {
         );
     }
     click(&mut ui, "round")?;
+    ensure!(
+        ui.document()
+            .query_selector("#round:checked")
+            .unwrap()
+            .is_none()
+    );
     click(&mut ui, "options")?;
     click(&mut ui, "invert")?;
     ensure!(
@@ -112,18 +167,42 @@ pub(super) fn run(mut app: App<'_>) -> Result<()> {
         "reversing the palette lost swatch identity or order"
     );
     let palette = id(&ui, "palette")?;
+    let cinnabar = id(&ui, "ink-B43D36")?;
+    let search = id(&ui, "search")?;
+    search_state(&ui, search, "", true)?;
+    ui.inner_mut().set_focus_to(search);
+    for preedit in ["朱", ""] {
+        ui.handle_ui_event(UiEvent::untimed(UiEventData::Ime(BlitzImeEvent::Preedit(
+            preedit.into(),
+            Some((preedit.len(), preedit.len())),
+        ))));
+        settle(&mut ui)?;
+        search_state(&ui, search, "", preedit.is_empty())?;
+        ensure!(ui.document().query_selector_all(".swatch").unwrap().len() == 12);
+    }
     ui.inner_mut().scroll_node_by(palette, 0., -144.);
     settle(&mut ui)?;
     ensure!(
         text(&ui, "results")?.contains("已滚动"),
         "missing scroll notification"
     );
+    // A query matching every row still has to reset the scroll position;
+    // shrinking to a single result would also pass through native clamping.
+    type_text(&mut ui, "search", "#")?;
+    ensure!(id(&ui, "palette")? == palette && id(&ui, "ink-155E75")? == blue);
+    ensure!(ui.document().get_node(palette).unwrap().scroll_offset().y == 0.);
+    escape(&mut ui, true)?;
+    search_state(&ui, search, "#", false)?;
+    escape(&mut ui, false)?;
+    search_state(&ui, search, "", true)?;
     type_text(&mut ui, "search", "朱砂")?;
-    ensure!(text(&ui, "results")? == "共 1 色");
+    ensure!(text(&ui, "results")? == "共 1 色" && id(&ui, "ink-B43D36")? == cinnabar);
     click(&mut ui, "ink-B43D36")?;
     type_text(&mut ui, "search", "z")?;
     ensure!(ui.document().get_element_by_id("empty").is_some());
     click(&mut ui, "clear")?;
+    ensure!(ui.document().get_focussed_node_id() == Some(search));
+    search_state(&ui, search, "", true)?;
     type_text(&mut ui, "search", "  #b43d  ")?;
     ensure!(text(&ui, "results")? == "共 1 色" && text(&ui, "ink")?.contains("朱砂红"));
     click(&mut ui, "clear")?;
@@ -155,6 +234,17 @@ pub(super) fn run(mut app: App<'_>) -> Result<()> {
     click(&mut ui, "reset")?;
     ensure!(id(&ui, "poster")? == poster && text(&ui, "poster")? == initial);
     ensure!(text(&ui, "count")? == "20");
+    ensure!(
+        ui.document()
+            .query_selector("#wave:checked")
+            .unwrap()
+            .is_some()
+            && ui
+                .document()
+                .query_selector("#round:checked")
+                .unwrap()
+                .is_some()
+    );
     click(&mut ui, "colors")?;
     ensure!(ui.document().query_selector_all(".swatch").unwrap().len() == 12);
     ui.dispose()?;
@@ -168,7 +258,7 @@ pub(super) fn run(mut app: App<'_>) -> Result<()> {
         narrow.dispose()?;
     }
     println!(
-        "Gallery passed: controls, palette, scroll, IME, typography, theme, reset and disposal."
+        "Gallery passed: controls, palette identity, scroll reset, focus, Escape, IME, placeholder, typography, theme, reset and disposal."
     );
     Ok(())
 }

@@ -1,4 +1,6 @@
 //! Native document setup and the mapping from logical IDs to Blitz nodes.
+mod commands;
+mod controls;
 pub(crate) mod nodes;
 
 use anyhow::{Context, Result, ensure};

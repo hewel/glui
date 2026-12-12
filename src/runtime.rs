@@ -6,7 +6,11 @@ use ibex_vm::{Vm, VmConfig, VmError, object::get_prop_result};
 use serde_json::json;
 
 use crate::protocol::{self, Id, Op};
-use crate::{Event, compile::compile};
+use crate::{
+    Event,
+    compile::compile,
+    events::{DISPOSE, EventShapes, KINDS, MOUNT},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Script<'a> {
@@ -20,19 +24,16 @@ pub(super) enum Script<'a> {
 pub(crate) enum Request<'a> {
     Mount,
     Event(Id, &'a Event),
+    Decide(Id, &'a Event),
     Dispose,
 }
-
-const KINDS: [&str; 5] = ["mount", "click", "input", "scroll", "dispose"];
 
 impl Request<'_> {
     fn kind(self) -> usize {
         match self {
-            Self::Mount => 0,
-            Self::Event(_, Event::Click) => 1,
-            Self::Event(_, Event::Input(_)) => 2,
-            Self::Event(_, Event::Scroll { .. }) => 3,
-            Self::Dispose => 4,
+            Self::Mount => MOUNT,
+            Self::Event(_, event) | Self::Decide(_, event) => event.kind(),
+            Self::Dispose => DISPOSE,
         }
     }
 
@@ -46,10 +47,10 @@ impl Request<'_> {
         match self {
             Self::Mount | Self::Dispose => json!({"type": kind}),
             Self::Event(id, Event::Click) => json!({"type": kind, "id": id}),
-            Self::Event(id, Event::Input(text)) => json!({"type": kind, "id": id, "value": text}),
-            Self::Event(id, Event::Scroll { top, height }) => {
-                json!({"type": kind, "id": id, "value": { "top": top, "height": height }})
-            }
+            Self::Event(id, event) | Self::Decide(id, event) => json!({
+                "type": kind, "id": id, "value": event.with_payload(|p| p.json()),
+                "synchronous": matches!(self, Self::Decide(..)),
+            }),
         }
         .to_string()
     }
@@ -59,6 +60,7 @@ pub(crate) struct Runtime {
     pub(crate) vm: Vm,
     dispatcher: HostRoot,
     kinds: Vec<HostRoot>,
+    shapes: EventShapes,
     fuel: u64,
 }
 
@@ -132,6 +134,7 @@ impl Runtime {
             vm,
             dispatcher,
             kinds,
+            shapes: EventShapes::default(),
             fuel,
         })
     }
@@ -156,21 +159,11 @@ impl Runtime {
     fn arguments(&mut self, request: Request<'_>) -> Result<[Value; 4]> {
         let mut args = [Value::UNDEFINED; 4];
         args[1] = Value::from_i32(0);
-        if let Request::Event(id, event) = request {
+        if let Request::Event(id, event) | Request::Decide(id, event) = request {
             args[1] = Value::from_f64(id.into());
-            match event {
-                Event::Click => {}
-                Event::Input(text) => {
-                    let string = self
-                        .vm
-                        .alloc_str(text)
-                        .map_err(|_| anyhow!("allocating input failed"))?;
-                    args[2] = Value::from_string(string);
-                }
-                Event::Scroll { top, height } => {
-                    args[2] = Value::from_f64(*top);
-                    args[3] = Value::from_i32(*height);
-                }
+            args[2] = self.shapes.value(&mut self.vm, event)?;
+            if matches!(request, Request::Decide(..)) {
+                args[3] = Value::from_bool(true);
             }
         }
         args[0] = self
@@ -178,6 +171,26 @@ impl Runtime {
             .read_host_root(&self.kinds[request.kind()])
             .context("event kind expired")?;
         Ok(args)
+    }
+
+    pub(super) fn dispatch<T>(
+        &mut self,
+        #[cfg(feature = "gui-bench")] transport: &mut candidates::Transport,
+        request: Request<'_>,
+        consume: impl FnOnce(Vec<Op<'_>>) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(feature = "gui-bench")]
+        let frame;
+        #[cfg(feature = "gui-bench")]
+        let ops = if let Some(frames) = &mut transport.frames {
+            frame = frames.call(self, request, false).context("frame")?;
+            frame.decode().context("decode frame")?
+        } else {
+            transport.array_turn(self, request)?
+        };
+        #[cfg(not(feature = "gui-bench"))]
+        let ops = self.turn(request)?;
+        consume(ops)
     }
 
     pub(crate) fn turn(&mut self, request: Request<'_>) -> Result<Vec<Op<'_>>> {

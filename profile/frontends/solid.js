@@ -52,7 +52,7 @@ function Topbar(active, query, search, live, toggleLive, menu, setMenu) {
 
   return h("header", { class: "topbar" }, [
     h("span", { class: "topbar__title" }, () => spec.navItems[active()].label),
-    h("input", { class: "search", type: "text", placeholder: texts.searchPlaceholder, value: query, input: search }),
+    h("input", { class: "search", type: "text", placeholder: texts.searchPlaceholder, "attr:value": query, input: search }),
     h("div", { class: "live" }, Switch(live, texts.liveLabel, toggleLive)),
     h("div", { class: "live__spinner" }, () => live() ? h("div", { class: "spinner" }) : undefined),
     exports,
@@ -96,7 +96,7 @@ function Filters(shown, toggleStatus, compare, toggleCompare, reset) {
       h("input", {
         class: "check__box",
         type: "checkbox",
-        checked: () => shown()[index] ? "" : null,
+        "attr:checked": () => shown()[index],
         click: () => toggleStatus(index),
       }),
       h("span", null, status.label),
@@ -181,7 +181,7 @@ function List() {
   const [viewport, setViewport] = createSignal(range(), {
     equals: (a, b) => a.first === b.first && a.end === b.end,
   });
-  const scroll = ({ top, height }) => setViewport(range(top, height));
+  const scroll = ({ top, clientHeight }) => setViewport(range(top, clientHeight));
   const sort = () => setSorted((indices) => indices === null ? byAmount(spec.count) : null);
   const rows = mapArray(() => {
     const { first, end } = viewport();

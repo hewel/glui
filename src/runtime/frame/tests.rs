@@ -1,10 +1,13 @@
 use super::*;
+use crate::protocol::schema::{DECIDE, FOCUS, LISTEN, REMOVE, SCROLL_INTO_VIEW, SCROLL_TO};
 
 const FUEL: u64 = 5_000_000;
 
 fn runtime(body: &str, fuel: u64) -> Runtime {
     Runtime::new(
-        &format!("globalThis.blitzTurn = function (kind, id, value, height, words) {{ {body} }};"),
+        &format!(
+            "globalThis.blitzTurn = function (kind, id, value, synchronous, words) {{ {body} }};"
+        ),
         fuel,
     )
     .unwrap()
@@ -147,11 +150,62 @@ fn keeps_null_distinct_from_zero_and_from_maximum_logical_id() -> Result<()> {
 }
 
 #[test]
+fn decodes_native_commands_without_reserving_operand_bits() -> Result<()> {
+    let mut frames = Frames::default();
+    let mut vm = runtime(
+        &packet(
+            7,
+            3,
+            &[
+                PROP,
+                1,
+                0,
+                1,
+                PROP,
+                1,
+                2,
+                NULL_STRING,
+                SCROLL_TO,
+                1,
+                u32::MAX,
+                0,
+                FOCUS,
+                1,
+                SCROLL_INTO_VIEW,
+                1,
+                LISTEN,
+                1,
+                u32::MAX,
+                DECIDE,
+                1,
+                FLAG,
+            ],
+            "['value', '', 'checked']",
+        ),
+        FUEL,
+    );
+    let result = frames.call(&mut vm, Request::Mount, false)?;
+    assert_eq!(
+        result.decode()?,
+        [
+            Op::Prop(1, "value".into(), Some("".into())),
+            Op::Prop(1, "checked".into(), None),
+            Op::ScrollTo(1, u32::MAX, 0),
+            Op::Focus(1),
+            Op::ScrollIntoView(1),
+            Op::Listen(1, u32::MAX),
+            Op::Decide(1, FLAG),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn passes_primitive_request_and_checks_timing_envelope() -> Result<()> {
     let mut frames = Frames::new(HEADER_WORDS + 3);
     let mut vm = runtime(
         &format!(
-            "if (kind !== 'input' || id !== 4294967295 || height !== undefined) throw 0;
+            "if (kind !== 'input' || id !== 4294967295 || synchronous !== undefined) throw 0;
              words.set([{VERSION}, 1, 7, 1, {SET_TEXT}, id, 0]);
              return [[7, [value]], 1.25, 0.125];"
         ),
@@ -178,7 +232,7 @@ fn passes_primitive_request_and_checks_timing_envelope() -> Result<()> {
 #[test]
 fn rejects_invalid_words_header_and_string_slots() {
     let mut frames = Frames::new(32);
-    let bad_header = format!("words.set([{}, 0, 4, 0]); return [4, []];", VERSION ^ 1);
+    let bad_header = format!("words.set([{}, 0, 4, 0]); return [4, []];", VERSION - 1);
     let bad_used = format!("words.set([{VERSION}, 0, 5, 0]); return [4, []];");
     for (body, reason) in [
         (bad_header, "version mismatch"),
@@ -221,6 +275,22 @@ fn rejects_invalid_words_header_and_string_slots() {
         (
             packet(1, 2, &[ATTR, 1, FLAG, 0], "['data-test', 'value']"),
             "out-of-order",
+        ),
+        (
+            packet(1, 1, &[PROP, 1, FLAG, NULL_STRING], "['value']"),
+            "field 2: frame string index out of bounds",
+        ),
+        (
+            packet(1, 1, &[PROP, 1, 0, 0], "['value']"),
+            "field 3: out-of-order",
+        ),
+        (
+            packet(1, 1, &[PROP, 1, 0, NULL_STRING], "['invalid name']"),
+            "field 2: invalid name",
+        ),
+        (
+            packet(1, 0, &[SCROLL_TO, 1, 0], "[]"),
+            "operation 0: truncated",
         ),
         (
             packet(1, 1, &[REMOVE, 1], "['private-payload']"),

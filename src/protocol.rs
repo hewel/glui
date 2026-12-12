@@ -19,7 +19,7 @@ pub(crate) const MAX_OPS: usize = 65_536;
 const MAX_STRING_BYTES: usize = 1 << 20;
 const MAX_BATCH_STRING_BYTES: usize = 8 << 20;
 const MAX_FIELDS: usize = 4;
-const MAX_OPCODE_BYTES: usize = "setText".len();
+const MAX_OPCODE_BYTES: usize = "scrollIntoView".len();
 
 #[derive(Debug, Eq)]
 pub(crate) enum Name<'a> {
@@ -53,6 +53,14 @@ impl PartialEq for Name<'_> {
 }
 
 impl Name<'_> {
+    fn into_owned(self) -> Name<'static> {
+        match self {
+            Self::Dynamic(name) => Name::Dynamic(Cow::Owned(name.into_owned())),
+            #[cfg(feature = "gui-bench")]
+            Self::Known(name) => Name::Known(name),
+        }
+    }
+
     pub(crate) fn local(&self) -> blitz_dom::LocalName {
         match self {
             Self::Dynamic(name) => name.as_ref().into(),
@@ -72,6 +80,37 @@ pub(crate) enum Op<'a> {
     Variable(Id, Cow<'a, str>, Option<Cow<'a, str>>),
     Insert(Id, Id, Option<Id>),
     Remove(Id),
+    Prop(Id, Name<'a>, Option<Cow<'a, str>>),
+    ScrollTo(Id, u32, u32),
+    Focus(Id),
+    ScrollIntoView(Id),
+    Listen(Id, u32),
+    Decide(Id, u32),
+}
+
+impl Op<'_> {
+    pub(crate) fn into_owned(self) -> Op<'static> {
+        fn own(s: Cow<'_, str>) -> Cow<'static, str> {
+            Cow::Owned(s.into_owned())
+        }
+
+        match self {
+            Self::Element(id, name) => Op::Element(id, name.into_owned()),
+            Self::Text(id, text) => Op::Text(id, own(text)),
+            Self::SetText(id, text) => Op::SetText(id, own(text)),
+            Self::Attr(id, name, value) => Op::Attr(id, name.into_owned(), value.map(own)),
+            #[cfg(feature = "gui-bench")]
+            Self::Variable(id, name, value) => Op::Variable(id, own(name), value.map(own)),
+            Self::Insert(parent, id, anchor) => Op::Insert(parent, id, anchor),
+            Self::Remove(id) => Op::Remove(id),
+            Self::Prop(id, name, value) => Op::Prop(id, name.into_owned(), value.map(own)),
+            Self::ScrollTo(id, x, y) => Op::ScrollTo(id, x, y),
+            Self::Focus(id) => Op::Focus(id),
+            Self::ScrollIntoView(id) => Op::ScrollIntoView(id),
+            Self::Listen(id, mask) => Op::Listen(id, mask),
+            Self::Decide(id, flags) => Op::Decide(id, flags),
+        }
+    }
 }
 
 pub(crate) trait Tuple<'a> {
@@ -188,9 +227,9 @@ impl<'a> Batch<'a> {
             }
         }
         let arity = match kind.as_ref() {
-            "el" | "text" | "setText" => 3,
-            "attr" | "insert" => 4,
-            "remove" => 2,
+            "el" | "text" | "setText" | "listen" | "decide" => 3,
+            "attr" | "insert" | "prop" | "scrollTo" => 4,
+            "remove" | "focus" | "scrollIntoView" => 2,
             _ => bail!("field 0: unknown opcode"),
         };
         ensure!(
@@ -208,6 +247,15 @@ impl<'a> Batch<'a> {
             }
             "insert" => Op::Insert(id, read_id(&tuple, 2)?, read_anchor(&tuple, 3)?),
             "remove" => Op::Remove(id),
+            "prop" => {
+                let name = self.read_name(&mut tuple, 2)?;
+                Op::Prop(id, name, self.optional_string(&mut tuple, 3)?)
+            }
+            "scrollTo" => Op::ScrollTo(id, read_u32(&tuple, 2)?, read_u32(&tuple, 3)?),
+            "focus" => Op::Focus(id),
+            "scrollIntoView" => Op::ScrollIntoView(id),
+            "listen" => Op::Listen(id, read_u32(&tuple, 2)?),
+            "decide" => Op::Decide(id, read_u32(&tuple, 2)?),
             _ => unreachable!("opcode validated by arity check"),
         })
     }
@@ -262,9 +310,16 @@ fn read_anchor<'a>(tuple: &impl Tuple<'a>, field: usize) -> Result<Option<Id>> {
 }
 
 fn read_id<'a>(tuple: &impl Tuple<'a>, field: usize) -> Result<Id> {
-    let id = tuple
+    u32_field(tuple, field).with_context(|| format!("field {field}: expected a u32 logical id"))
+}
+
+fn read_u32<'a>(tuple: &impl Tuple<'a>, field: usize) -> Result<u32> {
+    u32_field(tuple, field).with_context(|| format!("field {field}: expected a u32"))
+}
+
+fn u32_field<'a>(tuple: &impl Tuple<'a>, field: usize) -> Option<u32> {
+    tuple
         .number(field)
-        .filter(|n| (0.0..=f64::from(Id::MAX)).contains(n) && n.fract() == 0.0)
-        .with_context(|| format!("field {field}: expected a u32 logical id"))?;
-    Ok(id as Id)
+        .filter(|n| (0.0..=f64::from(u32::MAX)).contains(n) && n.fract() == 0.0)
+        .map(|n| n as u32)
 }

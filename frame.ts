@@ -1,4 +1,4 @@
-import { VERSION, EL, TEXT, SET_TEXT, ATTR, INSERT, REMOVE, tagId, attrId, MAX_OPS } from "./build/schema.ts"
+import { VERSION, EL, TEXT, SET_TEXT, ATTR, INSERT, REMOVE, PROP, SCROLL_TO, FOCUS, SCROLL_INTO_VIEW, LISTEN, DECIDE, tagId, attrId, MAX_OPS } from "./build/schema.ts"
 
 const HEADER_WORDS = 4
 const FLAG = 0x80000000
@@ -25,8 +25,12 @@ export function frameEncoder() {
     return out
   }
 
+  function isU32(value: number): boolean {
+    return Number.isInteger(value) && value >= 0 && value <= 0xffffffff
+  }
+
   function checkId(id: number) {
-    if (!Number.isInteger(id) || id < 0 || id > 0xffffffff) fail("Invalid frame logical id")
+    if (!isU32(id)) fail("Invalid frame logical id")
   }
 
   function checkString(value: string) {
@@ -53,6 +57,33 @@ export function frameEncoder() {
     out[used - 1] = addString(value)
   }
 
+  function writeAttribute(opcode: typeof ATTR | typeof PROP, id: number, name: string, value: string | null) {
+    checkId(id)
+    checkString(name)
+    if (value !== null) checkString(value)
+    const out = reserve(4)
+    out[used - 4] = opcode
+    out[used - 3] = id
+    out[used - 2] = opcode === PROP ? addString(name) : nameWord(attrId(name))
+    out[used - 1] = value === null ? NULL_STRING : addString(value)
+  }
+
+  function writeTarget(opcode: number, id: number) {
+    checkId(id)
+    const out = reserve(2)
+    out[used - 2] = opcode
+    out[used - 1] = id
+  }
+
+  function writeU32(opcode: number, id: number, value: number) {
+    checkId(id)
+    if (!isU32(value)) fail("Invalid frame u32 operand")
+    const out = reserve(3)
+    out[used - 3] = opcode
+    out[used - 2] = id
+    out[used - 1] = value
+  }
+
   return {
     begin(out: Uint32Array): void {
       if (words !== undefined) fail("Frame already active")
@@ -77,14 +108,7 @@ export function frameEncoder() {
       writeText(SET_TEXT, id, text)
     },
     attr(id: number, name: string, value: string | null) {
-      checkId(id)
-      checkString(name)
-      if (value !== null) checkString(value)
-      const out = reserve(4)
-      out[used - 4] = ATTR
-      out[used - 3] = id
-      out[used - 2] = nameWord(attrId(name))
-      out[used - 1] = value === null ? NULL_STRING : addString(value)
+      writeAttribute(ATTR, id, name, value)
     },
     insert(parent: number, id: number, before: number | null) {
       checkId(parent)
@@ -98,10 +122,31 @@ export function frameEncoder() {
       out[used - 1] = before === null ? 0 : before
     },
     remove(id: number) {
+      writeTarget(REMOVE, id)
+    },
+    prop(id: number, name: string, value: string | null) {
+      writeAttribute(PROP, id, name, value)
+    },
+    scrollTo(id: number, x: number, y: number) {
       checkId(id)
-      const out = reserve(2)
-      out[used - 2] = REMOVE
-      out[used - 1] = id
+      if (!isU32(x) || !isU32(y)) fail("Invalid frame scroll offset")
+      const out = reserve(4)
+      out[used - 4] = SCROLL_TO
+      out[used - 3] = id
+      out[used - 2] = x
+      out[used - 1] = y
+    },
+    focus(id: number) {
+      writeTarget(FOCUS, id)
+    },
+    scrollIntoView(id: number) {
+      writeTarget(SCROLL_INTO_VIEW, id)
+    },
+    listen(id: number, mask: number) {
+      writeU32(LISTEN, id, mask)
+    },
+    decide(id: number, flags: number) {
+      writeU32(DECIDE, id, flags)
     },
     finish(): [number, string[]] {
       const out = words

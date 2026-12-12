@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod compile;
+mod events;
 mod host;
 mod protocol;
 mod runtime;
@@ -14,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use blitz_dom::{BaseDocument, NodeId};
+pub use events::Event;
 use host::nodes::Nodes;
 use protocol::Id;
 use runtime::{Request, Runtime, Script};
@@ -100,13 +102,6 @@ pub struct Target {
     id: Id,
 }
 
-/// Notifications delivered after native event dispatch, not cancellable default actions.
-pub enum Event {
-    Click,
-    Input(String),
-    Scroll { top: f64, height: i32 },
-}
-
 /// A Blitz document and its single UI-thread runtime. Drop closes a healthy mount.
 pub struct Mount {
     #[cfg(feature = "gui-bench")]
@@ -167,22 +162,18 @@ impl Mount {
 
     fn publish(&mut self, request: Request<'_>) -> Result<usize> {
         let runtime = self.runtime.as_mut().context("mount closed")?;
-        #[cfg(feature = "gui-bench")]
-        let frame;
-        #[cfg(feature = "gui-bench")]
-        let ops = if let Some(frames) = &mut self.transport.frames {
-            frame = frames.call(runtime, request, false).context("frame")?;
-            frame.decode().context("decode frame")?
-        } else {
-            self.transport.array_turn(runtime, request)?
-        };
-        #[cfg(not(feature = "gui-bench"))]
-        let ops = runtime.turn(request)?;
-        host::publish(
-            &mut self.nodes,
-            &mut self.document,
-            &ops,
-            matches!(request, Request::Dispose),
+        runtime.dispatch(
+            #[cfg(feature = "gui-bench")]
+            &mut self.transport,
+            request,
+            |ops| {
+                host::publish(
+                    &mut self.nodes,
+                    &mut self.document,
+                    &ops,
+                    matches!(request, Request::Dispose),
+                )
+            },
         )
     }
 }
@@ -196,7 +187,7 @@ impl Drop for Mount {
     }
 }
 
-#[cfg(all(test, feature = "gui-bench"))]
+#[cfg(test)]
 mod pointer;
 #[cfg(test)]
 mod tests;

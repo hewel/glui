@@ -1,5 +1,5 @@
 import { createMemo, createSignal, mapArray, repeat } from "solid-js"
-import { h, insert, start } from "../../adapters/solid.ts"
+import { h, start } from "../../adapters/solid.ts"
 import { alignments, inks, matching, patterns, sizes, tabs, type Ink } from "./samples.ts"
 
 const initial = {
@@ -70,11 +70,17 @@ function Gallery() {
   }
 
   function controlsPanel() {
-    const panel = h("div", { class: "panel" }, [
+    return h("div", { class: "panel" }, [
       h("div", { class: "field" }, [
         h("div", { class: "label" }, "图案"),
         h("div", { class: "segments", role: "group", "aria-label": "图案" }, patterns.map((item) =>
-          choice(item[0], item[1], () => pattern() === item, () => setPattern(item)))),
+          h("label", { "data-selected": () => String(pattern() === item) }, [
+            h("input", {
+              id: item[0], type: "radio", name: "pattern", value: item[0], checked: () => pattern() === item,
+              change: ({ checked }) => { if (checked) setPattern(item) },
+            }),
+            h("span", null, item[1]),
+          ]))),
       ]),
       h("div", { class: "field" }, [
         h("div", { class: "row" }, [
@@ -83,13 +89,13 @@ function Gallery() {
             h("button", {
               id: "less", type: "button", "aria-label": "减少条数",
               disabled: () => count() === minCount ? "" : null,
-              click: () => setCount((value) => Math.max(minCount, value - countStep)),
+              click: () => { setCount((value) => Math.max(minCount, value - countStep)) },
             }, "−"),
             h("span", { id: "count" }, count),
             h("button", {
               id: "more", type: "button", "aria-label": "增加条数",
               disabled: () => count() === maxCount ? "" : null,
-              click: () => setCount((value) => Math.min(maxCount, value + countStep)),
+              click: () => { setCount((value) => Math.min(maxCount, value + countStep)) },
             }, "+"),
           ]),
         ]),
@@ -98,19 +104,25 @@ function Gallery() {
           "aria-valuenow": () => String(count()), "aria-valuemin": "0", "aria-valuemax": String(maxCount),
         }, h("div", { class: "fill", style: () => `width:${100 * count() / maxCount}%` })),
       ]),
-      toggle("round", "圆角端点", round, () => setRound((value) => !value)),
+      h("label", { class: "toggle" }, [
+        h("span", null, "圆角端点"),
+        h("input", {
+          id: "round", type: "checkbox", checked: round, "aria-checked": () => String(round()),
+          change: ({ checked }) => { setRound(checked) },
+        }),
+      ]),
       h("button", {
         id: "options", type: "button", class: "row", "aria-controls": "advanced",
-        "aria-expanded": () => String(expanded()), click: () => setExpanded((value) => !value),
+        "aria-expanded": () => String(expanded()), click: () => { setExpanded((value) => !value) },
       }, [h("span", null, "更多选项"), h("span", { class: "action" }, () => expanded() ? "收起" : "展开")]),
+      () => expanded() && h("div", { id: "advanced" },
+        toggle("invert", "反转配色", inverted, () => setInverted((value) => !value))),
     ])
-    insert(panel, () => expanded() ? h("div", { id: "advanced" },
-      toggle("invert", "反转配色", inverted, () => setInverted((value) => !value))) : undefined, null)
-    return panel
   }
 
   function colorsPanel() {
     const [scrolled, setScrolled] = createSignal(false)
+    const [searchFocus, setSearchFocus] = createSignal(0)
     const visible = createMemo(() => matching(query(), reversed()))
     const resultCount = createMemo(() => visible().length)
     const search = (value: string) => {
@@ -121,26 +133,43 @@ function Gallery() {
 
     function swatch(sample: Ink) {
       const selected = () => ink() === sample
-      const row = h("button", {
+      return h("button", {
         id: `ink-${sample.hex.slice(1)}`, type: "button", class: "swatch",
-        "aria-pressed": () => String(selected()), click: () => setInk(sample),
+        "aria-pressed": () => String(selected()), click: () => { setInk(sample) },
       }, [
         h("span", { class: "chip", style: `background:${sample.hex}` }),
         h("span", { class: "name" }, sample.name),
         h("span", { class: "hex" }, sample.hex),
+        () => selected() && h("span", { class: "picked" }, "已选"),
       ])
-      insert(row, () => selected() ? h("span", { class: "picked" }, "已选") : undefined, null)
-      return row
     }
 
-    const panel = h("div", { class: "panel" }, [
+    // Each immutable sample corresponds to one key, including through filtering.
+    const rows = mapArray(visible, swatch, {
+      fallback: () => h("p", { id: "empty" }, "没有匹配的颜色，请更换关键词。"),
+    })
+    return h("div", { class: "panel" }, [
       h("div", { class: "field" }, [
         h("label", { class: "label", for: "search" }, "按名称或色值筛选"),
         h("div", { class: "row" }, [
-          h("input", { id: "search", type: "text", placeholder: "颜色名称或十六进制色值", value: query, input: search }),
+          h("input", {
+            id: "search", type: "text", placeholder: "颜色名称或十六进制色值", value: query, input: search,
+            "blitz:focus": () => searchFocus() ? String(searchFocus()) : undefined,
+            keydown: {
+              preventDefault: true,
+              handler({ key, isComposing }) {
+                if (key !== "Escape" || isComposing || !query()) return { handled: false }
+                search("")
+              },
+            },
+          }),
           h("button", {
             id: "clear", type: "button", class: "secondary",
-            disabled: () => query() === "" ? "" : null, click: () => search(""),
+            disabled: () => query() === "" ? "" : null,
+            click: () => {
+              search("")
+              setSearchFocus((token) => token + 1)
+            },
           }, "清空"),
         ]),
       ]),
@@ -148,27 +177,21 @@ function Gallery() {
         h("span", { id: "results" }, () => `共 ${resultCount()} 色${scrolled() ? " · 已滚动" : ""}`),
         h("button", {
           id: "reverse", type: "button", class: "action",
-          disabled: () => resultCount() < 2 ? "" : null, click: () => setReversed((value) => !value),
+          disabled: () => resultCount() < 2 ? "" : null, click: () => { setReversed((value) => !value) },
         }, "反转顺序"),
       ]),
+      h("div", {
+        id: "palette", "blitz:scroll-reset": query,
+        scroll: ({ top }) => { setScrolled(top > 0) },
+      }, rows),
     ])
-    // Recreate only the native scroller when the query changes so it starts at the top.
-    insert(panel, () => {
-      query()
-      // Each immutable sample object corresponds to one hex key, even when reordered.
-      const rows = mapArray(visible, swatch, {
-        fallback: () => h("p", { id: "empty" }, "没有匹配的颜色，请更换关键词。"),
-      })
-      return h("div", { id: "palette", scroll: ({ top }) => setScrolled(top > 0) }, rows)
-    }, null)
-    return panel
   }
 
   function typePanel() {
     return h("div", { class: "panel" }, [
       h("div", { class: "field" }, [
         h("label", { class: "label", for: "title" }, "海报标题"),
-        h("input", { id: "title", type: "text", placeholder: "输入标题", value: title, input: setTitle }),
+        h("input", { id: "title", type: "text", placeholder: "输入标题", value: title, input: (value) => { setTitle(value) } }),
       ]),
       h("div", { class: "field" }, [
         h("div", { class: "label" }, "字号"),
@@ -184,16 +207,17 @@ function Gallery() {
     ])
   }
 
-  const editor = h("section", { class: "editor", "aria-label": "组件示例" },
+  const editor = h("section", { class: "editor", "aria-label": "组件示例" }, [
     h("nav", { class: "tabs", "aria-label": "示例分类" }, tabs.map(([id, label]) =>
-      choice(id, label, () => tab() === id, () => setTab(id)))))
-  insert(editor, () => {
-    switch (tab()) {
-      case "controls": return controlsPanel()
-      case "colors": return colorsPanel()
-      case "type": return typePanel()
-    }
-  }, null)
+      choice(id, label, () => tab() === id, () => setTab(id)))),
+    () => {
+      switch (tab()) {
+        case "controls": return controlsPanel()
+        case "colors": return colorsPanel()
+        case "type": return typePanel()
+      }
+    },
+  ])
 
   return h("main", { id: "gallery", "data-theme": () => dark() ? "dark" : "light" }, [
     h("header", { class: "top" }, [

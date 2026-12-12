@@ -41,7 +41,7 @@ cargo test --release --locked --features gui-bench --lib --example dashboard --e
 
 Gleam 需要安装 Gleam 1.14 或更高版本，并保留 `../../lui`。在 Gleam 项目中将 `ibex_blitz_lui` 和 `lui` 分别设为指向本仓库 `adapters/lui` 和同一份 Lui 源码的路径依赖。入口放在项目 `src/` 下，`main` 中用 `ibex_blitz.start(component, props)` 挂载。`--entry` 直接接受 `.gleam` 文件，无需额外编写 JS。示例中的 `Model`、`Msg`、`update`、`view` 均为 Gleam 代码。
 
-原生程序按事件同步更新，支持点击、文本输入和滚动通知；不提供浏览器 DOM 或浏览器事件循环。
+原生程序支持受控输入、键盘、指针、焦点与滚动事件，以及布局后的滚动和聚焦命令；不提供浏览器 DOM 或浏览器事件循环。协议已升级到 v2，请先重新打包再运行 Cargo。构建需要 `tar` 和 `patch`，用于在 `build/` 中准备固定版本的 Blitz 依赖。
 
 用 `./run.sh --gallery effect`（或 `solid`、`lui`）打开交互式组件画廊。三端的操作、冒烟检查和原生适配限制见 [Gallery](../examples/gallery/README.zh-CN.md)。
 

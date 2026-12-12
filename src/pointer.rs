@@ -7,7 +7,7 @@ use blitz_traits::events::{
 };
 use blitz_traits::time::Timestamp;
 
-pub fn click(document: &mut impl Document, node: NodeId) -> Result<()> {
+pub fn at_center(document: &mut impl Document, node: NodeId) -> Result<BlitzPointerEvent> {
     let rect = {
         let mut dom = document.inner_mut();
         dom.resolve_at_time_origin();
@@ -20,7 +20,7 @@ pub fn click(document: &mut impl Document, node: NodeId) -> Result<()> {
     );
     let x = (rect.x + rect.width / 2.0) as f32;
     let y = (rect.y + rect.height / 2.0) as f32;
-    let mut pointer = BlitzPointerEvent {
+    Ok(BlitzPointerEvent {
         id: BlitzPointerId::mouse(),
         is_primary: true,
         coords: PointerCoords {
@@ -37,7 +37,11 @@ pub fn click(document: &mut impl Document, node: NodeId) -> Result<()> {
         details: Default::default(),
         element: Default::default(),
         active_pointers: Default::default(),
-    };
+    })
+}
+
+pub fn click(document: &mut impl Document, node: NodeId) -> Result<()> {
+    let mut pointer = at_center(document, node)?;
     document.handle_ui_event(UiEvent::new(
         UiEventData::PointerDown(pointer.clone()),
         Timestamp::ZERO,

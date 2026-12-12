@@ -11,5 +11,7 @@ const props = { spec: benchSpec }
 if (benchSpec.scenario === "app") {
   start((root) => Renderer.mount(Dashboard, props, root), elements)
 } else {
-  start((root) => Renderer.mount(OrderList, props, root), elements)
+  // The shared benchmark's range model only consumes the vertical viewport.
+  start((root) => Renderer.mount(OrderList, props, root), elements,
+    ({ top, clientHeight }) => ({ top, height: clientHeight }))
 }

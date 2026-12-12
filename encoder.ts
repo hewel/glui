@@ -3,10 +3,13 @@ declare const BLITZ_STYLE_OPS: boolean
 export type Op =
   | ["el", id: number, tag: string]
   | ["text" | "setText", id: number, text: string]
-  | ["attr" | "var", id: number, name: string, value: string | null]
+  | ["attr" | "var" | "prop", id: number, name: string, value: string | null]
   | ["insert", parent: number, id: number, before: number | null]
-  | ["remove", id: number]
+  | ["remove" | "focus" | "scrollIntoView", id: number]
   | ["styleId", id: number, style: number]
+  | ["scrollTo", id: number, x: number, y: number]
+  | ["listen", id: number, mask: number]
+  | ["decide", id: number, flags: number]
 
 export function encoder() {
   const ops: Op[] = []
@@ -30,6 +33,12 @@ export function encoder() {
     },
     insert(parent: number, id: number, before: number | null) { ops.push(["insert", parent, id, before]) },
     remove(id: number) { ops.push(["remove", id]) },
+    prop(id: number, name: string, value: string | null) { ops.push(["prop", id, name, value]) },
+    scrollTo(id: number, x: number, y: number) { ops.push(["scrollTo", id, x, y]) },
+    focus(id: number) { ops.push(["focus", id]) },
+    scrollIntoView(id: number) { ops.push(["scrollIntoView", id]) },
+    listen(id: number, mask: number) { ops.push(["listen", id, mask]) },
+    decide(id: number, flags: number) { ops.push(["decide", id, flags]) },
     finish() { return ops }
   }
 }

@@ -10,11 +10,11 @@ use super::{Request, Runtime};
 use crate::protocol::{
     Batch, MAX_OPS, Op, Tuple,
     direct::read_string,
-    schema::{ARITY, ATTR, EL, INSERT, REMOVE, SET_TEXT, TEXT, VERSION},
+    schema::{ARITY, ATTR, EL, INSERT, MAX_ARITY, MIN_ARITY, PROP, SET_TEXT, TEXT, VERSION},
 };
 
 const HEADER_WORDS: usize = 4;
-const MAX_WORDS: usize = HEADER_WORDS + MAX_OPS * ARITY[ATTR as usize];
+const MAX_WORDS: usize = HEADER_WORDS + MAX_OPS * MAX_ARITY;
 // Frame roots have a separate scope from Runtime's dispatcher and request kinds (0).
 const FRAME_ROOTS: u32 = 1;
 const FLAG: u32 = 1 << 31;
@@ -211,7 +211,7 @@ fn decode<'a>(vm: &'a Vm, words: &[[u8; 4]], table: Value) -> Result<Vec<Op<'a>>
     ensure!(ops <= MAX_OPS, "frame operation count exceeds limit");
     // The checked operation count bounds both products and the subsequent allocation.
     ensure!(
-        (ops * ARITY[REMOVE as usize]..=ops * ARITY[ATTR as usize]).contains(&data.len()),
+        (ops * MIN_ARITY..=ops * MAX_ARITY).contains(&data.len()),
         "frame word count inconsistent with operation count"
     );
     let strings = u32::from_le_bytes(*strings) as usize;
@@ -279,14 +279,15 @@ impl<'a> Tuple<'a> for WordTuple<'a, '_> {
         match (field, self.opcode) {
             (0, _) => Some(self.opcode.into()),
             (2, EL | ATTR) if self.word(field) & FLAG != 0 => None,
-            (2, TEXT | SET_TEXT) | (3, ATTR) => None,
+            (2, TEXT | SET_TEXT | PROP) | (3, ATTR | PROP) => None,
             (3, INSERT) if self.append => None,
             _ => Some(self.word(field).into()),
         }
     }
 
     fn is_null(&self, field: usize) -> bool {
-        field == 3 && (self.append || self.opcode == ATTR && self.word(field) == NULL_STRING)
+        field == 3
+            && (self.append || matches!(self.opcode, ATTR | PROP) && self.word(field) == NULL_STRING)
     }
 
     fn string(&mut self, field: usize, max_bytes: usize) -> Result<Cow<'a, str>> {

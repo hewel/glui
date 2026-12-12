@@ -48,8 +48,8 @@ impl Tuple<'static> for JsonTuple {
     }
 
     fn number(&self, field: usize) -> Option<f64> {
-        // JSON.stringify emits valid u32 ids as decimal integers. Do not round fractional
-        // wire values to integers just because the JSON number representation uses f64.
+        // JSON.stringify emits valid u32 values as decimal integers. Do not round
+        // fractional wire values to integers just because JSON numbers can use f64.
         self.fields[field].as_u64().map(|value| value as f64)
     }
 

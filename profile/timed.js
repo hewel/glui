@@ -4,19 +4,16 @@
   const micro = globalThis.blitzMicro
   const dispatch = globalThis.blitzTurn
   const phases = globalThis.blitzReadPhases
-  globalThis.blitzTurn = function(type, id, value, height, words) {
+  globalThis.blitzTurn = function(type, id, value, synchronous, words) {
     if (json) {
       const request = JSON.parse(type)
       type = request.type
       id = request.id
       value = request.value
-      if (type === "scroll") {
-        height = value.height
-        value = value.top
-      }
+      synchronous = request.synchronous
     }
     const start = performance.now()
-    const ops = dispatch(type, id, value, height, words)
+    const ops = dispatch(type, id, value, synchronous, words)
     const rendered = performance.now()
     const result = json ? JSON.stringify(ops) : ops
     const encoded = performance.now()

@@ -1,85 +1,82 @@
 import type { Op } from "../encoder.ts"
+import { deliver, subscriptions, type EventMap, type EventName, type Notification, type Notify } from "./events.ts"
 import { createScheduler } from "./scheduler.ts"
 import { createTree, type Handle } from "./tree.ts"
 
 export type { Handle } from "./tree.ts"
+export { isEvent, type EventMap, type EventName, type EventOptions, type EventResult } from "./events.ts"
 
-type Notification = "click" | "input" | "scroll"
-type TurnArgs =
-  | [type: "mount" | "click" | "dispose", id: number, value?: undefined, height?: undefined, words?: Uint32Array]
-  | [type: "input", id: number, value: string, height?: undefined, words?: Uint32Array]
-  | [type: "scroll", id: number, top: number, height: number, words?: Uint32Array]
 type Task = () => void
-
 interface Lifecycle {
   mount: Task
   dispose: Task
   /** Wrap one native action in the framework's synchronous update boundary. */
   run?: (action: Task) => void
-  /** Renderers with opaque handler records can dispatch them without wrapping each listener. */
-  notify?: (node: Handle, type: Notification, payload: unknown) => boolean
+  /** Opaque renderer records need not allocate a closure per listener. */
+  notify?: Notify
 }
 
 declare global {
-  var blitzTurn: (...args: TurnArgs) => Op[]
+  var blitzTurn: (type: EventName | "mount" | "dispose", id: number,
+    value?: EventMap[EventName] | number | null, synchronous?: boolean, words?: Uint32Array) => Op[]
 }
 
 const sync = (action: Task) => action()
 
 /** One host per application realm. Each adapter owns only its renderer and listeners. */
 export function createHost() {
-  const tree = createTree()
-  const { ops, nodes } = tree
+  const { nodes, ops, ...tree } = createTree()
   const scheduler = createScheduler(ops)
 
-  function start({ mount, dispose, run = sync, notify }: Lifecycle) {
+  function start({ mount, dispose, run = sync, notify = deliver }: Lifecycle) {
     let mounted = false
-    globalThis.blitzTurn = (...[type, id, value, height, words]) => {
+    globalThis.blitzTurn = (type, id, value, synchronous, words) => {
       ops.begin(words)
       scheduler.begin()
-      switch (type) {
-        case "mount":
-          if (mounted) throw Error("Already mounted")
-          mounted = true
-          run(mount)
-          break
-        case "dispose":
-          if (mounted) run(dispose)
-          mounted = false
-          break
-        case "click":
-        case "input":
-        case "scroll": {
-          const target = nodes.get(id)
-          if (!target) break
-          // Native default actions have already run. Only the innermost listener receives a notification.
-          run(() => {
-            if (notify) {
-              const payload = type === "scroll" ? { top: value, height } : value
-              for (let node: Handle | undefined = target; node; node = node.parent) {
-                if (notify(node, type, payload)) break
-              }
-              return
+      let listener = 0, decision = 0
+      if (type === "mount") {
+        if (mounted) throw Error("Already mounted")
+        mounted = true
+        run(mount)
+      } else if (type === "dispose") {
+        if (mounted) run(dispose)
+        mounted = false
+      } else {
+        const target = nodes.get(id)
+        if (target) run(() => {
+          const bubbles = type !== "scroll" && type !== "focus" && type !== "blur"
+          const focus = type === "focus" || type === "blur" || type === "focusin" || type === "focusout"
+          const related = focus && typeof value === "number" ? nodes.get(value) : undefined
+          for (let node: Handle | undefined = target; node; node = bubbles ? node.parent : undefined) {
+            let payload = value
+            if (focus) {
+              let other = related
+              while (other && other !== node) other = other.parent
+              payload = { relatedTargetInside: other === node }
             }
-            let node: Handle | undefined = target
-            while (node && !node[type]) node = node.parent
-            if (!node) return
-            if (type === "input") node.input!(value)
-            else if (type === "scroll") node.scroll!({ top: value, height })
-            else node.click!()
-          })
-          break
-        }
-        default: throw Error("Unknown host event")
+            const result = notify(node, ...[type, payload] as Notification)
+            if (result === false) continue
+            if (result === true) break
+            if (synchronous) {
+              if (result.preventDefault) {
+                listener = node.id
+                decision |= 1
+              }
+              if (result.capturePointer && type === "pointerdown" && result.handled !== false) {
+                listener = node.id
+                decision |= 2
+              }
+            }
+            if (result.handled !== false) break
+          }
+        })
       }
       scheduler.settle()
+      // The reply is metadata about this event, not a mutation the renderer must commit.
+      if (decision) ops.decide(listener, decision)
       return ops.finish()
     }
   }
 
-  return {
-    root: tree.root, element: tree.element, text: tree.text, marker: tree.marker,
-    setText: tree.setText, attr: tree.attr, insert: tree.insert, remove: tree.remove, clear: tree.clear,
-    schedule: scheduler.schedule, commit: scheduler.commit, start
-  }
+  return { ...tree, ...subscriptions(ops.listen), schedule: scheduler.schedule, commit: scheduler.commit, start }
 }

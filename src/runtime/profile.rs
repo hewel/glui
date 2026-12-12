@@ -233,7 +233,7 @@ fn string_bytes(ops: &[Op<'_>], codec: Codec) -> (usize, usize, usize, usize) {
             Op::Text(_, text) => opcode(4) + field(text),
             Op::SetText(_, text) => opcode(7) + field(text),
             Op::Attr(_, Name::Known(_), _) if codec == Codec::Compact => 7, // styleId
-            Op::Attr(_, name, value) => {
+            Op::Attr(_, name, value) | Op::Prop(_, name, value) => {
                 let size = value.as_ref().map_or(0, &mut field);
                 if &**name == "class" {
                     classes += size;
@@ -249,7 +249,10 @@ fn string_bytes(ops: &[Op<'_>], codec: Codec) -> (usize, usize, usize, usize) {
                 variables += 1;
                 3 + field(name) + value.as_ref().map_or(0, &mut field)
             }
-            Op::Insert(..) | Op::Remove(..) => opcode(6),
+            Op::Insert(..) | Op::Remove(..) | Op::Listen(..) | Op::Decide(..) => opcode(6),
+            Op::Focus(..) => opcode(5),
+            Op::ScrollTo(..) => opcode(8),
+            Op::ScrollIntoView(..) => opcode(14),
         };
     }
     (bytes, owned, classes, variables)
@@ -598,11 +601,11 @@ fn dashboard(
             dom.scroll_node_by(id, 0., delta);
             let data = dom.get_node(id).unwrap().scroll_event_data();
             assert!(data.scroll_top > 0.);
-            let bounds = (data.scroll_top, data.client_height);
-            assert_eq!(*viewport.get_or_insert(bounds), bounds);
+            let reference = viewport.get_or_insert(data.clone());
+            assert_eq!(reference.scroll_top, data.scroll_top);
+            assert_eq!(reference.client_height, data.client_height);
         }
-        let (top, height) = viewport.unwrap();
-        pair.event(action, &scroller, &Event::Scroll { top, height }, group)?;
+        pair.event(action, &scroller, &Event::Scroll(viewport.unwrap()), group)?;
         assert_eq!(pair.targets(selector), scroller);
         Ok::<_, anyhow::Error>(())
     };

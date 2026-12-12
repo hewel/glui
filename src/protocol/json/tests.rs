@@ -7,7 +7,14 @@ fn decodes_json_escapes_without_losing_empty_or_null_fields() {
         r#" [["text",4294967295,"\u00e9\uD83D\uDE80\n\"[]"],
               ["attr",4294967295,"title", ""],
               ["attr",4294967295,"title",null],
-              ["insert",0,4294967295,null]] "#,
+              ["insert",0,4294967295,null],
+              ["prop",1,"value",""],
+              ["prop",1,"value",null],
+              ["scrollTo",1,0,4294967295],
+              ["focus",1],
+              ["scrollIntoView",1],
+              ["listen",1,4294967295],
+              ["decide",1,0]] "#,
     )
     .unwrap();
     assert_eq!(
@@ -17,6 +24,13 @@ fn decodes_json_escapes_without_losing_empty_or_null_fields() {
             Op::Attr(u32::MAX, "title".into(), Some("".into())),
             Op::Attr(u32::MAX, "title".into(), None),
             Op::Insert(0, u32::MAX, None),
+            Op::Prop(1, "value".into(), Some("".into())),
+            Op::Prop(1, "value".into(), None),
+            Op::ScrollTo(1, 0, u32::MAX),
+            Op::Focus(1),
+            Op::ScrollIntoView(1),
+            Op::Listen(1, u32::MAX),
+            Op::Decide(1, 0),
         ]
     );
 }
@@ -33,6 +47,11 @@ fn indexes_invalid_operations_without_echoing_payload() {
         r#"["el",1,"private-payload>"]"#,
         r#"["attr",1,"title",{}]"#,
         r#"["attr",1,"title",false]"#,
+        r#"["prop",1,"value",false]"#,
+        r#"["scrollTo",1,1.000000000000000001,0]"#,
+        r#"["scrollTo",1,0,4294967296]"#,
+        r#"["listen",1,-1]"#,
+        r#"["decide",1,0.5]"#,
         r#"["text",1,null]"#,
         r#"{"private-payload":null}"#,
     ] {

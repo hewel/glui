@@ -33,6 +33,16 @@ pub(super) fn compare_tree(left: &Mount, right: &Mount, strict: bool) {
             x.text_data().map(|t| &t.content),
             y.text_data().map(|t| &t.content)
         );
+        if let (Some(left), Some(right)) = (x.element_data(), y.element_data()) {
+            assert_eq!(
+                left.checkbox_input_checked(),
+                right.checkbox_input_checked()
+            );
+            assert_eq!(
+                left.text_input_data().map(|input| input.editor.raw_text()),
+                right.text_input_data().map(|input| input.editor.raw_text()),
+            );
+        }
         if !strict && let (Some(xs), Some(ys)) = (x.attrs(), y.attrs()) {
             assert!(
                 xs.len() == ys.len() && xs.iter().all(|attr| ys.contains(attr)),

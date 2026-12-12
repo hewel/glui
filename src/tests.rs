@@ -1,9 +1,11 @@
 use super::*;
 
+mod interaction;
+
 fn fixture(click: &str) -> String {
     format!(
         r#"
-    globalThis.blitzTurn = function (type, id, value, height) {{
+    globalThis.blitzTurn = function (type, id, value) {{
         const ops = [];
         switch (type) {{
             case 'mount':
@@ -16,7 +18,7 @@ fn fixture(click: &str) -> String {
                 ops.push(['setText',2,value]);
                 break;
             case 'scroll':
-                ops.push(['setText',2,value + '/' + height]);
+                ops.push(['setText',2,[value.top,value.left,value.scrollHeight,value.scrollWidth,value.clientHeight,value.clientWidth].join('/')]);
                 break;
             case 'dispose':
                 ops.push(['remove',1]);
@@ -87,12 +89,16 @@ fn empty_turns_and_gc_preserve_identity_and_event_payloads() -> Result<()> {
     }
     mount.send(
         target,
-        Event::Scroll {
-            top: 12.5,
-            height: 800,
-        },
+        Event::Scroll(blitz_traits::events::BlitzScrollEvent {
+            scroll_top: 12.5,
+            scroll_left: 2.25,
+            scroll_height: 2400,
+            scroll_width: 720,
+            client_height: 800,
+            client_width: 360,
+        }),
     )?;
-    assert_eq!(text(&mount), "12.5/800");
+    assert_eq!(text(&mount), "12.5/2.25/2400/720/800/360");
     assert_eq!(mount.nodes.native(1), Some(native));
     mount.dispose()?;
     assert_eq!(mount.nodes.len(), 1);
