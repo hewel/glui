@@ -10,7 +10,7 @@ test("a nested render task cannot publish a prefix with an uncommitted tail", ()
     const executor = yield* CurrentExecutor
     const node = host.createText("first")
     host.insertBefore(root, node, undefined)
-    host.commit!()
+    host.commit()
     executor.schedule(() => executor.schedule(() => host.setText(node, "late")))
   }))
   expect(() => globalThis.blitzTurn("mount", 0)).toThrow("Uncommitted native operation")
