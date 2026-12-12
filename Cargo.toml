@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[[example]]
+name = "dashboard"
+required-features = ["gui-bench"]
+
+[features]
+gui-bench = []
+
 [dependencies]
 anyhow = "1"
 blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["system-fonts"] }
