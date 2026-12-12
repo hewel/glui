@@ -31,6 +31,9 @@ struct PaintedNode {
     kind: Option<Kind>,
     rect: Rect,
     location: Vec2,
+    // Conservative subtree bounds in the parent's unscrolled coordinates.
+    // None means a shadow may extend beyond the measured geometry.
+    subtree_bounds: Option<Rect>,
     transform: Affine,
     inverse: Affine,
     visual_rect: Rect,
@@ -48,6 +51,7 @@ struct PaintedNode {
     inherited_changed: bool,
     disabled: bool,
     blocked: bool,
+    interactive: bool,
     label: Option<Box<TextBlock>>,
     wrap: bool,
     multiline: bool,
@@ -71,6 +75,7 @@ impl PaintedNode {
             kind: None,
             rect: Rect::ZERO,
             location: Vec2::ZERO,
+            subtree_bounds: None,
             transform: Affine::IDENTITY,
             inverse: Affine::IDENTITY,
             visual_rect: Rect::ZERO,
@@ -88,6 +93,7 @@ impl PaintedNode {
             inherited_changed: false,
             disabled: false,
             blocked: false,
+            interactive: false,
             label: None,
             wrap: false,
             multiline: false,
@@ -155,7 +161,8 @@ pub(crate) struct Painter {
     tree: TaffyTree<NodeId>,
     nodes: HashMap<NodeId, PaintedNode>,
     order: Vec<NodeId>,
-    hits: Vec<NodeId>,
+    // Preorder display list, shared by painting and reverse-order hit testing.
+    visible: Vec<NodeId>,
     layers: Vec<usize>,
     assets: AssetCache,
     resource_generation: Option<u64>,
@@ -180,7 +187,7 @@ impl Default for Painter {
             tree: TaffyTree::new(),
             nodes: HashMap::new(),
             order: Vec::new(),
-            hits: Vec::new(),
+            visible: Vec::new(),
             layers: Vec::new(),
             assets: AssetCache::default(),
             resource_generation: None,
@@ -494,8 +501,7 @@ impl Painter {
         if !item.scroll_by(delta) {
             return false;
         }
-        let descendants = item.index + 1..item.subtree_end;
-        self.update_geometry_range(descendants);
+        self.update_visible();
         true
     }
 
@@ -508,7 +514,8 @@ impl Painter {
                 continue;
             }
             let target = &self.nodes[&id];
-            let rect = (item.inverse * target.transform).transform_rect_bbox(target.rect);
+            let rect = (self.world_transform(item).inverse() * self.world_transform(target))
+                .transform_rect_bbox(target.rect);
             let reveal = |lo: f64, hi: f64, span: f64| {
                 if lo < 0.0 || hi - lo > span {
                     lo
@@ -582,7 +589,8 @@ impl Painter {
 
     #[cfg(test)]
     fn rect(&self, id: NodeId) -> Option<Rect> {
-        Some(self.nodes.get(&id)?.visual_rect)
+        let item = self.nodes.get(&id)?;
+        Some(self.world_transform(item).transform_rect_bbox(item.rect))
     }
 
     pub(super) fn caret_rect(&self, id: NodeId) -> Option<Rect> {
@@ -604,7 +612,7 @@ impl Painter {
 
     pub(super) fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
         let item = self.nodes.get(&id)?;
-        let point = item.inverse * Point::new(x, y);
+        let point = self.world_transform(item).inverse() * Point::new(x, y);
         let scale = self.viewport?.1;
         Some((point.x / scale, point.y / scale))
     }
@@ -617,7 +625,7 @@ impl Painter {
         Some(
             item.label
                 .as_ref()?
-                .at_point(item.inverse * Point::new(x, y)),
+                .at_point(self.world_transform(item).inverse() * Point::new(x, y)),
         )
     }
 
@@ -673,27 +681,25 @@ impl Painter {
     }
 
     pub(crate) fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
-        self.hit_in(&self.hits, x, y)
+        self.hit_in(true, x, y)
     }
 
     pub(super) fn hit_node(&self, x: f64, y: f64) -> Option<NodeId> {
-        self.hit_in(&self.order, x, y)
+        self.hit_in(false, x, y)
     }
 
-    fn hit_in(&self, order: &[NodeId], x: f64, y: f64) -> Option<NodeId> {
+    fn hit_in(&self, interactive: bool, x: f64, y: f64) -> Option<NodeId> {
         if !self.bounds.contains((x, y)) {
             return None;
         }
-        order
-            .iter()
-            .rev()
-            .copied()
-            .find(|&id| self.contains(id, Point::new(x, y)))
+        self.visible.iter().rev().copied().find(|&id| {
+            (!interactive || self.nodes[&id].interactive) && self.contains(id, Point::new(x, y))
+        })
     }
 
     pub(crate) fn center(&self, id: NodeId) -> (f64, f64) {
         let item = &self.nodes[&id];
-        let point = item.transform * item.rect.center();
+        let point = self.world_transform(item) * item.rect.center();
         (point.x, point.y)
     }
 
@@ -731,18 +737,13 @@ impl Painter {
         }
         let mut layers = std::mem::take(&mut self.layers);
         target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &self.bounds);
-        let mut index = 0;
-        while let Some(node) = scene.nodes.get(index) {
-            let item = &self.nodes[&node.id];
+        for id in &self.visible {
+            let item = &self.nodes[id];
+            let node = &scene.nodes[item.index];
             while layers.last().is_some_and(|depth| *depth >= item.depth) {
                 layers.pop();
                 target.pop_layer();
             }
-            if !positive(item.clip) {
-                index = item.subtree_end;
-                continue;
-            }
-            index += 1;
             if let Some(opacity) = item.style.opacity {
                 target.push_layer(
                     Fill::NonZero,
@@ -755,9 +756,7 @@ impl Painter {
                 );
                 layers.push(item.depth);
             }
-            if positive(item.clip)
-                && (positive(item.clip.intersect(item.visual_rect)) || item.style.shadow.is_some())
-            {
+            if positive(item.clip.intersect(item.visual_rect)) || item.style.shadow.is_some() {
                 self.paint_layer(node, item, target, scale);
             }
             if item.clips && !item.children.is_empty() {
@@ -791,6 +790,7 @@ impl Painter {
                 || !node.attrs.canvas.is_empty()
                 || item.style.shadow.is_some()
                 || item.style.gradient.is_some()
+                || item.style.border.is_some()
                 || item.style.opacity.is_some());
         if !cached {
             self.paint_node(node, item, target, scale, item.transform);
@@ -1228,6 +1228,47 @@ mod tests {
         painter.prepare(&scene, (80, 48), 1.0);
         assert_eq!(painter.hit(20.0, 12.0), Some(3));
         assert!(!painter.scroll_at(20.0, 36.0, 100.0));
+    }
+
+    #[test]
+    fn clipped_rows_can_be_revealed_and_hit_after_scrolling_both_ways() {
+        let mut scene = Scene::default();
+        scene.nodes.push(node(
+            1,
+            Kind::Column,
+            None,
+            &[("start", 0), ("cross", 1), ("overflow", 2)],
+        ));
+        for i in 0..1000 {
+            let parent = scene.nodes.len();
+            scene.nodes.push(node(
+                2 + i * 2,
+                Kind::Row,
+                Some(0),
+                &[("height", 24), ("start", 0)],
+            ));
+            scene.nodes.push(node(
+                3 + i * 2,
+                Kind::Button,
+                Some(parent),
+                &[("width", 64), ("height", 24)],
+            ));
+        }
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (100, 96), 1.0);
+        assert_eq!(painter.visible_rect(2001), None);
+        assert_eq!(painter.hit(10.0, 12.0), Some(3));
+        for (target, y) in [(2001, 84.0), (3, 12.0)] {
+            painter.reveal(target);
+            assert_eq!(painter.hit(10.0, y), Some(target));
+            assert_eq!(painter.hit_node(10.0, y), Some(target));
+            assert_eq!(painter.local_position(target, 10.0, y), Some((10.0, 12.0)));
+            assert!(painter.visible.len() <= 9);
+        }
+        assert!(painter.scroll_at(10.0, 12.0, 25.0));
+        assert_eq!(painter.visible_rect(3), None);
+        assert_eq!(painter.local_position(3, 10.0, 12.0), Some((10.0, 37.0)));
     }
 
     #[test]

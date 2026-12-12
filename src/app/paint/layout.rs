@@ -182,10 +182,8 @@ impl Painter {
         let old_zoom = self.viewport.map_or(scale, |(_, old)| old);
         self.viewport = Some((size, scale));
         self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
-        if refresh_sources {
-            self.hits.clear();
-        }
         let Some(&root) = self.order.first() else {
+            self.visible.clear();
             return;
         };
         let mut pass = LayoutPass {
@@ -206,9 +204,6 @@ impl Painter {
         if refresh_sources {
             for node in &scene.nodes {
                 self.refresh_node(node, &mut pass, false);
-                if focusable(node) && !self.nodes[&node.id].blocked {
-                    self.hits.push(node.id);
-                }
             }
             self.assets.trim();
             self.assets.start_pending();
@@ -448,11 +443,13 @@ impl Painter {
         if item.blocked != blocked || style_changed || pass.scroll_scale.is_some() || item.dirty {
             *item.fragment.get_mut() = None;
         }
-        pass.geometry_changed |= item.style.translate != style.translate
+        pass.geometry_changed |= item.style.shadow.is_some() != style.shadow.is_some()
+            || item.style.translate != style.translate
             || item.style.rotate != style.rotate
             || item.style.scale != style.scale;
         item.disabled = disabled;
         item.blocked = blocked;
+        item.interactive = focusable(node) && !blocked;
         item.stacking = stacking;
         let mut asset_changed = false;
         if pass.refresh_sources {
@@ -522,13 +519,62 @@ impl Painter {
         item.inherited_changed
     }
 
-    pub(super) fn update_geometry(&mut self) {
-        self.update_geometry_range(0..self.order.len());
+    fn update_geometry(&mut self) {
+        let scale = self.viewport.unwrap().1;
+        // Child bounds already include their local transforms. A clipping
+        // container bounds its descendants regardless of their scroll offset.
+        for &id in self.order.iter().rev() {
+            let item = &self.nodes[&id];
+            let mut bounds = Some(item.rect);
+            if item.style.shadow.is_some() {
+                bounds = None;
+            } else if !item.clips {
+                let mut child = item.index + 1;
+                while child < item.subtree_end {
+                    let next = &self.nodes[&self.order[child]];
+                    bounds = bounds.zip(next.subtree_bounds).map(|(a, b)| a.union(b));
+                    if bounds.is_none() {
+                        break;
+                    }
+                    child = next.subtree_end;
+                }
+            }
+            let bounds = bounds.map(|rect| item.local_transform(scale).transform_rect_bbox(rect));
+            self.nodes.get_mut(&id).unwrap().subtree_bounds = bounds;
+        }
+        self.update_visible();
     }
 
-    pub(super) fn update_geometry_range(&mut self, range: Range<usize>) {
-        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
-        for &id in &self.order[range] {
+    // Offscreen rows do not maintain world geometry on every wheel event.
+    // Focus reveal and captured pointers still need exact unculled coordinates.
+    pub(super) fn world_transform(&self, item: &PaintedNode) -> Affine {
+        if positive(item.clip) {
+            return item.transform;
+        }
+        let mut transform = item.local_transform(self.viewport.unwrap().1);
+        let mut parent = item.parent;
+        while let Some(id) = parent {
+            let ancestor = &self.nodes[&id];
+            transform = Affine::translate(-ancestor.scroll) * transform;
+            if positive(ancestor.clip) {
+                return ancestor.transform * transform;
+            }
+            transform = ancestor.local_transform(self.viewport.unwrap().1) * transform;
+            parent = ancestor.parent;
+        }
+        transform
+    }
+
+    pub(super) fn update_visible(&mut self) {
+        let scale = self.viewport.unwrap().1;
+        for id in self.visible.drain(..) {
+            if let Some(item) = self.nodes.get_mut(&id) {
+                item.clip = Rect::ZERO;
+            }
+        }
+        let mut index = 0;
+        while index < self.order.len() {
+            let id = self.order[index];
             let current = &self.nodes[&id];
             let (base, clip, clip_parent) =
                 current
@@ -550,20 +596,17 @@ impl Painter {
                             },
                         )
                     });
-            let style = &current.style;
-            let translation = Vec2::new(
-                f64::from(style.translate.0) * scale,
-                f64::from(style.translate.1) * scale,
-            );
-            let mut transform = base * Affine::translate(current.location + translation);
-            if style.rotate != 0.0 || style.scale.is_some() {
-                let center = current.rect.center().to_vec2();
-                transform = transform
-                    * Affine::translate(center)
-                    * Affine::rotate(f64::from(style.rotate).to_radians())
-                    * Affine::scale(f64::from(style.scale.unwrap_or(1.0)))
-                    * Affine::translate(-center);
+            if !positive(clip)
+                || current.subtree_bounds.is_some_and(|bounds| {
+                    !positive(base.transform_rect_bbox(bounds).intersect(clip))
+                })
+            {
+                index = current.subtree_end;
+                continue;
             }
+            index += 1;
+            self.visible.push(id);
+            let transform = base * current.local_transform(scale);
             let item = self.nodes.get_mut(&id).unwrap();
             item.transform = transform;
             item.inverse = transform.inverse();
@@ -571,6 +614,26 @@ impl Painter {
             item.clip = clip;
             item.clip_parent = clip_parent;
         }
+    }
+}
+
+impl PaintedNode {
+    fn local_transform(&self, scale: f64) -> Affine {
+        let style = &self.style;
+        let translation = Vec2::new(
+            f64::from(style.translate.0) * scale,
+            f64::from(style.translate.1) * scale,
+        );
+        let mut transform = Affine::translate(self.location + translation);
+        if style.rotate != 0.0 || style.scale.is_some() {
+            let center = self.rect.center().to_vec2();
+            transform = transform
+                * Affine::translate(center)
+                * Affine::rotate(f64::from(style.rotate).to_radians())
+                * Affine::scale(f64::from(style.scale.unwrap_or(1.0)))
+                * Affine::translate(-center);
+        }
+        transform
     }
 }
 
