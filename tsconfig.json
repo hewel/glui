@@ -13,5 +13,5 @@
       "lusx-ts/*": ["../../lui/packages/lusx-ts/dist/*"]
     }
   },
-  "include": ["app.ts", "styles/*.ts", "numeric.ts", "frame.ts"]
+  "include": ["app.ts", "styles/*.ts", "numeric.ts", "frame.ts", "profile/dashboard.ts"]
 }

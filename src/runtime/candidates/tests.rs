@@ -145,6 +145,40 @@ fn frame_rebuilds_large_dashboard_after_filtering() -> Result<()> {
     mount.dispose()
 }
 
+#[test]
+fn sorted_virtual_rows_preserve_ties_and_restore_input_order() -> Result<()> {
+    use crate::{Event, cli::Scenario, scene};
+    // At one million rows every amount occurs twice, including the highest.
+    let count = 1_000_000;
+    let data = scene::data(Scenario::List { count });
+    let program = Program::dashboard("direct", &data)?;
+    let mut mount = scene::app(&program).mount()?;
+    let sort = mount
+        .target(mount.document.query_selector(".sort").unwrap().unwrap())
+        .unwrap();
+    let numbers = |mount: &Mount| {
+        mount
+            .document
+            .query_selector_all(".order__number")
+            .unwrap()
+            .into_iter()
+            .map(|id| mount.document.get_node(id).unwrap().text_content())
+            .collect::<Vec<_>>()
+    };
+    let initial = numbers(&mount);
+    mount.send(sort, Event::Click)?;
+    let expected: Vec<_> = scene::dashboard::list_order(count, true)
+        .into_iter()
+        .take(initial.len())
+        .map(|index| scene::dashboard::order(index as usize).number_text())
+        .collect();
+    assert_ne!(initial, expected);
+    assert_eq!(numbers(&mount), expected);
+    mount.send(sort, Event::Click)?;
+    assert_eq!(numbers(&mount), initial);
+    mount.dispose()
+}
+
 fn id(mount: &Mount, name: &str) -> NodeId {
     mount
         .document

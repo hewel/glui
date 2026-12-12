@@ -27,6 +27,8 @@ pub(super) struct Bundle {
     codec: Codec,
     code: &'static [u8],
     #[cfg(test)]
+    pub(super) name: &'static str,
+    #[cfg(test)]
     pub(super) source_bytes: usize,
     css: &'static str,
     classes: &'static [&'static str],

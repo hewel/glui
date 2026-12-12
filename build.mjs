@@ -19,8 +19,8 @@ function register(name, codec, script, css = "", classes = []) {
   console.log(`Built ${name}.js (${Buffer.byteLength(script)} bytes)`)
 }
 
-async function bundle(codec) {
-  const entries = profile ? ["app.ts", "profile/dashboard.ts", "profile/workload.js"] : ["app.ts"]
+async function bundle(codec, edition = "", probe) {
+  const entries = edition ? ["profile/dashboard.ts"] : profile ? ["app.ts", "profile/dashboard.ts", "profile/workload.js"] : ["app.ts"]
   const result = await Bun.build({
     entrypoints: entries.map((path) => root + path),
     naming: "[name].[ext]",
@@ -28,8 +28,8 @@ async function bundle(codec) {
     target: "browser",
     conditions: ["production"],
     minify: true,
-    define: { BLITZ_STYLE_OPS: "false" },
-    plugins: codec === "Direct" ? [] : [{
+    define: { BLITZ_STYLE_OPS: "false", EFFECT_BENCH_TUNED: String(edition !== "plain") },
+    plugins: probe ? [probe] : codec === "Direct" ? [] : [{
       name: "select-encoder",
       setup(build) {
         build.onResolve({ filter: /\/encoder\.ts$/ }, () => ({ path: "encoder", namespace: "candidate" }))
@@ -43,7 +43,7 @@ async function bundle(codec) {
   if (!result.success) throw new AggregateError(result.logs, "Bundle failed")
   for (const output of result.outputs) {
     const name = output.path.split("/").pop().slice(0, -3)
-    const suffix = codec === "Direct" ? "" : `-${codec.toLowerCase()}`
+    const suffix = edition ? `-${edition}` : codec === "Direct" ? "" : `-${codec.toLowerCase()}`
     const script = await output.text()
     if (name === "app" && codec === "Direct" && profile) {
       writeFileSync(outdir + "app.js", script)
@@ -57,6 +57,9 @@ await bundle("Direct")
 if (profile) {
   await bundle("Numeric")
   await bundle("Frame")
+  const { phaseProbe } = await import("./profile/probe.mjs")
+  await bundle("Direct", "plain")
+  for (const name of ["phases", "host"]) await bundle("Direct", name, phaseProbe(name))
   const { buildStyles } = await import("./styles/build.mjs")
   const { plain, compact, css, classes } = await buildStyles()
   writeFileSync(outdir + "disclosure.css", css)

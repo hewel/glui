@@ -4,6 +4,11 @@ cd "$(dirname "$0")"
 bun ./build.mjs --profile
 if [ "$#" -gt 0 ]; then
     case "$1" in
+        phases)
+            cargo test --release --locked --features gui-bench --lib runtime::profile::dashboard_phases \
+                -- --ignored --exact --test-threads=1
+            exec bun ./profile/phases.mjs
+            ;;
         memory)
             if [ "$#" -eq 1 ]; then
                 set -- memory --rows 300

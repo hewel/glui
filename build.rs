@@ -49,7 +49,13 @@ fn build_bundles(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         let digest = artifact::digest(version, protocol, codec, &code, css, classes);
         fs::write(out.join(format!("{name}.ibc")), code)?;
         let key = name.to_ascii_uppercase().replace('-', "_");
-        if name.starts_with("app-") || name.starts_with("workload") {
+        if name.starts_with("app-")
+            || name.starts_with("workload")
+            || matches!(
+                name,
+                "dashboard-plain" | "dashboard-phases" | "dashboard-host"
+            )
+        {
             writeln!(declarations, "#[cfg(test)]")?;
         }
         writeln!(
@@ -57,7 +63,7 @@ fn build_bundles(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
             r#"pub(super) const {key}: Bundle = Bundle {{
             codec: Codec::{codec}, code: include_bytes!("{name}.ibc"),
             css: {css:?}, classes: &{classes:?}, digest: "{digest}",
-            #[cfg(test)] source_bytes: {},
+            #[cfg(test)] name: "{name}", #[cfg(test)] source_bytes: {},
         }};"#,
             script.len()
         )?;

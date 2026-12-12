@@ -29,7 +29,7 @@ struct Trial {
     mount: Mount,
     runtime: Runtime,
     css_bytes: usize,
-    js_bytes: usize,
+    bundle: Bundle,
     renderer: Option<VelloCpuImageRenderer>,
     pixels: Vec<u8>,
     cold_ns: u64,
@@ -61,7 +61,7 @@ impl Trial {
         Ok(Self {
             mount,
             runtime,
-            js_bytes: bundle.source_bytes + include_str!("../../profile/timed.js").len(),
+            bundle,
             css_bytes: app.css.len(),
             renderer,
             pixels: Vec::new(),
@@ -81,6 +81,7 @@ impl Trial {
         let json = codec == Codec::Json;
         let mut wire = 0;
         let mut raw = None;
+        let mut phases = None;
         let (mut words, mut capacity, mut hits, mut misses) = (0, 0, 0, 0);
         let frame;
         let (prepared, call, js, encode, ops, vm) = if let Some(frames) = &mut transport.frames {
@@ -109,6 +110,9 @@ impl Trial {
             let result = ArrayView::new(&runtime.vm, result).context("missing timing envelope")?;
             let ns = |field| (result.get(field).unwrap().as_f64().unwrap() * 1e6).round() as u64;
             let (js, encode) = (ns(1), ns(2));
+            if result.len() == 4 {
+                phases = result.get(3);
+            }
             let batch = result.get(0).unwrap();
             let ops = if json {
                 let encoded = as_str_cow(&runtime.vm, batch).context("expected JSON batch")?;
@@ -171,9 +175,11 @@ impl Trial {
             .filter(|op| matches!(op, Op::Element(..) | Op::Text(..)))
             .count();
         let removed = initial_nodes + created - nodes.len();
-        Ok(json!({
+        let mut sample = json!({
             "codec": format!("{codec:?}").to_lowercase(),
-            "vocab_B": vocabulary, "manifest_B": manifest, "css_B": self.css_bytes, "script_B": self.js_bytes,
+            "bundle": self.bundle.name,
+            "vocab_B": vocabulary, "manifest_B": manifest, "css_B": self.css_bytes,
+            "script_B": self.bundle.source_bytes + include_str!("../../profile/timed.js").len(),
             "class_B": classes, "variables": variables, "words": words, "capacity_B": capacity * 4,
             "hits": hits, "misses": misses,
             "ops": ops.len(), "nodes": nodes.len(), "created": created, "removed": removed,
@@ -188,7 +194,12 @@ impl Trial {
             "decode": decoded - prepared - call, "preflight": checked - decoded,
             "raw": raw, "bridge": checked.saturating_sub(js), "replay": replayed - checked,
             "layout": layout, "paint": paint, "total": replayed + layout + paint
-        }))
+        });
+        if let Some(details) = phases {
+            let details = as_str_cow(vm, details).context("expected dashboard phase timings")?;
+            sample["phases"] = serde_json::from_str(&details)?;
+        }
+        Ok(sample)
     }
 }
 
@@ -387,20 +398,51 @@ fn micro(output: &mut BufWriter<File>, workload: &str, count: usize) -> Result<(
     pair.finish()
 }
 
-fn dashboard(output: &mut BufWriter<File>, scenario: Scenario, run: usize) -> Result<()> {
+#[test]
+#[ignore = "run with ./profile.sh phases on an otherwise idle host"]
+fn dashboard_phases() -> Result<()> {
+    let mut output = BufWriter::new(File::create("build/phases.jsonl")?);
+    for scenario in [
+        Scenario::App { count: 300 },
+        Scenario::List { count: 10_000 },
+    ] {
+        for run in 0..6 {
+            dashboard(&mut output, scenario, run, true)?;
+        }
+    }
+    output.flush()?;
+    Ok(())
+}
+
+fn dashboard(
+    output: &mut BufWriter<File>,
+    scenario: Scenario,
+    run: usize,
+    split: bool,
+) -> Result<()> {
     let name = match scenario {
         Scenario::App { count } => format!("app-{count}"),
         Scenario::List { count } => format!("list-{count}"),
     };
-    let mut pair = Pair::new(
-        name,
-        Some(&scene::data(scenario)),
+    let variants: &[_] = if split {
+        &[
+            (DASHBOARD_PLAIN, false),
+            (DASHBOARD, false),
+            (DASHBOARD_PHASES, false),
+            (DASHBOARD_HOST, false),
+        ]
+    } else {
         &[
             (DASHBOARD, true),
             (DASHBOARD, false),
             (DASHBOARD_NUMERIC, false),
             (DASHBOARD_FRAME, false),
-        ],
+        ]
+    };
+    let mut pair = Pair::new(
+        name,
+        Some(&scene::data(scenario)),
+        variants,
         true,
         run,
         output,
@@ -447,19 +489,22 @@ fn dashboard(output: &mut BufWriter<File>, scenario: Scenario, run: usize) -> Re
     }
     let list = matches!(scenario, Scenario::List { .. });
     let scroller = pair.target(if list { ".list__rows" } else { ".content" });
-    let mut scroll = None;
-    for trial in &mut pair.trials {
-        let id = trial.mount.nodes.native(scroller).unwrap();
-        let dom = &mut trial.mount.document;
-        dom.scroll_node_by(id, 0., if list { -5200. } else { -520. });
-        let data = dom.get_node(id).unwrap().scroll_event_data();
-        assert!(data.scroll_top > 0.);
-        scroll = Some(Event::Scroll {
-            top: data.scroll_top,
-            height: data.client_height,
-        });
-    }
-    pair.step("scroll", Request::Event(scroller, &scroll.unwrap()), 0)?;
+    let scroll = |pair: &mut Pair<'_>, delta, action, group| {
+        let mut viewport = None;
+        for trial in &mut pair.trials {
+            let id = trial.mount.nodes.native(scroller).unwrap();
+            let dom = &mut trial.mount.document;
+            dom.scroll_node_by(id, 0., delta);
+            let data = dom.get_node(id).unwrap().scroll_event_data();
+            assert!(data.scroll_top > 0.);
+            viewport = Some(Event::Scroll {
+                top: data.scroll_top,
+                height: data.client_height,
+            });
+        }
+        pair.step(action, Request::Event(scroller, &viewport.unwrap()), group)
+    };
+    scroll(&mut pair, if list { -5200. } else { -520. }, "scroll", 0)?;
     capture(&pair, "scroll")?;
     if list {
         let rows = pair.trials[0]
@@ -472,6 +517,11 @@ fn dashboard(output: &mut BufWriter<File>, scenario: Scenario, run: usize) -> Re
             (25..40).contains(&rows),
             "expected a window plus overscan, got {rows}"
         );
+        if split {
+            // A second, overlapping viewport exercises reuse, unlike the large jump.
+            let row = scene::dashboard::ORDER_ROW_HEIGHT;
+            scroll(&mut pair, -f64::from(row), "scroll-row", 1)?;
+        }
     }
     pair.finish()
 }
@@ -569,7 +619,7 @@ fn paired_turns() -> Result<()> {
         Scenario::List { count: 10_000 },
     ] {
         for run in 0..4 {
-            dashboard(&mut output, scenario, run)?;
+            dashboard(&mut output, scenario, run, false)?;
         }
     }
     for run in 0..4 {
