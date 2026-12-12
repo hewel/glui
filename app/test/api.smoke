@@ -1,0 +1,47 @@
+http_fixture
+# All URLs resolve against an ephemeral loopback fixture owned by the runner.
+focused url
+click_id send
+see 网址不可用
+input_at url | $ORIGIN/json
+key url | Ctrl+Enter
+await_idle
+see HTTP 200
+see JSON
+see   "answer": 42
+click_id method
+click_id method-post
+input_at url | $ORIGIN/echo
+input_at header-0-name | X-Smoke
+input_at header-0-value | local
+click_id add-header
+input_at header-1-name | Content-Type
+input_at header-1-value | application/json
+input_at body | {"count":2}
+click_id send
+await_idle
+see HTTP 201
+see   "sent": true,
+see   "token": "[已隐藏]",
+see   "trace": "[已隐藏]"
+absent   "token": "fixture-secret",
+absent   "trace": "local"
+click_id method
+click_id method-get
+click_id header-0-remove
+click_id header-1-remove
+input_at body | 
+input_at url | $ORIGIN/slow
+click_id send
+see 正在等待响应…
+click_id cancel
+see 已取消等待
+input_at url | $ORIGIN/missing
+click_id send
+await_idle
+see HTTP 404
+see 文本
+see Not here
+frame 700x620
+see 请求
+see 响应

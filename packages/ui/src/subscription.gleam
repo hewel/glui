@@ -14,6 +14,7 @@ pub opaque type Subscription(msg) {
   Open(msg)
   Close(msg)
   Theme(fn(String) -> msg)
+  Platform(String, fn(String) -> msg)
 }
 
 pub fn none() -> Subscription(msg) {
@@ -73,6 +74,15 @@ pub fn theme(then: fn(String) -> msg) -> Subscription(msg) {
   Theme(then)
 }
 
+/// Receive the text payload of a named desktop event. Some events require
+/// declarations, for example `menu`, `tray`, `global-shortcut`, or `file_drop`.
+pub fn platform(
+  name: String,
+  callback: fn(String) -> msg,
+) -> Subscription(msg) {
+  Platform(name, callback)
+}
+
 pub fn map(
   subscription: Subscription(a),
   transform: fn(a) -> b,
@@ -93,5 +103,6 @@ pub fn map(
     Open(message) -> Open(transform(message))
     Close(message) -> Close(transform(message))
     Theme(then) -> Theme(fn(theme) { transform(then(theme)) })
+    Platform(name, then) -> Platform(name, fn(data) { transform(then(data)) })
   }
 }

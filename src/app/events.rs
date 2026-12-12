@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use ui_vm::Value;
 
-use super::{App, NodeId, Scene};
+use super::{App, NodeId, Scene, budget::Budget};
 
 pub(super) struct Handler {
     pub name: String,
@@ -25,6 +25,25 @@ pub(super) struct Attributes {
     pub mode: String,
     pub scope: String,
     pub image: String,
+    pub canvas: String,
+    pub font: String,
+    pub direction: String,
+    pub locale: String,
+    pub contrast: String,
+    pub description: String,
+    pub a11y_hidden: bool,
+    pub a11y_private: bool,
+    pub decorations: bool,
+    pub transparent: bool,
+    pub window_persist: bool,
+    pub drag_region: bool,
+    pub drag_source: bool,
+    pub gesture_scope: bool,
+    pub a11y_level: Option<usize>,
+    pub a11y_expanded: Option<bool>,
+    pub a11y_value: Option<f64>,
+    pub a11y_min: Option<f64>,
+    pub a11y_max: Option<f64>,
     pub tab_index: i32,
     pub disabled: bool,
     pub selected: bool,
@@ -45,6 +64,25 @@ impl Default for Attributes {
             mode: String::new(),
             scope: String::new(),
             image: String::new(),
+            canvas: String::new(),
+            font: String::new(),
+            direction: String::new(),
+            locale: String::new(),
+            contrast: String::new(),
+            description: String::new(),
+            a11y_hidden: false,
+            a11y_private: false,
+            decorations: true,
+            transparent: false,
+            window_persist: false,
+            drag_region: false,
+            drag_source: false,
+            gesture_scope: false,
+            a11y_level: None,
+            a11y_expanded: None,
+            a11y_value: None,
+            a11y_min: None,
+            a11y_max: None,
             tab_index: i32::MIN,
             disabled: false,
             selected: false,
@@ -59,15 +97,60 @@ impl Default for Attributes {
 }
 
 impl Attributes {
-    pub(super) fn set(&mut self, key: &str, value: &str) -> Result<()> {
+    pub(super) fn set(&mut self, key: &str, value: &str, budget: &mut Budget) -> Result<()> {
+        budget.charge_attribute_work(value.len())?;
+        let mut replace = |target: &mut String, prefix: &str| -> Result<()> {
+            let bytes = prefix.len() + value.len();
+            budget.replace_bytes(target.capacity(), bytes)?;
+            if key == "canvas" {
+                super::canvas::validate(value)?;
+            }
+            if target.capacity() == bytes {
+                target.clear();
+            } else {
+                *target = String::with_capacity(bytes);
+            }
+            target.push_str(prefix);
+            target.push_str(value);
+            Ok(())
+        };
         match key {
-            "id" => value.clone_into(&mut self.id),
-            "role" => value.clone_into(&mut self.role),
-            "label" => value.clone_into(&mut self.label),
-            "mode" => value.clone_into(&mut self.mode),
-            "scope" => value.clone_into(&mut self.scope),
-            "image" => value.clone_into(&mut self.image),
-            "icon" => self.image = format!("icon:{value}"),
+            "id" => replace(&mut self.id, "")?,
+            "role" => replace(&mut self.role, "")?,
+            "label" => replace(&mut self.label, "")?,
+            "mode" => replace(&mut self.mode, "")?,
+            "scope" => replace(&mut self.scope, "")?,
+            "image" => replace(&mut self.image, "")?,
+            "canvas" => replace(&mut self.canvas, "")?,
+            "font" => replace(&mut self.font, "")?,
+            "direction" if matches!(value, "" | "auto" | "rtl" | "ltr") => {
+                replace(&mut self.direction, "")?
+            }
+            "locale" => replace(&mut self.locale, "")?,
+            "contrast" if matches!(value, "" | "normal" | "high") => {
+                replace(&mut self.contrast, "")?
+            }
+            "description" => replace(&mut self.description, "")?,
+            "a11y_hidden" => self.a11y_hidden = value.parse()?,
+            "a11y_private" => self.a11y_private = value.parse()?,
+            "decorations" => self.decorations = value.parse()?,
+            "transparent" => self.transparent = value.parse()?,
+            "window_persist" => self.window_persist = value.parse()?,
+            "drag_region" => self.drag_region = value.parse()?,
+            "drag_source" => self.drag_source = value.parse()?,
+            "gesture_scope" => self.gesture_scope = value.parse()?,
+            "a11y_level" => self.a11y_level = Some(value.parse()?),
+            "a11y_expanded" => self.a11y_expanded = Some(value.parse()?),
+            "a11y_value" | "a11y_min" | "a11y_max" => {
+                let number = value.parse::<f64>()?;
+                ensure!(number.is_finite(), "expected finite accessibility value");
+                match key {
+                    "a11y_value" => self.a11y_value = Some(number),
+                    "a11y_min" => self.a11y_min = Some(number),
+                    _ => self.a11y_max = Some(number),
+                }
+            }
+            "icon" => replace(&mut self.image, "icon:")?,
             "tab_index" => self.tab_index = value.parse().context("invalid tab index")?,
             "disabled" => self.disabled = value.parse()?,
             "selected" => self.selected = value.parse()?,
@@ -81,7 +164,7 @@ impl Attributes {
         Ok(())
     }
 
-    pub(super) fn listen(&mut self, fields: &[Value]) -> Result<()> {
+    pub(super) fn listen(&mut self, fields: &[Value], budget: &mut Budget) -> Result<()> {
         let Value::Bool(capture) = fields[2] else {
             bail!("expected capture flag")
         };
@@ -89,8 +172,17 @@ impl Attributes {
             matches!(fields[3], Value::Closure(_)),
             "expected event callback"
         );
+        let name = fields[1].text()?;
+        let capacity = self.handlers.capacity();
+        let extra = if self.handlers.len() == capacity {
+            capacity.max(1)
+        } else {
+            0
+        };
+        budget.charge_bytes(name.len() + extra * size_of::<Handler>())?;
+        self.handlers.reserve_exact(extra);
         self.handlers.push(Handler {
-            name: fields[1].text()?.to_owned(),
+            name: name.to_owned(),
             capture,
             callback: fields[3].clone(),
         });
@@ -123,7 +215,13 @@ impl Scene {
 
 impl App {
     pub(super) fn dispatch(&mut self, id: NodeId, name: &str, data: &str) -> Result<bool> {
-        let cleanup = matches!(name, "blur" | "pointer_leave" | "pointer_cancel");
+        if self.tools.paused() {
+            return Ok(true);
+        }
+        let cleanup = matches!(
+            name,
+            "blur" | "pointer_leave" | "pointer_cancel" | "drag_cancel" | "drop_leave"
+        );
         if self.scene.blocked(id) && (!cleanup || self.scene.node(id).is_none()) {
             return Ok(true);
         }
@@ -142,7 +240,10 @@ impl App {
             for handler in handlers.iter().filter(|h| !h.capture && h.name == name) {
                 bubble.push(handler.callback.clone());
             }
-            if Some(i) == self.scene.modal {
+            if Some(i) == self.scene.modal
+                || (self.scene.nodes[i].attrs.gesture_scope
+                    && matches!(name, "drag_start" | "drag" | "drag_end" | "drag_cancel"))
+            {
                 break;
             }
         }

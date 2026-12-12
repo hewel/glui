@@ -62,6 +62,7 @@ pub fn heading(value: String, level: Int) -> ui.Node(msg) {
   }
   text(value)
   |> ui.attr("role", "heading")
+  |> ui.attr("a11y_level", int.to_string(int.clamp(level, 1, 6)))
   |> ui.label(value)
   |> lusx.inline([s.text_px(size), s.bold()])
 }
@@ -438,8 +439,13 @@ pub fn select(
       title <> "：" <> display,
       disabled || enabled == [],
     )
-    |> ui.selected(state.open)
+    |> ui.attr("a11y_expanded", case state.open {
+      True -> "true"
+      False -> "false"
+    })
     |> ui.on("click", fn(_) { change(toggle_select(state)) })
+    |> ui.on("expand", fn(_) { change(SelectState(..state, open: True)) })
+    |> ui.on("collapse", fn(_) { change(select_state(state.value)) })
     |> ui.listen("key_down", False, fn(key) {
       let #(next, handled) = select_key(state, enabled, key)
       #(change(next), handled)
@@ -598,12 +604,17 @@ pub fn slider(
         s.border(2, 0xffffff),
       ]),
   ])
-  |> control(
-    id,
-    "slider",
-    title <> "：" <> int.to_string(value),
-    disabled || min == max,
-  )
+  |> control(id, "slider", title, disabled || min == max)
+  |> ui.attr("a11y_value", int.to_string(value))
+  |> ui.attr("a11y_min", int.to_string(min))
+  |> ui.attr("a11y_max", int.to_string(max))
+  |> ui.on("set_value", fn(raw) {
+    let next = case int.parse(raw) {
+      Ok(next) -> int.clamp(next, min, max)
+      Error(_) -> value
+    }
+    change(next)
+  })
   |> ui.on("click", from_pointer)
   |> ui.on("drag", from_pointer)
   |> ui.listen("key_down", False, fn(key) {
@@ -638,7 +649,10 @@ pub fn progress(title: String, value: Int) -> ui.Node(msg) {
     ]),
   ])
   |> ui.attr("role", "progressbar")
-  |> ui.label(title <> "：" <> int.to_string(percent) <> "%")
+  |> ui.attr("a11y_value", int.to_string(percent))
+  |> ui.attr("a11y_min", "0")
+  |> ui.attr("a11y_max", "100")
+  |> ui.label(title)
   |> lusx.inline([
     s.w_percent(100),
     s.h(2),

@@ -1,0 +1,21 @@
+see 资源预览
+await_idle
+image 潮汐测绘图 · SVG
+key format-svg | ArrowRight
+focused format-png
+await_idle
+image 潮汐测绘图 · PNG
+click_id format-jpeg
+await_idle
+image 潮汐测绘图 · JPEG
+click_id format-webp
+await_idle
+image 潮汐测绘图 · WebP
+click_id asset-board
+see 浅色底板
+click_id format-svg
+await_idle
+image 潮汐测绘图 · SVG
+see COAST / 046
+frame 510x620
+image 潮汐测绘图 · SVG

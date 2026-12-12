@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 use src_span::SrcSpan;
 use ui_bytecode::{Package, Utility, ViewTag, Window};
 
+mod bundle;
 mod dev;
 pub(super) use dev::compile;
 mod lower;
@@ -19,6 +20,23 @@ mod view;
 type Result<T, E = (SrcSpan, &'static str)> = std::result::Result<T, E>;
 
 fn diagnostic(module: &Module, (span, reason): (SrcSpan, &'static str)) -> Error {
+    if std::env::var_os("GLEAM_UI_DIAGNOSTICS").is_some() {
+        let prefix = module.code.get(..span.start as usize).unwrap_or("");
+        let line = prefix.bytes().filter(|&b| b == b'\n').count();
+        let column = prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .encode_utf16()
+            .count();
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "source": "gleam-ui", "severity": 1, "file": format!("src/{}.gleam", module.name),
+                "line": line, "character": column, "message": reason
+            })
+        );
+    }
     Error::NativeView(Box::new(Diagnostic {
         title: "Cannot compile native application".into(),
         text: reason.into(),
@@ -99,7 +117,7 @@ fn lower(
             ));
         }
     };
-    let ir = view::View::analyze(root, scoped).map_err(|e| diagnostic(entry, e))?;
+    let ir = view::View::analyze(root, scoped, &modules).map_err(|e| diagnostic(entry, e))?;
     let (template, slots) = ir.emit();
     let mut source = entry;
     let program = lower::program(&modules, entry, view, &slots, &mut source)
@@ -107,6 +125,9 @@ fn lower(
     let window = window(entry).map_err(|e| diagnostic(entry, e))?;
     let package = Package {
         namespace: format!("{}.{}", entry.ast.type_info.package, name.replace('/', ".")),
+        permissions: bundle::permissions(entry).map_err(|e| diagnostic(entry, e))?,
+        symbols: bundle::symbols(entry, &modules, view),
+        assets: bundle::assets(out).map_err(|reason| diagnostic(entry, (start, reason)))?,
         window,
         template,
         program,
@@ -139,6 +160,7 @@ fn window(entry: &Module) -> Result<Window> {
         ] = elements.as_slice()
         && let Some(width) = w.to_u16().filter(|v| (1..=8192).contains(v))
         && let Some(height) = h.to_u16().filter(|v| (1..=8192).contains(v))
+        && u32::from(width) * u32::from(height) <= 16_777_216
     {
         return Ok(Window {
             title: convert_string_escape_chars(title).to_string(),
@@ -148,6 +170,6 @@ fn window(entry: &Module) -> Result<Window> {
     }
     Err((
         value.location,
-        "Expected pub const window = #(\"Title\", width, height) with dimensions from 1 to 8192.",
+        "Expected pub const window = #(\"Title\", width, height) with dimensions from 1 to 8192 and at most 16,777,216 pixels.",
     ))
 }

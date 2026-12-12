@@ -1,27 +1,80 @@
-use std::ops::Range;
+use std::{cell::RefCell, collections::HashMap, ops::Range};
 
-use anyrender::{Glyph, GlyphPixelSnap, PaintScene};
+use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
 use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
 use parley::{
-    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontWeight, Layout, LayoutContext,
-    LineHeight, OverflowWrap, PositionedLayoutItem, Selection, StyleProperty,
+    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontFamilyName,
+    FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem, Selection,
+    StyleProperty,
 };
-use peniko::{Color, Fill};
+use peniko::{Blob, Color, Fill};
 use taffy::prelude::{AvailableSpace, Size};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::AA;
+use super::{AA, ValueForText};
 use crate::app::style::{TextAlign, TextStyle, TextWrap};
 
 #[derive(Default)]
 pub(super) struct Shaper {
     fonts: FontContext,
+    faces: HashMap<String, Option<usize>>,
+    families: Vec<String>,
     context: LayoutContext<()>,
     scratch: String,
     boundaries: Vec<usize>,
+    labels: HashMap<Box<str>, ShapedLabel>,
+}
+
+struct ShapedLabel {
+    style: TextStyle,
+    scale: f32,
+    layout: Layout<()>,
 }
 
 impl Shaper {
+    pub fn refresh_fonts(&mut self) {
+        self.labels.clear();
+        if !self.faces.is_empty() {
+            self.fonts = FontContext::default();
+            self.faces.clear();
+            self.families.clear();
+        }
+    }
+
+    pub fn font(&mut self, name: &str) -> Option<usize> {
+        if let Some(&face) = self.faces.get(name) {
+            return face;
+        }
+        let id = self.families.len();
+        let family = if let Some(path) = name.strip_prefix("asset:") {
+            crate::resources::get(path).and_then(|bytes| {
+                if bytes.len() > 16 * 1024 * 1024 {
+                    return None;
+                }
+                // Bind to this packaged file, not an installed face that happens
+                // to use the same metadata family name.
+                let family = format!("Gleam Asset #{id}");
+                let info = parley::fontique::FontInfoOverride {
+                    family_name: Some(&family),
+                    ..Default::default()
+                };
+                let faces = self
+                    .fonts
+                    .collection
+                    .register_fonts(Blob::new(bytes), Some(info));
+                (!faces.is_empty()).then_some(family)
+            })
+        } else {
+            Some(name.to_owned())
+        };
+        let registered = family.map(|family| {
+            self.families.push(family);
+            id
+        });
+        self.faces.insert(name.to_owned(), registered);
+        registered
+    }
+
     pub fn shape(
         &mut self,
         layout: &mut Layout<()>,
@@ -33,6 +86,16 @@ impl Shaper {
         let mut builder = self
             .context
             .ranged_builder(&mut self.fonts, value, scale, true);
+        if let Some(font) = style.font {
+            let name = &self.families[font];
+            if let Some(family) = FontFamilyName::parse(name) {
+                builder.push_default(StyleProperty::FontFamily(FontFamily::from(family)));
+            }
+        }
+        if let Some(locale) = style.locale {
+            builder.push_default(StyleProperty::Locale(Some(locale)));
+        }
+        builder.set_base_direction(style.base_direction);
         builder.push_default(StyleProperty::FontSize(style.size));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
         if style.tracking != 0.0 {
@@ -114,18 +177,23 @@ pub(super) struct TextBlock {
     boundary_map: Vec<usize>,
     original_len: usize,
     pub placeholder: bool,
+    fragment: RefCell<Option<(Color, Scene)>>,
 }
 
 impl TextBlock {
     pub fn rebuild(
         &mut self,
         shaper: &mut Shaper,
-        value: &str,
+        text: ValueForText<'_>,
         style: TextStyle,
         scale: f32,
-        password: bool,
-        placeholder: bool,
+        cacheable: bool,
     ) {
+        let ValueForText {
+            value,
+            password,
+            placeholder,
+        } = text;
         self.original_len = if placeholder { 0 } else { value.len() };
         self.placeholder = placeholder;
         self.boundary_map.clear();
@@ -140,6 +208,28 @@ impl TextBlock {
             self.boundary_map.push(value.len());
             shaper.shape(&mut self.layout, &display, style, scale, None);
             shaper.scratch = display;
+        } else if cacheable && value.len() <= 128 {
+            // A virtualized row may have a different identity but the same
+            // caption. Share shaping, not width-dependent line breaking.
+            if let Some(hit) = shaper.labels.get(value)
+                && hit.style == style
+                && hit.scale == scale
+            {
+                self.layout.clone_from(&hit.layout);
+            } else {
+                shaper.shape(&mut self.layout, value, style, scale, None);
+                if shaper.labels.len() == 256 {
+                    shaper.labels.clear();
+                }
+                shaper.labels.insert(
+                    value.into(),
+                    ShapedLabel {
+                        style,
+                        scale,
+                        layout: self.layout.clone(),
+                    },
+                );
+            }
         } else {
             shaper.shape(&mut self.layout, value, style, scale, None);
         }
@@ -150,6 +240,7 @@ impl TextBlock {
         self.bounds_at = None;
         self.use_ellipsis = false;
         self.caret = None;
+        *self.fragment.get_mut() = None;
     }
 
     pub fn to_shaped(&self, original: usize) -> usize {
@@ -212,6 +303,7 @@ impl TextBlock {
 
     fn reflow(&mut self, width: Option<f32>) {
         if !self.broken || self.line_width != width {
+            *self.fragment.get_mut() = None;
             self.layout.break_all_lines(width);
             self.line_width = width;
             self.broken = true;
@@ -263,6 +355,7 @@ impl TextBlock {
         let changed = self.bounds_at != Some(width);
         self.reflow(wrap.then_some(width));
         if can_truncate && changed {
+            *self.fragment.get_mut() = None;
             self.use_ellipsis = self.max > width || self.layout.len() > 1;
             if self.use_ellipsis {
                 shaper.ellipsize(
@@ -275,6 +368,24 @@ impl TextBlock {
             }
         }
         self.bounds_at = Some(width);
+    }
+
+    pub fn draw(&self, target: &mut impl PaintScene, origin: Affine, ink: Color) {
+        let mut cache = self.fragment.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|(cached_ink, _)| *cached_ink != ink)
+        {
+            let mut fragment = cache
+                .take()
+                .map_or_else(Scene::new, |(_, fragment)| fragment);
+            fragment.reset();
+            draw_label(&mut fragment, self.visible(), Affine::IDENTITY, ink);
+            *cache = Some((ink, fragment));
+        }
+        if let Some((_, fragment)) = cache.as_ref() {
+            fragment.replay(target, origin);
+        }
     }
 
     pub fn visible(&self) -> &Layout<()> {
@@ -413,5 +524,26 @@ pub(super) fn draw_label(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicitly_selected_bundled_font_supplies_the_glyphs() {
+        let bytes = include_bytes!("../../../app/priv/assets/lusx-grid.ttf");
+        crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
+        let mut shaper = Shaper::default();
+        let style = TextStyle {
+            font: shaper.font("asset:test-grid.ttf"),
+            ..Default::default()
+        };
+        let mut layout = Layout::default();
+        shaper.shape(&mut layout, "COAST / 046", style, 1.0, None);
+        layout.break_all_lines(None);
+        let run = layout.lines().flat_map(|line| line.runs()).next().unwrap();
+        assert_eq!(run.font().data.data(), bytes);
     }
 }

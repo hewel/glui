@@ -9,6 +9,8 @@ use ui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
 
 mod contract;
 mod emit;
+mod opt;
+mod registers;
 mod scope;
 
 use contract::Contract;
@@ -110,7 +112,7 @@ pub(super) fn program<'a>(
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or((view.location, "A native bytecode function was not emitted."))?;
-    Ok(Program {
+    let mut program = Program {
         functions,
         init,
         update,
@@ -118,7 +120,9 @@ pub(super) fn program<'a>(
         subscriptions,
         effects: contract.effects,
         model_schema: contract.model_schema,
-    })
+    };
+    opt::program(&mut program);
+    Ok(program)
 }
 
 type Name<'a> = (&'a str, &'a str);

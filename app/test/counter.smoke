@@ -8,6 +8,20 @@ initial
 click 减少
 see -1
 changed
+rewind 2
+see 1
+click 增加
+see 1
+resume
+see -1
+debug F12
+debug F6
+debug F7
+debug F10
+see 0
+debug F9
+see -1
+debug Escape
 click 归零
 see 0
 initial

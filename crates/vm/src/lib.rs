@@ -65,8 +65,33 @@ impl Metadata {
 #[derive(Debug)]
 pub struct Closure {
     function: Id,
-    captures: Vec<Value>,
-    depth: usize,
+    captures: Captures,
+    depth: u8,
+}
+
+#[derive(Debug)]
+enum Captures {
+    None,
+    One(Value),
+    Many(Box<[Value]>),
+}
+
+impl Closure {
+    fn captureless(function: Id) -> Self {
+        Self {
+            function,
+            captures: Captures::None,
+            depth: 1,
+        }
+    }
+
+    fn captures(&self) -> &[Value] {
+        match &self.captures {
+            Captures::None => &[],
+            Captures::One(value) => std::slice::from_ref(value),
+            Captures::Many(values) => values,
+        }
+    }
 }
 
 impl Value {
@@ -74,7 +99,7 @@ impl Value {
         match self {
             Self::Variant(v) => usize::from(v.metadata.depth),
             Self::List(v) => usize::from(v.metadata().depth),
-            Self::Closure(v) => v.depth,
+            Self::Closure(v) => usize::from(v.depth),
             Self::Dict(v) => v.depth(),
             _ => 0,
         }
@@ -100,7 +125,7 @@ impl Value {
     }
 
     pub fn sequence(items: Vec<Value>) -> Result<Self> {
-        Ok(Self::List(Rc::new(Sequence::prepend(items, None)?)))
+        Ok(Self::List(Sequence::prepend(items, None)?))
     }
 
     pub fn string(s: impl Into<String>) -> Self {
@@ -155,7 +180,14 @@ impl Value {
         Ok(self.sequence_ref()?.iter())
     }
 
-    fn sequence_ref(&self) -> Result<&Sequence> {
+    /// Visits the values held by a list's storage, including discarded chunk
+    /// prefixes and cached flat entries. Intended for conservative memory
+    /// accounting; use [`Self::list_iter`] to traverse the logical list.
+    pub fn retained_list_iter(&self) -> Result<impl Iterator<Item = &Value>> {
+        Ok(self.sequence_ref()?.retained_items())
+    }
+
+    fn sequence_ref(&self) -> Result<&Rc<Sequence>> {
         match self {
             Self::List(items) => Ok(items),
             _ => bail!("expected a list"),
@@ -199,12 +231,11 @@ pub struct Vm {
 }
 
 impl Vm {
+    /// Verifies the complete program, including functions not called by an entry point.
     pub fn new(program: Program) -> Result<Self> {
         verify::program(&program)?;
-        Ok(Self {
-            program,
-            execution: exec::Execution::new(),
-        })
+        let execution = exec::Execution::new(&program);
+        Ok(Self { program, execution })
     }
 
     pub fn program(&self) -> &Program {
@@ -217,29 +248,37 @@ impl Vm {
     }
 
     pub fn call(&mut self, id: Id, args: &[&Value]) -> Result<Value> {
-        let function = exec::target(&self.program, id, args.len())?;
+        exec::target(&self.program, id, args.len())?;
         self.execution
-            .call(&self.program, function, &[], args.iter().copied(), 0)
+            .call(&self.program, id, &[], args.iter().copied(), 0)
     }
 
     pub fn apply(&mut self, fun: &Value, args: &[&Value]) -> Result<Value> {
         let closure = fun.closure()?;
-        let function = exec::target(
+        exec::target(
             &self.program,
             closure.function,
-            closure.captures.len() + args.len(),
+            closure
+                .captures()
+                .len()
+                .checked_add(args.len())
+                .context("closure arity overflow")?,
         )?;
         self.execution.call(
             &self.program,
-            function,
-            &closure.captures,
+            closure.function,
+            closure.captures(),
             args.iter().copied(),
             0,
         )
     }
 
+    /// Compares values for retained UI reuse, distinguishing observable
+    /// representations such as `0.0` and `-0.0`, including inside captures.
+    /// This does not implement Gleam's `==` operator.
     pub fn same(&mut self, a: &Value, b: &Value) -> Result<bool> {
-        self.execution.same(a, b, 0)
+        self.execution
+            .compare(a, b, 0, exec::Comparison::Representation)
     }
 }
 

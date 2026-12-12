@@ -1,10 +1,16 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use super::Result;
 use crate::{
-    ast::{CallArg, ImplicitCallArgOrigin, TypedExpr as Expr},
+    ast::{
+        BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedConstant, TypedExpr as Expr,
+        TypedFunction, TypedStatement,
+    },
+    build::Module,
     strings::convert_string_escape_chars,
+    type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
+use ecow::EcoString;
 use num_traits::ToPrimitive;
 use ui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
 
@@ -19,6 +25,7 @@ enum Part<'a> {
     Element {
         kind: Kind,
         style: Style,
+        text: String,
         label: Option<&'a Expr>,
         placeholder: String,
         click: Option<&'a Expr>,
@@ -28,14 +35,26 @@ enum Part<'a> {
 }
 
 fn call(expr: &Expr) -> Option<(&str, &str, &[CallArg<Expr>])> {
-    if let Expr::Call { fun, arguments, .. } = expr
-        && let Expr::ModuleSelect {
-            module_name, label, ..
-        } = fun.as_ref()
-    {
-        Some((module_name, label, arguments))
-    } else {
-        None
+    let Expr::Call { fun, arguments, .. } = expr else {
+        return None;
+    };
+    if let Some((module, name)) = fun.module_function_name() {
+        return Some((module.as_str(), name.as_str(), arguments));
+    }
+    match fun.as_ref() {
+        Expr::ModuleSelect {
+            module_name,
+            label,
+            constructor: ModuleValueConstructor::Record { .. },
+            ..
+        } => Some((module_name.as_str(), label.as_str(), arguments)),
+        Expr::Var { constructor, .. } => match &constructor.variant {
+            ValueConstructorVariant::Record { module, name, .. } => {
+                Some((module.as_str(), name.as_str(), arguments))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -50,13 +69,73 @@ fn list(expr: &Expr) -> Option<&[Expr]> {
     }
 }
 
+struct Layers<'a> {
+    styles: Vec<&'a Expr>,
+    click: Option<&'a Expr>,
+}
+
+fn modifier(module: &str, name: &str) -> bool {
+    matches!(
+        (module, name),
+        ("lusx", "inline") | ("ui", "Styled" | "on_click" | "OnClick")
+    )
+}
+
+impl<'a> Layers<'a> {
+    fn push(&mut self, module: &str, name: &str, arg: &'a Expr) -> Option<()> {
+        match (module, name) {
+            ("lusx", "inline") | ("ui", "Styled") => self.styles.push(arg),
+            ("ui", "on_click" | "OnClick") if self.click.is_none() => self.click = Some(arg),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn peel(&mut self, expr: &'a Expr, depth: usize) -> Option<&'a Expr> {
+        if depth == 64 {
+            return None;
+        }
+        if let Expr::Pipeline {
+            first_value,
+            assignments,
+            finally,
+            ..
+        } = expr
+        {
+            let base = self.peel(&first_value.value, depth + 1)?;
+            for step in assignments
+                .iter()
+                .map(|(a, _)| a.value.as_ref())
+                .chain([finally.as_ref()])
+            {
+                let (module, name, [input, arg]) = call(step)? else {
+                    return None;
+                };
+                if input.implicit != Some(ImplicitCallArgOrigin::Pipe) {
+                    return None;
+                }
+                self.push(module, name, &arg.value)?;
+            }
+            return Some(base);
+        }
+        if let Some((module, name, [base, arg])) = call(expr)
+            && modifier(module, name)
+        {
+            let base = self.peel(&base.value, depth + 1)?;
+            self.push(module, name, &arg.value)?;
+            return Some(base);
+        }
+        Some(expr)
+    }
+}
+
 impl<'a> View<'a> {
-    pub(super) fn analyze(root: &'a Expr, scoped: bool) -> Result<Self> {
+    pub(super) fn analyze(root: &'a Expr, scoped: bool, modules: &[&'a Module]) -> Result<Self> {
         let mut view = Self::default();
         if scoped {
             view.fragment(root, None);
         } else {
-            view.visit(root, None)?;
+            view.visit(root, None, &Evaluator::new(modules), 0)?;
         }
         Ok(view)
     }
@@ -65,68 +144,61 @@ impl<'a> View<'a> {
         self.sites.push((parent, Part::Fragment(expr)));
     }
 
-    fn visit(&mut self, expr: &'a Expr, parent: Option<usize>) -> Result<()> {
-        let mut style = Style::default();
-        let mut click = None;
-        let base = if let Expr::Pipeline {
-            first_value,
-            assignments,
-            finally,
-            ..
-        } = expr
-        {
-            for step in assignments
-                .iter()
-                .map(|(a, _)| a.value.as_ref())
-                .chain([finally.as_ref()])
-            {
-                let Some((module, name, [input, arg])) = call(step) else {
-                    return Ok(self.fragment(expr, parent));
-                };
-                if input.implicit != Some(ImplicitCallArgOrigin::Pipe) {
-                    return Ok(self.fragment(expr, parent));
-                }
-                match (module, name) {
-                    ("lusx", "inline") if styles(&arg.value, &mut style, StyleRule::default())? => {
-                        ()
-                    }
-                    ("ui", "on_click") if click.is_none() => click = Some(&arg.value),
-                    _ => return Ok(self.fragment(expr, parent)),
-                }
-            }
-            first_value.value.as_ref()
-        } else {
-            expr
+    fn visit(
+        &mut self,
+        expr: &'a Expr,
+        parent: Option<usize>,
+        evaluator: &Evaluator<'_>,
+        depth: usize,
+    ) -> Result<()> {
+        let mut layers = Layers {
+            styles: Vec::new(),
+            click: None,
         };
+        let Some(base) = layers.peel(expr, 0).filter(|_| depth < 64) else {
+            return Ok(self.fragment(expr, parent));
+        };
+        let mut style = Style::default();
+        for layer in layers.styles {
+            let Some(value) = evaluator.evaluate(layer) else {
+                return Ok(self.fragment(expr, parent));
+            };
+            if !apply_styles(&mut style, StyleRule::default(), &value, &mut 4096)
+                .map_err(|e| (layer.location(), e))?
+            {
+                return Ok(self.fragment(expr, parent));
+            }
+        }
+        let mut click = layers.click;
         let mut label = None;
         let mut children = &[][..];
         let mut input = None;
         let mut placeholder = String::new();
         let kind = match call(base) {
-            Some(("ui", name @ ("row" | "column"), [arg])) => {
+            Some(("ui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
                 let Some(items) = list(&arg.value) else {
                     return Ok(self.fragment(expr, parent));
                 };
                 children = items;
-                if name == "row" {
+                if matches!(name, "row" | "Row") {
                     Kind::Row
                 } else {
                     Kind::Column
                 }
             }
-            Some(("ui", name @ ("text" | "button"), [arg])) => {
+            Some(("ui", name @ ("text" | "Text" | "button" | "Button"), [arg])) => {
                 label = Some(&arg.value);
-                if name == "text" {
+                if matches!(name, "text" | "Text") {
                     Kind::Text
                 } else {
                     Kind::Button
                 }
             }
-            Some(("ui", "input", [text, hint, change, submit])) if click.is_none() => {
-                let Expr::String { value, .. } = &hint.value else {
+            Some(("ui", "input" | "Input", [text, hint, change, submit])) if click.is_none() => {
+                let Some(Static::Text(value)) = evaluator.evaluate(&hint.value) else {
                     return Ok(self.fragment(expr, parent));
                 };
-                placeholder = convert_string_escape_chars(value).to_string();
+                placeholder = value.to_string();
                 label = Some(&text.value);
                 input = Some(&change.value);
                 click = Some(&submit.value);
@@ -143,12 +215,20 @@ impl<'a> View<'a> {
                 "Each button needs exactly one ui.on_click.",
             ));
         }
+        let text = match label.and_then(|expr| evaluator.evaluate(expr)) {
+            Some(Static::Text(value)) => {
+                label = None;
+                value.to_string()
+            }
+            _ => String::new(),
+        };
         let index = self.sites.len();
         self.sites.push((
             parent,
             Part::Element {
                 kind,
                 style,
+                text,
                 label,
                 placeholder,
                 click,
@@ -156,7 +236,7 @@ impl<'a> View<'a> {
             },
         ));
         for child in children {
-            self.visit(child, Some(index))?;
+            self.visit(child, Some(index), evaluator, depth + 1)?;
         }
         Ok(())
     }
@@ -176,6 +256,7 @@ impl<'a> View<'a> {
                 Part::Element {
                     kind,
                     style,
+                    text,
                     label,
                     placeholder,
                     click,
@@ -183,19 +264,12 @@ impl<'a> View<'a> {
                 } => {
                     let next = styles.len();
                     let style = *styles.entry(style).or_insert(next);
-                    let (text, binding) = match label {
-                        Some(Expr::String { value, .. }) => {
-                            (convert_string_escape_chars(value).to_string(), None)
-                        }
-                        Some(expr) => (String::new(), Some(bind(expr))),
-                        None => (String::new(), None),
-                    };
                     Content::Element {
                         kind,
                         style,
                         text,
                         placeholder,
-                        binding,
+                        binding: label.map(&mut bind),
                         click: click.map(&mut bind),
                         input: input.map(&mut bind),
                     }
@@ -211,110 +285,276 @@ impl<'a> View<'a> {
     }
 }
 
-fn literal_int(expr: &Expr) -> Result<Option<i64>> {
-    let Expr::Int { int_value, .. } = expr else {
-        return Ok(None);
-    };
-    int_value
-        .to_i64()
-        .map(Some)
-        .ok_or((expr.location(), "Native style value is out of range."))
+// Read utility bodies from the linked SDK rather than duplicating the semantics
+// of each shorthand. Only literal values and straight-line SDK functions are
+// evaluated; unknown expressions fall back to VM rendering, never to default styles.
+struct Evaluator<'a> {
+    functions: HashMap<(&'a str, &'a str), &'a TypedFunction>,
 }
 
-fn literal_string(expr: &Expr) -> Option<String> {
-    let Expr::String { value, .. } = expr else {
-        return None;
-    };
-    Some(convert_string_escape_chars(value).to_string())
+#[derive(Clone)]
+enum Static {
+    Int(i64),
+    Text(EcoString),
+    List(Rc<[Static]>),
+    Style(Utility, Rc<[Static]>),
 }
 
-fn styles(expr: &Expr, style: &mut Style, rule: StyleRule) -> Result<bool> {
-    let Some(items) = list(expr) else {
+#[derive(Clone, Copy)]
+struct Depth(usize);
+
+impl Depth {
+    fn descend(self, remaining: &mut usize) -> Option<Self> {
+        *remaining = remaining.checked_sub(1)?;
+        Some(Self(self.0.checked_sub(1)?))
+    }
+}
+
+impl<'a> Evaluator<'a> {
+    fn new(modules: &[&'a Module]) -> Self {
+        let functions = modules
+            .iter()
+            .filter(|m| matches!(m.name.as_str(), "lusx/style" | "lusx/theme"))
+            .flat_map(|m| {
+                m.ast.definitions.functions.iter().filter_map(|f| {
+                    let (_, name) = f.name.as_ref()?;
+                    Some(((m.name.as_str(), name.as_str()), f))
+                })
+            })
+            .collect();
+        Self { functions }
+    }
+
+    fn evaluate(&self, expr: &Expr) -> Option<Static> {
+        self.expr(expr, &[], Depth(64), &mut 4096)
+    }
+
+    fn expr(
+        &self,
+        expr: &Expr,
+        env: &[(&str, Static)],
+        depth: Depth,
+        remaining: &mut usize,
+    ) -> Option<Static> {
+        let depth = depth.descend(remaining)?;
+        Some(match expr {
+            Expr::String { value, .. } => Static::Text(convert_string_escape_chars(value)),
+            Expr::Int { int_value, .. } => Static::Int(int_value.to_i64()?),
+            Expr::NegateInt { value, .. } => match value.as_ref() {
+                Expr::Int { int_value, .. } => {
+                    Static::Int(i64::try_from(int_value.to_i128()?.checked_neg()?).ok()?)
+                }
+                other => Static::Int(
+                    self.expr(other, env, depth, remaining)?
+                        .int()?
+                        .checked_neg()?,
+                ),
+            },
+            Expr::BinOp {
+                operator,
+                left,
+                right,
+                ..
+            } => binary(
+                *operator,
+                self.expr(left, env, depth, remaining)?,
+                self.expr(right, env, depth, remaining)?,
+            )?,
+            Expr::List {
+                elements,
+                tail: None,
+                ..
+            } => Static::List(
+                elements
+                    .iter()
+                    .map(|e| self.expr(e, env, depth, remaining))
+                    .collect::<Option<Rc<[_]>>>()?,
+            ),
+            Expr::Var {
+                name, constructor, ..
+            } => match &constructor.variant {
+                ValueConstructorVariant::LocalVariable { .. } => env
+                    .iter()
+                    .find_map(|(key, value)| (*key == name.as_str()).then(|| value.clone()))?,
+                ValueConstructorVariant::ModuleConstant { literal, .. } => {
+                    constant(literal, depth, remaining)?
+                }
+                ValueConstructorVariant::Record {
+                    module,
+                    variant_index,
+                    arity: 0,
+                    ..
+                } if module == "lusx/style" => {
+                    Static::Style(Utility::get(*variant_index)?, Rc::from([]))
+                }
+                _ => return None,
+            },
+            Expr::ModuleSelect {
+                module_name,
+                constructor,
+                ..
+            } => match constructor {
+                ModuleValueConstructor::Constant { literal, .. } => {
+                    constant(literal, depth, remaining)?
+                }
+                ModuleValueConstructor::Record {
+                    variant_index,
+                    arity: 0,
+                    ..
+                } if module_name == "lusx/style" => {
+                    Static::Style(Utility::get(*variant_index)?, Rc::from([]))
+                }
+                _ => return None,
+            },
+            Expr::Call { fun, arguments, .. } => {
+                if let Some((module, name)) = fun.module_function_name() {
+                    let function = *self.functions.get(&(module.as_str(), name.as_str()))?;
+                    let [TypedStatement::Expression(body)] = function.body.as_slice() else {
+                        return None;
+                    };
+                    let args = function
+                        .arguments
+                        .iter()
+                        .zip(arguments)
+                        .map(|(arg, expr)| {
+                            Some((
+                                arg.get_variable_name()?.as_str(),
+                                self.expr(&expr.value, env, depth, remaining)?,
+                            ))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    return self.expr(body, &args, depth, remaining);
+                }
+                let (module, name, args) = call(expr)?;
+                if module != "lusx/style" {
+                    return None;
+                }
+                let tag = Utility::ABI
+                    .iter()
+                    .position(|&(constructor, arity)| constructor == name && arity == args.len())?;
+                Static::Style(
+                    Utility::get(tag as u16)?,
+                    args.iter()
+                        .map(|e| self.expr(&e.value, env, depth, remaining))
+                        .collect::<Option<Rc<[_]>>>()?,
+                )
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl Static {
+    fn int(&self) -> Option<i64> {
+        match self {
+            Self::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+fn constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) -> Option<Static> {
+    let depth = depth.descend(remaining)?;
+    Some(match value {
+        Constant::Int { int_value, .. } => Static::Int(int_value.to_i64()?),
+        Constant::String { value, .. } => Static::Text(convert_string_escape_chars(value)),
+        Constant::BinaryOperator {
+            operator,
+            left,
+            right,
+            ..
+        } => binary(
+            *operator,
+            constant(left, depth, remaining)?,
+            constant(right, depth, remaining)?,
+        )?,
+        Constant::Var {
+            constructor: Some(c),
+            ..
+        } => {
+            let ValueConstructorVariant::ModuleConstant { literal, .. } = &c.variant else {
+                return None;
+            };
+            return constant(literal, depth, remaining);
+        }
+        _ => return None,
+    })
+}
+
+fn binary(operator: BinOp, left: Static, right: Static) -> Option<Static> {
+    if operator == BinOp::Concatenate {
+        let (Static::Text(mut a), Static::Text(b)) = (left, right) else {
+            return None;
+        };
+        if a.len() + b.len() > 64 * 1024 {
+            return None;
+        }
+        a.push_str(&b);
+        return Some(Static::Text(a));
+    }
+    let (a, b) = (left.int()?, right.int()?);
+    Some(Static::Int(match operator {
+        BinOp::AddInt => a.checked_add(b)?,
+        BinOp::SubInt => a.checked_sub(b)?,
+        BinOp::MultInt => a.checked_mul(b)?,
+        BinOp::DivInt => {
+            if b == 0 {
+                0
+            } else {
+                a.checked_div(b)?
+            }
+        }
+        BinOp::RemainderInt => {
+            if b == 0 || b == -1 {
+                0
+            } else {
+                a % b
+            }
+        }
+        _ => return None,
+    }))
+}
+
+fn apply_styles(
+    style: &mut Style,
+    rule: StyleRule,
+    value: &Static,
+    remaining: &mut usize,
+) -> Result<bool, &'static str> {
+    use Static::{Int, List, Text};
+    let List(items) = value else {
         return Ok(false);
     };
-    for item in items {
-        let Some((module, name, args)) = call(item) else {
+    for item in items.iter() {
+        let Some(next) = remaining.checked_sub(1) else {
             return Ok(false);
         };
-        let error = |reason| (item.location(), reason);
-        let result = match (module, name, args) {
-            ("lusx/style", "start", []) => style.legacy(Utility::Start, 0, rule),
-            (
-                "lusx/style",
-                name @ ("hover" | "focus" | "focus_visible" | "active" | "disabled" | "selected"
-                | "checked" | "invalid"),
-                [arg],
-            ) => {
-                if !styles(&arg.value, style, rule.and(name, 0).map_err(error)?)? {
-                    return Ok(false);
-                }
-                continue;
-            }
-            ("lusx/style", name @ ("at_min_width" | "at_max_width"), [width, arg]) => {
-                let Some(width) = literal_int(&width.value)? else {
-                    return Ok(false);
-                };
-                if !styles(
-                    &arg.value,
-                    style,
-                    rule.and(&name[3..], width).map_err(error)?,
-                )? {
-                    return Ok(false);
-                }
-                continue;
-            }
-            ("lusx/theme", name @ ("system" | "light" | "dark"), []) => {
-                let mode = match name {
-                    "light" => 1,
-                    "dark" => 2,
-                    _ => 0,
-                };
-                style.property(rule, "theme", [mode, 0, 0, 0])
-            }
-            ("lusx/theme", "token", [name, rgb]) => {
-                let (Some(name), Some(rgb)) =
-                    (literal_string(&name.value), literal_int(&rgb.value)?)
-                else {
-                    return Ok(false);
-                };
-                style.token(rule, &name, rgb)
-            }
-            ("lusx/style", name @ ("bg_token" | "text_token"), [arg]) => {
-                let Some(token) = literal_string(&arg.value) else {
-                    return Ok(false);
-                };
-                let role = if name == "bg_token" {
-                    "background"
-                } else {
-                    "text_color"
-                };
-                style.color_token(rule, role, &token)
-            }
-            ("lusx/style", name, [arg]) => {
-                let (utility, units) = match name {
-                    "p" => (Utility::Padding, 4),
-                    "gap" => (Utility::Gap, 4),
-                    "w" => (Utility::Width, 4),
-                    "h" => (Utility::Height, 4),
-                    "w_px" => (Utility::Width, 1),
-                    "h_px" => (Utility::Height, 1),
-                    "bg" => (Utility::Background, 1),
-                    "text_color" => (Utility::TextColor, 1),
-                    "text_px" => (Utility::TextSize, 1),
-                    "rounded_px" => (Utility::Radius, 1),
-                    _ => return Ok(false),
-                };
-                let Some(n) = literal_int(&arg.value)? else {
-                    return Ok(false);
-                };
-                let n = n
-                    .checked_mul(units)
-                    .ok_or_else(|| error("Native style value is out of range."))?;
-                style.legacy(utility, n, rule)
-            }
-            _ => return Ok(false),
+        *remaining = next;
+        let Static::Style(utility, args) = item else {
+            return Ok(false);
         };
-        result.map_err(error)?;
+        match (*utility, args.as_ref()) {
+            (Utility::Hover, [styles]) => {
+                if !apply_styles(style, rule.and("hover", 0)?, styles, remaining)? {
+                    return Ok(false);
+                }
+            }
+            (Utility::Rule, [Text(name), Int(n), styles]) => {
+                if !apply_styles(style, rule.and(name, *n)?, styles, remaining)? {
+                    return Ok(false);
+                }
+            }
+            (Utility::Property, [Text(name), Int(a), Int(b), Int(c), Int(d)]) => {
+                style.property(rule, name, [*a, *b, *c, *d])?;
+            }
+            (Utility::Token, [Text(name), Int(rgb)]) => style.token(rule, name, *rgb)?,
+            (Utility::ColorToken, [Text(role), Text(name)]) => {
+                style.color_token(rule, role, name)?
+            }
+            (Utility::Start, []) => style.legacy(Utility::Start, 0, rule)?,
+            (utility, [Int(n)]) => style.legacy(utility, *n, rule)?,
+            _ => return Ok(false),
+        }
     }
     Ok(true)
 }

@@ -78,7 +78,8 @@ fn sequence_waits_for_all_batch_branches_before_continuing() {
             send("last"),
         ],
     );
-    effects.enqueue(Job::decode(&effect).unwrap(), start);
+    let prepared = effects.prepare(&effect).unwrap();
+    effects.enqueue(prepared, start);
 
     assert_eq!(
         message(&mut effects, start, &mut vm)
@@ -115,12 +116,14 @@ fn replacement_and_explicit_cancellation_skip_remaining_sequence_work() {
         "preview",
         group(2, vec![after(10, "superseded"), send("obsolete tail")]),
     );
-    effects.enqueue(Job::decode(&superseded).unwrap(), start);
+    let prepared = effects.prepare(&superseded).unwrap();
+    effects.enqueue(prepared, start);
     let replacement = named(
         "preview",
         group(2, vec![send("current"), send("cancelled tail")]),
     );
-    effects.enqueue(Job::decode(&replacement).unwrap(), start);
+    let prepared = effects.prepare(&replacement).unwrap();
+    effects.enqueue(prepared, start);
 
     assert_eq!(
         message(&mut effects, start, &mut vm)
@@ -167,15 +170,21 @@ fn accepted_writes_flush_in_submission_order_and_survive_restart() {
     let root = tempfile::tempdir().unwrap();
     let mut effects = Effects::at("first", root.path()).unwrap();
     let key = Value::string("notes");
-    for contents in ["the old contents are longer", "latest"] {
-        effects
+    let mut secondary = effects.replacement("first").unwrap();
+    for (runtime, contents) in [
+        (&mut effects, "the old contents are longer"),
+        (&mut secondary, "latest"),
+    ] {
+        runtime
             .submit(&value(
                 10,
                 vec![key.clone(), Value::string(contents), callback.clone()],
             ))
             .unwrap();
     }
-    // Closing before either completion is dispatched must not drop accepted writes.
+    // Closing both windows before either completion is dispatched must not
+    // drop accepted writes or let the secondary window overtake the first.
+    drop(secondary);
     drop(effects);
     let read = value(9, vec![key, callback]);
     let mut reopened = Effects::at("first", root.path()).unwrap();
@@ -343,6 +352,7 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
                 &clock,
                 &mut effects.actions.workers,
                 start + Duration::from_millis(elapsed),
+                true,
             )
             .unwrap();
     }
@@ -414,4 +424,543 @@ fn shortcut_and_background_messages_follow_native_events() {
         &effects.event(&mut vm, "focus", "true").unwrap()[..],
         [Value::Bool(false)]
     ));
+}
+
+fn effect_reply(
+    effects: &mut Effects,
+    vm: &mut Vm,
+    callback: &Value,
+    tag: u16,
+    mut fields: Vec<Value>,
+) -> Value {
+    fields.push(callback.clone());
+    effects.submit(&value(tag, fields)).unwrap();
+    next(effects, vm)
+}
+
+fn database_request(tag: u16, sql: &str, args: Vec<Value>, callback: &Value) -> Value {
+    value(
+        tag,
+        vec![
+            Value::string("test.sqlite"),
+            Value::string(sql),
+            Value::sequence(args).unwrap(),
+            callback.clone(),
+        ],
+    )
+}
+
+fn database_page(
+    effects: &mut Effects,
+    vm: &mut Vm,
+    callback: &Value,
+    sql: &str,
+    offset: i64,
+    size: i64,
+) -> Value {
+    effect_reply(
+        effects,
+        vm,
+        callback,
+        24,
+        vec![
+            Value::string("test.sqlite"),
+            Value::string(sql),
+            Value::Int(offset),
+            Value::Int(size),
+        ],
+    )
+}
+
+#[test]
+fn sqlite_persists_bound_values_and_pages_without_crossing_app_namespaces() {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir().unwrap();
+    let mut effects = Effects::at("one", root.path()).unwrap();
+    effects.set_permissions(&["database".into()]);
+    effects
+        .submit(&database_request(
+            22,
+            "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, data BLOB)",
+            vec![],
+            &callback,
+        ))
+        .unwrap();
+    ok(&next(&mut effects, &mut vm));
+    let unsafe_as_sql = "quote ' ; DROP TABLE notes; --";
+    effects
+        .submit(&database_request(
+            22,
+            "INSERT INTO notes(title, data) VALUES (?1, ?2), ('other', NULL)",
+            vec![
+                value(3, vec![Value::string(unsafe_as_sql)]),
+                value(4, vec![Value::string("AP8=")]),
+            ],
+            &callback,
+        ))
+        .unwrap();
+    assert_eq!(ok(&next(&mut effects, &mut vm)).int().unwrap(), 2);
+    let mut reopened = effects.replacement("one").unwrap();
+    drop(effects);
+    let first = database_page(
+        &mut reopened,
+        &mut vm,
+        &callback,
+        "SELECT title, data FROM notes ORDER BY id",
+        0,
+        1,
+    );
+    let page = ok(&first);
+    assert_eq!(
+        page.field(0).unwrap().list().unwrap()[1].text().unwrap(),
+        "data"
+    );
+    let row = &page.field(1).unwrap().list().unwrap()[0].list().unwrap();
+    assert_eq!(row[0].field(0).unwrap().text().unwrap(), unsafe_as_sql);
+    assert_eq!(row[1].field(0).unwrap().text().unwrap(), "AP8=");
+    assert!(matches!(page.field(2).unwrap(), Value::Bool(true)));
+    let second = database_page(
+        &mut reopened,
+        &mut vm,
+        &callback,
+        "SELECT title, data FROM notes ORDER BY id",
+        1,
+        1,
+    );
+    let page = ok(&second);
+    assert_eq!(
+        page.field(1).unwrap().list().unwrap()[0].list().unwrap()[0]
+            .field(0)
+            .unwrap()
+            .text()
+            .unwrap(),
+        "other"
+    );
+    assert!(matches!(page.field(2).unwrap(), Value::Bool(false)));
+
+    let mut other = Effects::at("other", root.path()).unwrap();
+    other.set_permissions(&["database".into()]);
+    assert_eq!(
+        error(&database_page(
+            &mut other,
+            &mut vm,
+            &callback,
+            "SELECT * FROM notes",
+            0,
+            1
+        )),
+        9
+    );
+}
+
+#[test]
+fn sqlite_rejects_ambient_files_and_mutating_queries_before_any_commit() {
+    let (mut vm, callback) = runtime();
+    let parent = tempfile::tempdir().unwrap();
+    let data = parent.path().join("sandbox");
+    let mut effects = Effects::at("query", &data).unwrap();
+    effects.set_permissions(&["database".into()]);
+    effects
+        .submit(&database_request(
+            22,
+            "CREATE TABLE notes(id)",
+            vec![],
+            &callback,
+        ))
+        .unwrap();
+    ok(&next(&mut effects, &mut vm));
+    let external = parent.path().join("not-created.db");
+    let external_name = external.to_str().unwrap().replace('\'', "''");
+    for sql in [
+        format!("ATTACH DATABASE '{external_name}' AS outside"),
+        format!("VACUUM INTO '{external_name}'"),
+        "PRAGMA writable_schema=ON".into(),
+        "INSERT INTO notes VALUES(2); SELECT 99".into(),
+    ] {
+        effects
+            .submit(&database_request(22, &sql, vec![], &callback))
+            .unwrap();
+        assert!(
+            matches!(error(&next(&mut effects, &mut vm)), 7 | 9),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "INSERT INTO notes VALUES(3) RETURNING id",
+        "SELECT load_extension('library')",
+        "SELECT CAST(x'FF' AS TEXT)",
+    ] {
+        assert!(
+            matches!(
+                error(&database_page(&mut effects, &mut vm, &callback, sql, 0, 1)),
+                7 | 9
+            ),
+            "{sql}"
+        );
+    }
+    assert!(!external.exists());
+    let count = database_page(
+        &mut effects,
+        &mut vm,
+        &callback,
+        "SELECT count(*) FROM notes",
+        0,
+        1,
+    );
+    assert_eq!(
+        ok(&count).field(1).unwrap().list().unwrap()[0]
+            .list()
+            .unwrap()[0]
+            .field(0)
+            .unwrap()
+            .int()
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn removing_a_directory_does_not_destroy_files_and_create_does_not_overwrite() {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir().unwrap();
+    let mut effects = Effects::at("files", root.path()).unwrap();
+    let run = |effects: &mut Effects, vm: &mut Vm, tag: u16, values: &[&str]| {
+        effect_reply(
+            effects,
+            vm,
+            &callback,
+            tag,
+            values.iter().map(|text| Value::string(*text)).collect(),
+        )
+    };
+    ok(&run(&mut effects, &mut vm, 20, &["notes/inner"]));
+    ok(&run(
+        &mut effects,
+        &mut vm,
+        19,
+        &["notes/hello.txt", "hello"],
+    ));
+    assert_eq!(
+        error(&run(
+            &mut effects,
+            &mut vm,
+            19,
+            &["notes/hello.txt", "different"]
+        )),
+        8
+    );
+    assert_eq!(
+        ok(&run(&mut effects, &mut vm, 12, &["notes/hello.txt"]))
+            .text()
+            .unwrap(),
+        "hello"
+    );
+    assert_eq!(error(&run(&mut effects, &mut vm, 21, &["notes"])), 5);
+    assert_eq!(error(&run(&mut effects, &mut vm, 18, &["notes/.."])), 1);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.path(), root.path().join("files/files/notes/symlink")).unwrap();
+    #[cfg(unix)]
+    std::fs::hard_link(
+        root.path().join("files/files/notes/hello.txt"),
+        root.path().join("outside-copy"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    assert_eq!(
+        error(&run(&mut effects, &mut vm, 12, &["notes/hello.txt"])),
+        1
+    );
+    #[cfg(unix)]
+    std::fs::remove_file(root.path().join("outside-copy")).unwrap();
+    let reply = run(&mut effects, &mut vm, 18, &["notes"]);
+    let entries = ok(&reply).list().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.field(0).unwrap().text().unwrap())
+            .collect::<Vec<_>>(),
+        ["inner", "hello.txt"]
+    );
+    assert!(matches!(entries[0].field(1).unwrap(), Value::Bool(true)));
+    assert_eq!(entries[1].field(2).unwrap().int().unwrap(), 5);
+    ok(&run(&mut effects, &mut vm, 21, &["notes/inner"]));
+}
+
+#[test]
+fn missing_grants_block_effects_and_events_without_replacing_working_subscriptions() {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir().unwrap();
+    let mut effects = Effects::at("denied", root.path()).unwrap();
+    effects.set_permissions(&[]);
+    effects
+        .submit(&http("https://example.invalid", 1000, &callback))
+        .unwrap();
+    assert_eq!(error(&next(&mut effects, &mut vm)), 2);
+    assert_eq!(
+        error(&effect_reply(
+            &mut effects,
+            &mut vm,
+            &callback,
+            18,
+            vec![Value::string("")]
+        )),
+        2
+    );
+    effects
+        .subscribe(&group(
+            1,
+            vec![
+                value(12, vec![Value::string("menu"), callback.clone()]),
+                value(12, vec![Value::string("window_error"), callback.clone()]),
+                value(3, vec![Value::string("watched"), callback.clone()]),
+            ],
+        ))
+        .unwrap();
+    assert!(effects.deadline().is_none());
+    assert!(!root.path().join("denied").exists());
+    assert!(
+        effects
+            .platform("menu", "file.open", &mut vm)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        effects
+            .subscribe(&value(12, vec![Value::string("INVALID"), callback]))
+            .is_err()
+    );
+    effects
+        .submit(&value(
+            17,
+            vec![Value::string("menu.set"), Value::string("items")],
+        ))
+        .unwrap();
+    assert!(effects.take_window().is_none());
+    assert!(
+        next(&mut effects, &mut vm)
+            .text()
+            .unwrap()
+            .contains("menu permission")
+    );
+
+    effects.set_permissions(&["menu".into()]);
+    assert_eq!(
+        effects.platform("menu", "file.open", &mut vm).unwrap()[0]
+            .text()
+            .unwrap(),
+        "file.open"
+    );
+    effects
+        .submit(&value(
+            17,
+            vec![Value::string("menu.set"), Value::string("items")],
+        ))
+        .unwrap();
+    assert_eq!(
+        effects.take_window(),
+        Some(("menu.set".into(), "items".into()))
+    );
+}
+
+#[test]
+fn replacement_never_runs_a_canceled_sql_callback_or_mutation() {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir().unwrap();
+    let mut old = Effects::at("db", root.path()).unwrap();
+    old.set_permissions(&["database".into()]);
+    old.submit(&database_request(
+        22,
+        "CREATE TABLE notes(id)",
+        vec![],
+        &callback,
+    ))
+    .unwrap();
+    ok(&next(&mut old, &mut vm));
+    let storage = old.actions.workers.storage.clone();
+    let blocked = storage.claim().unwrap();
+    old.submit(&named(
+        "insert",
+        database_request(22, "INSERT INTO notes VALUES(1)", vec![], &callback),
+    ))
+    .unwrap();
+    let mut replacement = old.replacement("db").unwrap();
+    drop(old);
+    drop(blocked);
+    let result = database_page(
+        &mut replacement,
+        &mut vm,
+        &callback,
+        "SELECT * FROM notes",
+        0,
+        1,
+    );
+    assert!(ok(&result).field(1).unwrap().list().unwrap().is_empty());
+}
+
+#[test]
+fn full_effect_queue_still_accepts_none_cancellation_and_replacement() {
+    let (mut vm, _) = runtime();
+    let mut effects = Effects::new("full-queue").unwrap();
+    for index in 0..MAX_EFFECTS {
+        effects
+            .submit(&named(&format!("task-{index}"), after(60_000, "obsolete")))
+            .unwrap();
+    }
+    assert!(effects.submit(&send("over capacity")).is_err());
+    effects.submit(&value(0, vec![])).unwrap();
+    effects
+        .submit(&named("task-0", send("replacement")))
+        .unwrap();
+    assert_eq!(next(&mut effects, &mut vm).text().unwrap(), "replacement");
+    effects
+        .submit(&named("task-0", after(60_000, "obsolete")))
+        .unwrap();
+    effects
+        .submit(&group(1, vec![cancel("task-0"), send("released")]))
+        .unwrap();
+    assert_eq!(next(&mut effects, &mut vm).text().unwrap(), "released");
+}
+
+#[test]
+fn canceled_window_command_does_not_deliver_a_queued_permission_error() {
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("cancel-window").unwrap();
+    effects
+        .subscribe(&value(12, vec![Value::string("window_error"), callback]))
+        .unwrap();
+    let denied = value(17, vec![Value::string("menu.set"), Value::string("items")]);
+    effects
+        .submit(&group(
+            1,
+            vec![named("menu", denied.clone()), cancel("menu")],
+        ))
+        .unwrap();
+    assert!(effects.poll(&mut vm).unwrap().is_none());
+    effects.submit(&denied).unwrap();
+    assert!(
+        next(&mut effects, &mut vm)
+            .text()
+            .unwrap()
+            .contains("menu permission")
+    );
+}
+
+#[test]
+fn denied_reads_never_charge_their_worker_reply_budgets() {
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("denied-reads").unwrap();
+    effects.set_permissions(&[]);
+    let read = value(12, vec![Value::string("sandbox.txt"), callback]);
+    effects.submit(&group(1, vec![read; 5])).unwrap();
+    for _ in 0..5 {
+        assert_eq!(error(&next(&mut effects, &mut vm)), 2);
+    }
+    assert!(!effects.pending_io());
+}
+
+#[test]
+fn startup_admission_failure_leaves_no_commands_or_disk_work_queued() {
+    let (_, callback) = runtime();
+    let mut effects = Effects::new("startup-budget").unwrap();
+    let read = value(12, vec![Value::string("sandbox.txt"), callback]);
+    let window = value(
+        17,
+        vec![Value::string("title"), Value::string("before validation")],
+    );
+    let mut staged = vec![effects.prepare(&window).unwrap()];
+    for _ in 0..5 {
+        staged.push(effects.prepare(&read).unwrap());
+    }
+    assert!(effects.submit_startup(staged).is_err());
+    assert!(effects.take_window().is_none());
+    assert!(!effects.pending_io());
+}
+
+#[test]
+fn exclusive_file_is_recovered_after_publication_without_cleanup() {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("app/files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let staged = folder.join(storage::exclusive_name("notes.txt"));
+    std::fs::write(&staged, "complete before the interruption").unwrap();
+    std::fs::hard_link(&staged, folder.join("notes.txt")).unwrap();
+
+    let mut effects = Effects::at("app", root.path()).unwrap();
+    let listed = effect_reply(
+        &mut effects,
+        &mut vm,
+        &callback,
+        18,
+        vec![Value::string("")],
+    );
+    assert_eq!(
+        ok(&listed).list().unwrap()[0]
+            .field(0)
+            .unwrap()
+            .text()
+            .unwrap(),
+        "notes.txt"
+    );
+    assert!(!staged.exists());
+    let read = effect_reply(
+        &mut effects,
+        &mut vm,
+        &callback,
+        12,
+        vec![Value::string("notes.txt")],
+    );
+    assert_eq!(
+        ok(&read).text().unwrap(),
+        "complete before the interruption"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn host_records_and_images_resolve_only_their_own_capability_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let external = root.path().join("outside");
+    let namespace = root.path().join("app");
+    let files = namespace.join("files");
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(external.join("geometry.json"), b"outside").unwrap();
+    std::fs::write(files.join("image.png"), b"image bytes").unwrap();
+    std::os::unix::fs::symlink(&external, files.join("link")).unwrap();
+    let effects = Effects::at("app", root.path()).unwrap();
+    let storage = effects.storage();
+    assert_eq!(storage.read_host_state("geometry.json", 64).unwrap(), None);
+    assert!(storage.read_image("link/geometry.json", 64).is_err());
+    assert!(storage.read_image("image.png", 2).is_err());
+    assert_eq!(storage.read_image("image.png", 64).unwrap(), b"image bytes");
+
+    std::os::unix::fs::symlink(&external, namespace.join(".window-state")).unwrap();
+    assert!(storage.read_host_state("geometry.json", 64).is_err());
+    assert!(
+        storage
+            .write_host_state("geometry.json", b"attempt")
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(external.join("geometry.json")).unwrap(),
+        b"outside"
+    );
+    std::fs::remove_file(namespace.join(".window-state")).unwrap();
+
+    storage
+        .write_host_state("geometry.json", b"inside")
+        .unwrap();
+    assert_eq!(
+        storage
+            .read_host_state("geometry.json", 64)
+            .unwrap()
+            .unwrap(),
+        b"inside"
+    );
+    assert!(
+        storage
+            .read_image("../.window-state/geometry.json", 64)
+            .is_err()
+    );
 }

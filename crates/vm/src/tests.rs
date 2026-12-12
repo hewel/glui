@@ -1,7 +1,7 @@
 use super::{Value, Vm};
 use ui_bytecode::{
-    Binary, BitKind, BitSegment, BitSize, BitSpec, Builtin, Endian, Function, Op, Package, Program,
-    Slot, Template, Window,
+    Binary, BitKind, BitSegment, BitSize, BitSpec, Builtin, Endian, Function, Native, Op, Package,
+    Program, Slot, Template, Window,
 };
 
 fn function(name: &str, arity: u16, registers: u16, code: Vec<Op>) -> Function {
@@ -176,7 +176,7 @@ fn captures_precede_arguments_and_compare_structurally() {
 }
 
 #[test]
-fn version_three_preserves_subscription_and_source_metadata() {
+fn package_round_trip_preserves_subscription_and_source_metadata() {
     let mut init = function("init", 0, 1, vec![Op::Float(0, 2.25), Op::Return(0)]);
     init.locations = vec![(0, "src/app.gleam:5".into())];
     let mut program = program(init);
@@ -195,8 +195,12 @@ fn version_three_preserves_subscription_and_source_metadata() {
         },
         template: Template::default(),
         program,
+        assets: Default::default(),
+        permissions: Vec::new(),
+        symbols: Default::default(),
     };
     let bytes = package.encode().unwrap();
+    assert!(bytes.starts_with(b"GGUI\x04"));
     let mut vm = Vm::new(Package::decode(&bytes).unwrap().program).unwrap();
     assert!(vm.program().effects);
     assert_eq!(vm.program().model_schema, "demo:Float");
@@ -210,7 +214,7 @@ fn version_three_preserves_subscription_and_source_metadata() {
     );
 
     let mut old = bytes;
-    old[4] = 2;
+    old[4] = 3;
     assert!(
         Package::decode(&old)
             .err()
@@ -757,6 +761,284 @@ fn list_nesting_is_limited_even_without_calls() {
     .unwrap();
     let error = format!("{:#}", vm.call(0, &[]).unwrap_err());
     assert!(error.contains("value nesting limit exceeded"), "{error}");
+}
+
+#[test]
+fn call_depth_errors_leave_the_vm_reusable() {
+    let mut recursive = function(
+        "non_tail",
+        0,
+        1,
+        vec![Op::Call(0, 0, vec![]), Op::Return(0)],
+    );
+    recursive.locations = vec![(0, "recursive.gleam:8".into())];
+    let mut vm = Vm::new(program(recursive)).unwrap();
+    let error = format!("{:#}", vm.call(0, &[]).unwrap_err());
+    assert!(error.contains("recursive.gleam:8"));
+    assert!(
+        error.ends_with("bytecode call depth limit exceeded"),
+        "{error}"
+    );
+    vm.begin();
+    assert_eq!(
+        vm.call(1, &[&Value::Int(21), &Value::Bool(false)])
+            .unwrap()
+            .int()
+            .unwrap(),
+        21
+    );
+}
+
+#[test]
+fn tail_apply_rebinds_a_capture_and_swapped_registers() {
+    let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    program.functions[1] = function(
+        "update",
+        2,
+        3,
+        vec![Op::Closure(2, 2, vec![0]), Op::TailApply(2, vec![1, 0])],
+    );
+    program.functions.push(function(
+        "compose",
+        3,
+        4,
+        vec![
+            Op::Int(3, 100),
+            Op::Mul(3, 0, 3),
+            Op::Add(3, 3, 1),
+            Op::Add(3, 3, 2),
+            Op::Return(3),
+        ],
+    ));
+    let mut vm = Vm::new(program).unwrap();
+    for (a, b) in [(3, 17), (2, 9)] {
+        assert_eq!(
+            vm.call(1, &[&Value::Int(a), &Value::Int(b)])
+                .unwrap()
+                .int()
+                .unwrap(),
+            a * 101 + b,
+        );
+    }
+}
+
+#[test]
+fn pooled_literals_share_storage_even_between_functions() {
+    use std::rc::Rc;
+    let mut program = program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Text(0, "constant".into()), Op::Return(0)],
+    ));
+    program.functions[1].code = vec![Op::Text(0, "constant".into()), Op::Return(0)];
+    let mut vm = Vm::new(program).unwrap();
+    let Value::Text(first) = vm.call(0, &[]).unwrap() else {
+        panic!("expected text")
+    };
+    let Value::Text(second) = vm.call(1, &[&Value::Int(0), &Value::Int(0)]).unwrap() else {
+        panic!("expected text")
+    };
+    assert_eq!(first.as_str(), "constant");
+    assert!(Rc::ptr_eq(&first, &second));
+}
+
+#[test]
+fn rejects_oversized_literals_even_in_unreachable_instructions() {
+    let mut program = program(function(
+        "init",
+        0,
+        1,
+        vec![
+            Op::Int(0, 0),
+            Op::Return(0),
+            Op::Text(0, "__".repeat(500_001)),
+            Op::Return(0),
+        ],
+    ));
+    program.functions[0].locations = vec![(2, "large.gleam:12".into())];
+    let error = diagnostic(program);
+    assert!(error.contains("instruction 2"));
+    assert!(
+        error.contains("bytecode string exceeds the literal size limit"),
+        "{error}"
+    );
+}
+
+#[test]
+fn persistent_dictionary_map_and_delete_do_not_modify_the_original() {
+    let mut program = program(function(
+        "init",
+        0,
+        4,
+        vec![
+            Op::Native(0, Native::DictNew, vec![]),
+            Op::Int(1, 3),
+            Op::Int(2, 10),
+            Op::Native(0, Native::DictInsert, vec![1, 2, 0]),
+            Op::Int(3, 5),
+            Op::Native(0, Native::DictInsert, vec![3, 2, 0]),
+            Op::Return(0),
+        ],
+    ));
+    program.functions[1] = function(
+        "update",
+        2,
+        4,
+        vec![
+            Op::Closure(2, 2, vec![1]),
+            Op::Native(2, Native::DictMap, vec![2, 0]),
+            Op::Int(3, 3),
+            Op::Native(2, Native::DictDelete, vec![3, 2]),
+            Op::Return(2),
+        ],
+    );
+    program.functions.push(function(
+        "map_entry",
+        3,
+        4,
+        vec![Op::Mul(3, 0, 1), Op::Add(3, 3, 2), Op::Return(3)],
+    ));
+    program.functions.push(function(
+        "lookup",
+        2,
+        2,
+        vec![Op::Native(0, Native::DictGet, vec![0, 1]), Op::Return(0)],
+    ));
+    let mut vm = Vm::new(program).unwrap();
+    let original = vm.call(0, &[]).unwrap();
+    let mapped = vm.call(1, &[&original, &Value::Int(2)]).unwrap();
+    let mut lookup = |dict, key| vm.call(3, &[dict, &Value::Int(key)]).unwrap();
+    assert_eq!(lookup(&original, 3).field(0).unwrap().int().unwrap(), 10);
+    assert_eq!(lookup(&original, 5).field(0).unwrap().int().unwrap(), 10);
+    assert_eq!(lookup(&mapped, 3).tag().unwrap(), 1);
+    assert_eq!(lookup(&mapped, 5).field(0).unwrap().int().unwrap(), 20);
+}
+
+#[test]
+fn retained_list_iteration_counts_prefixes_hidden_by_splices() {
+    let mut program = program(function(
+        "init",
+        0,
+        3,
+        vec![
+            Op::Text(0, "discarded but retained".into()),
+            Op::Int(1, 9),
+            Op::List(2, vec![0, 1], None),
+            Op::Field(2, 2, 1),
+            Op::Return(2),
+        ],
+    ));
+    program.functions[1].code = vec![Op::List(1, vec![1], Some(0)), Op::Return(1)];
+    let mut vm = Vm::new(program).unwrap();
+    let tail = vm.call(0, &[]).unwrap();
+    let list = vm.call(1, &[&tail, &Value::Int(4)]).unwrap();
+    assert_eq!(
+        list.list_iter()
+            .unwrap()
+            .map(|v| v.int().unwrap())
+            .collect::<Vec<_>>(),
+        [4, 9]
+    );
+    assert!(
+        list.retained_list_iter()
+            .unwrap()
+            .any(|v| v.text().ok() == Some("discarded but retained"))
+    );
+}
+
+#[test]
+fn ui_reuse_distinguishes_signed_zero_inside_a_captured_model() {
+    let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    program.functions[1].code = vec![Op::Eq(0, 0, 1), Op::Return(0)];
+    program.functions.extend([
+        function(
+            "renderer",
+            1,
+            2,
+            vec![Op::Closure(1, 3, vec![0]), Op::Return(1)],
+        ),
+        function(
+            "render",
+            1,
+            1,
+            vec![
+                Op::Field(0, 0, 0),
+                Op::Field(0, 0, 0),
+                Op::Native(0, Native::FloatToString, vec![0]),
+                Op::Return(0),
+            ],
+        ),
+    ]);
+    let mut vm = Vm::new(program).unwrap();
+    let capture = |vm: &mut Vm, value| {
+        let model =
+            Value::variant(0, vec![Value::sequence(vec![Value::Float(value)]).unwrap()]).unwrap();
+        vm.call(2, &[&model]).unwrap()
+    };
+    let positive = capture(&mut vm, 0.0);
+    let negative = capture(&mut vm, -0.0);
+    assert_eq!(vm.apply(&positive, &[]).unwrap().text().unwrap(), "0.0");
+    assert_eq!(vm.apply(&negative, &[]).unwrap().text().unwrap(), "-0.0");
+    assert!(!vm.same(&positive, &negative).unwrap());
+    assert!(matches!(
+        vm.call(1, &[&positive, &negative]).unwrap(),
+        Value::Bool(true)
+    ));
+}
+
+#[test]
+fn dictionary_reuse_checks_stored_keys_and_values_without_changing_gleam_equality() {
+    let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    program.functions[1].code = vec![Op::Eq(0, 0, 1), Op::Return(0)];
+    program.functions.extend([
+        function(
+            "dict",
+            2,
+            4,
+            vec![
+                Op::Native(2, Native::DictNew, vec![]),
+                Op::Native(2, Native::DictInsert, vec![0, 1, 2]),
+                Op::Int(3, 15),
+                Op::Native(2, Native::DictInsert, vec![3, 3, 2]),
+                Op::Return(2),
+            ],
+        ),
+        function(
+            "get",
+            2,
+            2,
+            vec![Op::Native(0, Native::DictGet, vec![0, 1]), Op::Return(0)],
+        ),
+    ]);
+    let mut vm = Vm::new(program).unwrap();
+    let positive = Value::Float(0.0);
+    let negative = Value::Float(-0.0);
+    let a = vm.call(2, &[&positive, &positive]).unwrap();
+    let b = vm.call(2, &[&negative, &positive]).unwrap();
+    let c = vm.call(2, &[&positive, &negative]).unwrap();
+    assert!(matches!(vm.call(1, &[&a, &b]).unwrap(), Value::Bool(true)));
+    assert!(matches!(vm.call(1, &[&a, &c]).unwrap(), Value::Bool(true)));
+    assert!(!vm.same(&a, &b).unwrap());
+    assert!(!vm.same(&a, &c).unwrap());
+    let identical = vm.call(2, &[&positive, &positive]).unwrap();
+    assert!(vm.same(&a, &identical).unwrap());
+    let lookup = vm.call(3, &[&b, &positive]).unwrap();
+    assert_eq!(
+        lookup.field(0).unwrap().float().unwrap().to_bits(),
+        0.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn rejects_source_labels_that_amplify_recursive_error_messages() {
+    let mut init = function("init", 0, 1, vec![Op::Call(0, 0, vec![]), Op::Return(0)]);
+    init.locations = vec![(0, "path.gleam\u{200b}".repeat(500))];
+    let error = diagnostic(program(init));
+    assert!(
+        error.contains("diagnostic label at instruction 0 exceeds the size limit"),
+        "{error}"
+    );
 }
 
 #[test]

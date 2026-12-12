@@ -1,18 +1,42 @@
 #!/bin/sh
 set -eu
-root=$(dirname "$(realpath "$0")")
+script=$0
+while [ -L "$script" ]; do
+    dir=$(CDPATH= cd -- "$(dirname -- "$script")" && pwd -P)
+    script=$(readlink "$script")
+    case "$script" in /*) ;; *) script="$dir/$script" ;; esac
+done
+root=$(CDPATH= cd -- "$(dirname -- "$script")" && pwd -P)
 usage() {
     echo 'usage: gleam-ui new DIR
-       gleam-ui {dev|run|check|test|build|package|dump} [--project DIR] [--entry MODULE] [--release]
+       gleam-ui {dev|preview|run|check|test|build|package|dump|inspect|snapshot|bench|diagnostics} [--project DIR] [--entry MODULE] [--release]
+       gleam-ui snapshot FILE [--project DIR] [--entry MODULE]
+       gleam-ui package [--format bin|exe|app|appimage|deb|rpm] [--output PATH] [--sign IDENTITY]
+       gleam-ui sdk DIRECTORY
+       gleam-ui toolchain {install SDK_DIRECTORY|list|current|use VERSION|remove VERSION}
+       gleam-ui hex-tarball --license SPDX [--license-file FILE] [--output FILE]
+       gleam-ui lsp [GLEAM LSP OPTIONS]
+       gleam-ui --version
 
 The default entry is main (todos in the examples). test runs all test/*.smoke
-scenarios unless --entry is given. package places the executable and its
-.gui file together in the native build directory under dist/.'
+scenarios unless --entry is given. package defaults to a single executable.'
 }
 command=${1:-help}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$command" in
     help|-h|--help) usage; exit 0 ;;
+    --version|version)
+        [ "$#" = 0 ] || { usage >&2; exit 2; }
+        awk '
+            /^\[package\]$/ { package=1; next }
+            /^\[/ { package=0 }
+            package && $1 == "version" && $2 == "=" { gsub(/"/, "", $3); print "gleam-ui " $3; found=1; exit }
+            END { if (!found) exit 1 }
+        ' "$root/Cargo.toml"
+        exit 0 ;;
+    lsp) compiler=$("$root/build.sh" --compiler); exec "$compiler" lsp "$@" ;;
+    sdk) [ "$#" = 1 ] || { usage >&2; exit 2; }; exec "$root/build.sh" --sdk "$1" ;;
+    toolchain|hex-tarball) exec "$root/build.sh" --sdk-command "$command" "$@" ;;
     new)
         [ "$#" = 1 ] || { usage >&2; exit 2; }
         name=$(basename -- "$1" | tr 'A-Z-' 'a-z_')
@@ -20,7 +44,13 @@ case "$command" in
         mkdir -- "$1"
         cd -- "$1"
         mkdir src test
-        sdk=$(realpath --relative-to=. "$root/packages/ui")
+        sdk="$root/packages/ui"
+        if command -v cygpath >/dev/null 2>&1; then
+            sdk=$(cygpath -m "$sdk")
+        elif relative=$(realpath --relative-to=. "$sdk" 2>/dev/null); then
+            sdk=$relative
+        fi
+        sdk=$(printf '%s' "$sdk" | sed 's/["\\]/\\&/g')
         cat > gleam.toml <<EOF
 name = "$name"
 version = "0.1.0"
@@ -32,33 +62,56 @@ EOF
         cp "$root/app/src/counter.gleam" src/main.gleam
         cp "$root/app/test/counter.smoke" test/main.smoke
         printf '/build/\n' > .gitignore
-        echo "Created $name. Run: $root/gleam-ui dev --project $PWD"
+        printf 'Created %s. Run: gleam-ui dev --project "%s"\n' "$name" "$PWD"
         exit 0 ;;
-    dev|run|check|test|build|package|dump) ;;
+    dev|run|check|test|build|package|dump|inspect|snapshot|bench|diagnostics) ;;
+    preview) command=dev ;;
     *) usage >&2; exit 2 ;;
 esac
 project="$root/app"
 if [ -f gleam.toml ]; then project=$PWD; fi
 entry=
 release=
+format=
+output=
+sign=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --project) project=${2:?missing project directory}; shift ;;
         --entry) entry=${2:?missing module}; shift ;;
         --release) release=--release ;;
-        *) usage >&2; exit 2 ;;
+        --output) output=${2:?missing output path}; shift ;;
+        --format) format=${2:?missing format}; shift ;;
+        --sign) sign=${2:?missing signature identity}; shift ;;
+        -*) usage >&2; exit 2 ;;
+        *) [ "$command" = snapshot ] && [ -z "$output" ] || { usage >&2; exit 2; }; output=$1 ;;
     esac
     shift
 done
-project=$(cd "$project" && pwd)
+case "$command" in
+    package) ;;
+    snapshot) [ -n "$output" ] && [ -z "$format$sign" ] || { usage >&2; exit 2; } ;;
+    *) [ -z "$output$format$sign" ] || { usage >&2; exit 2; } ;;
+esac
+project=$(CDPATH= cd -- "$project" && pwd -P)
 set -- --project "$project"
 if [ -n "$release" ]; then set -- "$@" "$release"; fi
 if [ -n "$entry" ]; then set -- "$@" --entry "$entry"; fi
 case "$command" in
     build) exec "$root/build.sh" "$@" ;;
+    package)
+        if [ -n "$format" ]; then set -- "$@" --format "$format"; fi
+        if [ -n "$output" ]; then set -- "$@" --output "$output"; fi
+        if [ -n "$sign" ]; then set -- "$@" --sign "$sign"; fi
+        exec "$root/build.sh" "$@" --package ;;
+    snapshot) exec "$root/build.sh" "$@" --snapshot "$output" ;;
     test)
-        if [ -z "$entry" ] && [ -d "$project/test" ] && [ -n "$(find "$project/test" -name '*.smoke' -print -quit)" ]; then
-            find "$project/test" -name '*.smoke' -type f | sort | while IFS= read -r file; do
+        scenarios=
+        if [ -z "$entry" ] && [ -d "$project/test" ]; then
+            scenarios=$(find "$project/test" -type f -name '*.smoke' | LC_ALL=C sort)
+        fi
+        if [ -n "$scenarios" ]; then
+            printf '%s\n' "$scenarios" | while IFS= read -r file; do
                 module=${file#"$project/test/"}
                 "$root/build.sh" "$@" --entry "${module%.smoke}" --smoke || exit 1
             done

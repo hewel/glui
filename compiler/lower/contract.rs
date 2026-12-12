@@ -71,7 +71,9 @@ impl<'a> Contract<'a> {
             ));
         }
         if effects {
-            verify_abi(work, "effect", "Effect", EFFECT_ABI, init.location)?;
+            for (name, abi) in EFFECT_TYPES {
+                verify_abi(work, "effect", name, abi, init.location)?;
+            }
         }
         for (other, location) in [
             (init_model, init.location),
@@ -215,6 +217,54 @@ const EFFECT_ABI: &[(&str, usize)] = &[
     ("RemoveFile", 2),
     ("ReadClipboard", 1),
     ("WriteClipboard", 2),
+    ("Window", 2),
+    ("ListFiles", 2),
+    ("CreateFile", 3),
+    ("MakeDirectory", 2),
+    ("RemoveDirectory", 2),
+    ("DbExecute", 4),
+    ("DbQuery", 4),
+    ("DbPage", 5),
+    ("Notify", 3),
+    ("PickFile", 1),
+    ("OpenLink", 2),
+    ("Markdown", 2),
+];
+
+type ConstructorAbi = &'static [(&'static str, usize)];
+
+const EFFECT_TYPES: &[(&str, ConstructorAbi)] = &[
+    ("Effect", EFFECT_ABI),
+    ("Request", &[("Request", 5)]),
+    ("Response", &[("Response", 3)]),
+    ("FileEntry", &[("FileEntry", 3)]),
+    ("Page", &[("Page", 3)]),
+    (
+        "SqlValue",
+        &[
+            ("SqlNull", 0),
+            ("SqlInt", 1),
+            ("SqlFloat", 1),
+            ("SqlText", 1),
+            ("SqlBlob", 1),
+        ],
+    ),
+    (
+        "Error",
+        &[
+            ("NotFound", 0),
+            ("InvalidPath", 0),
+            ("PermissionDenied", 0),
+            ("Timeout", 0),
+            ("Network", 1),
+            ("Io", 1),
+            ("Clipboard", 1),
+            ("InvalidRequest", 1),
+            ("AlreadyExists", 0),
+            ("Database", 1),
+            ("Platform", 1),
+        ],
+    ),
 ];
 
 const SUBSCRIPTION_ABI: &[(&str, usize)] = &[
@@ -230,6 +280,7 @@ const SUBSCRIPTION_ABI: &[(&str, usize)] = &[
     ("Open", 1),
     ("Close", 1),
     ("Theme", 1),
+    ("Platform", 2),
 ];
 
 fn verify_abi(

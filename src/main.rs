@@ -1,10 +1,13 @@
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use ui_bytecode::Package;
 
 mod app;
 mod dev;
+mod diagnostics;
+mod distribution;
+mod resources;
 
 fn dump(package: &Package) {
     let Package {
@@ -14,7 +17,7 @@ fn dump(package: &Package) {
         ..
     } = package;
     println!(
-        "GGUI v3: {} ({}×{}), {} sites, {} styles, {} bindings",
+        "GGUI v4: {} ({}×{}), {} sites, {} styles, {} bindings",
         window.title,
         window.width,
         window.height,
@@ -51,37 +54,94 @@ fn dump(package: &Package) {
 }
 
 fn load(path: &Path) -> Result<Package> {
-    let bytes = std::fs::read(path).with_context(|| format!("opening {}", path.display()))?;
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let meta = file.metadata()?;
+    let limit = (ui_bytecode::PACKAGE_BYTES_LIMIT + ui_bytecode::HEADER.len()) as u64;
+    ensure!(
+        meta.is_file() && meta.len() <= limit,
+        "not a regular GGUI file within the 64 MiB limit"
+    );
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     Package::decode(&bytes).map_err(anyhow::Error::msg)
 }
 
+fn application(path: Option<&Path>) -> Result<Package> {
+    if let Some(path) = path {
+        return load(path);
+    }
+    if let Some(bytes) = distribution::embedded()? {
+        return Package::decode(&bytes).map_err(anyhow::Error::msg);
+    }
+    let sibling = std::env::current_exe()?.with_extension("gui");
+    ensure!(sibling.is_file(), USAGE);
+    load(&sibling)
+}
+
+const USAGE: &str = "usage: gleam-vm FILE.gui [--smoke [SCENARIO] | --dump | --inspect | --snapshot PNG | --bench | --diagnostics]";
+
 fn main() -> Result<()> {
-    const USAGE: &str = "usage: gleam-vm FILE.gui [--smoke [SCENARIO] | --dump]";
-    let mut args = std::env::args().skip(1);
-    let Some(path) = args.next() else {
-        let sibling = std::env::current_exe()?.with_extension("gui");
-        ensure!(sibling.is_file(), USAGE);
-        return app::run(load(&sibling)?, None);
-    };
-    if path == "--dev" {
+    diagnostics::install();
+    let embedded = distribution::embedded()?;
+    if embedded.is_none()
+        && let Some(result) = distribution::command()
+    {
+        return result;
+    }
+    let mut args = std::env::args_os().skip(1).peekable();
+    if embedded.is_some() && args.peek().is_some_and(|a| a == "--version") {
+        args.next();
+        ensure!(args.next().is_none(), USAGE);
+        println!("gleam-vm {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if embedded.is_none() && args.peek().is_some_and(|a| a == "--dev") {
+        args.next();
         let binary = args.next().context(USAGE)?;
         let project = args.next().context(USAGE)?;
-        let entry = args.next().context(USAGE)?;
+        let entry = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .context(USAGE)?;
         ensure!(args.next().is_none(), USAGE);
         return dev::run(binary.into(), project.into(), entry);
     }
-    let path = Path::new(&path);
+    let source = args.next_if(|s| embedded.is_none() && !s.as_encoded_bytes().starts_with(b"--"));
+    let path = source.as_deref().map(Path::new);
     let mode = args.next();
-    let scenario = args.next();
-    ensure!(
-        args.next().is_none() && (scenario.is_none() || mode.as_deref() == Some("--smoke")),
-        USAGE
-    );
-    let package = load(path)?;
-    match mode.as_deref() {
-        None => app::run(package, None),
-        Some("--smoke") => app::smoke(package, path, scenario.as_deref().map(Path::new)),
-        Some("--dump") => Ok(dump(&package)),
+    let arg = args.next();
+    ensure!(args.next().is_none(), USAGE);
+    let package = match embedded {
+        Some(bytes) => Package::decode(&bytes).map_err(anyhow::Error::msg)?,
+        None => application(path)?,
+    };
+    let mode = mode
+        .as_ref()
+        .map(|m| m.to_str().context(USAGE))
+        .transpose()?;
+    let action = match (mode, arg.as_deref()) {
+        (None, None) => return app::run(package, None),
+        (Some("--dump"), None) => return Ok(dump(&package)),
+        (Some("--diagnostics"), None) => {
+            let vm = ui_vm::Vm::new(package.program)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "source":"gleam-ui","format":4,"application":package.namespace,
+                    "view":package.symbols.view,"permissions":package.permissions,
+                    "resources":package.assets.keys().collect::<Vec<_>>(),
+                    "functions":vm.program().functions.iter().map(|f| serde_json::json!({
+                        "name":f.name,"source":f.locations.first().map(|(_, s)| s)
+                    })).collect::<Vec<_>>()
+                })
+            );
+            return Ok(());
+        }
+        (Some("--inspect"), None) => app::Headless::Inspect,
+        (Some("--snapshot"), Some(path)) => app::Headless::Snapshot(Path::new(path)),
+        (Some("--bench"), None) => app::Headless::Bench,
+        (Some("--smoke"), scenario) => app::Headless::Smoke(scenario.map(Path::new)),
         _ => bail!(USAGE),
-    }
+    };
+    app::headless(package, path, action)
 }

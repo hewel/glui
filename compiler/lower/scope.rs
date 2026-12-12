@@ -1,7 +1,7 @@
-use super::{Result, narrow, source_line, source_location};
+use super::{Result, narrow, registers::remap, source_line, source_location};
 use crate::{ast::TypedArg, build::Module};
 use src_span::SrcSpan;
-use ui_bytecode::{BitSize, Function, Op, Reg};
+use ui_bytecode::{Function, Op, Reg};
 
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
@@ -209,80 +209,4 @@ impl<'a> CaptureSource<'a> for Frame<'_, 'a> {
 
 fn capture_reg(index: usize) -> Reg {
     Reg::MAX - 1 - index as u16
-}
-
-fn remap(op: &mut Op, f: impl Fn(Reg) -> Reg) {
-    let reg = |r: &mut Reg| *r = f(*r);
-    let regs = |rs: &mut [Reg]| rs.iter_mut().for_each(reg);
-    match op {
-        Op::Int(dst, _)
-        | Op::Float(dst, _)
-        | Op::Bool(dst, _)
-        | Op::Text(dst, _)
-        | Op::SwitchTag(dst, _, _)
-        | Op::Return(dst)
-        | Op::PanicValue(dst) => reg(dst),
-        Op::Move(dst, src)
-        | Op::Field(dst, src, _)
-        | Op::Not(dst, src)
-        | Op::IntToString(dst, src)
-        | Op::StripPrefix(dst, src, _) => {
-            reg(dst);
-            reg(src);
-        }
-        Op::Add(dst, left, right)
-        | Op::Sub(dst, left, right)
-        | Op::Mul(dst, left, right)
-        | Op::Concat(dst, left, right)
-        | Op::Eq(dst, left, right)
-        | Op::Lt(dst, left, right)
-        | Op::Le(dst, left, right)
-        | Op::Binary(dst, _, left, right) => {
-            reg(dst);
-            reg(left);
-            reg(right);
-        }
-        Op::Call(dst, _, args)
-        | Op::Builtin(dst, _, args)
-        | Op::Native(dst, _, args)
-        | Op::MakeVariant(dst, _, args)
-        | Op::Closure(dst, _, args) => {
-            reg(dst);
-            regs(args);
-        }
-        Op::List(dst, elements, tail) => {
-            reg(dst);
-            regs(elements);
-            if let Some(tail) = tail {
-                reg(tail);
-            }
-        }
-        Op::Apply(dst, callee, args) => {
-            reg(dst);
-            reg(callee);
-            regs(args);
-        }
-        Op::TailCall(_, args) => regs(args),
-        Op::TailApply(callee, args) => {
-            reg(callee);
-            regs(args);
-        }
-        Op::BitArray(dst, segments) => {
-            reg(dst);
-            for segment in segments {
-                reg(&mut segment.value);
-                if let BitSize::Dynamic(size, _) = &mut segment.spec.size {
-                    reg(size);
-                }
-            }
-        }
-        Op::BitTake(dst, src, spec) => {
-            reg(dst);
-            reg(src);
-            if let BitSize::Dynamic(size, _) = &mut spec.size {
-                reg(size);
-            }
-        }
-        Op::Jump(_) | Op::Panic(_) => {}
-    }
 }

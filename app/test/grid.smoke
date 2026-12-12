@@ -1,0 +1,98 @@
+# The viewport starts at the first record, and wheel input advances it without
+# leaving the origin rows mounted.
+see 城市档案
+see 示例数据 · 100,000 条
+see DA-000001
+absent DA-100000
+max_nodes 190
+wheel archive-grid-rows | 0,200
+absent DA-000001
+see DA-000006
+max_nodes 190
+
+# Keyboard and pointer selection can accumulate independently. Changing sort
+# preserves identities, so returning to ID order can deselect the same row.
+key archive-grid-rows | Home
+key archive-grid-rows | ArrowDown
+key archive-grid-rows | Space
+see 已选 1 条
+click_id archive-grid-row-DA-000003
+see 已选 2 条
+click_id archive-grid-sort-number
+see 编号降序
+see DA-100000
+absent DA-000001
+see 已选 2 条
+click_id archive-grid-sort-batch
+see 入库批次升序
+see B-0001
+see DA-000460
+click_id archive-grid-sort-number
+see 编号升序
+click_id archive-grid-row-DA-000003
+see 已选 1 条
+
+# Resize in the same way the drag capture reports cumulative movement, then
+# adjust the same separator by keyboard.
+dispatch archive-grid-resize-number | pointer_down | 0,20
+dispatch archive-grid-resize-number | drag | 24,20,24,0,0,20
+dispatch archive-grid-resize-number | drag | 32,20,32,0,0,20
+dispatch archive-grid-resize-number | pointer_up | 32,20
+see 编号首选列宽 176 px
+key archive-grid-resize-number | ArrowLeft
+see 编号首选列宽 160 px
+drag archive-grid-resize-number | archive-grid-sort-number
+see 编号首选列宽 88 px
+
+# Non-adjacent navigation is still bounded in the full 100,000-row archive.
+key archive-grid-rows | End
+see DA-100000
+absent DA-000001
+max_nodes 190
+key archive-grid-rows | Home
+see DA-000001
+
+# The read-only table paginates the same source, including the short last page.
+click_id archive-mode-table
+see 1 / 16667
+click_id archive-page-next
+see DA-000007
+absent DA-000001
+click_id archive-page-last
+see 16667 / 16667
+see DA-100000
+absent DA-000007
+
+# List and card modes use bounded layouts and share the grid's selection.
+click_id archive-mode-list
+key archive-list | Home
+see DA-000001
+click_id archive-list-row-DA-000002
+see 已选 0 条
+wheel archive-list | 0,120
+absent DA-000001
+see DA-000004
+max_nodes 190
+click_id archive-mode-cards
+key archive-cards | End
+see DA-100000
+absent DA-000001
+max_nodes 190
+click_id archive-mode-tree
+absent 河岸普查卷宗
+click_id archive-tree-item-water
+see 河岸普查卷宗
+key archive-tree-item-water | ArrowLeft
+absent 河岸普查卷宗
+
+# Shrinking the frame reflows the card grid to two columns. A vertical step
+# from the first card should now select the third record, not the fourth.
+frame 600x560
+click_id archive-mode-cards
+key archive-cards | Home
+key archive-cards | ArrowDown
+key archive-cards | Space
+see 已选 1 条
+click_id archive-cards-row-DA-000003
+see 已选 0 条
+max_nodes 190

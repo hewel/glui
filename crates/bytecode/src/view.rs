@@ -1,6 +1,7 @@
+use crate::decode;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Window {
     pub title: String,
     pub width: u16,
@@ -9,19 +10,21 @@ pub struct Window {
 
 /// Static sites are in preorder. Each fragment is an isolated mount point:
 /// only that slot's dependencies can replace its subtree.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Template {
+    #[serde(deserialize_with = "decode::vec")]
     pub sites: Vec<Site>,
+    #[serde(deserialize_with = "decode::vec")]
     pub styles: Vec<Style>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Site {
     pub parent: Option<usize>,
     pub content: Content,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Content {
     Element {
         kind: Kind,
@@ -206,6 +209,7 @@ pub struct Declaration {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Style {
+    #[serde(deserialize_with = "decode::vec")]
     pub declarations: Vec<Declaration>,
 }
 

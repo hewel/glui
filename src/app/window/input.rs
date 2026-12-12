@@ -1,10 +1,13 @@
 use std::{collections::HashMap, time::Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use kurbo::Rect;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::event::{
+    ButtonSource, ElementState, FingerId, Ime, KeyEvent, MouseButton, MouseScrollDelta,
+    PointerKind, PointerSource, TouchPhase, WindowEvent,
+};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{
     ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData,
     ImeSurroundingText, Theme, Window,
@@ -16,10 +19,11 @@ use super::focus::{self, Focus};
 use super::pointer::{Drag, Pointer, Position, Press};
 
 #[derive(Default)]
-pub(super) struct Input {
+pub(in crate::app) struct Input {
     pub(super) active: bool,
     pointer: Pointer,
     modifiers: ModifiersState,
+    intercepted: Vec<PhysicalKey>,
     focus: Focus,
     announced_focus: Option<NodeId>,
     reveal: bool,
@@ -27,9 +31,51 @@ pub(super) struct Input {
     editors: HashMap<NodeId, Editor>,
     clipboard: Option<arboard::Clipboard>,
     size: Option<(u32, u32)>,
+    playback: Option<PlaybackInput>,
+    silent_hover: bool,
+}
+
+#[derive(Default)]
+struct PlaybackInput {
+    position: Option<Position>,
+    active: bool,
+    modifiers: ModifiersState,
+    lost_focus: bool,
+    buttons_changed: bool,
+    released: Vec<(MouseButton, Option<FingerId>)>,
+    ime_changed: bool,
+    resized: bool,
+    theme: Option<Theme>,
 }
 
 impl Input {
+    pub(super) fn remount(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        reason: crate::app::Remount,
+    ) {
+        // Node IDs belong to the old VM. A preserved model must not receive
+        // synthetic focus or hover messages just because the view recompiled.
+        self.ime.reset(app, window);
+        self.pointer.pressed.clear();
+        self.pointer.reset_click();
+        self.pointer.hover = None;
+        self.editors.clear();
+        self.announced_focus = None;
+        self.silent_hover = matches!(reason, crate::app::Remount::Preserve);
+        if self.silent_hover {
+            app.focused = self.focus.reconcile(&app.scene, app.focused);
+            self.announced_focus = app.focused.filter(|_| self.active);
+            self.reveal = app.focused.is_some();
+            if let Some(theme) = window.theme() {
+                app.painter.set_system_dark(theme == Theme::Dark);
+            }
+        } else {
+            self.focus = Focus::default();
+        }
+    }
+
     pub(super) fn open(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
         self.size = None;
         self.active = window.has_focus();
@@ -49,6 +95,10 @@ impl Input {
         window: &dyn Window,
         event: WindowEvent,
     ) -> Result<bool> {
+        if app.tools.paused() {
+            return self.playback_event(app, window, event);
+        }
+        self.restore_playback(app, window);
         let changed = match event {
             WindowEvent::SurfaceResized(size) => {
                 self.resize(app, window, size)?;
@@ -75,21 +125,46 @@ impl Input {
             WindowEvent::PointerMoved {
                 primary: true,
                 position,
+                source,
                 ..
             } => {
                 prepare(app, window, self.active);
-                self.pointer_move(app, position, window.scale_factor())?
+                let finger = match source {
+                    PointerSource::Touch { finger_id, .. } => Some(finger_id),
+                    _ => None,
+                };
+                self.pointer_move(app, position, window.scale_factor(), finger)?
             }
             WindowEvent::PointerLeft {
                 primary: true,
                 position,
+                kind,
                 ..
             } => {
-                // Backends keep delivering motion and the release to the pressed surface.
-                // Leaving its bounds drops hover, but does not end the logical capture.
-                let last = self.pointer.position;
-                self.pointer.position = position.or(last);
-                self.update_hover(app, None, window.scale_factor())?
+                let scale = window.scale_factor();
+                let mut changed = self.update_hover(app, None, scale)?;
+                if let PointerKind::Touch(finger) = kind {
+                    // Normal touch release is sent before PointerLeft. If the
+                    // capture remains, the backend cancelled this finger.
+                    if let Some(mut press) = self.pointer.release(MouseButton::Left, Some(finger)) {
+                        press.point = position.unwrap_or(press.point);
+                        cancel_press(app, press, scale)?;
+                        self.pointer.reset_click();
+                        changed = true;
+                    }
+                } else {
+                    // Mouse leaving does not end its native button grab.
+                    for press in self
+                        .pointer
+                        .pressed
+                        .iter_mut()
+                        .filter(|press| press.finger.is_none())
+                    {
+                        press.point = position.unwrap_or(press.point);
+                        changed |= set_drop_target(app, press, None, scale)?;
+                    }
+                }
+                changed
             }
             WindowEvent::PointerButton {
                 primary: true,
@@ -98,27 +173,50 @@ impl Input {
                 state,
                 ..
             } => {
-                let Some(button) = button.mouse_button() else {
+                let Some((button, finger)) = pointer_button_id(button) else {
                     return Ok(false);
                 };
                 if state == ElementState::Pressed {
                     app.painter.set_focus_visible(false);
                 }
                 prepare(app, window, self.active);
-                self.pointer_button(app, window, button, position, state)?
+                self.pointer_button(app, Some(window), button, position, state, finger)?
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 prepare(app, window, self.active);
                 self.wheel(app, delta, window.scale_factor())?
+            }
+            WindowEvent::PinchGesture {
+                delta,
+                phase: TouchPhase::Started | TouchPhase::Moved,
+                ..
+            } if delta.is_finite() && delta != 0.0 => {
+                prepare(app, window, self.active);
+                let id = self
+                    .pointer
+                    .position
+                    .and_then(|position| Self::pointer_target(app, position))
+                    .or(app.focused);
+                if let Some(id) = id
+                    && has_handler(&app.scene, id, "zoom")
+                {
+                    let step = (delta * 100.0).round().clamp(-375.0, 375.0) as i64;
+                    let step = if delta > 0.0 {
+                        step.max(1)
+                    } else {
+                        step.min(-1)
+                    };
+                    app.dispatch(id, "zoom", &step.to_string())?;
+                    true
+                } else {
+                    false
+                }
             }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
             } => {
-                if event.state == ElementState::Pressed {
-                    app.painter.set_focus_visible(true);
-                }
                 self.key(app, window, &event)?;
                 true
             }
@@ -134,6 +232,21 @@ impl Input {
         window: &dyn Window,
         active: bool,
     ) -> Result<bool> {
+        if app.tools.paused() {
+            let playback = self.playback_input();
+            if active == playback.active {
+                return Ok(false);
+            }
+            playback.active = active;
+            if !active {
+                playback.lost_focus = true;
+                playback.position = None;
+                playback.modifiers = ModifiersState::empty();
+                self.intercepted.clear();
+            }
+            return Ok(true);
+        }
+        self.restore_playback(app, window);
         if active == self.active {
             return Ok(false);
         }
@@ -142,9 +255,137 @@ impl Input {
             self.cancel_pointer(app, window.scale_factor())?;
             self.update_hover(app, None, window.scale_factor())?;
             self.modifiers = ModifiersState::empty();
+            self.intercepted.clear();
         }
         app.event("focus", if active { "true" } else { "false" })?;
         Ok(true)
+    }
+
+    fn playback_input(&mut self) -> &mut PlaybackInput {
+        self.playback.get_or_insert_with(|| PlaybackInput {
+            position: self.pointer.position,
+            active: self.active,
+            modifiers: self.modifiers,
+            ..PlaybackInput::default()
+        })
+    }
+
+    fn playback_event(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        event: WindowEvent,
+    ) -> Result<bool> {
+        self.playback_input();
+        match event {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                self.key(app, window, &event)?;
+                if !app.tools.paused() {
+                    self.restore_playback(app, window);
+                }
+                return Ok(true);
+            }
+            WindowEvent::Focused(active) => return self.window_focus(app, window, active),
+            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.playback_input().resized = true;
+                return Ok(true);
+            }
+            WindowEvent::ThemeChanged(theme) => self.playback_input().theme = Some(theme),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.playback_input().modifiers = modifiers.state();
+            }
+            WindowEvent::PointerEntered {
+                primary: true,
+                position,
+                ..
+            }
+            | WindowEvent::PointerMoved {
+                primary: true,
+                position,
+                ..
+            } => {
+                self.playback_input().position = Some(position);
+            }
+            WindowEvent::PointerLeft {
+                primary: true,
+                kind,
+                ..
+            } => {
+                self.playback_input().position = None;
+                if let PointerKind::Touch(finger) = kind {
+                    self.playback_button(MouseButton::Left, Some(finger));
+                }
+            }
+            WindowEvent::PointerButton {
+                primary: true,
+                button,
+                position,
+                ..
+            } => {
+                self.playback_input().position = Some(position);
+                if let Some((button, finger)) = pointer_button_id(button) {
+                    self.playback_button(button, finger);
+                }
+            }
+            WindowEvent::Ime(_) => self.playback_input().ime_changed = true,
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    fn playback_button(&mut self, button: MouseButton, finger: Option<FingerId>) {
+        let was_captured = self
+            .pointer
+            .pressed
+            .iter()
+            .any(|press| press.is_button(button, finger));
+        let playback = self.playback_input();
+        playback.buttons_changed = true;
+        if was_captured && !playback.released.contains(&(button, finger)) {
+            playback.released.push((button, finger));
+        }
+    }
+
+    fn restore_playback(&mut self, app: &mut App, window: &dyn Window) {
+        let Some(playback) = self.playback.take() else {
+            return;
+        };
+        // The live scene and announced targets are still valid. Reconcile
+        // physical changes without replaying any interaction from playback.
+        let pointer_moved = self.pointer.position != playback.position;
+        self.pointer.position = playback.position;
+        self.silent_hover = true;
+        self.active = playback.active;
+        self.modifiers = playback.modifiers;
+        if !self.active {
+            self.announced_focus = None;
+        } else if playback.lost_focus {
+            self.announced_focus = app.focused;
+        }
+        if playback.lost_focus || pointer_moved {
+            self.pointer.pressed.clear();
+        } else {
+            for (button, finger) in playback.released {
+                self.pointer.release(button, finger);
+            }
+        }
+        if playback.lost_focus || pointer_moved || playback.buttons_changed {
+            self.pointer.reset_click();
+        }
+        self.update_pressed(app);
+        if playback.lost_focus || playback.ime_changed {
+            self.ime.reset(app, window);
+        }
+        if playback.resized {
+            self.size = Some(logical_size(window.surface_size(), window.scale_factor()));
+        }
+        if let Some(theme) = playback.theme {
+            app.painter.set_system_dark(theme == Theme::Dark);
+        }
     }
 
     fn resize(
@@ -153,8 +394,7 @@ impl Input {
         window: &dyn Window,
         size: PhysicalSize<u32>,
     ) -> Result<()> {
-        let size = size.to_logical::<u32>(window.scale_factor());
-        let size = (size.width, size.height);
+        let size = logical_size(size, window.scale_factor());
         if self.size != Some(size) {
             self.size = Some(size);
             app.event("resize", &format!("{},{}", size.0, size.1))?;
@@ -169,10 +409,24 @@ impl Input {
     }
 
     pub(super) fn prepare_frame(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+        if app.tools.paused() {
+            self.playback_input();
+            prepare(app, window, self.active);
+            return Ok(());
+        }
+        self.restore_playback(app, window);
         self.resize(app, window, window.surface_size())?;
         prepare(app, window, self.active);
         self.reveal_focus(app);
-        self.update_hover(app, self.pointer.position, window.scale_factor())?;
+        if self.silent_hover {
+            app.hovered = self
+                .pointer
+                .position
+                .and_then(|point| Self::pointer_target(app, point));
+            self.pointer.hover = app.hovered;
+        } else {
+            self.update_hover(app, self.pointer.position, window.scale_factor())?;
+        }
         self.settle(app, window)?;
         prepare(app, window, self.active);
         self.reveal_focus(app);
@@ -189,23 +443,12 @@ impl Input {
     }
 
     pub(super) fn settle(&mut self, app: &mut App, window: &dyn Window) -> Result<bool> {
-        let mut index = 0;
-        while index < self.pointer.pressed.len() {
-            let press = self.pointer.pressed[index];
-            if app.scene.blocked(press.target) {
-                self.pointer.pressed.remove(index);
-                let point = self.pointer.position.unwrap_or(press.start);
-                dispatch_pointer(
-                    app,
-                    press.target,
-                    "pointer_cancel",
-                    point,
-                    window.scale_factor(),
-                )?;
-            } else {
-                index += 1;
-            }
+        if app.tools.paused() {
+            self.playback_input();
+            return Ok(false);
         }
+        self.restore_playback(app, window);
+        let cancelled = self.reconcile_pointer(app, window.scale_factor())?;
 
         let previous = self.announced_focus;
         let mut visited = Vec::new();
@@ -239,7 +482,7 @@ impl Input {
         }
         self.update_pressed(app);
         self.sync_ime(app, window);
-        Ok(previous != self.announced_focus)
+        Ok(cancelled || previous != self.announced_focus)
     }
 
     fn sync_ime(&mut self, app: &mut App, window: &dyn Window) {
@@ -254,6 +497,90 @@ impl Input {
     fn request_focus(&mut self, app: &mut App, target: Option<NodeId>) {
         self.focus.set(&app.scene, target);
         app.focused = self.focus.current;
+    }
+
+    pub(in crate::app) fn access_focus(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        window: &dyn Window,
+    ) -> Result<bool> {
+        if app.tools.paused() || !focus::can_focus(&app.scene, id) {
+            return Ok(false);
+        }
+        app.painter.set_focus_visible(true);
+        self.request_focus(app, Some(id));
+        self.settle(app, window)?;
+        Ok(true)
+    }
+
+    pub(in crate::app) fn access_blur(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        window: &dyn Window,
+    ) -> Result<bool> {
+        if app.tools.paused() || app.focused != Some(id) {
+            return Ok(false);
+        }
+        self.request_focus(app, None);
+        self.settle(app, window)?;
+        Ok(true)
+    }
+
+    pub(in crate::app) fn access_selection(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        anchor: usize,
+        caret: usize,
+    ) -> Result<bool> {
+        let mut changed = false;
+        self.edit(app, id, |editor, mode| {
+            if mode != Mode::Password {
+                let previous = editor.selection();
+                editor.place(anchor, false);
+                editor.place(caret, true);
+                changed = editor.selection() != previous;
+            }
+            false
+        })?;
+        self.reveal |= changed && app.focused == Some(id);
+        Ok(changed)
+    }
+
+    pub(in crate::app) fn access_set_value(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        value: &str,
+    ) -> Result<bool> {
+        self.access_edit(app, id, value, true)
+    }
+
+    pub(in crate::app) fn access_replace(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        value: &str,
+    ) -> Result<bool> {
+        self.access_edit(app, id, value, false)
+    }
+
+    fn access_edit(&mut self, app: &mut App, id: NodeId, value: &str, all: bool) -> Result<bool> {
+        self.edit(app, id, |editor, mode| {
+            if mode == Mode::Password {
+                return false;
+            }
+            if all {
+                editor.select_all();
+            }
+            if value.is_empty() {
+                editor.cut_selection(mode)
+            } else {
+                editor.insert(value, mode, Edit::Separate)
+            }
+        })
     }
 
     fn raw_target(app: &App, position: Position) -> Option<NodeId> {
@@ -280,6 +607,7 @@ impl Input {
         position: Option<Position>,
         scale: f64,
     ) -> Result<bool> {
+        self.silent_hover = false;
         let last = self.pointer.position;
         self.pointer.position = position;
         let next = position.and_then(|point| Self::pointer_target(app, point));
@@ -300,7 +628,13 @@ impl Input {
         Ok(true)
     }
 
-    fn pointer_move(&mut self, app: &mut App, position: Position, scale: f64) -> Result<bool> {
+    fn pointer_move(
+        &mut self,
+        app: &mut App,
+        position: Position,
+        scale: f64,
+        finger: Option<FingerId>,
+    ) -> Result<bool> {
         let mut changed = self.update_hover(app, Some(position), scale)?;
         if self.pointer.pressed.is_empty() {
             if let Some(id) = self.pointer.hover {
@@ -311,30 +645,24 @@ impl Input {
         }
         let mut last_target = None;
         let mut prevented = false;
-        for press in &mut self.pointer.pressed {
-            if app.scene.blocked(press.target) {
+        for press in self
+            .pointer
+            .pressed
+            .iter_mut()
+            .filter(|press| press.finger == finger)
+        {
+            press.point = position;
+            if press_blocked(app, press) {
                 continue;
             }
             if last_target != Some(press.target) {
                 prevented = dispatch_pointer(app, press.target, "pointer_move", position, scale)?;
                 last_target = Some(press.target);
             }
-            if prevented {
+            if prevented || press_blocked(app, press) {
                 continue;
             }
-            if press.button == MouseButton::Left
-                && press.drag == Drag::Pending
-                && press.moved(position, scale)
-            {
-                press.drag =
-                    if dispatch_pointer(app, press.drag_target, "drag_start", position, scale)? {
-                        Drag::Prevented
-                    } else {
-                        Drag::Started
-                    };
-            }
-            if press.drag == Drag::Started
-                && !dispatch_pointer(app, press.drag_target, "drag", position, scale)?
+            if update_drag(app, press, scale)?
                 && press.default
                 && app.focused == Some(press.target)
                 && let Some(byte) = app
@@ -354,14 +682,16 @@ impl Input {
     fn pointer_button(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
+        window: Option<&dyn Window>,
         button: MouseButton,
         position: Position,
         state: ElementState,
+        finger: Option<FingerId>,
     ) -> Result<bool> {
-        let scale = window.scale_factor();
+        let scale = window.map_or(1.0, |window| window.scale_factor());
         let physical_button = button;
         let button = if cfg!(target_os = "macos")
+            && finger.is_none()
             && button == MouseButton::Left
             && self.modifiers.control_key()
         {
@@ -381,22 +711,35 @@ impl Input {
                         node.attrs.handlers.iter().any(|handler| {
                             matches!(
                                 handler.name.as_str(),
-                                "drag_start" | "drag" | "drop" | "drag_end"
+                                "drag_start" | "drag" | "drag_end" | "drag_cancel"
                             )
                         })
                     })
                     .map_or(target, |node| node.id);
-                let mut press = Press::new(physical_button, target, drag_target, position);
+                let mut press = Press::new(
+                    physical_button,
+                    finger,
+                    target,
+                    drag_target,
+                    position,
+                    local(app, drag_target, position, scale),
+                );
                 press.button = button;
                 press.default = !dispatch_pointer(app, target, "pointer_down", position, scale)?;
-                if !app.scene.blocked(target) {
+                if !press.default {
+                    press.drag = Drag::Prevented;
+                }
+                if !press_blocked(app, &press) {
                     if press.default && button == MouseButton::Left {
                         if let Some(id) = focus::pointer_focus(&app.scene, target) {
-                            if self.ime.field == Some(id) && app.painter.is_composing() {
+                            if let Some(window) = window
+                                && self.ime.field == Some(id)
+                                && app.painter.is_composing()
+                            {
                                 self.ime.reset(app, window);
                             }
                             self.request_focus(app, Some(id));
-                            prepare(app, window, self.active);
+                            prepare_pointer(app, window, self.active);
                             if let Some(byte) =
                                 app.painter.text_position(id, position.x, position.y)
                             {
@@ -422,25 +765,20 @@ impl Input {
                 self.request_focus(app, None);
                 self.pointer.reset_click();
             }
-        } else if let Some(press) = self.pointer.release(physical_button) {
+        } else if let Some(mut press) = self.pointer.release(physical_button, finger) {
             let button = press.button;
-            if !app.scene.blocked(press.target) {
+            let moved_since_event = press.point != position;
+            press.point = position;
+            if !press_blocked(app, &press) {
+                if moved_since_event {
+                    update_drag(app, &mut press, scale)?;
+                }
                 let prevented = dispatch_pointer(app, press.target, "pointer_up", position, scale)?;
-                if press.drag == Drag::Started {
-                    if !prevented {
-                        let destination = hit
-                            .and_then(|id| {
-                                focus::ancestors(&app.scene, id).find(|node| {
-                                    node.attrs
-                                        .handlers
-                                        .iter()
-                                        .any(|handler| handler.name == "drop")
-                                })
-                            })
-                            .map_or(press.drag_target, |node| node.id);
-                        dispatch_pointer(app, destination, "drop", position, scale)?;
-                    }
-                    dispatch_pointer(app, press.drag_target, "drag_end", position, scale)?;
+                if prevented || press_blocked(app, &press) {
+                    finish_drag(app, &mut press, scale, true)?;
+                } else if press.drag == Drag::Started {
+                    prepare_pointer(app, window, self.active);
+                    finish_drag(app, &mut press, scale, false)?;
                 }
                 if press.default
                     && press.drag == Drag::Pending
@@ -461,7 +799,7 @@ impl Input {
                                 && !app.scene.blocked(id)
                                 && !app.dispatch(id, "double_click", &data)?
                             {
-                                prepare(app, window, self.active);
+                                prepare_pointer(app, window, self.active);
                                 if let Some(byte) =
                                     app.painter.text_position(id, position.x, position.y)
                                 {
@@ -473,7 +811,7 @@ impl Input {
                             }
                         }
                         MouseButton::Right => {
-                            dispatch_pointer(app, press.target, "context_menu", position, scale)?;
+                            context_menu(app, press.target, position, scale)?;
                         }
                         _ => {
                             dispatch_pointer(app, press.target, "aux_click", position, scale)?;
@@ -482,21 +820,42 @@ impl Input {
                 } else if button == MouseButton::Left {
                     self.pointer.reset_click();
                 }
+            } else {
+                cancel_press(app, press, scale)?;
             }
-        } else if let Some(target) = hit {
-            dispatch_pointer(app, target, "pointer_up", position, scale)?;
         }
         self.update_pressed(app);
         Ok(true)
     }
 
-    fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
-        for press in self.pointer.pressed.drain(..) {
-            let point = self.pointer.position.unwrap_or(press.start);
-            dispatch_pointer(app, press.target, "pointer_cancel", point, scale)?;
+    fn reconcile_pointer(&mut self, app: &mut App, scale: f64) -> Result<bool> {
+        let mut changed = false;
+        let mut index = 0;
+        while index < self.pointer.pressed.len() {
+            let press = &mut self.pointer.pressed[index];
+            if press_blocked(app, press) {
+                let press = self.pointer.pressed.remove(index);
+                cancel_press(app, press, scale)?;
+                self.pointer.reset_click();
+                changed = true;
+            } else {
+                if press.drop_target.is_some_and(|id| app.scene.blocked(id)) {
+                    changed |= set_drop_target(app, press, None, scale)?;
+                }
+                index += 1;
+            }
         }
+        Ok(changed)
+    }
+
+    fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
+        let mut pressed = std::mem::take(&mut self.pointer.pressed);
         self.pointer.reset_click();
         self.update_pressed(app);
+        for press in pressed.drain(..) {
+            cancel_press(app, press, scale)?;
+        }
+        self.pointer.pressed = pressed;
         Ok(())
     }
 
@@ -525,15 +884,14 @@ impl Input {
             return Ok(false);
         };
         let handler = has_handler(&app.scene, id, "wheel");
-        if handler {
-            let (x, y) = local(app, id, point, scale);
-            if app.dispatch(
+        if handler
+            && app.dispatch(
                 id,
                 "wheel",
-                &format!("{x},{y},{},{}", -dx / scale, -dy / scale),
-            )? {
-                return Ok(true);
-            }
+                &format!("{},{}", logical(-dx, scale), logical(-dy, scale)),
+            )?
+        {
+            return Ok(true);
         }
         let moved = app.painter.scroll_xy_at(point.x, point.y, -dx, -dy);
         if moved {
@@ -544,12 +902,53 @@ impl Input {
     }
 
     fn key(&mut self, app: &mut App, window: &dyn Window, event: &KeyEvent) -> Result<()> {
-        if !self.active {
+        let (active, modifiers) = self
+            .playback
+            .as_ref()
+            .map_or((self.active, self.modifiers), |playback| {
+                (playback.active, playback.modifiers)
+            });
+        if !active {
             return Ok(());
         }
         let pressed = event.state == ElementState::Pressed;
+        if let Some(index) = self
+            .intercepted
+            .iter()
+            .position(|key| *key == event.physical_key)
+        {
+            if !pressed {
+                self.intercepted.swap_remove(index);
+            }
+            return Ok(());
+        }
+        let chord = chord(event.key_without_modifiers.as_ref(), modifiers);
+        let paused = app.tools.paused();
+        if pressed && !event.repeat {
+            if chord == "Escape" && !paused && !self.pointer.pressed.is_empty() {
+                self.intercepted.push(event.physical_key);
+                self.cancel_pointer(app, window.scale_factor())?;
+                return Ok(());
+            }
+            if matches!(
+                chord.as_str(),
+                "F12" | "F11" | "F10" | "F9" | "F8" | "F7" | "F6" | "Escape"
+            ) && app.debug_key(&chord)?
+            {
+                self.intercepted.push(event.physical_key);
+                return Ok(());
+            }
+        }
+        if paused {
+            if pressed {
+                self.intercepted.push(event.physical_key);
+            }
+            return Ok(());
+        }
+        if pressed {
+            app.painter.set_focus_visible(true);
+        }
         let target = app.focused.or_else(|| key_target(&app.scene));
-        let chord = chord(event.key_without_modifiers.as_ref(), self.modifiers);
         if let Some(id) = target {
             if app.dispatch(id, if pressed { "key_down" } else { "key_up" }, &chord)? {
                 return Ok(());
@@ -587,13 +986,7 @@ impl Input {
         {
             prepare(app, window, self.active);
             let (x, y) = app.painter.center(id);
-            dispatch_pointer(
-                app,
-                id,
-                "context_menu",
-                Position::new(x, y),
-                window.scale_factor(),
-            )?;
+            context_menu(app, id, Position::new(x, y), window.scale_factor())?;
             return Ok(());
         }
         if is_input {
@@ -815,7 +1208,7 @@ impl Input {
         id: NodeId,
         update: impl FnOnce(&mut Editor, Mode) -> bool,
     ) -> Result<bool> {
-        if app.scene.blocked(id) {
+        if app.tools.paused() || app.scene.blocked(id) {
             return Ok(false);
         }
         let Some((editor, mode)) = editor(&mut self.editors, app, id) else {
@@ -891,6 +1284,62 @@ impl Input {
     }
 }
 
+/// Drive the same captured path as a native drag without a window for smoke scenarios.
+pub(crate) fn drag(app: &mut App, from: NodeId, to: NodeId, cancelled: bool) -> Result<()> {
+    let mut input = Input {
+        active: true,
+        ..Input::default()
+    };
+    prepare_pointer(app, None, true);
+    let (x, y) = app.painter.center(from);
+    let start = Position::new(x, y);
+    let is_over = |app: &App, id, point| {
+        Input::raw_target(app, point)
+            .is_some_and(|hit| focus::ancestors(&app.scene, hit).any(|node| node.id == id))
+    };
+    ensure!(
+        is_over(app, from, start),
+        "drag source is not visible and hittable"
+    );
+    input.pointer_button(
+        app,
+        None,
+        MouseButton::Left,
+        start,
+        ElementState::Pressed,
+        None,
+    )?;
+    prepare_pointer(app, None, true);
+    let (x, y) = app.painter.center(to);
+    let end = Position::new(x, y);
+    ensure!(
+        is_over(app, to, end),
+        "drag destination is not visible and hittable"
+    );
+    input.pointer_move(app, end, 1.0, None)?;
+    ensure!(
+        input
+            .pointer
+            .pressed
+            .iter()
+            .any(|press| press.drag == Drag::Started),
+        "drag did not start (source and destination must be more than 4 px apart)"
+    );
+    if cancelled {
+        input.cancel_pointer(app, 1.0)?;
+    } else {
+        input.pointer_button(
+            app,
+            None,
+            MouseButton::Left,
+            end,
+            ElementState::Released,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn editor<'a>(
     editors: &'a mut HashMap<NodeId, Editor>,
     app: &App,
@@ -936,7 +1385,163 @@ fn dispatch_pointer(
     app.dispatch(id, name, &pointer_data(app, id, point, scale))
 }
 
-fn activate(app: &mut App, id: NodeId, name: &str, data: &str) -> Result<()> {
+fn pointer_button_id(button: ButtonSource) -> Option<(MouseButton, Option<FingerId>)> {
+    let finger = match &button {
+        ButtonSource::Touch { finger_id, .. } => Some(*finger_id),
+        _ => None,
+    };
+    Some((button.mouse_button()?, finger))
+}
+
+fn logical_size(size: PhysicalSize<u32>, scale: f64) -> (u32, u32) {
+    let size = size.to_logical::<u32>(scale);
+    (size.width, size.height)
+}
+
+fn logical(physical: f64, scale: f64) -> i64 {
+    (physical / scale).round() as i64
+}
+
+fn context_menu(app: &mut App, id: NodeId, point: Position, scale: f64) -> Result<()> {
+    if has_handler(&app.scene, id, "context_menu") {
+        app.dispatch(
+            id,
+            "context_menu",
+            &format!("{},{}", logical(point.x, scale), logical(point.y, scale)),
+        )?;
+    }
+    Ok(())
+}
+
+fn press_blocked(app: &App, press: &Press) -> bool {
+    app.scene.blocked(press.target)
+        || (press.drag_target != press.target && app.scene.blocked(press.drag_target))
+}
+
+fn dispatch_drag(
+    app: &mut App,
+    id: NodeId,
+    name: &str,
+    press: &Press,
+    scale: f64,
+    drop: bool,
+) -> Result<bool> {
+    if !has_handler(&app.scene, id, name) {
+        return Ok(false);
+    }
+    let (x, y) = local(app, id, press.point, scale);
+    let dx = logical(press.point.x - press.start.x, scale);
+    let dy = logical(press.point.y - press.start.y, scale);
+    let (ox, oy) = press.origin;
+    let mut data = format!(
+        "{},{},{dx},{dy},{},{}",
+        x.round() as i64,
+        y.round() as i64,
+        ox.round() as i64,
+        oy.round() as i64
+    );
+    if drop {
+        data.push(',');
+        if let Some(node) = app.scene.node(press.drag_target) {
+            data.push_str(&node.attrs.id);
+        }
+    }
+    app.dispatch(id, name, &data)
+}
+
+fn drop_target(app: &App, press: &Press) -> Option<NodeId> {
+    if !app.scene.node(press.drag_target)?.attrs.drag_source {
+        return None;
+    }
+    let hit = Input::raw_target(app, press.point)?;
+    let mut target = None;
+    for node in focus::ancestors(&app.scene, hit) {
+        if node.id == press.drag_target {
+            return None;
+        }
+        if target.is_none()
+            && node
+                .attrs
+                .handlers
+                .iter()
+                .any(|handler| handler.name == "drop")
+        {
+            target = Some(node.id);
+        }
+    }
+    target.filter(|&id| !app.scene.blocked(id))
+}
+
+fn set_drop_target(
+    app: &mut App,
+    press: &mut Press,
+    next: Option<NodeId>,
+    scale: f64,
+) -> Result<bool> {
+    if press.drop_target == next {
+        return Ok(false);
+    }
+    if let Some(old) = press.drop_target.take() {
+        dispatch_drag(app, old, "drop_leave", press, scale, true)?;
+    }
+    if let Some(id) = next.filter(|&id| !app.scene.blocked(id)) {
+        press.drop_target = Some(id);
+        dispatch_drag(app, id, "drop_enter", press, scale, true)?;
+    }
+    Ok(true)
+}
+
+// True means the default text selection can follow this motion.
+fn update_drag(app: &mut App, press: &mut Press, scale: f64) -> Result<bool> {
+    if press.button != MouseButton::Left {
+        return Ok(false);
+    }
+    if press.drag == Drag::Pending && press.moved(press.point, scale) {
+        let prevented = dispatch_drag(app, press.drag_target, "drag_start", press, scale, false)?;
+        press.drag = if prevented && !press_blocked(app, press) {
+            Drag::Prevented
+        } else {
+            Drag::Started
+        };
+    }
+    if press.drag != Drag::Started || press_blocked(app, press) {
+        return Ok(false);
+    }
+    let prevented = dispatch_drag(app, press.drag_target, "drag", press, scale, false)?;
+    let next = (!press_blocked(app, press))
+        .then(|| drop_target(app, press))
+        .flatten();
+    set_drop_target(app, press, next, scale)?;
+    Ok(!prevented)
+}
+
+fn finish_drag(app: &mut App, press: &mut Press, scale: f64, cancelled: bool) -> Result<()> {
+    if press.drag != Drag::Started {
+        return Ok(());
+    }
+    let next = if cancelled {
+        None
+    } else {
+        drop_target(app, press)
+    };
+    set_drop_target(app, press, next, scale)?;
+    let cancelled = cancelled || press_blocked(app, press);
+    if cancelled {
+        set_drop_target(app, press, None, scale)?;
+    } else if let Some(id) = press.drop_target.take() {
+        dispatch_drag(app, id, "drop", press, scale, true)?;
+    }
+    let event = if cancelled { "drag_cancel" } else { "drag_end" };
+    dispatch_drag(app, press.drag_target, event, press, scale, false)?;
+    Ok(())
+}
+
+fn cancel_press(app: &mut App, mut press: Press, scale: f64) -> Result<()> {
+    dispatch_pointer(app, press.target, "pointer_cancel", press.point, scale)?;
+    finish_drag(app, &mut press, scale, true)
+}
+
+pub(in crate::app) fn activate(app: &mut App, id: NodeId, name: &str, data: &str) -> Result<()> {
     if !app.dispatch(id, name, data)?
         && !app.scene.blocked(id)
         && app.scene.node(id).is_some_and(|node| {
@@ -976,7 +1581,16 @@ fn chord(key: Key<&str>, modifiers: ModifiersState) -> String {
     }
     match key {
         Key::Character(" ") => data.push_str("Space"),
-        Key::Character(value) => data.push_str(value),
+        Key::Character(value) => {
+            if modifiers.intersects(ModifiersState::CONTROL | ModifiersState::META)
+                && let [letter] = value.as_bytes()
+                && letter.is_ascii_uppercase()
+            {
+                data.push(char::from(letter.to_ascii_lowercase()));
+            } else {
+                data.push_str(value);
+            }
+        }
         Key::Named(key) => {
             use std::fmt::Write as _;
             let _ = write!(&mut data, "{key:?}");
@@ -988,11 +1602,17 @@ fn chord(key: Key<&str>, modifiers: ModifiersState) -> String {
 }
 
 fn prepare(app: &mut App, window: &dyn Window, active: bool) {
-    let size = window.surface_size();
+    prepare_pointer(app, Some(window), active);
+}
+
+fn prepare_pointer(app: &mut App, window: Option<&dyn Window>, active: bool) {
+    let (size, scale) = window.map_or((app.size, 1.0), |window| {
+        let size = window.surface_size();
+        ((size.width, size.height), window.scale_factor())
+    });
     app.painter.set_hover(app.hovered);
     app.painter.set_focus(app.focused.filter(|_| active));
-    app.painter
-        .prepare(&app.scene, (size.width, size.height), window.scale_factor());
+    app.painter.prepare(&app.scene, size, scale);
 }
 
 #[derive(Default)]

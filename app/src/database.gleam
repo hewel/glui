@@ -1,0 +1,561 @@
+import effect.{type Effect}
+import gleam/float
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/string
+import lusx
+import lusx/style as s
+import lusx/theme
+import subscription
+import ui
+import ui/components as c
+import ui/data
+import ui/native
+
+/// Native window title and initial size in logical pixels.
+pub const window = #("SQLite 工作台", 1100, 760)
+
+/// Database effects open only named databases in this application's sandbox.
+pub const permissions = ["database"]
+
+const page_size = 24
+
+const max_offset = 100_000
+
+const sql_limit = 65_536
+
+const tables_sql =
+  "SELECT name AS 表名, type AS 类型 FROM sqlite_schema WHERE type IN ('table', 'view') ORDER BY name;"
+
+const large_sql =
+  "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 100000) SELECT n AS 编号, printf('记录 %06d', n) AS 标签 FROM seq ORDER BY n;"
+
+type Connection {
+  Closed
+  Open(String)
+}
+
+type Status {
+  Ready(String)
+  Busy(String)
+  Failed(String)
+}
+
+type Results {
+  Results(sql: String, offset: Int, page: effect.Page)
+}
+
+/// A named database, SQL draft, and at most one bounded result page.
+pub opaque type Model {
+  Model(
+    name: String,
+    connection: Connection,
+    sql: String,
+    results: Option(Results),
+    column: Int,
+    width: Int,
+    height: Int,
+    status: Status,
+  )
+}
+
+/// Workbench interactions and asynchronous SQLite completions.
+pub opaque type Msg {
+  Resize(Int, Int)
+  Name(String)
+  Connect
+  Connected(String, Result(effect.Page, effect.Error))
+  Disconnect
+  Edit(String)
+  Example(String)
+  RunQuery
+  RunStatement
+  StatementFinished(Result(Int, effect.Error))
+  MovePage(Int)
+  QueryFinished(String, Int, Result(effect.Page, effect.Error))
+  MoveColumns(Int)
+}
+
+/// Start disconnected. A new database is persisted on its first successful write.
+pub fn init() -> #(Model, Effect(Msg)) {
+  idle(Model(
+    "workspace.db",
+    Closed,
+    tables_sql,
+    None,
+    0,
+    window.1,
+    window.2,
+    Ready("未连接"),
+  ))
+}
+
+/// Track the logical viewport and provide Ctrl+Enter for read-only execution.
+pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
+  subscription.batch([
+    subscription.resize(Resize),
+    subscription.key("Ctrl+Enter", RunQuery),
+  ])
+}
+
+fn idle(model: Model) -> #(Model, Effect(Msg)) {
+  #(model, effect.none())
+}
+
+fn busy(model: Model) -> Bool {
+  case model.status {
+    Busy(_) -> True
+    _ -> False
+  }
+}
+
+fn can_run(model: Model) -> Bool {
+  model.connection != Closed
+  && !busy(model)
+  && string.code_unit_size(model.sql) <= sql_limit
+  && string.trim(model.sql) != ""
+}
+
+fn failure(
+  model: Model,
+  operation: String,
+  error: effect.Error,
+) -> #(Model, Effect(Msg)) {
+  let reason = case error {
+    effect.InvalidPath -> "请使用不包含目录的数据库名称。"
+    effect.PermissionDenied -> "没有权限，请检查此应用的数据库访问权限或语句。"
+    effect.Timeout -> "执行超时，请缩小查询范围后重试。"
+    _ -> effect.error_message(error)
+  }
+  idle(Model(..model, status: Failed(operation <> "：" <> reason)))
+}
+
+fn query(
+  model: Model,
+  database: String,
+  sql: String,
+  offset: Int,
+) -> #(Model, Effect(Msg)) {
+  #(
+    Model(..model, status: Busy("正在查询…")),
+    native.db_page(database, sql, offset, page_size, fn(result) {
+      QueryFinished(sql, offset, result)
+    }),
+  )
+}
+
+fn next_offset(results: Results) -> Bool {
+  results.page.has_more && results.offset + page_size <= max_offset
+}
+
+fn column_span(width: Int) -> Int {
+  int.min(7, int.max(1, { width - 96 } / 156))
+}
+
+fn column_start(requested: Int, columns: Int, width: Int) -> Int {
+  let span = column_span(width)
+  int.min(int.max(0, requested), int.max(0, { columns - 1 } / span * span))
+  / span
+  * span
+}
+
+/// Execute one statement at a time. Pagination reuses only the last successful read query.
+pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  case msg {
+    Resize(width, height) -> {
+      let columns = case model.results {
+        Some(results) -> list.length(results.page.columns)
+        None -> 0
+      }
+      idle(
+        Model(
+          ..model,
+          width: width,
+          height: height,
+          column: column_start(model.column, columns, width),
+        ),
+      )
+    }
+    Connected(database, Ok(_)) -> #(
+      Model(
+        ..model,
+        name: database,
+        connection: Open(database),
+        status: Ready("已连接"),
+      ),
+      effect.focus("sql-editor"),
+    )
+    Connected(_, Error(error)) -> failure(model, "无法打开数据库", error)
+    StatementFinished(Ok(count)) ->
+      idle(
+        Model(
+          ..model,
+          results: None,
+          column: 0,
+          status: Ready("语句执行完成 · 影响 " <> int.to_string(count) <> " 行"),
+        ),
+      )
+    StatementFinished(Error(error)) -> failure(model, "执行失败", error)
+    QueryFinished(_, _, Error(error)) -> failure(model, "查询失败", error)
+    QueryFinished(sql, offset, Ok(page)) -> {
+      let column = case model.results {
+        Some(previous) if previous.sql == sql && previous.offset != offset ->
+          column_start(model.column, list.length(page.columns), model.width)
+        _ -> 0
+      }
+      idle(
+        Model(
+          ..model,
+          results: Some(Results(sql, offset, page)),
+          column: column,
+          status: Ready("查询完成"),
+        ),
+      )
+    }
+    _ ->
+      case busy(model) {
+        True -> idle(model)
+        False -> action(model, msg)
+      }
+  }
+}
+
+fn action(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  case msg, model.connection {
+    Name(name), Closed -> idle(Model(..model, name: name, status: Ready("未连接")))
+    Connect, Closed -> {
+      let name = string.trim(model.name)
+      case name {
+        "" -> idle(Model(..model, status: Failed("请输入数据库名称。")))
+        _ -> #(
+          Model(..model, status: Busy("正在打开数据库…")),
+          native.db_page(name, "SELECT 1", 0, 1, fn(result) {
+            Connected(name, result)
+          }),
+        )
+      }
+    }
+    Disconnect, Open(_) -> #(
+      Model(
+        ..model,
+        connection: Closed,
+        results: None,
+        column: 0,
+        status: Ready("已断开连接"),
+      ),
+      effect.focus("db-name"),
+    )
+    Edit(sql), _ ->
+      case string.code_unit_size(sql) <= sql_limit {
+        True -> idle(Model(..model, sql: sql))
+        False -> idle(Model(..model, status: Failed("SQL 语句最多 64 KiB。")))
+      }
+    Example(sql), Open(_) -> #(
+      Model(..model, sql: sql),
+      effect.focus("sql-editor"),
+    )
+    RunQuery, Open(database) ->
+      case can_run(model) {
+        True -> query(model, database, model.sql, 0)
+        False -> idle(model)
+      }
+    RunStatement, Open(database) ->
+      case can_run(model) {
+        True -> #(
+          Model(..model, status: Busy("正在执行语句…")),
+          native.db_execute(database, model.sql, [], StatementFinished),
+        )
+        False -> idle(model)
+      }
+    MovePage(direction), Open(database) -> move_page(model, database, direction)
+    MoveColumns(direction), _ ->
+      case model.results {
+        Some(results) ->
+          idle(
+            Model(
+              ..model,
+              column: column_start(
+                model.column + direction * column_span(model.width),
+                list.length(results.page.columns),
+                model.width,
+              ),
+            ),
+          )
+        None -> idle(model)
+      }
+    _, _ -> idle(model)
+  }
+}
+
+fn move_page(
+  model: Model,
+  database: String,
+  direction: Int,
+) -> #(Model, Effect(Msg)) {
+  case model.results {
+    Some(results) ->
+      case direction {
+        -1 if results.offset > 0 ->
+          query(model, database, results.sql, results.offset - page_size)
+        1 ->
+          case next_offset(results) {
+            True ->
+              query(model, database, results.sql, results.offset + page_size)
+            False -> idle(model)
+          }
+        _ -> idle(model)
+      }
+    None -> idle(model)
+  }
+}
+
+/// Render connection state, a native SQL editor, and bounded rows and columns.
+pub fn view(model: Model) -> ui.Node(Msg) {
+  c.column([
+    c.column([
+      c.heading("SQLite 工作台", 1),
+      muted("在应用沙箱中打开数据库，查询数据或执行单条 SQL 语句。"),
+    ])
+      |> lusx.inline([s.gap(1)]),
+    connection_bar(model),
+    query_editor(model),
+    status_view(model),
+    results_pane(model),
+  ])
+  |> ui.role("main")
+  |> ui.prevent_close(busy(model))
+  |> lusx.inline([
+    theme.light(),
+    s.bg_token("surface"),
+    s.text_token("text"),
+    s.w_percent(100),
+    s.h_percent(100),
+    s.p(6),
+    s.gap(3),
+    s.scroll(),
+    s.at_max_width(760, [s.p(3), s.gap(2)]),
+  ])
+}
+
+fn connection_bar(model: Model) -> ui.Node(Msg) {
+  case model.connection {
+    Closed ->
+      c.row([
+        c.input(
+          "db-name",
+          "数据库名称",
+          model.name,
+          placeholder: "例如 workspace.db",
+          disabled: busy(model),
+          invalid: False,
+          change: Name,
+          submit: Connect,
+        )
+          |> lusx.inline([s.w(82), s.shrink(), s.min_w(32)]),
+        c.button("db-open", "打开数据库", c.Primary, busy(model), Connect),
+        muted("新数据库会在首次成功写入时保存"),
+      ])
+      |> lusx.inline([s.wrap(), s.gap(2)])
+    Open(database) ->
+      c.row([
+        c.badge("已连接", c.Success),
+        c.label(database) |> lusx.inline([s.truncate(), s.shrink(), s.min_w(0)]),
+        c.spacer(),
+        c.button("db-close", "断开连接", c.Secondary, busy(model), Disconnect),
+      ])
+  }
+}
+
+fn query_editor(model: Model) -> ui.Node(Msg) {
+  let unavailable = model.connection == Closed || busy(model)
+  let runnable = can_run(model)
+  c.card([
+    c.button_group("SQL 示例", [
+      c.heading("SQL 编辑器", 3),
+      c.spacer(),
+      c.button("db-schema", "表与视图", c.Quiet, unavailable, Example(tables_sql)),
+      c.button("db-large", "十万行示例", c.Quiet, unavailable, Example(large_sql)),
+    ]),
+    c.textarea(
+      "sql-editor",
+      "SQL 语句",
+      model.sql,
+      placeholder: "输入一条 SQL 语句…",
+      disabled: unavailable,
+      invalid: False,
+      change: Edit,
+      submit: RunQuery,
+    )
+      |> lusx.inline([s.h(20)]),
+    c.button_group("执行 SQL", [
+      c.button("db-query", "查询", c.Primary, !runnable, RunQuery),
+      c.button("db-execute", "执行语句", c.Secondary, !runnable, RunStatement),
+      muted("查询只读；建表与修改请用「执行语句」。分页查询请使用 ORDER BY。"),
+    ]),
+  ])
+  |> lusx.inline([s.p(3), s.gap(2)])
+}
+
+fn results_pane(model: Model) -> ui.Node(Msg) {
+  let content = case model.results {
+    None ->
+      c.column([
+        c.heading("查询结果", 3),
+        muted(case model.connection {
+          Closed -> "打开数据库后可以执行查询。"
+          Open(_) -> "运行查询后，结果会显示在这里。"
+        }),
+      ])
+      |> lusx.inline([s.gap(2)])
+    Some(results) ->
+      c.column([
+        c.button_group("结果翻页", [
+          c.heading("查询结果", 3),
+          muted(row_range(results)),
+          case results.page.has_more && !next_offset(results) {
+            True -> muted("已达到可浏览行数上限，请缩小查询范围。")
+            False -> ui.column([])
+          },
+          c.spacer(),
+          c.button(
+            "db-prev",
+            "上一页",
+            c.Quiet,
+            busy(model) || results.offset == 0,
+            MovePage(-1),
+          ),
+          c.button(
+            "db-next",
+            "下一页",
+            c.Quiet,
+            busy(model) || !next_offset(results),
+            MovePage(1),
+          ),
+        ]),
+        c.column([
+          column_controls(model, results),
+          result_table(model, results),
+        ])
+          |> lusx.inline([s.gap(2), s.grow()]),
+        case model.sql == results.sql {
+          True -> ui.column([])
+          False -> muted("当前显示上次查询的结果；翻页不会执行编辑器中的新语句。")
+        },
+      ])
+      |> lusx.inline([s.gap(1)])
+  }
+  c.card([content]) |> lusx.inline([s.p(3), s.gap(2), s.grow(), s.min_h(20)])
+}
+
+fn row_range(results: Results) -> String {
+  let count = list.length(results.page.rows)
+  case count {
+    0 -> "没有结果行"
+    _ ->
+      "第 "
+      <> int.to_string(results.offset + 1)
+      <> "–"
+      <> int.to_string(results.offset + count)
+      <> " 行"
+  }
+}
+
+fn column_controls(model: Model, results: Results) -> ui.Node(Msg) {
+  let count = list.length(results.page.columns)
+  let span = column_span(model.width)
+  case count > span {
+    False -> ui.column([])
+    True ->
+      c.button_group("浏览结果列", [
+        c.button(
+          "db-columns-prev",
+          "上一组列",
+          c.Quiet,
+          busy(model) || model.column == 0,
+          MoveColumns(-1),
+        ),
+        c.button(
+          "db-columns-next",
+          "下一组列",
+          c.Quiet,
+          busy(model) || model.column + span >= count,
+          MoveColumns(1),
+        ),
+        muted(
+          "第 "
+          <> int.to_string(model.column + 1)
+          <> "–"
+          <> int.to_string(int.min(count, model.column + span))
+          <> " 列，共 "
+          <> int.to_string(count)
+          <> " 列",
+        ),
+      ])
+  }
+}
+
+fn result_table(model: Model, results: Results) -> ui.Node(Msg) {
+  let names =
+    results.page.columns
+    |> list.drop(model.column)
+    |> list.take(column_span(model.width))
+  let width =
+    int.min(
+      360,
+      int.max(120, { model.width - 96 } / int.max(1, list.length(names))),
+    )
+  let columns =
+    list.index_map(names, fn(title, position) {
+      let index = model.column + position
+      data.Column(int.to_string(index), title, width, fn(row) {
+        case list.first(list.drop(row, index)) {
+          Ok(value) -> cell(value)
+          Error(_) -> ui.text("")
+        }
+      })
+    })
+  let rows =
+    list.index_map(results.page.rows, fn(row, position) {
+      data.Row(int.to_string(results.offset + position), row)
+    })
+  data.table("db-results", columns, rows)
+  |> ui.label("SQLite 查询结果表")
+  |> lusx.inline([s.h_px(int.max(124, model.height - 464))])
+}
+
+fn cell(value: effect.SqlValue) -> ui.Node(Msg) {
+  let #(text, styles) = case value {
+    effect.SqlNull -> #("NULL", [s.text_token("muted")])
+    effect.SqlInt(number) -> #(int.to_string(number), [s.align_right()])
+    effect.SqlFloat(number) -> #(float.to_string(number), [s.align_right()])
+    effect.SqlText(text) -> #(text, [])
+    effect.SqlBlob(encoded) -> #(
+      "BLOB "
+        <> string.slice(encoded, 0, 32)
+        <> case string.code_unit_size(encoded) > 32 {
+        True -> "…"
+        False -> ""
+      },
+      [s.text_token("muted")],
+    )
+  }
+  c.text(text) |> lusx.inline([s.truncate(), s.text_px(14), ..styles])
+}
+
+fn status_view(model: Model) -> ui.Node(Msg) {
+  case model.status {
+    Ready(text) | Busy(text) -> muted(text) |> ui.role("status")
+    Failed(text) ->
+      c.row([
+        c.label("操作失败") |> lusx.inline([s.text_token("danger")]),
+        c.text(text) |> lusx.inline([s.min_w(0), s.grow(), s.text_wrap()]),
+      ])
+      |> ui.role("alert")
+      |> lusx.inline([s.items_start()])
+  }
+}
+
+fn muted(text: String) -> ui.Node(msg) {
+  c.text(text) |> lusx.inline([s.text_px(13), s.text_token("muted")])
+}

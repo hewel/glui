@@ -15,9 +15,17 @@ case $# in
     *) echo 'usage: compiler/check.sh [VERSION SOURCE_SHA256]' >&2; exit 2 ;;
 esac
 ./gleam-ui test --project app
+# A real grid trace exercises the inspector and the debugger's JSON budget.
+vm="${CARGO_TARGET_DIR:-target}/debug/gleam-vm"
+{
+    printf 'click_id manual\ninput_at trace | '
+    "$vm" build/grid.gui --inspect
+    printf 'click_id parse\nsee 节点树\nsee 根节点\nclick_id more\n'
+} > "$work/trace.smoke"
+"$vm" build/devtools.gui --smoke "$work/trace.smoke"
 for module in standard language; do
     (cd app && gleam run --target erlang -m "$module") > "$work/reference"
-    "${CARGO_TARGET_DIR:-target}/debug/gleam-vm" "build/$module.gui" --smoke > "$work/native"
+    "$vm" "build/$module.gui" --smoke > "$work/native"
     case "$module" in
         standard) sed -n '/ — /p' "$work/native" | grep -v '^JSON:' > "$work/report" ;;
         language) sed '/^Mounted /d' "$work/native" > "$work/report" ;;

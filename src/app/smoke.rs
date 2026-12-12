@@ -7,13 +7,50 @@ use anyhow::{Context, Result, bail, ensure};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 
-use super::{App, Kind, NodeId, Scene};
+use super::{App, Headless, Kind, NodeId, Scene, access};
+
+mod fixture;
+
+fn paint(app: &mut App, renderer: &mut VelloCpuImageRenderer, pixels: &mut Vec<u8>) {
+    let start = Instant::now();
+    renderer.reset();
+    renderer.render_to_vec(
+        |target| {
+            app.painter
+                .paint(&app.scene, target, app.size, 1.0, app.hovered, None, None);
+            app.overlay(target, 1.0);
+        },
+        pixels,
+    );
+    app.frame_elapsed(start.elapsed());
+}
+
+fn snapshot(app: &App, pixels: &[u8], path: &Path) -> Result<()> {
+    image::save_buffer_with_format(
+        path,
+        pixels,
+        app.size.0,
+        app.size.1,
+        image::ColorType::Rgba8,
+        image::ImageFormat::Png,
+    )?;
+    Ok(())
+}
+
+fn settled(app: &mut App, idle: bool) -> Result<()> {
+    app.painter.prepare(&app.scene, app.size, 1.0);
+    wait_until(app, |app| {
+        (!idle || (app.effects.is_idle() && app.tools.deferred.is_empty()))
+            && !app.effects.pending_io()
+            && app.painter.asset_deadline().is_none()
+    })
+}
 
 fn find(scene: &Scene, label: &str) -> Result<usize> {
     scene
         .nodes
         .iter()
-        .position(|n| n.text == label)
+        .position(|n| n.text == label && !access::is_private(scene, n.id))
         .with_context(|| format!("missing label: {label}"))
 }
 
@@ -66,7 +103,22 @@ fn activate(app: &mut App, id: NodeId) -> Result<()> {
 fn wait_until(app: &mut App, ready: impl Fn(&App) -> bool) -> Result<()> {
     let limit = Instant::now() + Duration::from_secs(5);
     while !ready(app) {
-        app.tick()?;
+        for _ in 0..64 {
+            let Some((command, data)) = app.effects.take_window() else {
+                break;
+            };
+            if command == "title" {
+                app.title = data;
+            } else {
+                app.platform(
+                    "window_error",
+                    &format!("{command} requires a desktop window"),
+                )?;
+            }
+        }
+        if app.tick()? {
+            app.painter.prepare(&app.scene, app.size, 1.0);
+        }
         if ready(app) {
             break;
         }
@@ -79,37 +131,81 @@ fn wait_until(app: &mut App, ready: impl Fn(&App) -> bool) -> Result<()> {
 
 pub(super) fn run(
     mut app: App,
-    package: &Path,
+    package: Option<&Path>,
     storage: &Path,
-    scenario: Option<&Path>,
+    mode: Headless<'_>,
 ) -> Result<()> {
+    if matches!(mode, Headless::Inspect | Headless::Smoke(Some(_))) {
+        app.enable_tools();
+    }
     app.event("open", "")?;
-    wait_until(&mut app, |app| !app.effects.pending_io())?;
+    settled(&mut app, false)?;
     let mut renderer = VelloCpuImageRenderer::new(app.size.0, app.size.1);
-    let mut render = |app: &mut App, pixels: &mut Vec<u8>| {
-        renderer.reset();
-        renderer.render_to_vec(
-            |target| {
-                app.painter
-                    .paint(&app.scene, target, app.size, 1.0, None, None, None);
-            },
-            pixels,
-        );
-    };
+    renderer.set_glyph_caching(true);
     let mut pixels = Vec::new();
-    render(&mut app, &mut pixels);
-    let Some(path) = scenario else {
-        for node in &app.scene.nodes {
-            if !node.text.is_empty() {
-                println!("{}", node.text);
+    paint(&mut app, &mut renderer, &mut pixels);
+    let path = match mode {
+        Headless::Smoke(Some(path)) => path,
+        Headless::Smoke(None) => {
+            for node in &app.scene.nodes {
+                if !node.text.is_empty() && !access::is_private(&app.scene, node.id) {
+                    println!("{}", node.text);
+                }
             }
+            println!("Mounted {} ({} nodes)", app.title, app.scene.nodes.len());
+            return Ok(());
         }
-        println!("Mounted {} ({} nodes)", app.title, app.scene.nodes.len());
-        return Ok(());
+        Headless::Inspect => {
+            println!("{}", app.inspect());
+            return Ok(());
+        }
+        Headless::Snapshot(path) => return snapshot(&app, &pixels, path),
+        Headless::Bench => {
+            let mut times = [0_u64; 15];
+            let control = app
+                .scene
+                .nodes
+                .iter()
+                .find(|n| n.click.is_some())
+                .map(|n| n.id);
+            let scroll = app
+                .scene
+                .nodes
+                .iter()
+                .find(|n| n.attrs.handlers.iter().any(|h| h.name == "wheel"))
+                .map(|n| n.id);
+            for (i, elapsed) in times.iter_mut().enumerate() {
+                let start = Instant::now();
+                app.hovered = control.filter(|_| i % 2 == 0);
+                if let Some(id) = scroll {
+                    app.dispatch(id, "wheel", if i % 2 == 0 { "0,120" } else { "0,-120" })?;
+                }
+                paint(&mut app, &mut renderer, &mut pixels);
+                *elapsed = start.elapsed().as_micros() as u64;
+            }
+            times.sort_unstable();
+            println!(
+                "{}",
+                serde_json::json!({"application":app.namespace, "nodes":app.scene.nodes.len(),
+                "backend":"Vello CPU RGBA", "operation": if scroll.is_some() { "wheel" } else { "hover" },
+                "size":app.size,"frames":times.len(),"median_us":times[times.len()/2],"max_us":times.last()})
+            );
+            return Ok(());
+        }
     };
-    let steps =
+    let mut steps =
         std::fs::read_to_string(path).with_context(|| format!("opening {}", path.display()))?;
-    let initial = pixels.clone();
+    let _fixture = if steps.lines().any(|line| line == "http_fixture") {
+        let server = fixture::Server::start()?;
+        steps = steps.replace("$ORIGIN", &server.origin());
+        Some(server)
+    } else {
+        None
+    };
+    let initial = steps
+        .lines()
+        .any(|s| matches!(s, "initial" | "changed"))
+        .then(|| pixels.clone());
     let mut held = None;
     for (line, step) in steps.lines().enumerate() {
         if step.is_empty() || step.starts_with('#') {
@@ -121,21 +217,109 @@ pub(super) fn run(
             wait_until(&mut app, |app| !app.effects.pending_io())?;
             ensure!(!app.scene.prevent_close(), "application declined to close");
             drop(app);
-            let package = crate::load(package)?;
+            let package = crate::application(package)?;
             let effects = super::Effects::at(&package.namespace, storage)?;
-            app = App::new(package, None, 1, effects)?;
+            app = App::new(package, None, 1, effects, "main")?;
+            app.enable_tools();
             app.event("open", "")?;
-            wait_until(&mut app, |app| !app.effects.pending_io())?;
-            render(&mut app, &mut pixels);
+            settled(&mut app, false)?;
+            renderer.resize(app.size.0, app.size.1);
+            paint(&mut app, &mut renderer, &mut pixels);
             println!("{step}");
             continue;
         }
         let mut execute = || -> Result<()> {
             match action {
                 "wait" => wait_until(&mut app, |app| {
-                    app.scene.nodes.iter().any(|n| n.text == arg)
+                    app.scene
+                        .nodes
+                        .iter()
+                        .any(|n| n.text == arg && !access::is_private(&app.scene, n.id))
                 })?,
-                "await_idle" => wait_until(&mut app, |app| app.effects.is_idle())?,
+                "await_idle" => settled(&mut app, true)?,
+                "http_fixture" => return Ok(()),
+                "frame" => {
+                    let (w, h) = arg.split_once('x').context("expected WIDTHxHEIGHT")?;
+                    let (w, h) = (w.parse::<u32>()?, h.parse::<u32>()?);
+                    ensure!(
+                        (1..=8192).contains(&w) && (1..=8192).contains(&h) && w * h <= 16_777_216,
+                        "invalid frame size"
+                    );
+                    app.size = (w, h);
+                    renderer.resize(w, h);
+                    app.event("resize", &format!("{w},{h}"))?;
+                }
+                "drag" | "drag_cancel" => {
+                    let (from, to) = arg.split_once(" | ").context("expected FROM | TO")?;
+                    let (from, to) = (named(&app, from)?, named(&app, to)?);
+                    super::window::input::drag(&mut app, from, to, action == "drag_cancel")?;
+                }
+                "dispatch" | "wheel" => {
+                    let (target, rest) = arg
+                        .split_once(" | ")
+                        .context("expected ID | event | value")?;
+                    let (event, payload) = if action == "wheel" {
+                        ("wheel", rest)
+                    } else {
+                        rest.split_once(" | ")
+                            .unwrap_or((rest.trim_end_matches(" |"), ""))
+                    };
+                    let id = named(&app, target)?;
+                    ensure!(!app.scene.blocked(id), "blocked dispatch target");
+                    if !app.dispatch(id, event, payload)? && event == "wheel" {
+                        let (x, y) = app.painter.center(id);
+                        let (dx, dy) = payload.split_once(',').context("expected dx,dy")?;
+                        app.painter.scroll_xy_at(x, y, dx.parse()?, dy.parse()?);
+                    }
+                }
+                "max_nodes" => {
+                    ensure!(
+                        app.scene.nodes.len() <= arg.parse::<usize>()?,
+                        "too many mounted nodes: {}",
+                        app.scene.nodes.len()
+                    );
+                    return Ok(());
+                }
+                "repeat" => {
+                    let (n, name) = arg.split_once(" | ").context("expected COUNT | ID")?;
+                    let count: usize = n.parse()?;
+                    ensure!((1..=100_000).contains(&count), "invalid event count");
+                    for _ in 0..count {
+                        let id = named(&app, name)?;
+                        ensure!(!app.scene.blocked(id), "blocked control");
+                        activate(&mut app, id)?;
+                    }
+                }
+                "rewind" => app.rewind(arg.parse()?)?,
+                "resume" => app.resume_live(),
+                "debug" => ensure!(app.debug_key(arg)?, "unknown debugger shortcut"),
+                "recover" => {
+                    let (name, reason) = arg.split_once(" | ").context("expected ID | reason")?;
+                    let id = named(&app, name)?;
+                    let error = activate(&mut app, id)
+                        .err()
+                        .context("expected runtime error")?;
+                    ensure!(
+                        format!("{error:#}").contains(reason),
+                        "unexpected runtime error: {error:#}"
+                    );
+                    app.handle_error(error);
+                    app.debug_key("Escape")?;
+                }
+                "snapshot" => return snapshot(&app, &pixels, Path::new(arg)),
+                "matches" => {
+                    let expected = image::open(
+                        path.parent()
+                            .context("missing scenario directory")?
+                            .join(arg),
+                    )?
+                    .into_rgba8();
+                    ensure!(
+                        expected.dimensions() == app.size && expected.as_raw() == &pixels,
+                        "snapshot mismatch"
+                    );
+                    return Ok(());
+                }
                 "focused" => {
                     ensure!(app.focused == Some(named(&app, arg)?), "wrong focus target");
                     return Ok(());
@@ -154,9 +338,11 @@ pub(super) fn run(
                     hit(&mut app, id)?;
                     activate(&mut app, id)?;
                 }
-                "key" | "input_at" | "event" => {
+                "key" | "input_at" | "event" | "platform" => {
                     let (name, value) = arg.split_once(" | ").context("expected name | value")?;
-                    if action == "event" {
+                    if action == "platform" {
+                        app.platform(name, value)?;
+                    } else if action == "event" {
                         app.event(name, value)?;
                     } else {
                         let id = named(&app, name)?;
@@ -201,6 +387,7 @@ pub(super) fn run(
                     }
                 }
                 "image" => {
+                    settled(&mut app, false)?;
                     let id = app
                         .scene
                         .nodes
@@ -220,7 +407,10 @@ pub(super) fn run(
                 }
                 "absent" => {
                     ensure!(
-                        !app.scene.nodes.iter().any(|n| n.text == arg),
+                        !app.scene
+                            .nodes
+                            .iter()
+                            .any(|n| n.text == arg && !access::is_private(&app.scene, n.id)),
                         "unexpected label {arg}"
                     );
                     return Ok(());
@@ -246,18 +436,18 @@ pub(super) fn run(
                 }
                 "initial" | "changed" => {
                     ensure!(
-                        (initial == pixels) == (action == "initial"),
+                        (initial.as_ref() == Some(&pixels)) == (action == "initial"),
                         "unexpected pixels"
                     );
                     return Ok(());
                 }
                 _ => bail!("unknown smoke action {action}"),
             }
-            render(&mut app, &mut pixels);
+            paint(&mut app, &mut renderer, &mut pixels);
             Ok(())
         };
-        execute().with_context(|| format!("{}:{}: {step}", path.display(), line + 1))?;
-        println!("{step}");
+        execute().with_context(|| format!("{}:{}: {action}", path.display(), line + 1))?;
+        println!("{}: {action}", line + 1);
     }
     app.event("close", "")?;
     wait_until(&mut app, |app| !app.effects.pending_io())?;

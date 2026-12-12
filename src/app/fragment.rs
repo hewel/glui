@@ -4,10 +4,16 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use ui_bytecode::{Kind, Style, ViewTag};
+use ui_bytecode::{Kind, ViewTag};
 use ui_vm::{Value, Vm};
 
-use super::{Node, NodeId, Scene, events::Attributes, paint::Painter, style::apply_styles};
+use super::{
+    Node, NodeId, Scene,
+    budget::{Budget, retained_bytes},
+    events::Attributes,
+    paint::Painter,
+    style::apply_styles,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Identity {
@@ -26,12 +32,13 @@ enum Edit {
 #[derive(Default)]
 pub(super) struct Fragment {
     edits: Vec<Edit>,
-    len: usize,
+    pub(super) len: usize,
 }
 
 struct Reconciler<'a> {
     vm: &'a mut Vm,
     next_id: &'a mut NodeId,
+    budget: &'a mut Budget,
     nodes: &'a [Node],
     old: Range<usize>,
     children: HashMap<(usize, Identity), usize>,
@@ -46,6 +53,7 @@ impl Fragment {
         old: Range<usize>,
         parent: Option<usize>,
         value: &Value,
+        budget: &mut Budget,
     ) -> Result<Self> {
         let children = old
             .clone()
@@ -62,6 +70,7 @@ impl Fragment {
         let mut builder = Reconciler {
             vm,
             next_id,
+            budget,
             nodes,
             old,
             children,
@@ -171,6 +180,7 @@ impl Reconciler<'_> {
         depth: usize,
     ) -> Result<()> {
         ensure!(depth < 128, "component nesting limit exceeded");
+        self.budget.charge_nodes(1)?;
         let mut node = value;
         let mut click = None;
         let mut layers = Vec::new();
@@ -185,7 +195,10 @@ impl Reconciler<'_> {
                 "invalid UI constructor arity"
             );
             match tag {
-                ViewTag::Styled => layers.push(&v.fields[1]),
+                ViewTag::Styled => {
+                    self.budget.charge_style_work(1)?;
+                    layers.push(&v.fields[1]);
+                }
                 ViewTag::Handle | ViewTag::Decorated => decorations.push((tag, &v.fields)),
                 ViewTag::OnClick => ensure!(
                     click.replace(v.fields[1].clone()).is_none(),
@@ -210,9 +223,13 @@ impl Reconciler<'_> {
         let mut attrs = Attributes::default();
         for (tag, fields) in decorations.into_iter().rev() {
             if tag == ViewTag::Handle {
-                attrs.listen(fields)?;
+                attrs.listen(fields, self.budget)?;
             } else {
-                attrs.set(fields[1].field(0)?.text()?, fields[1].field(1)?.text()?)?;
+                attrs.set(
+                    fields[1].field(0)?.text()?,
+                    fields[1].field(1)?.text()?,
+                    self.budget,
+                )?;
             }
         }
         ensure!(
@@ -226,13 +243,10 @@ impl Reconciler<'_> {
                 || attrs.disabled,
             "button requires a click handler"
         );
-        let mut style = Style::default();
-        for layer in layers.into_iter().rev() {
-            apply_styles(&mut style, layer, false)?;
-        }
+        let style = apply_styles(layers.into_iter().rev(), self.budget)?;
         let text = match kind {
-            Kind::Text | Kind::Button | Kind::Input => args[0].text()?.to_owned(),
-            _ => String::new(),
+            Kind::Text | Kind::Button | Kind::Input => args[0].text()?,
+            _ => "",
         };
         let (input, placeholder) = if kind == Kind::Input {
             ensure!(
@@ -240,10 +254,11 @@ impl Reconciler<'_> {
                 "input requires a change handler"
             );
             click = Some(args[3].clone());
-            (Some(args[2].clone()), args[1].text()?.to_owned())
+            (Some(args[2].clone()), args[1].text()?)
         } else {
-            (None, String::new())
+            (None, "")
         };
+        self.budget.charge_bytes(text.len() + placeholder.len())?;
         let previous = previous.filter(|&i| self.nodes[i].kind == kind);
         let id = if let Some(i) = previous {
             self.nodes[i].id
@@ -259,9 +274,9 @@ impl Reconciler<'_> {
             identity,
             parent,
             kind,
-            style: style.into(),
-            text,
-            placeholder,
+            style,
+            text: text.to_owned(),
+            placeholder: placeholder.to_owned(),
             click,
             input,
             render,
@@ -291,9 +306,13 @@ impl Reconciler<'_> {
                 && self.vm.same(old_render, renderer)?
             {
                 let mut end = i + 1;
+                let mut bytes = retained_bytes(&self.nodes[i]);
                 while end < self.old.end && self.nodes[end].parent.is_some_and(|p| p >= i) {
+                    bytes += retained_bytes(&self.nodes[end]);
                     end += 1;
                 }
+                self.budget.charge_nodes(end - i)?;
+                self.budget.charge_bytes(bytes)?;
                 self.plan.edits.push(Edit::Retain {
                     old: i..end,
                     parent: index,

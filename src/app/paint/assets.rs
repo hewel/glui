@@ -1,7 +1,11 @@
 use std::{
-    fs::File,
-    io::{BufReader, Cursor},
-    sync::Arc,
+    cell::{Cell, OnceCell},
+    collections::{HashMap, VecDeque},
+    io::Cursor,
+    path::Path,
+    rc::{Rc, Weak},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
 };
 
 use anyrender::PaintScene;
@@ -12,39 +16,282 @@ use peniko::{Blob, Color, Fill, ImageAlphaType, ImageBrush, ImageData};
 use taffy::geometry::Size;
 
 use super::AA;
+use crate::app::effects::storage::Storage;
+
+const MAX_SOURCE: usize = 16 * 1024 * 1024;
+const MAX_IN_FLIGHT: usize = 8;
+const CACHE_BYTES: usize = 48 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 128;
+const ICONS: &[&str] = &[
+    "check",
+    "plus",
+    "close",
+    "search",
+    "chevron_down",
+    "chevron_right",
+    "menu",
+    "image",
+    "sun",
+    "moon",
+    "info",
+    "warning",
+    "circle",
+    "folder",
+    "download",
+    "file",
+    "type",
+];
 
 pub(super) enum Asset {
-    Raster(ImageBrush),
+    Raster(ImageBrush, Size<f32>),
     Icon(&'static str),
     Missing,
 }
 
-impl Asset {
-    pub fn load(source: &str) -> Self {
-        let icon = match source.strip_prefix("icon:") {
-            Some("check") => "check",
-            Some("plus") => "plus",
-            Some("close") => "close",
-            Some("search") => "search",
-            Some("chevron_down") => "chevron_down",
-            Some("chevron_right") => "chevron_right",
-            Some("menu") => "menu",
-            Some("image") => "image",
-            Some("sun") => "sun",
-            Some("moon") => "moon",
-            Some("info") => "info",
-            Some("warning") => "warning",
-            Some("circle") => "circle",
-            Some(_) => return Asset::Missing,
-            None => return load_image(source).map_or(Asset::Missing, Asset::Raster),
-        };
-        Asset::Icon(icon)
+pub(super) struct AssetSlot {
+    pub source: Arc<str>,
+    ticket: u64,
+    touched: Cell<u64>,
+    result: OnceCell<Asset>,
+}
+
+impl AssetSlot {
+    pub fn ready(&self) -> Option<&Asset> {
+        self.result
+            .get()
+            .filter(|asset| !matches!(asset, Asset::Missing))
     }
 
+    pub fn completed(&self) -> bool {
+        self.result.get().is_some()
+    }
+
+    fn size_in_cache(&self) -> usize {
+        self.source.len()
+            + match self.ready() {
+                Some(Asset::Raster(image, _)) => {
+                    image.image.width as usize * image.image.height as usize * 4
+                }
+                _ => 0,
+            }
+    }
+}
+
+enum ImageInput {
+    Bundled(Arc<Vec<u8>>),
+    DataUri,
+    Local(Arc<Storage>),
+}
+
+struct Job {
+    ticket: u64,
+    source: Arc<str>,
+    input: ImageInput,
+    svg_fonts: Option<Arc<[Arc<Vec<u8>>]>>,
+}
+
+struct Worker {
+    queue: mpsc::Sender<Job>,
+    completed: mpsc::Receiver<(Arc<str>, u64, Asset)>,
+}
+
+impl Worker {
+    fn start() -> Option<Self> {
+        let (queue, jobs) = mpsc::channel::<Job>();
+        let (finished, completed) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("gleam-assets".into())
+            .spawn(move || {
+                let mut svg = None;
+                while let Ok(job) = jobs.recv() {
+                    let image = load_image(&job, &mut svg).unwrap_or(Asset::Missing);
+                    if finished.send((job.source, job.ticket, image)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { queue, completed })
+    }
+}
+
+/// Window-local cache: package names cannot alias another window's asset bytes.
+/// Completed entries stay reusable after the last node releases them, within the
+/// inactive cache budget. Requests for the same key share one in-flight decode.
+#[derive(Default)]
+pub(super) struct AssetCache {
+    entries: HashMap<Arc<str>, Rc<AssetSlot>>,
+    queued: VecDeque<(Weak<AssetSlot>, ImageInput)>,
+    worker: Option<Worker>,
+    serial: u64,
+    in_flight: usize,
+    svg_fonts: Option<Arc<[Arc<Vec<u8>>]>>,
+}
+
+impl AssetCache {
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.queued.clear();
+        self.svg_fonts = None;
+    }
+
+    pub fn request(&mut self, name: &str) -> Rc<AssetSlot> {
+        self.serial += 1;
+        if let Some(slot) = self.entries.get(name) {
+            slot.touched.set(self.serial);
+            return slot.clone();
+        }
+        let source: Arc<str> = Arc::from(name);
+        let slot = Rc::new(AssetSlot {
+            source: source.clone(),
+            ticket: self.serial,
+            touched: Cell::new(self.serial),
+            result: OnceCell::new(),
+        });
+        if let Some(name) = name.strip_prefix("icon:") {
+            let asset = ICONS
+                .iter()
+                .find(|&&icon| icon == name)
+                .map_or(Asset::Missing, |name| Asset::Icon(name));
+            let _ = slot.result.set(asset);
+        } else {
+            // Bind the read capability to the request on the UI thread, before
+            // deferral. The worker has no access to ambient paths or app state.
+            let input = if let Some(path) = name.strip_prefix("asset:") {
+                crate::resources::get(path).map(ImageInput::Bundled)
+            } else if name.starts_with("data:") {
+                Some(ImageInput::DataUri)
+            } else {
+                crate::resources::storage().map(ImageInput::Local)
+            };
+            if let Some(input) = input {
+                self.queued.push_back((Rc::downgrade(&slot), input));
+            } else {
+                let _ = slot.result.set(Asset::Missing);
+            }
+        }
+        self.entries.insert(source, slot.clone());
+        slot
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        (self.in_flight != 0 || !self.queued.is_empty())
+            .then(|| Instant::now() + Duration::from_millis(12))
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if self.in_flight == 0 && self.queued.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(worker) = &self.worker {
+            loop {
+                match worker.completed.try_recv() {
+                    Ok((source, ticket, asset)) => {
+                        self.in_flight -= 1;
+                        if let Some(slot) = self.entries.get(&source)
+                            && slot.ticket == ticket
+                        {
+                            changed |= Rc::strong_count(slot) > 1;
+                            let _ = slot.result.set(asset);
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.in_flight = 0;
+                        for slot in self.entries.values() {
+                            if slot.result.set(Asset::Missing).is_ok() {
+                                changed |= Rc::strong_count(slot) > 1;
+                            }
+                        }
+                        self.queued.clear();
+                        self.worker = None;
+                        break;
+                    }
+                }
+            }
+        }
+        self.trim();
+        self.start_pending();
+        changed
+    }
+
+    pub fn start_pending(&mut self) {
+        while self.in_flight < MAX_IN_FLIGHT {
+            let Some((queued, input)) = self.queued.pop_front() else {
+                break;
+            };
+            let Some(slot) = queued.upgrade() else {
+                continue;
+            };
+            if self.worker.is_none() {
+                self.worker = Worker::start();
+            }
+            let svg_fonts = (slot.source.starts_with("data:image/svg+xml;")
+                || Path::new(slot.source.as_ref())
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("svg")))
+            .then(|| {
+                self.svg_fonts
+                    .get_or_insert_with(|| crate::resources::fonts().into())
+                    .clone()
+            });
+            if self.worker.as_ref().is_some_and(|worker| {
+                worker
+                    .queue
+                    .send(Job {
+                        ticket: slot.ticket,
+                        source: slot.source.clone(),
+                        input,
+                        svg_fonts,
+                    })
+                    .is_ok()
+            }) {
+                self.in_flight += 1;
+            } else {
+                let _ = slot.result.set(Asset::Missing);
+            }
+        }
+    }
+
+    pub fn trim(&mut self) {
+        let mut inactive = 0;
+        let mut bytes = 0;
+        for slot in self
+            .entries
+            .values()
+            .filter(|slot| Rc::strong_count(slot) == 1)
+        {
+            inactive += 1;
+            bytes += slot.size_in_cache();
+        }
+        if inactive <= CACHE_ENTRIES && bytes <= CACHE_BYTES {
+            return;
+        }
+        let mut lru: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, slot)| Rc::strong_count(slot) == 1)
+            .map(|(key, slot)| (slot.touched.get(), key.clone(), slot.size_in_cache()))
+            .collect();
+        lru.sort_unstable_by_key(|entry| entry.0);
+        for (_, key, cost) in lru {
+            self.entries.remove(&key);
+            inactive -= 1;
+            bytes -= cost;
+            if inactive <= CACHE_ENTRIES && bytes <= CACHE_BYTES {
+                break;
+            }
+        }
+        self.queued.retain(|(slot, _)| slot.strong_count() != 0);
+    }
+}
+
+impl Asset {
     pub fn size(&self, scale: f32, text_size: f32) -> Size<f32> {
         match self {
-            Asset::Raster(brush) => {
-                let (w, h) = (brush.image.width as f32, brush.image.height as f32);
+            Asset::Raster(_, size) => {
+                let (w, h) = (size.width, size.height);
                 let fit = (256.0 / w.max(h)).min(1.0) * scale;
                 Size {
                     width: w * fit,
@@ -61,7 +308,7 @@ impl Asset {
 
     pub fn draw(&self, target: &mut impl PaintScene, rect: Rect, transform: Affine, ink: Color) {
         match self {
-            Asset::Raster(image) => {
+            Asset::Raster(image, _) => {
                 let width = f64::from(image.image.width);
                 let height = f64::from(image.image.height);
                 let fit = (rect.width() / width).min(rect.height() / height);
@@ -78,48 +325,131 @@ impl Asset {
     }
 }
 
-fn load_image(source: &str) -> Option<ImageBrush> {
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    let image = if let Some((mime, payload)) = source
-        .strip_prefix("data:")
-        .and_then(|value| value.split_once(','))
-    {
-        if payload.len() > 16 * 1024 * 1024 {
+type SvgContext = (Arc<[Arc<Vec<u8>>]>, resvg::usvg::Options<'static>);
+
+fn load_image(job: &Job, svg: &mut Option<SvgContext>) -> Option<Asset> {
+    let owned;
+    let (bytes, mime) = match &job.input {
+        ImageInput::Bundled(bytes) => (bytes.as_slice(), None),
+        ImageInput::DataUri => {
+            let data = job.source.strip_prefix("data:")?;
+            let (mime, payload) = data.split_once(',')?;
+            if payload.len() > MAX_SOURCE {
+                return None;
+            }
+            let mime = mime.strip_suffix(";base64")?;
+            owned = STANDARD.decode(payload).ok()?;
+            (owned.as_slice(), Some(mime))
+        }
+        ImageInput::Local(storage) => {
+            owned = storage.read_image(&job.source, MAX_SOURCE).ok()?;
+            (owned.as_slice(), None)
+        }
+    };
+    if bytes.len() > MAX_SOURCE {
+        return None;
+    }
+
+    let format = match mime {
+        Some("image/png") => Some(ImageFormat::Png),
+        Some("image/jpeg") => Some(ImageFormat::Jpeg),
+        Some("image/webp") => Some(ImageFormat::WebP),
+        Some("image/svg+xml") => None,
+        Some(_) => return None,
+        None => image::guess_format(bytes).ok(),
+    };
+    if let Some(format) = format {
+        if !matches!(
+            format,
+            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+        ) {
             return None;
         }
-        let format = match mime {
-            "image/png;base64" => ImageFormat::Png,
-            "image/jpeg;base64" => ImageFormat::Jpeg,
-            _ => return None,
-        };
-        let bytes = STANDARD.decode(payload).ok()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(64 * 1024 * 1024);
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         reader.limits(limits);
-        reader.decode().ok()?
-    } else {
-        let metadata = std::fs::metadata(source).ok()?;
-        if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
-            return None;
-        }
-        let file = File::open(source).ok()?;
-        let mut reader = ImageReader::new(BufReader::new(file))
-            .with_guessed_format()
-            .ok()?;
-        reader.limits(limits);
-        reader.decode().ok()?
+        let image = reader.decode().ok()?.into_rgba8();
+        let (width, height) = image.dimensions();
+        return Some(raster(
+            image.into_raw(),
+            width,
+            height,
+            width as f32,
+            height as f32,
+            ImageAlphaType::Alpha,
+        ));
     }
-    .into_rgba8();
-    let (width, height) = image.dimensions();
-    Some(ImageBrush::new(ImageData {
-        data: Blob::new(Arc::new(image.into_raw())),
-        format: peniko::ImageFormat::Rgba8,
-        alpha_type: ImageAlphaType::Alpha,
+    let path = Path::new(job.source.as_ref());
+    if mime != Some("image/svg+xml")
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+    {
+        return None;
+    }
+
+    let fonts = job.svg_fonts.as_ref()?;
+    if !svg
+        .as_ref()
+        .is_some_and(|(current, _)| Arc::ptr_eq(current, fonts))
+    {
+        let mut options = resvg::usvg::Options::default();
+        // A document can embed images but cannot extend the read scope by
+        // referencing local files or URLs from inside its markup.
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        let database = options.fontdb_mut();
+        for font in fonts.iter().filter(|font| font.len() <= MAX_SOURCE) {
+            database.load_font_source(resvg::usvg::fontdb::Source::Binary(font.clone()));
+        }
+        database.load_system_fonts();
+        *svg = Some((fonts.clone(), options));
+    }
+    let (_, options) = svg.as_ref()?;
+    let tree = resvg::usvg::Tree::from_data(bytes, options).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let zoom = (2048.0 / w.max(h)).min(2.0);
+    let width = (w * zoom).ceil() as u32;
+    let height = (h * zoom).ceil() as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(zoom, zoom),
+        &mut pixmap.as_mut(),
+    );
+    Some(raster(
+        pixmap.take(),
         width,
         height,
-    }))
+        w,
+        h,
+        ImageAlphaType::AlphaPremultiplied,
+    ))
+}
+
+fn raster(
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    natural_width: f32,
+    natural_height: f32,
+    alpha_type: ImageAlphaType,
+) -> Asset {
+    Asset::Raster(
+        ImageBrush::new(ImageData {
+            data: Blob::new(Arc::new(bytes)),
+            format: peniko::ImageFormat::Rgba8,
+            alpha_type,
+            width,
+            height,
+        }),
+        Size {
+            width: natural_width,
+            height: natural_height,
+        },
+    )
 }
 
 fn draw_icon<T: PaintScene>(target: &mut T, name: &str, rect: Rect, transform: Affine, ink: Color) {
@@ -216,9 +546,106 @@ fn draw_icon<T: PaintScene>(target: &mut T, name: &str, rect: Rect, transform: A
             );
         }
         "circle" => circle(target, (12.0, 12.0), 8.5),
+        "folder" => line(&[
+            (3.0, 19.0),
+            (3.0, 5.5),
+            (10.0, 5.5),
+            (12.0, 8.0),
+            (21.0, 8.0),
+            (21.0, 19.0),
+            (3.0, 19.0),
+        ]),
+        "download" => {
+            line(&[(12.0, 4.0), (12.0, 14.5)]);
+            line(&[(7.8, 10.4), (12.0, 14.5), (16.2, 10.4)]);
+            line(&[(4.0, 15.5), (4.0, 20.0), (20.0, 20.0), (20.0, 15.5)]);
+        }
+        "file" => {
+            line(&[
+                (6.0, 20.5),
+                (6.0, 3.5),
+                (14.0, 3.5),
+                (18.5, 8.0),
+                (18.5, 20.5),
+                (6.0, 20.5),
+            ]);
+            line(&[(13.8, 3.6), (13.8, 8.3), (18.1, 8.3)]);
+            line(&[(9.0, 13.0), (15.5, 13.0)]);
+            line(&[(9.0, 16.5), (15.5, 16.5)]);
+        }
+        "type" => {
+            line(&[(4.0, 7.0), (4.0, 4.5), (20.0, 4.5), (20.0, 7.0)]);
+            line(&[(12.0, 4.5), (12.0, 19.5)]);
+            line(&[(8.5, 19.5), (15.5, 19.5)]);
+        }
         _ => (),
     }
     if !path.elements().is_empty() {
         target.stroke(&stroke, t, ink, None, &path, AA);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_images_decode_pixels_and_preserve_transparency() {
+        const VARIANTS: [(&str, &[u8], bool); 4] = [
+            (
+                "png",
+                include_bytes!("../../../app/priv/assets/tidal-chart.png"),
+                true,
+            ),
+            (
+                "jpg",
+                include_bytes!("../../../app/priv/assets/tidal-chart.jpg"),
+                false,
+            ),
+            (
+                "webp",
+                include_bytes!("../../../app/priv/assets/tidal-chart.webp"),
+                true,
+            ),
+            (
+                "svg",
+                include_bytes!("../../../app/priv/assets/tidal-chart.svg"),
+                true,
+            ),
+        ];
+        let mut svg_context = None;
+        for (format, bytes, transparent) in VARIANTS {
+            let job = Job {
+                ticket: 1,
+                source: Arc::from(format!("asset:assets/tidal-chart.{format}")),
+                input: ImageInput::Bundled(Arc::new(bytes.to_vec())),
+                svg_fonts: Some(Arc::from([])),
+            };
+            let Some(Asset::Raster(brush, logical)) = load_image(&job, &mut svg_context) else {
+                panic!("{format} failed to decode");
+            };
+            let image = brush.image;
+            let sample = |x: usize, y: usize| {
+                let byte = (y * image.width as usize + x) * 4;
+                &image.data.data()[byte..byte + 4]
+            };
+            assert_eq!(
+                logical,
+                Size {
+                    width: 720.0,
+                    height: 320.0
+                }
+            );
+            assert_eq!(
+                sample(0, 0)[3],
+                if transparent { 0 } else { 255 },
+                "{format}"
+            );
+            let sea = sample(image.width as usize / 2, image.height as usize * 7 / 8);
+            assert!(
+                i16::from(sea[1]) - i16::from(sea[0]) > 20 && sea[3] >= 250,
+                "{format}: {sea:?}"
+            );
+        }
     }
 }

@@ -1,6 +1,6 @@
-use super::{Closure, Metadata, Sequence, VALUE_DEPTH_LIMIT, Value};
+use super::{Captures, Closure, Metadata, Sequence, VALUE_DEPTH_LIMIT, Value};
 use anyhow::{Context, Result, bail, ensure};
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 use ui_bytecode::{Binary, Function, Id, Op, Program, Reg};
 
 mod bits;
@@ -12,11 +12,21 @@ pub use stdlib::Dict;
 
 const WORK_LIMIT: usize = 1_000_000;
 const CALL_DEPTH_LIMIT: usize = 64;
+// Oversized frames are legal but shouldn't remain pinned in the recycler.
+const CACHED_REGISTER_LIMIT: usize = 4096;
 
 type Registers = Vec<Option<Value>>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Comparison {
+    Gleam,
+    Representation,
+}
+
 pub(super) struct Execution {
     frames: Vec<Registers>,
+    tail_args: Vec<Value>,
+    literals: Vec<Vec<(usize, Value)>>,
     remaining: usize,
 }
 
@@ -55,11 +65,57 @@ pub(super) fn target(program: &Program, id: Id, arity: usize) -> Result<&Functio
 }
 
 impl Execution {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(program: &Program) -> Self {
+        let mut text = HashMap::new();
+        let mut closures = HashMap::new();
+        let mut variants = HashMap::new();
+        let literals = program
+            .functions
+            .iter()
+            .map(|function| {
+                function
+                    .code
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pc, op)| {
+                        let value = match op {
+                            Op::Text(_, value) => text
+                                .entry(value.as_str())
+                                .or_insert_with(|| Value::string(value.as_str()))
+                                .clone(),
+                            Op::Closure(_, id, captures) if captures.is_empty() => closures
+                                .entry(*id)
+                                .or_insert_with(|| {
+                                    Value::Closure(Rc::new(Closure::captureless(*id)))
+                                })
+                                .clone(),
+                            Op::MakeVariant(_, tag, fields) if fields.is_empty() => variants
+                                .entry(*tag)
+                                .or_insert_with(|| {
+                                    Value::variant(*tag, Vec::new()).expect("nullary variant")
+                                })
+                                .clone(),
+                            _ => return None,
+                        };
+                        Some((pc, value))
+                    })
+                    .collect()
+            })
+            .collect();
         Self {
             frames: Vec::new(),
+            tail_args: Vec::new(),
+            literals,
             remaining: WORK_LIMIT,
         }
+    }
+
+    fn literal(&self, id: Id, pc: usize) -> Value {
+        let constants = &self.literals[usize::from(id)];
+        let index = constants
+            .binary_search_by_key(&pc, |&(pc, _)| pc)
+            .expect("prepared literal");
+        constants[index].1.clone()
     }
 
     pub(super) fn begin(&mut self) {
@@ -75,19 +131,37 @@ impl Execution {
         Ok(())
     }
 
-    pub(super) fn same(&mut self, left: &Value, right: &Value, nesting: usize) -> Result<bool> {
+    fn equal(&mut self, left: &Value, right: &Value, nesting: usize) -> Result<bool> {
+        self.compare(left, right, nesting, Comparison::Gleam)
+    }
+
+    pub(super) fn compare(
+        &mut self,
+        left: &Value,
+        right: &Value,
+        nesting: usize,
+        mode: Comparison,
+    ) -> Result<bool> {
         self.spend(1)?;
         ensure!(nesting <= VALUE_DEPTH_LIMIT, "value nesting limit exceeded");
         match (left, right) {
             (Value::Int(left), Value::Int(right)) => Ok(left == right),
-            (Value::Float(left), Value::Float(right)) => Ok(left == right),
+            (Value::Float(left), Value::Float(right)) => Ok(match mode {
+                Comparison::Gleam => left == right,
+                Comparison::Representation => left.to_bits() == right.to_bits(),
+            }),
             (Value::Bool(left), Value::Bool(right)) => Ok(left == right),
             (Value::BitArray(left), Value::BitArray(right)) => self.same_bits(left, right),
             (Value::Dict(left), Value::Dict(right)) => {
                 if Rc::ptr_eq(left, right) {
                     return Ok(true);
                 }
-                left.equal(right, self, nesting + 1)
+                match mode {
+                    Comparison::Gleam => left.equal(right, self, nesting + 1),
+                    Comparison::Representation => {
+                        left.same_representation(right, self, nesting + 1)
+                    }
+                }
             }
             (Value::Text(left), Value::Text(right)) => {
                 if Rc::ptr_eq(left, right) {
@@ -106,7 +180,7 @@ impl Execution {
                 if left.tag != right.tag {
                     return Ok(false);
                 }
-                self.same_values(&left.fields, &right.fields, nesting + 1)
+                self.same_values(&left.fields, &right.fields, nesting + 1, mode)
             }
             (Value::List(left), Value::List(right)) => {
                 if left.len() != right.len() {
@@ -118,7 +192,7 @@ impl Execution {
                     let (Some(a), Some(b)) = (left.next(), right.next()) else {
                         return Ok(true);
                     };
-                    if !self.same(a, b, nesting + 1)? {
+                    if !self.compare(a, b, nesting + 1, mode)? {
                         return Ok(false);
                     }
                 }
@@ -131,18 +205,24 @@ impl Execution {
                 if left.function != right.function {
                     return Ok(false);
                 }
-                self.same_values(&left.captures, &right.captures, nesting + 1)
+                self.same_values(left.captures(), right.captures(), nesting + 1, mode)
             }
             _ => Ok(false),
         }
     }
 
-    fn same_values(&mut self, left: &[Value], right: &[Value], nesting: usize) -> Result<bool> {
+    fn same_values(
+        &mut self,
+        left: &[Value],
+        right: &[Value],
+        nesting: usize,
+        mode: Comparison,
+    ) -> Result<bool> {
         if left.len() != right.len() {
             return Ok(false);
         }
         for (left, right) in left.iter().zip(right) {
-            if !self.same(left, right, nesting)? {
+            if !self.compare(left, right, nesting, mode)? {
                 return Ok(false);
             }
         }
@@ -166,14 +246,16 @@ impl Execution {
     }
 
     fn recycle(&mut self, mut registers: Registers) {
-        registers.clear();
-        self.frames.push(registers);
+        if registers.capacity() <= CACHED_REGISTER_LIMIT {
+            registers.clear();
+            self.frames.push(registers);
+        }
     }
 
-    pub(super) fn call<'p, 'a>(
+    pub(super) fn call<'a>(
         &mut self,
-        program: &'p Program,
-        mut function: &'p Function,
+        program: &Program,
+        mut id: Id,
         captures: &'a [Value],
         args: impl Iterator<Item = &'a Value>,
         depth: usize,
@@ -182,36 +264,49 @@ impl Execution {
             depth < CALL_DEPTH_LIMIT,
             "bytecode call depth limit exceeded"
         );
+        let mut function = &program.functions[usize::from(id)];
         let mut registers = self
             .prepare(function, captures, args)
             .with_context(|| site(function, 0))?;
         let mut pc = 0;
         let result = loop {
-            let (next_function, captures, args) =
-                match self.execute(program, function, &mut registers, depth, &mut pc) {
+            let (next_id, captures, args) =
+                match self.execute(program, id, &mut registers, depth, &mut pc) {
                     Ok(Exit::Return(value)) => break Ok(value),
-                    Ok(Exit::TailCall(id, args)) => {
-                        (&program.functions[usize::from(id)], &[][..], args)
-                    }
+                    Ok(Exit::TailCall(id, args)) => (id, &[][..], args),
                     Ok(Exit::TailApply(reg, args)) => {
                         match closure_target(program, read(&registers, reg), args.len()) {
-                            Ok((function, captures)) => (function, captures, args),
+                            Ok((id, captures)) => (id, captures, args),
                             Err(err) => break Err(err),
                         }
                     }
                     Err(err) => break Err(err),
                 };
-            // Reusing a second frame makes argument permutation a parallel assignment.
-            let next = self.prepare(
-                next_function,
-                captures,
-                args.iter().map(|&reg| read(&registers, reg)),
-            );
-            match next {
-                Ok(next) => self.recycle(std::mem::replace(&mut registers, next)),
-                Err(err) => break Err(err),
+            let next = &program.functions[usize::from(next_id)];
+            let count = usize::from(next.registers);
+            if let Err(err) = self.spend(count.max(registers.len())) {
+                break Err(err);
             }
-            function = next_function;
+            // Only the arguments need a parallel copy. A forwarding tail call
+            // leaves them in place; any other assignment uses reusable scratch.
+            if captures.is_empty() && args.iter().copied().eq(0..next.arity) {
+                registers.truncate(args.len());
+            } else {
+                self.tail_args.extend(
+                    captures
+                        .iter()
+                        .chain(args.iter().map(|&reg| read(&registers, reg)))
+                        .cloned(),
+                );
+                registers.clear();
+                registers.extend(self.tail_args.drain(..).map(Some));
+                if self.tail_args.capacity() > CACHED_REGISTER_LIMIT {
+                    self.tail_args = Vec::new();
+                }
+            }
+            registers.resize_with(count, || None);
+            function = next;
+            id = next_id;
             pc = 0;
         };
         self.recycle(registers);
@@ -221,11 +316,12 @@ impl Execution {
     fn execute<'p>(
         &mut self,
         program: &'p Program,
-        function: &'p Function,
+        id: Id,
         registers: &mut Registers,
         depth: usize,
         pc: &mut usize,
     ) -> Result<Exit<'p>> {
+        let function = &program.functions[usize::from(id)];
         loop {
             self.spend(1)?;
             let op = &function.code[*pc];
@@ -234,10 +330,7 @@ impl Execution {
                 Op::Int(dst, n) => (*dst, Value::Int(*n)),
                 Op::Float(dst, n) => (*dst, Value::Float(*n)),
                 Op::Bool(dst, value) => (*dst, Value::Bool(*value)),
-                Op::Text(dst, text) => {
-                    self.spend(text.len())?;
-                    (*dst, Value::Text(Rc::new(text.clone())))
-                }
+                Op::Text(dst, _) => (*dst, self.literal(id, *pc)),
                 Op::Move(dst, src) => (*dst, get(*src).clone()),
                 Op::Field(dst, src, field) => (*dst, self.field(get(*src), *field)?),
                 Op::Add(dst, left, right) => (
@@ -271,7 +364,7 @@ impl Execution {
                     (*dst, binary(*kind, get(*left), get(*right))?)
                 }
                 Op::Eq(dst, left, right) => {
-                    (*dst, Value::Bool(self.same(get(*left), get(*right), 0)?))
+                    (*dst, Value::Bool(self.equal(get(*left), get(*right), 0)?))
                 }
                 Op::Lt(dst, left, right) => {
                     (*dst, Value::Bool(get(*left).int()? < get(*right).int()?))
@@ -285,18 +378,33 @@ impl Execution {
                 Op::BitArray(dst, segments) => (*dst, self.build_bits(segments, registers)?),
                 Op::BitTake(dst, src, spec) => (*dst, self.take_bits(get(*src), *spec, registers)?),
                 Op::IntToString(dst, src) => (*dst, Value::string(get(*src).int()?.to_string())),
+                Op::MakeVariant(dst, _, fields) if fields.is_empty() => {
+                    (*dst, self.literal(id, *pc))
+                }
                 Op::MakeVariant(dst, tag, fields) => (
                     *dst,
                     Value::variant(*tag, self.collect(fields, registers)?)?,
                 ),
                 Op::List(dst, items, tail) => (*dst, self.list(items, tail.map(get), registers)?),
-                Op::Closure(dst, function, captures) => {
-                    let captures = self.collect(captures, registers)?;
+                Op::Closure(dst, _, captures) if captures.is_empty() => {
+                    (*dst, self.literal(id, *pc))
+                }
+                Op::Closure(dst, function, sources) => {
+                    let (depth, captures) = if let [src] = sources.as_slice() {
+                        self.spend(1)?;
+                        let value = get(*src);
+                        let depth = Metadata::for_fields(std::slice::from_ref(value))?.depth;
+                        (depth, Captures::One(value.clone()))
+                    } else {
+                        let values = self.collect(sources, registers)?;
+                        let depth = Metadata::for_fields(&values)?.depth;
+                        (depth, Captures::Many(values.into_boxed_slice()))
+                    };
                     (
                         *dst,
                         Value::Closure(Rc::new(Closure {
                             function: *function,
-                            depth: usize::from(Metadata::for_fields(&captures)?.depth),
+                            depth,
                             captures,
                         })),
                     )
@@ -324,19 +432,19 @@ impl Execution {
                     *dst,
                     self.call(
                         program,
-                        &program.functions[usize::from(*id)],
+                        *id,
                         &[],
                         args.iter().map(|&reg| get(reg)),
                         depth + 1,
                     )?,
                 ),
                 Op::Apply(dst, fun, args) => {
-                    let (function, captures) = closure_target(program, get(*fun), args.len())?;
+                    let (id, captures) = closure_target(program, get(*fun), args.len())?;
                     (
                         *dst,
                         self.call(
                             program,
-                            function,
+                            id,
                             captures,
                             args.iter().map(|&reg| get(reg)),
                             depth + 1,
@@ -399,12 +507,12 @@ impl Execution {
         } else {
             Sequence::prepend(self.collect(items, registers)?, tail_seq)?
         };
-        Ok(Value::List(Rc::new(sequence)))
+        Ok(Value::List(sequence))
     }
 
     fn field(&mut self, value: &Value, index: u16) -> Result<Value> {
         if let (Value::List(items), 1) = (value, index) {
-            return Ok(Value::List(Rc::new(items.tail()?)));
+            return Ok(Value::List(items.tail()?));
         }
         Ok(value.field(index)?.clone())
     }
@@ -471,14 +579,15 @@ fn binary(op: Binary, left: &Value, right: &Value) -> Result<Value> {
     })
 }
 
-fn closure_target<'p, 'v>(
-    program: &'p Program,
+fn closure_target<'v>(
+    program: &Program,
     value: &'v Value,
     arity: usize,
-) -> Result<(&'p Function, &'v [Value])> {
+) -> Result<(Id, &'v [Value])> {
     let closure = value.closure()?;
-    let function = target(program, closure.function, closure.captures.len() + arity)?;
-    Ok((function, &closure.captures))
+    let captures = closure.captures();
+    target(program, closure.function, captures.len() + arity)?;
+    Ok((closure.function, captures))
 }
 
 fn read(registers: &Registers, reg: Reg) -> &Value {

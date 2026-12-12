@@ -108,6 +108,8 @@ impl Drop for Compiler {
 fn watch(project: &Path, source_only: bool, tx: Sender<Change>) -> Result<RecommendedWatcher> {
     let src = project.join("src");
     let root = src.clone();
+    let assets = project.join("priv");
+    let watched_assets = assets.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let event = match event {
             Ok(event) if !matches!(event.kind, EventKind::Access(_)) => event,
@@ -126,6 +128,10 @@ fn watch(project: &Path, source_only: bool, tx: Sender<Change>) -> Result<Recomm
                 });
                 break;
             }
+            if path.starts_with(&watched_assets) {
+                let _ = tx.send(Change::Project);
+                break;
+            }
             if path
                 .file_name()
                 .is_some_and(|f| f == "gleam.toml" || f == "manifest.toml")
@@ -137,6 +143,9 @@ fn watch(project: &Path, source_only: bool, tx: Sender<Change>) -> Result<Recomm
     })?;
     watcher.watch(project, RecursiveMode::NonRecursive)?;
     watcher.watch(&src, RecursiveMode::Recursive)?;
+    if assets.is_dir() {
+        watcher.watch(&assets, RecursiveMode::Recursive)?;
+    }
     Ok(watcher)
 }
 
@@ -160,6 +169,7 @@ impl Compiler {
                 fs::copy(from, dir.join(name))?;
             }
         }
+        crate::distribution::stage_fingerprints(project, dir)?;
         let mut visited = std::collections::HashSet::new();
         let mut packages = vec![project.to_owned()];
         dependencies.clear();
@@ -203,6 +213,7 @@ impl Compiler {
             .current_dir(dir)
             .env("GLEAM_VM_ENTRY", entry)
             .env("GLEAM_UI_DEV", "1")
+            .env("GLEAM_UI_PRIV_DIR", project.join("priv"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -242,17 +253,17 @@ impl Compiler {
     }
 }
 
+#[cfg(windows)]
+use junction::create as link_directory;
 #[cfg(unix)]
 use std::os::unix::fs::symlink as link_directory;
-#[cfg(windows)]
-use std::os::windows::fs::symlink_dir as link_directory;
 
 pub(crate) fn run(binary: PathBuf, project: PathBuf, entry: String) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let (out, results) = mpsc::sync_channel(1);
     let process = Arc::new(Mutex::new(Process::default()));
     let running = Arc::clone(&process);
-    let _files = watch(&project, true, tx.clone())?;
+    let mut files = watch(&project, true, tx.clone())?;
     let changes = tx.clone();
     let worker = thread::spawn(move || {
         let mut compiler = None;
@@ -283,11 +294,18 @@ pub(crate) fn run(binary: PathBuf, project: PathBuf, entry: String) -> Result<()
             if out.send(result).is_err() {
                 return;
             }
+            let _keep_watching = &files;
             let mut change = rx.recv().ok();
             while let Some(update) = change {
                 match update {
                     Change::Stop => return,
-                    Change::Project => compiler = None,
+                    Change::Project => {
+                        compiler = None;
+                        // New priv/ directories need a recursive watch as well.
+                        if let Ok(updated) = watch(&project, true, tx.clone()) {
+                            files = updated;
+                        }
+                    }
                     Change::Source => (),
                 }
                 change = rx.recv_timeout(Duration::from_millis(40)).ok();

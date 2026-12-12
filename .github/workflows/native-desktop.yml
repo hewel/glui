@@ -1,0 +1,141 @@
+name: native-desktop
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Preserve LF when checking out on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Linux build and package tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev rpm desktop-file-utils
+          tool="$RUNNER_TEMP/appimagetool"
+          curl -fLSs --retry 2 https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o "$tool"
+          printf '%s  %s\n' ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 "$tool" | sha256sum -c -
+          chmod +x "$tool"
+          printf 'GLEAM_UI_APPIMAGETOOL=%s\n' "$tool" >> "$GITHUB_ENV"
+      - name: Windows package tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $exe)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          "GLEAM_UI_ISCC=$exe" >> $env:GITHUB_ENV
+      - name: SDK and runtime tests
+        run: |
+          cargo test --locked --workspace
+          cargo check --locked --features gpu
+          temp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
+          ./gleam-ui sdk "$temp/gleam-ui-sdk"
+      - name: Install precompiled SDK and exercise M12 tools
+        run: |
+          temp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
+          work="$temp/native-validation"
+          mkdir -p "$work" artifacts
+          sdk="$temp/gleam-ui-sdk"
+          suffix=
+          export GLEAM_UI_HOME="$work/toolchain"
+          if [ "$RUNNER_OS" = Windows ]; then
+            suffix=.exe
+            export GLEAM_UI_HOME="$(cygpath -m "$GLEAM_UI_HOME")"
+          fi
+          "$sdk/gleam-ui$suffix" toolchain install "$sdk"
+          cli="$GLEAM_UI_HOME/bin/gleam-ui$suffix"
+          read -r version platform < "$sdk/sdk-version"
+          "$cli" toolchain use "$version"
+          test "$("$cli" toolchain current | tr -d '\r')" = "$version"
+          case $("$cli" --version | tr -d '\r') in "gleam-ui $version") ;; *) exit 1 ;; esac
+          project="$work/packaging_fixture"
+          "$cli" new "$project"
+          mkdir -p "$project/priv/nested"
+          printf 'embedded asset\n' > "$project/priv/nested/fixture.txt"
+          "$cli" test --project "$project"
+          "$cli" test --project app
+          "$cli" inspect --project "$project"
+          "$cli" snapshot "$work/counter.png" --project "$project"
+          test -s "$work/counter.png"
+          "$cli" bench --project "$project"
+          "$cli" diagnostics --project "$project" > "$work/build-diagnostics.json"
+          grep -F '"nested/fixture.txt"' "$work/build-diagnostics.json"
+          "$cli" package --project "$project" --output "artifacts/counter$suffix"
+          case "$RUNNER_OS" in
+            Linux)
+              "$cli" package --project "$project" --format deb --output artifacts/counter.deb
+              "$cli" package --project "$project" --format rpm --output artifacts/counter.rpm
+              "$cli" package --project "$project" --format appimage --output artifacts/counter.AppImage
+              ;;
+            macOS)
+              "$cli" package --project "$project" --format app --output "$work/counter.app"
+              codesign --verify --strict "$work/counter.app"
+              ditto -c -k --keepParent "$work/counter.app" artifacts/counter.app.zip
+              ;;
+            Windows)
+              "$cli" package --project "$project" --format exe --output artifacts/counter-setup.exe
+              ;;
+          esac
+          # Neither the source asset nor a .gui sidecar is present at launch.
+          rm -rf "$project/priv" "$project/build"
+          "./artifacts/counter$suffix" --smoke "$project/test/main.smoke"
+          "./artifacts/counter$suffix" --diagnostics > "$work/embedded-diagnostics.json"
+          grep -F '"nested/fixture.txt"' "$work/embedded-diagnostics.json"
+          case "$RUNNER_OS" in
+            Linux)
+              dpkg-deb --extract artifacts/counter.deb "$work/deb"
+              "$work/deb/usr/bin/packaging-fixture" --smoke "$project/test/main.smoke"
+              rpm -qpl artifacts/counter.rpm > "$work/rpm-files"
+              grep -Fx /usr/bin/packaging-fixture "$work/rpm-files"
+              APPIMAGE_EXTRACT_AND_RUN=1 ./artifacts/counter.AppImage --smoke "$project/test/main.smoke"
+              ;;
+            macOS)
+              "$work/counter.app/Contents/MacOS/packaging-fixture" --smoke "$project/test/main.smoke"
+              ;;
+          esac
+          archive="gleam-ui-$version-$platform.tar.gz"
+          tar -czf "artifacts/$archive" -C "$temp" gleam-ui-sdk
+          (cd artifacts && if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi) > artifacts/SHA256SUMS
+      - name: Install and uninstall the Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'native-validation\installed-app'
+          $setup = Resolve-Path 'artifacts\counter-setup.exe'
+          $scenario = Join-Path $env:RUNNER_TEMP 'native-validation\packaging_fixture\test\main.smoke'
+          $process = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dest`"") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          & (Join-Path $dest 'packaging-fixture.exe') --smoke $scenario
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $process = Start-Process (Join-Path $dest 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.os }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7

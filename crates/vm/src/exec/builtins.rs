@@ -2,7 +2,7 @@ use super::{Execution, Registers, read, target};
 use crate::{Closure, Sequence, Value};
 use anyhow::Result;
 use std::rc::Rc;
-use ui_bytecode::{Builtin, Function, Program, Reg};
+use ui_bytecode::{Builtin, Id, Program, Reg};
 
 impl Execution {
     pub(super) fn builtin(
@@ -52,8 +52,15 @@ impl Execution {
                     return Ok(first.clone());
                 }
                 self.spend(items.len())?;
-                let items = items.iter().cloned().collect();
-                return Ok(Value::List(Rc::new(Sequence::prepend(items, Some(tail))?)));
+                let appended = if items.len() == 1 {
+                    Sequence::prepend_one(
+                        items.iter().next().expect("one item").clone(),
+                        Some(tail),
+                    )?
+                } else {
+                    Sequence::prepend(items.iter().cloned().collect(), Some(tail))?
+                };
+                return Ok(Value::List(appended));
             }
             Builtin::Reverse => return self.reverse_list(first, None),
             Builtin::Fold => {
@@ -67,7 +74,7 @@ impl Execution {
                 let mut acc = self.call(
                     program,
                     function,
-                    &closure.captures,
+                    closure.captures(),
                     [initial, head].into_iter(),
                     depth + 1,
                 )?;
@@ -75,7 +82,7 @@ impl Execution {
                     acc = self.call(
                         program,
                         function,
-                        &closure.captures,
+                        closure.captures(),
                         [&acc, item].into_iter(),
                         depth + 1,
                     )?;
@@ -88,7 +95,7 @@ impl Execution {
                     vm.call(
                         program,
                         function,
-                        &closure.captures,
+                        closure.captures(),
                         std::iter::once(item),
                         depth + 1,
                     )
@@ -152,16 +159,12 @@ impl Execution {
         self.spend(items.len())?;
         let mut values: Vec<_> = items.iter().cloned().collect();
         values.reverse();
-        Ok(Value::List(Rc::new(Sequence::prepend(values, tail_items)?)))
+        Ok(Value::List(Sequence::prepend(values, tail_items)?))
     }
 }
 
-fn callback<'p, 'v>(
-    program: &'p Program,
-    value: &'v Value,
-    args: usize,
-) -> Result<(&'v Closure, &'p Function)> {
+fn callback<'v>(program: &Program, value: &'v Value, args: usize) -> Result<(&'v Closure, Id)> {
     let closure = value.closure()?;
-    let target = target(program, closure.function, closure.captures.len() + args)?;
-    Ok((closure, target))
+    target(program, closure.function, closure.captures().len() + args)?;
+    Ok((closure, closure.function))
 }

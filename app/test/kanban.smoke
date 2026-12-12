@@ -1,0 +1,45 @@
+see 任务看板
+before 整理访谈摘要 | 准备发布清单
+
+# Drag between two cards in the same lane to change their ordering.
+drag card-3 | card-1
+before 准备发布清单 | 整理访谈摘要
+see 已将「准备发布清单」移至待处理，第 1 项。
+
+# A captured drag cancelled over another lane must not commit the drop.
+drag_cancel card-1 | append-active
+see 已取消拖动。
+before 整理访谈摘要 | 进行中
+
+# Release over an ordinary control neither drops the card nor clicks the control.
+drag card-1 | reset-board
+see 未移动卡片。
+before 准备发布清单 | 整理访谈摘要
+
+# A fresh gesture still drops successfully after cancellation.
+drag card-1 | append-active
+before 更新组件样式 | 整理访谈摘要
+see 已将「整理访谈摘要」移至进行中，第 3 项。
+
+# Keyboard users can reorder and transfer cards, including into the final lane.
+key card-1 | ArrowUp
+before 整理访谈摘要 | 更新组件样式
+key card-1 | ArrowRight
+before 确认验收标准 | 整理访谈摘要
+see 已将「整理访谈摘要」移至已完成，第 2 项。
+
+# Resize across other controls, undo a preview, and then adjust with a key.
+drag_cancel layout-splitter | card-4
+see 看板宽度 800 px
+drag layout-splitter | card-4
+see 看板宽度 610 px
+key layout-splitter | ArrowRight
+see 看板宽度 626 px
+
+# On a narrow window the lanes stack without a splitter.
+frame 660x780
+absent 看板宽度 626 px
+see 卡片详情
+click_id reset-board
+before 整理访谈摘要 | 准备发布清单
+see 已恢复初始看板。

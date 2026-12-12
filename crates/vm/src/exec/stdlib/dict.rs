@@ -1,4 +1,5 @@
 use super::{Execution, Value, error_nil, ok, target};
+use crate::exec::Comparison;
 use anyhow::{Result, bail, ensure};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -20,12 +21,37 @@ struct Node {
 
 #[derive(Debug)]
 enum Tree {
-    Leaf(Vec<(Value, Value)>),
+    Leaf(Entries),
     Branch {
         bit: u64,
         left: Rc<Node>,
         right: Rc<Node>,
     },
+}
+
+type Entry = (Value, Value);
+
+#[derive(Debug)]
+enum Entries {
+    Single([Entry; 1]),
+    Collision(Vec<Entry>),
+}
+
+impl Entries {
+    fn new(mut entries: Vec<Entry>) -> Self {
+        if entries.len() == 1 {
+            Self::Single([entries.pop().expect("one entry")])
+        } else {
+            Self::Collision(entries)
+        }
+    }
+
+    fn items(&self) -> &[Entry] {
+        match self {
+            Self::Single(entry) => entry,
+            Self::Collision(entries) => entries,
+        }
+    }
 }
 
 impl Dict {
@@ -54,8 +80,73 @@ impl Dict {
             let Some(right) = other.get_hashed(hash, key, vm, nesting)? else {
                 return Ok(false);
             };
-            vm.same(left, right, nesting)
+            vm.equal(left, right, nesting)
         })
+    }
+
+    pub(in crate::exec) fn same_representation(
+        &self,
+        other: &Self,
+        vm: &mut Execution,
+        nesting: usize,
+    ) -> Result<bool> {
+        let (mut left, mut right) = match (self.0.as_deref(), other.0.as_deref()) {
+            (None, None) => return Ok(true),
+            (Some(left), Some(right)) if left.len == right.len => (left, right),
+            _ => return Ok(false),
+        };
+        // Key lookup normalizes signed zero and cannot look up NaNs. Compare
+        // the trie in traversal order instead, including each stored key.
+        let mut pending = [(left, right); u64::BITS as usize];
+        let mut count = 0;
+        loop {
+            if !std::ptr::eq(left, right) {
+                vm.spend(1)?;
+                match (&left.tree, &right.tree) {
+                    (
+                        Tree::Branch {
+                            bit: a,
+                            left: lo,
+                            right: hi,
+                        },
+                        Tree::Branch {
+                            bit: b,
+                            left: other_lo,
+                            right: other_hi,
+                        },
+                    ) if a == b => {
+                        pending[count] = (hi, other_hi);
+                        count += 1;
+                        (left, right) = (lo, other_lo);
+                        continue;
+                    }
+                    (Tree::Leaf(a), Tree::Leaf(b)) => {
+                        let (a, b) = (a.items(), b.items());
+                        if a.len() != b.len() {
+                            return Ok(false);
+                        }
+                        for ((key, val), (other_key, other_val)) in a.iter().zip(b) {
+                            if !vm.compare(key, other_key, nesting, Comparison::Representation)?
+                                || !vm.compare(
+                                    val,
+                                    other_val,
+                                    nesting,
+                                    Comparison::Representation,
+                                )?
+                            {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            if count == 0 {
+                return Ok(true);
+            }
+            count -= 1;
+            (left, right) = pending[count];
+        }
     }
 
     fn get<'a>(&'a self, key: &Value, vm: &mut Execution) -> Result<Option<&'a Value>> {
@@ -79,8 +170,8 @@ impl Dict {
                     if node.representative != hash {
                         return Ok(None);
                     }
-                    for (stored, value) in entries {
-                        if vm.same(stored, key, nesting)? {
+                    for (stored, value) in entries.items() {
+                        if vm.equal(stored, key, nesting)? {
                             return Ok(Some(value));
                         }
                     }
@@ -104,7 +195,7 @@ impl Dict {
     ) -> Result<Self> {
         let node = match &self.0 {
             Some(node) => node.insert(hash, key, value, vm)?,
-            None => Node::leaf(hash, vec![(key.clone(), value.clone())]),
+            None => Node::single(hash, key.clone(), value.clone()),
         };
         Ok(Self(Some(node)))
     }
@@ -123,16 +214,20 @@ impl Dict {
 }
 
 impl Node {
-    fn leaf(hash: u64, entries: Vec<(Value, Value)>) -> Rc<Self> {
+    fn single(hash: u64, key: Value, value: Value) -> Rc<Self> {
+        Self::leaf(hash, Entries::Single([(key, value)]))
+    }
+
+    fn leaf(hash: u64, entries: Entries) -> Rc<Self> {
         let mut item_depth = 0;
         let mut contains_closure = false;
-        for (key, value) in &entries {
+        for (key, value) in entries.items() {
             item_depth = item_depth.max(key.depth()).max(value.depth());
             contains_closure |= key.contains_closure() || value.contains_closure();
         }
         Rc::new(Self {
             representative: hash,
-            len: entries.len(),
+            len: entries.items().len(),
             item_depth,
             contains_closure,
             tree: Tree::Leaf(entries),
@@ -178,14 +273,18 @@ impl Node {
                 }
             }
             Tree::Leaf(existing) if split == 0 => {
+                let existing = existing.items();
                 let mut matched = None;
                 for (index, (stored, _)) in existing.iter().enumerate() {
-                    if vm.same(stored, key, 0)? {
+                    if vm.equal(stored, key, 0)? {
                         matched = Some(index);
                         break;
                     }
                 }
                 vm.spend(existing.len())?;
+                if let ([(stored, _)], Some(0)) = (existing, matched) {
+                    return Ok(Self::single(hash, stored.clone(), value.clone()));
+                }
                 let mut entries =
                     Vec::with_capacity(existing.len() + usize::from(matched.is_none()));
                 entries.extend(existing.iter().cloned());
@@ -194,10 +293,10 @@ impl Node {
                 } else {
                     entries.push((key.clone(), value.clone()));
                 }
-                Ok(Self::leaf(hash, entries))
+                Ok(Self::leaf(hash, Entries::new(entries)))
             }
             _ => {
-                let new = Self::leaf(hash, vec![(key.clone(), value.clone())]);
+                let new = Self::single(hash, key.clone(), value.clone());
                 Ok(if hash & split == 0 {
                     Self::branch(split, new, self.clone())
                 } else {
@@ -216,8 +315,9 @@ impl Node {
         vm.spend(1)?;
         match &self.tree {
             Tree::Leaf(entries) if self.representative == hash => {
+                let entries = entries.items();
                 for (index, (stored, _)) in entries.iter().enumerate() {
-                    if vm.same(stored, key, 0)? {
+                    if vm.equal(stored, key, 0)? {
                         if entries.len() == 1 {
                             return Ok(None);
                         }
@@ -227,7 +327,7 @@ impl Node {
                             .chain(&entries[index + 1..])
                             .cloned()
                             .collect();
-                        return Ok(Some(Self::leaf(hash, entries)));
+                        return Ok(Some(Self::leaf(hash, Entries::new(entries))));
                     }
                 }
                 Ok(Some(self.clone()))
@@ -252,30 +352,70 @@ impl Node {
     }
 
     fn visit(&self, f: &mut impl FnMut(u64, &Value, &Value) -> Result<bool>) -> Result<bool> {
-        match &self.tree {
-            Tree::Leaf(entries) => {
-                for (key, value) in entries {
-                    if !f(self.representative, key, value)? {
-                        return Ok(false);
-                    }
+        // Each branch consumes a distinct bit. Do not leave trie recursion on
+        // the call stack while running a possibly recursive Gleam callback.
+        let mut pending = [self; u64::BITS as usize];
+        let mut count = 0;
+        let mut node = self;
+        loop {
+            match &node.tree {
+                Tree::Branch { left, right, .. } => {
+                    pending[count] = right;
+                    count += 1;
+                    node = left;
                 }
-                Ok(true)
+                Tree::Leaf(entries) => {
+                    for (key, value) in entries.items() {
+                        if !f(node.representative, key, value)? {
+                            return Ok(false);
+                        }
+                    }
+                    if count == 0 {
+                        return Ok(true);
+                    }
+                    count -= 1;
+                    node = pending[count];
+                }
             }
-            Tree::Branch { left, right, .. } => Ok(left.visit(f)? && right.visit(f)?),
         }
     }
 
     fn map(&self, f: &mut impl FnMut(&Value, &Value) -> Result<Value>) -> Result<Rc<Self>> {
-        Ok(match &self.tree {
-            Tree::Leaf(entries) => {
-                let mut mapped = Vec::with_capacity(entries.len());
-                for (key, value) in entries {
-                    mapped.push((key.clone(), f(key, value)?));
+        enum Task<'a> {
+            Visit(&'a Node),
+            Join(u64),
+        }
+        let mut pending = vec![Task::Visit(self)];
+        let mut nodes = Vec::new();
+        while let Some(task) = pending.pop() {
+            match task {
+                Task::Visit(node) => match &node.tree {
+                    Tree::Leaf(Entries::Single([(key, value)])) => {
+                        nodes.push(Self::single(
+                            node.representative,
+                            key.clone(),
+                            f(key, value)?,
+                        ));
+                    }
+                    Tree::Leaf(Entries::Collision(entries)) => {
+                        let mut mapped = Vec::with_capacity(entries.len());
+                        for (key, value) in entries {
+                            mapped.push((key.clone(), f(key, value)?));
+                        }
+                        nodes.push(Self::leaf(node.representative, Entries::Collision(mapped)));
+                    }
+                    Tree::Branch { bit, left, right } => {
+                        pending.extend([Task::Join(*bit), Task::Visit(right), Task::Visit(left)]);
+                    }
+                },
+                Task::Join(bit) => {
+                    let right = nodes.pop().expect("right branch");
+                    let left = nodes.pop().expect("left branch");
+                    nodes.push(Self::branch(bit, left, right));
                 }
-                Self::leaf(self.representative, mapped)
             }
-            Tree::Branch { bit, left, right } => Self::branch(*bit, left.map(f)?, right.map(f)?),
-        })
+        }
+        Ok(nodes.pop().expect("mapped root"))
     }
 }
 
@@ -316,8 +456,8 @@ fn hash_into(vm: &mut Execution, value: &Value, hasher: &mut DefaultHasher) -> R
         }
         Value::Closure(closure) => {
             closure.function.hash(hasher);
-            closure.captures.len().hash(hasher);
-            for value in &closure.captures {
+            closure.captures().len().hash(hasher);
+            for value in closure.captures() {
                 hash_into(vm, value, hasher)?;
             }
         }
@@ -385,13 +525,13 @@ impl Execution {
             }
             DictFold => {
                 let closure = get(0).closure()?;
-                let function = target(program, closure.function, closure.captures.len() + 3)?;
+                target(program, closure.function, closure.captures().len() + 3)?;
                 let mut accumulator = get(1).clone();
                 dict(get(2))?.visit(&mut |_, key, value| {
                     accumulator = self.call(
                         program,
-                        function,
-                        &closure.captures,
+                        closure.function,
+                        closure.captures(),
                         [key, value, &accumulator].into_iter(),
                         depth + 1,
                     )?;
@@ -401,7 +541,7 @@ impl Execution {
             }
             DictMap => {
                 let closure = get(0).closure()?;
-                let function = target(program, closure.function, closure.captures.len() + 2)?;
+                target(program, closure.function, closure.captures().len() + 2)?;
                 let root = dict(get(1))?
                     .0
                     .as_ref()
@@ -409,8 +549,8 @@ impl Execution {
                         node.map(&mut |key, value| {
                             self.call(
                                 program,
-                                function,
-                                &closure.captures,
+                                closure.function,
+                                closure.captures(),
                                 [key, value].into_iter(),
                                 depth + 1,
                             )
@@ -427,12 +567,11 @@ impl Execution {
                 let value = match dict.get_hashed(hash, key, self, 0)? {
                     Some(value) => {
                         let closure = get(1).closure()?;
-                        let function =
-                            target(program, closure.function, closure.captures.len() + 1)?;
+                        target(program, closure.function, closure.captures().len() + 1)?;
                         updated = self.call(
                             program,
-                            function,
-                            &closure.captures,
+                            closure.function,
+                            closure.captures(),
                             std::iter::once(value),
                             depth + 1,
                         )?;

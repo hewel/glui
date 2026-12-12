@@ -11,12 +11,20 @@ use peniko::Color;
 use ui_bytecode::{StyleField, StyleRule, StyleValue, Utility};
 use ui_vm::Value;
 
+use super::budget::Budget;
+
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Style(Rc<ui_bytecode::Style>);
+pub(super) struct Style(Rc<InternedStyle>);
+
+#[derive(PartialEq, Eq)]
+struct InternedStyle {
+    raw: ui_bytecode::Style,
+    text_bytes: usize,
+}
 
 #[derive(Default)]
 struct Styles {
-    buckets: HashMap<u64, Vec<Weak<ui_bytecode::Style>>>,
+    buckets: HashMap<u64, Vec<Weak<InternedStyle>>>,
     misses: u8,
 }
 
@@ -34,11 +42,14 @@ fn intern(raw: Cow<'_, ui_bytecode::Style>) -> Style {
         if let Some(item) = bucket
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|item| **item == *raw)
+            .find(|item| item.raw == *raw)
         {
             return Style(item);
         }
-        let item = Rc::new(raw.into_owned());
+        let item = Rc::new(InternedStyle {
+            text_bytes: retained_text_bytes(&raw),
+            raw: raw.into_owned(),
+        });
         bucket.push(Rc::downgrade(&item));
         pool.misses = pool.misses.wrapping_add(1);
         if pool.misses == 0 {
@@ -63,22 +74,31 @@ impl From<&ui_bytecode::Style> for Style {
     }
 }
 
-pub(super) fn apply_styles(
-    style: &mut ui_bytecode::Style,
-    value: &Value,
-    hover: bool,
-) -> Result<()> {
-    let rule = StyleRule::default();
-    apply(
-        style,
-        value,
-        if hover {
-            rule.and("hover", 0).unwrap()
-        } else {
-            rule
-        },
-        0,
-    )
+pub(super) fn retained_text_bytes(style: &ui_bytecode::Style) -> usize {
+    style
+        .declarations
+        .iter()
+        .map(|declaration| match &declaration.value {
+            StyleValue::Token(name, _) | StyleValue::ColorToken(_, name) => name.len(),
+            StyleValue::Number(..) => 0,
+        })
+        .sum()
+}
+
+pub(super) fn apply_styles<'a>(
+    layers: impl IntoIterator<Item = &'a Value>,
+    budget: &mut Budget,
+) -> Result<Style> {
+    let mut style = ui_bytecode::Style::default();
+    let previous = budget.bytes();
+    for layer in layers {
+        apply(&mut style, layer, StyleRule::default(), 0, budget)?;
+    }
+    let style = Style::from(style);
+    // Repeated declarations were charged before copying; only the final ones
+    // remain part of the scene.
+    budget.replace_bytes(budget.bytes() - previous, style.text_bytes())?;
+    Ok(style)
 }
 
 fn apply(
@@ -86,9 +106,11 @@ fn apply(
     value: &Value,
     rule: StyleRule,
     depth: usize,
+    budget: &mut Budget,
 ) -> Result<()> {
     ensure!(depth < 128, "style rule nesting exceeds 128 levels");
-    for attr in value.list()? {
+    for attr in value.list_iter()? {
+        budget.charge_style_work(1)?;
         let Value::Variant(v) = attr else {
             bail!("expected a style utility")
         };
@@ -99,18 +121,24 @@ fn apply(
         );
         let f = &v.fields;
         let error = anyhow::Error::msg;
+        if !matches!(utility, Utility::Hover | Utility::Rule) {
+            // Inserting a declaration can scan and move existing declarations.
+            budget.charge_style_work(style.declarations.len())?;
+        }
         match utility {
             Utility::Hover => apply(
                 style,
                 &f[0],
                 rule.and("hover", 0).map_err(error)?,
                 depth + 1,
+                budget,
             )?,
             Utility::Rule => apply(
                 style,
                 &f[2],
                 rule.and(f[0].text()?, f[1].int()?).map_err(error)?,
                 depth + 1,
+                budget,
             )?,
             Utility::Property => style
                 .property(
@@ -119,12 +147,16 @@ fn apply(
                     [f[1].int()?, f[2].int()?, f[3].int()?, f[4].int()?],
                 )
                 .map_err(error)?,
-            Utility::Token => style
-                .token(rule, f[0].text()?, f[1].int()?)
-                .map_err(error)?,
-            Utility::ColorToken => style
-                .color_token(rule, f[0].text()?, f[1].text()?)
-                .map_err(error)?,
+            Utility::Token => {
+                let name = f[0].text()?;
+                charge_token_name(budget, name)?;
+                style.token(rule, name, f[1].int()?).map_err(error)?;
+            }
+            Utility::ColorToken => {
+                let name = f[1].text()?;
+                charge_token_name(budget, name)?;
+                style.color_token(rule, f[0].text()?, name).map_err(error)?;
+            }
             other => style
                 .legacy(
                     other,
@@ -137,7 +169,12 @@ fn apply(
     Ok(())
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+fn charge_token_name(budget: &mut Budget, name: &str) -> Result<()> {
+    budget.charge_style_work(name.len().div_ceil(64))?;
+    budget.charge_bytes(name.len())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Dimension {
     #[default]
     Auto,
@@ -145,7 +182,7 @@ pub(super) enum Dimension {
     Percent(f32),
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum TextAlign {
     Left,
     #[default]
@@ -153,7 +190,7 @@ pub(super) enum TextAlign {
     Right,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum TextWrap {
     #[default]
     Auto,
@@ -162,7 +199,7 @@ pub(super) enum TextWrap {
     Truncate,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Overflow {
     #[default]
     Visible,
@@ -170,7 +207,7 @@ pub(super) enum Overflow {
     Scroll,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Edges {
     pub top: f32,
     pub right: f32,
@@ -178,8 +215,11 @@ pub(super) struct Edges {
     pub left: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TextStyle {
+    pub font: Option<usize>,
+    pub locale: Option<parley::Language>,
+    pub base_direction: parley::BaseDirection,
     pub size: f32,
     pub weight: f32,
     pub tracking: f32,
@@ -191,6 +231,9 @@ pub(super) struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
+            font: None,
+            locale: None,
+            base_direction: parley::BaseDirection::Auto,
             size: 16.0,
             weight: 400.0,
             tracking: 0.0,
@@ -201,8 +244,10 @@ impl Default for TextStyle {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Resolved {
+    pub rtl: bool,
+    pub high_contrast: bool,
     pub bg: Option<Color>,
     pub ink: Option<Color>,
     pub text: TextStyle,
@@ -246,12 +291,89 @@ pub(super) struct Resolved {
 }
 
 impl Resolved {
+    // Inspector output is also a JSON input to the Gleam debugger. Do not
+    // serialize a copy of the inherited palette or font internals per node.
+    pub(super) fn describe(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(128);
+        let p = self.padding;
+        let _ = write!(
+            out,
+            "{:?} × {:?}  ·  padding {} {} {} {}  ·  gap {} {}\n{}px / {}  {:?} {:?}",
+            self.width,
+            self.height,
+            p.top,
+            p.right,
+            p.bottom,
+            p.left,
+            self.gap_x,
+            self.gap_y,
+            self.text.size,
+            self.text.weight,
+            self.text.align,
+            self.text.wrap
+        );
+        let color = |c: Color| {
+            let c = c.to_rgba8();
+            u32::from_be_bytes([c.r, c.g, c.b, c.a])
+        };
+        if let Some(ink) = self.ink {
+            let _ = write!(out, "  text #{:08x}", color(ink));
+        }
+        if let Some(bg) = self.bg {
+            let _ = write!(out, "  bg #{:08x}", color(bg));
+        }
+        if let Some((size, c)) = self.border {
+            let _ = write!(out, "  border {size}px #{:08x}", color(c));
+        }
+        if self.radius > 0.0 {
+            let _ = write!(out, "  radius {}", self.radius);
+        }
+        if self.rtl {
+            out.push_str("  RTL");
+        }
+        if self.high_contrast {
+            out.push_str("  high contrast");
+        }
+        if self.overflow != Overflow::Visible {
+            let _ = write!(out, "  {:?}", self.overflow);
+        }
+        if self.grid > 0 {
+            let _ = write!(out, "  grid {}", self.grid);
+        }
+        if self.stack {
+            out.push_str("  stack");
+        }
+        if let Some(opacity) = self.opacity {
+            let _ = write!(out, "  opacity {opacity}");
+        }
+        if self.translate != (0.0, 0.0) || self.rotate != 0.0 || self.scale.is_some() {
+            let _ = write!(
+                out,
+                "  translate {:?}  rotate {}  scale {}",
+                self.translate,
+                self.rotate,
+                self.scale.unwrap_or(1.0)
+            );
+        }
+        out
+    }
+
     pub fn surface(&self) -> Color {
         self.surface.unwrap_or(Color::WHITE)
     }
+
+    pub fn inherits_like(&self, other: &Self) -> bool {
+        self.palette == other.palette
+            && self.surface == other.surface
+            && self.ink == other.ink
+            && self.text == other.text
+            && self.rtl == other.rtl
+            && self.high_contrast == other.high_contrast
+    }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Palette {
     dark: bool,
     overrides: Option<Rc<HashMap<String, Color>>>,
@@ -289,6 +411,10 @@ impl Palette {
 }
 
 impl Style {
+    pub(super) fn text_bytes(&self) -> usize {
+        self.0.text_bytes
+    }
+
     pub fn resolve(
         &self,
         parent: Option<&Resolved>,
@@ -306,6 +432,11 @@ impl Style {
             result.text.weight = parent.text.weight;
             result.text.tracking = parent.text.tracking;
             result.text.line_height = parent.text.line_height;
+            result.text.font = parent.text.font;
+            result.text.locale = parent.text.locale;
+            result.text.base_direction = parent.text.base_direction;
+            result.rtl = parent.rtl;
+            result.high_contrast = parent.high_contrast;
         }
         let mut bg_token = None;
         let mut ink_token = None;
@@ -313,6 +444,7 @@ impl Style {
         // matching rules in author order regardless of where base was written.
         for group in self
             .0
+            .raw
             .declarations
             .chunk_by(|a, b| match (&a.value, &b.value) {
                 (StyleValue::Token(a, _), StyleValue::Token(b, _)) => a == b,

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::ops::Range;
 
 use kurbo::{Affine, Point, Rect, Vec2};
 use taffy::{
@@ -9,17 +9,23 @@ use taffy::{
         JustifyContent, Line, Position, Rect as FlexRect, Size, Style as FlexStyle, TaffyAuto,
         TraversePartialTree, auto, evenly_sized_tracks, length, line, percent, span,
     },
-    style::Overflow as FlexOverflow,
+    style::{Direction, Overflow as FlexOverflow},
 };
-use ui_bytecode::StyleRule;
+use ui_bytecode::{Kind, StyleRule};
 
-use super::{Asset, Node, PaintedNode, Painter, Scene, ValueForText, focusable};
-use crate::app::style::{Dimension, Overflow, Resolved, TextWrap};
+use super::{Node, PaintedNode, Painter, Scene, ValueForText, contrast, contrast_ink, focusable};
+use crate::app::{
+    access,
+    style::{Dimension, Overflow, Resolved, TextAlign, TextWrap},
+};
 
 pub(super) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
-    let rect = item.rect;
-    let p = item.style.padding;
-    let b = item.style.border.map_or(0.0, |(width, _)| f64::from(width));
+    content_rect_parts(item.rect, &item.style, scale)
+}
+
+pub(super) fn content_rect_parts(rect: Rect, style: &Resolved, scale: f64) -> Rect {
+    let p = style.padding;
+    let b = style.border.map_or(0.0, |(width, _)| f64::from(width));
     let x = rect.x0 + (f64::from(p.left) + b) * scale;
     let y = rect.y0 + (f64::from(p.top) + b) * scale;
     Rect::new(
@@ -61,7 +67,7 @@ impl Painter {
             }
         });
         // Detach moved nodes first, to avoid transient cycles after reconciliation.
-        for node in &scene.nodes {
+        for (index, node) in scene.nodes.iter().enumerate() {
             let id = self.nodes[&node.id].taffy;
             let parent = node.parent.map(|index| scene.nodes[index].id);
             if let Some(old) = self.tree.parent(id)
@@ -77,6 +83,16 @@ impl Painter {
             let item = self.nodes.get_mut(&node.id).unwrap();
             item.parent = parent;
             item.depth = depth;
+            item.index = index;
+            item.subtree_end = index + 1;
+        }
+        for &id in self.order.iter().rev() {
+            let item = &self.nodes[&id];
+            if let Some(parent) = item.parent {
+                let end = item.subtree_end;
+                let item = self.nodes.get_mut(&parent).unwrap();
+                item.subtree_end = item.subtree_end.max(end);
+            }
         }
         for item in self.nodes.values() {
             let id = item.taffy;
@@ -93,9 +109,14 @@ impl Painter {
     }
 
     pub(super) fn layout(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
-        if self.structure_dirty || self.viewport.is_none() {
+        let structure_changed =
+            std::mem::take(&mut self.structure_dirty) || self.viewport.is_none();
+        let mut layout_changed = structure_changed || self.viewport != Some((size, scale));
+        let mut geometry_changed = layout_changed;
+        let resolve_all = layout_changed || self.system_dark != self.resolved_dark;
+        self.resolved_dark = self.system_dark;
+        if structure_changed {
             self.sync_tree(scene);
-            self.structure_dirty = false;
         }
         let zoom = scale as f32;
         let viewport = Size {
@@ -108,7 +129,6 @@ impl Painter {
         self.viewport = Some((size, scale));
         self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
         self.layout_dirty = false;
-        self.editor_dirty = true;
         self.hits.clear();
         let Some(&root) = self.order.first() else {
             return;
@@ -131,68 +151,92 @@ impl Painter {
                 | flag(node.attrs.selected, StyleRule::SELECTED)
                 | flag(node.attrs.checked, StyleRule::CHECKED)
                 | flag(node.attrs.invalid, StyleRule::INVALID);
-            let style = node
-                .style
-                .resolve(parent_style, states, logical_width, self.system_dark);
+            let old = &self.nodes[&node.id];
+            let resolve = resolve_all
+                || old.dirty
+                || old.states != states
+                || parent.is_some_and(|p| p.inherited_changed);
+            let resolved = resolve.then(|| {
+                let mut style =
+                    node.style
+                        .resolve(parent_style, states, logical_width, self.system_dark);
+                tune_style(&mut style, node, parent_style.is_none(), &mut self.shaper);
+                style
+            });
             let item = self.nodes.get_mut(&node.id).unwrap();
+            let style = resolved.as_ref().unwrap_or(&item.style);
+            let style_changed = *style != item.style;
+            item.inherited_changed = style_changed && !item.style.inherits_like(style);
+            item.states = states;
+            let needs_flex = structure_changed
+                || rescale
+                || node.id == root
+                || style_changed
+                || item.kind != Some(node.kind)
+                || item.stacking != stacking;
+            if item.blocked == allowed || style_changed || rescale || item.dirty {
+                *item.fragment.get_mut() = None;
+            }
+            geometry_changed |= item.style.translate != style.translate
+                || item.style.rotate != style.rotate
+                || item.style.scale != style.scale;
             item.disabled = disabled;
             item.blocked = !allowed;
-            if item.image_source.as_deref().unwrap_or_default() != node.attrs.image {
-                item.image_source = None;
-                item.asset = None;
-                if !node.attrs.image.is_empty() {
-                    let source = self
-                        .assets
-                        .get_key_value(node.attrs.image.as_str())
-                        .map(|(source, _)| source.clone())
-                        .unwrap_or_else(|| Rc::from(node.attrs.image.as_str()));
-                    let asset = self.assets.entry(source.clone()).or_default();
-                    item.asset = Some(asset.upgrade().unwrap_or_else(|| {
-                        let image = Rc::new(Asset::load(&source));
-                        *asset = Rc::downgrade(&image);
-                        image
-                    }));
-                    item.image_source = Some(source);
-                }
+            item.stacking = stacking;
+            if item.asset.as_ref().map_or("", |slot| slot.source.as_ref()) != node.attrs.image {
+                item.asset =
+                    (!node.attrs.image.is_empty()).then(|| self.assets.request(&node.attrs.image));
+                item.asset_completed = false;
                 item.dirty = true;
             }
-            let is_asset = matches!(
-                item.asset.as_deref(),
-                Some(Asset::Icon(_) | Asset::Raster(_))
-            );
-            let value = ValueForText::new(node, is_asset);
+            let completed = item.asset.as_ref().is_some_and(|slot| slot.completed());
+            if item.asset_completed != completed {
+                item.asset_completed = completed;
+                item.dirty = true;
+            }
+            let is_asset = item
+                .asset
+                .as_ref()
+                .is_some_and(|slot| slot.ready().is_some());
             let needs_rebuild = item.dirty
                 || rescale
                 || item.style.text != style.text
                 || item.kind != Some(node.kind);
-            item.wrap = wraps(node, &style);
+            item.wrap = wraps(node, style);
+            item.multiline = node.attrs.mode == "multiline";
             if needs_rebuild {
+                *item.fragment.get_mut() = None;
                 item.dirty = false;
                 item.kind = Some(node.kind);
-                if let Some(value) = value {
+                if let Some(value) = ValueForText::new(node, is_asset) {
                     item.label.get_or_insert_with(Box::default).rebuild(
                         &mut self.shaper,
-                        value.value,
+                        value,
                         style.text,
                         zoom,
-                        value.password,
-                        value.placeholder,
+                        node.kind != Kind::Input && !node.attrs.a11y_private,
                     );
                 } else {
                     item.label = None;
                 }
                 self.tree.mark_dirty(item.taffy).unwrap();
+                layout_changed = true;
             }
-            item.style = style;
-            let flex = flex_style(
-                node,
-                &item.style,
-                zoom,
-                (node.id == root).then_some(viewport),
-                stacking,
-            );
-            if self.tree.style(item.taffy).unwrap() != &flex {
-                self.tree.set_style(item.taffy, flex).unwrap();
+            if let Some(style) = resolved {
+                item.style = style;
+            }
+            if needs_flex {
+                let flex = flex_style(
+                    node,
+                    &item.style,
+                    zoom,
+                    (node.id == root).then_some(viewport),
+                    stacking,
+                );
+                if self.tree.style(item.taffy).unwrap() != &flex {
+                    self.tree.set_style(item.taffy, flex).unwrap();
+                    layout_changed = true;
+                }
             }
             if allowed && focusable(node) {
                 self.hits.push(node.id);
@@ -201,7 +245,15 @@ impl Painter {
                 item.scroll *= scale / old_zoom;
             }
         }
-        self.assets.retain(|_, asset| asset.strong_count() != 0);
+        self.assets.trim();
+        self.assets.start_pending();
+        if !layout_changed {
+            if geometry_changed {
+                self.update_geometry();
+            }
+            return;
+        }
+        self.editor_dirty = true;
         let nodes = &mut self.nodes;
         self.tree
             .compute_layout_with_measure(
@@ -228,6 +280,7 @@ impl Painter {
                             let mut size = item
                                 .asset
                                 .as_ref()
+                                .and_then(|slot| slot.ready())
                                 .map_or(Size::ZERO, |asset| asset.size(zoom, item.style.text.size));
                             if size.width > 0.0 && size.height > 0.0 {
                                 let aspect = size.width / size.height;
@@ -251,12 +304,16 @@ impl Painter {
             let item = self.nodes.get_mut(&node.id).unwrap();
             let layout = self.tree.layout(item.taffy).unwrap();
             item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
-            item.rect = Rect::new(
+            let rect = Rect::new(
                 0.0,
                 0.0,
                 f64::from(layout.size.width),
                 f64::from(layout.size.height),
             );
+            if item.rect != rect {
+                item.rect = rect;
+                *item.fragment.get_mut() = None;
+            }
             item.clips = node.id == root || item.style.overflow != Overflow::Visible;
             item.scroll_enabled = item.style.overflow == Overflow::Scroll
                 || (node.id == root && item.style.overflow != Overflow::Clip);
@@ -303,8 +360,12 @@ impl Painter {
     }
 
     pub(super) fn update_geometry(&mut self) {
+        self.update_geometry_range(0..self.order.len());
+    }
+
+    pub(super) fn update_geometry_range(&mut self, range: Range<usize>) {
         let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
-        for &id in &self.order {
+        for &id in &self.order[range] {
             let current = &self.nodes[&id];
             let (base, clip, clip_parent) =
                 current
@@ -346,6 +407,74 @@ impl Painter {
             item.visual_rect = transform.transform_rect_bbox(item.rect);
             item.clip = clip;
             item.clip_parent = clip_parent;
+        }
+    }
+}
+
+fn tune_style(style: &mut Resolved, node: &Node, root: bool, shaper: &mut super::Shaper) {
+    use parley::{BaseDirection, Language};
+
+    if root || !node.attrs.locale.is_empty() {
+        let locale = if node.attrs.locale.is_empty() {
+            access::system_locale()
+        } else {
+            &node.attrs.locale
+        };
+        style.text.locale = Language::parse(locale).ok();
+        style.rtl = access::is_rtl(locale);
+        if style.rtl {
+            style.text.base_direction = BaseDirection::Rtl;
+        } else {
+            style.text.base_direction = BaseDirection::Auto;
+        }
+    }
+    match node.attrs.direction.as_str() {
+        "ltr" => {
+            style.rtl = false;
+            style.text.base_direction = BaseDirection::Ltr;
+        }
+        "rtl" => {
+            style.rtl = true;
+            style.text.base_direction = BaseDirection::Rtl;
+        }
+        "auto" => {
+            style.rtl = style
+                .text
+                .locale
+                .is_some_and(|locale| access::is_rtl(locale.as_str()));
+            style.text.base_direction = BaseDirection::Auto;
+        }
+        _ => {}
+    }
+    if style.rtl {
+        style.text.align = match style.text.align {
+            TextAlign::Left => TextAlign::Right,
+            TextAlign::Right => TextAlign::Left,
+            TextAlign::Center => TextAlign::Center,
+        };
+    }
+    if !node.attrs.font.is_empty() {
+        style.text.font = shaper.font(&node.attrs.font).or(style.text.font);
+    }
+    style.high_contrast = match node.attrs.contrast.as_str() {
+        "high" => true,
+        "normal" => false,
+        _ if root => access::system_high_contrast(),
+        _ => style.high_contrast,
+    };
+    if style.high_contrast {
+        let surface = style.surface();
+        let ink = style.ink.unwrap_or_else(|| contrast_ink(surface));
+        if contrast(ink, surface) < 7.0 {
+            style.ink = Some(contrast_ink(surface));
+        }
+        // Preserve the surface hue, but use a solid backing for readable
+        // text when the gradient would move through a range of contrasts.
+        if let Some((first, last)) = style.gradient
+            && contrast(style.ink.unwrap_or(ink), last) < 7.0
+        {
+            style.gradient = None;
+            style.bg = Some(first);
         }
     }
 }
@@ -400,6 +529,11 @@ fn flex_style(
     };
     let mut flex = FlexStyle {
         display: if grid { Display::Grid } else { Display::Flex },
+        direction: if style.rtl {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        },
         flex_direction: match style.direction {
             1 => FlexDirection::Row,
             2 => FlexDirection::Column,

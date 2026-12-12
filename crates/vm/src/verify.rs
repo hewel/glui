@@ -6,15 +6,32 @@ use ui_bytecode::{BitKind, BitSize, BitSpec, Function, Op, Program, Reg};
 const ADDRESS_SPACE: usize = u16::MAX as usize + 1;
 const FLOW_WORD_LIMIT: usize = 4_000_000;
 const VERIFICATION_WORK_LIMIT: usize = 32_000_000;
+// Serialized opcode streams can be highly compressed. Bound their expanded
+// representation before preparing any side tables, including interned values.
+const PROGRAM_STORAGE_LIMIT: usize = 32 * 1024 * 1024;
+const LITERAL_BYTES_LIMIT: usize = 1_000_000;
+// Runtime errors may retain one formatted location per active call frame.
+const DIAGNOSTIC_LABEL_LIMIT: usize = 4096;
 
-struct Budget(usize);
+struct Budget {
+    work: usize,
+    storage: usize,
+}
 
 impl Budget {
     fn spend(&mut self, work: usize) -> Result<()> {
-        self.0 = self
-            .0
+        self.work = self
+            .work
             .checked_sub(work)
             .context("bytecode verification budget exceeded")?;
+        Ok(())
+    }
+
+    fn store(&mut self, bytes: usize) -> Result<()> {
+        self.storage = self
+            .storage
+            .checked_sub(bytes)
+            .context("expanded bytecode storage limit exceeded")?;
         Ok(())
     }
 }
@@ -33,10 +50,17 @@ pub(super) fn program(program: &Program) -> Result<()> {
         program.slots.len() <= ADDRESS_SPACE,
         "slot table exceeds the bytecode address space"
     );
-    let mut budget = Budget(VERIFICATION_WORK_LIMIT);
+    let mut budget = Budget {
+        work: VERIFICATION_WORK_LIMIT,
+        storage: PROGRAM_STORAGE_LIMIT,
+    };
+    budget.store(program.model_schema.len())?;
+    budget.store(program.functions.len() * size_of::<Function>())?;
+    budget.store(program.slots.len() * size_of::<ui_bytecode::Slot>())?;
     for (index, slot) in program.slots.iter().enumerate() {
         if let Some(reads) = &slot.reads {
             budget.spend(reads.len())?;
+            budget.store(size_of_val(reads.as_slice()))?;
         }
         target(program, slot.function, 1)
             .with_context(|| format!("invalid function for slot {index}"))?;
@@ -68,10 +92,18 @@ fn verify_function(
         "function body exceeds the bytecode address space"
     );
 
+    ensure!(
+        function.name.len() <= DIAGNOSTIC_LABEL_LIMIT,
+        "function name exceeds the diagnostic label limit"
+    );
+    budget.store(function.name.len())?;
+    budget.store(size_of_val(function.code.as_slice()))?;
     ensure!(function.locations.len() <= len, "too many source locations");
+    budget.store(size_of_val(function.locations.as_slice()))?;
     let mut previous = None;
     for &(pc, ref location) in &function.locations {
         budget.spend(1)?;
+        budget.store(location.len())?;
         ensure!(
             usize::from(pc) < len,
             "source location has invalid instruction index {pc}"
@@ -83,6 +115,10 @@ fn verify_function(
         ensure!(
             !location.is_empty(),
             "empty source location at instruction {pc}"
+        );
+        ensure!(
+            location.len() <= DIAGNOSTIC_LABEL_LIMIT,
+            "diagnostic label at instruction {pc} exceeds the size limit"
         );
         previous = Some(pc);
     }
@@ -123,9 +159,14 @@ fn verify_instruction(
     }
     match op {
         Op::Call(_, id, args) | Op::TailCall(id, args) => {
+            budget.store(size_of_val(args.as_slice()))?;
             target(program, *id, args.len())?;
         }
         Op::Closure(_, id, captures) => {
+            budget.store(size_of_val(captures.as_slice()))?;
+            if captures.is_empty() {
+                budget.store(size_of::<(usize, super::Value)>() + size_of::<super::Closure>())?;
+            }
             let callee = program
                 .functions
                 .get(usize::from(*id))
@@ -139,6 +180,7 @@ fn verify_instruction(
             );
         }
         Op::Builtin(_, builtin, args) => {
+            budget.store(size_of_val(args.as_slice()))?;
             let arity = builtin_arity(builtin);
             ensure!(
                 args.len() == arity,
@@ -147,6 +189,7 @@ fn verify_instruction(
             );
         }
         Op::Native(_, native, args) => {
+            budget.store(size_of_val(args.as_slice()))?;
             let arity = native.arity();
             ensure!(
                 args.len() == arity,
@@ -156,6 +199,7 @@ fn verify_instruction(
         }
         Op::SwitchTag(_, cases, _) => {
             budget.spend(cases.len())?;
+            budget.store(size_of_val(cases.as_slice()))?;
             for &(tag, _) in cases {
                 let (word, bit) = bit(tag);
                 ensure!(tags[word] & bit == 0, "duplicate switch tag {tag}");
@@ -167,11 +211,24 @@ fn verify_instruction(
             }
         }
         Op::BitArray(_, segments) => {
+            budget.store(size_of_val(segments.as_slice()))?;
             for segment in segments {
                 verify_bitspec(segment.spec)?;
             }
         }
         Op::BitTake(_, _, spec) => verify_bitspec(*spec)?,
+        Op::Text(_, text) => {
+            verify_literal(text, budget)?;
+            budget.store(text.len() + size_of::<(usize, super::Value)>())?;
+        }
+        Op::Panic(text) | Op::StripPrefix(_, _, text) => verify_literal(text, budget)?,
+        Op::MakeVariant(_, _, fields) if fields.is_empty() => {
+            budget.store(size_of::<(usize, super::Value)>() + size_of::<super::Variant>())?;
+        }
+        Op::MakeVariant(_, _, args)
+        | Op::List(_, args, _)
+        | Op::Apply(_, _, args)
+        | Op::TailApply(_, args) => budget.store(size_of_val(args.as_slice()))?,
         _ => {}
     }
     if let Some(targets) = targets(op) {
@@ -192,6 +249,15 @@ fn verify_instruction(
         );
     }
     Ok(())
+}
+
+fn verify_literal(text: &str, budget: &mut Budget) -> Result<()> {
+    ensure!(
+        text.len() <= LITERAL_BYTES_LIMIT,
+        "bytecode string exceeds the literal size limit"
+    );
+    budget.store(text.len())?;
+    budget.spend(text.len().div_ceil(64))
 }
 
 fn verify_bitspec(spec: BitSpec) -> Result<()> {

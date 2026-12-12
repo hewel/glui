@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::super::{Kind, Node, NodeId, Scene};
 
-pub(super) fn can_activate(node: &Node) -> bool {
+pub(in crate::app) fn can_activate(node: &Node) -> bool {
     node.click.is_some() && node.kind != Kind::Input
         || matches!(
             node.attrs.role.as_str(),
@@ -32,7 +32,7 @@ pub(super) fn ancestors(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node
     })
 }
 
-fn allowed(scene: &Scene, id: NodeId) -> bool {
+pub(in crate::app) fn can_focus(scene: &Scene, id: NodeId) -> bool {
     scene.node(id).is_some_and(focusable) && !scene.blocked(id)
 }
 
@@ -135,7 +135,7 @@ pub(super) struct Focus {
 
 impl Focus {
     pub(super) fn set(&mut self, scene: &Scene, id: Option<NodeId>) {
-        self.current = id.filter(|&id| allowed(scene, id));
+        self.current = id.filter(|&id| can_focus(scene, id));
         self.location = self.current.map(|id| {
             let index = scene.index[&id];
             (
@@ -171,11 +171,11 @@ impl Focus {
             .retain(|&id| scene.node(id).is_some_and(|node| node.attrs.focus));
         let mut declarative = None;
         for node in scene.nodes.iter().filter(|node| node.attrs.focus) {
-            if allowed(scene, node.id) && self.autofocus.insert(node.id) {
+            if can_focus(scene, node.id) && self.autofocus.insert(node.id) {
                 declarative = Some(node.id);
             }
         }
-        let valid = |id: &NodeId| allowed(scene, *id);
+        let valid = |id: &NodeId| can_focus(scene, *id);
         let explicit = requested
             .filter(|_| requested != self.current)
             .filter(valid);

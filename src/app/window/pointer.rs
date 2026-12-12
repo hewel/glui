@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use winit::dpi::PhysicalPosition;
-use winit::event::MouseButton;
+use winit::event::{FingerId, MouseButton};
 
 use super::super::NodeId;
 
@@ -20,10 +20,14 @@ pub(super) enum Drag {
 #[derive(Clone, Copy)]
 pub(super) struct Press {
     physical_button: MouseButton,
+    pub(super) finger: Option<FingerId>,
     pub(super) button: MouseButton,
     pub(super) target: NodeId,
     pub(super) drag_target: NodeId,
     pub(super) start: Position,
+    pub(super) point: Position,
+    pub(super) origin: (f64, f64),
+    pub(super) drop_target: Option<NodeId>,
     pub(super) drag: Drag,
     pub(super) default: bool,
 }
@@ -31,19 +35,29 @@ pub(super) struct Press {
 impl Press {
     pub(super) fn new(
         button: MouseButton,
+        finger: Option<FingerId>,
         target: NodeId,
         drag_target: NodeId,
         start: Position,
+        origin: (f64, f64),
     ) -> Self {
         Self {
             physical_button: button,
+            finger,
             button,
             target,
             drag_target,
             start,
+            point: start,
+            origin,
+            drop_target: None,
             drag: Drag::Pending,
             default: true,
         }
+    }
+
+    pub(super) fn is_button(self, button: MouseButton, finger: Option<FingerId>) -> bool {
+        self.physical_button == button && self.finger == finger
     }
 
     pub(super) fn moved(self, position: Position, scale: f64) -> bool {
@@ -61,15 +75,19 @@ pub(super) struct Pointer {
 
 impl Pointer {
     pub(super) fn press(&mut self, press: Press) {
-        self.release(press.physical_button);
+        self.release(press.physical_button, press.finger);
         self.pressed.push(press);
     }
 
-    pub(super) fn release(&mut self, button: MouseButton) -> Option<Press> {
+    pub(super) fn release(
+        &mut self,
+        button: MouseButton,
+        finger: Option<FingerId>,
+    ) -> Option<Press> {
         let index = self
             .pressed
             .iter()
-            .position(|press| press.physical_button == button)?;
+            .position(|press| press.is_button(button, finger))?;
         Some(self.pressed.remove(index))
     }
 
@@ -125,13 +143,58 @@ mod tests {
     }
 
     #[test]
+    fn releasing_mouse_does_not_end_touch_capture() {
+        let mut pointer = Pointer::default();
+        let origin = Position::new(0.0, 0.0);
+        let finger = FingerId::from_raw(7);
+        pointer.press(Press::new(
+            MouseButton::Left,
+            Some(finger),
+            8,
+            8,
+            origin,
+            (0.0, 0.0),
+        ));
+        pointer.press(Press::new(
+            MouseButton::Left,
+            None,
+            3,
+            3,
+            origin,
+            (0.0, 0.0),
+        ));
+        assert_eq!(pointer.release(MouseButton::Left, None).unwrap().target, 3);
+        assert_eq!(
+            pointer
+                .release(MouseButton::Left, Some(finger))
+                .unwrap()
+                .target,
+            8
+        );
+    }
+
+    #[test]
     fn releasing_secondary_button_does_not_end_primary_capture() {
         let mut pointer = Pointer::default();
         let origin = Position::new(0.0, 0.0);
-        pointer.press(Press::new(MouseButton::Left, 8, 8, origin));
-        pointer.press(Press::new(MouseButton::Right, 3, 3, origin));
-        assert_eq!(pointer.release(MouseButton::Right).unwrap().target, 3);
-        let primary = pointer.release(MouseButton::Left).unwrap();
+        pointer.press(Press::new(
+            MouseButton::Left,
+            None,
+            8,
+            8,
+            origin,
+            (0.0, 0.0),
+        ));
+        pointer.press(Press::new(
+            MouseButton::Right,
+            None,
+            3,
+            3,
+            origin,
+            (0.0, 0.0),
+        ));
+        assert_eq!(pointer.release(MouseButton::Right, None).unwrap().target, 3);
+        let primary = pointer.release(MouseButton::Left, None).unwrap();
         assert_eq!(primary.target, 8);
         assert!(primary.moved(Position::new(20.0, 20.0), 2.0));
     }

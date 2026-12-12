@@ -1,0 +1,837 @@
+//// Data views built from ordinary UI nodes. Keep records, sort order and
+//// selection in the caller's model; virtual views ask for visible indexes only.
+
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/string
+import lusx
+import lusx/style as s
+import ui
+import ui/components as c
+
+/// A fixed-height viewport over a zero-based index space.
+pub opaque type Viewport {
+  Viewport(total: Int, offset: Int, height: Int, row_height: Int)
+}
+
+/// Create a viewport. Sizes and offset use logical pixels. The offset is
+/// clamped so the last row cannot scroll past the bottom edge.
+pub fn viewport(
+  total: Int,
+  offset: Int,
+  height: Int,
+  row_height: Int,
+) -> Viewport {
+  let total = int.max(0, total)
+  let height = int.max(0, height)
+  let row_height = int.max(1, row_height)
+  let limit = int.max(0, total * row_height - height)
+  Viewport(total, int.max(0, int.min(offset, limit)), height, row_height)
+}
+
+/// Return the clamped scroll offset, in logical pixels.
+pub fn offset(window: Viewport) -> Int {
+  window.offset
+}
+
+/// Move by a pixel delta; positive values scroll down.
+pub fn scroll(window: Viewport, delta: Int) -> Viewport {
+  viewport(
+    window.total,
+    window.offset + delta,
+    window.height,
+    window.row_height,
+  )
+}
+
+/// Return the visible half-open interval, including partially visible rows.
+pub fn visible(window: Viewport) -> #(Int, Int) {
+  let first = window.offset / window.row_height
+  let last = case window.height {
+    0 -> first
+    _ ->
+      int.min(
+        window.total,
+        ceil_div(window.offset + window.height, window.row_height),
+      )
+  }
+  #(first, last)
+}
+
+/// Return how many whole rows constitute a keyboard page (at least one).
+pub fn page_rows(window: Viewport) -> Int {
+  int.max(1, window.height / window.row_height)
+}
+
+/// Scroll just far enough to reveal a row. If it is taller than the viewport,
+/// align its start instead of attempting to reveal both edges.
+pub fn reveal(window: Viewport, index: Int) -> Viewport {
+  let start = index * window.row_height
+  let end = start + window.row_height
+  let next = case start < window.offset || window.row_height > window.height {
+    True -> start
+    False -> int.max(window.offset, end - window.height)
+  }
+  viewport(window.total, next, window.height, window.row_height)
+}
+
+/// Keyboard steps used by the data grid and reusable browse handler.
+pub type Navigation {
+  Up
+  Down
+  Left
+  Right
+  PageUp
+  PageDown
+  First
+  Last
+}
+
+/// Apply a keyboard step in row-major order. `columns` is one for lists and
+/// data grids, or the number of cards per row in a virtual grid.
+pub fn navigate(
+  current: Int,
+  step: Navigation,
+  total: Int,
+  columns: Int,
+  window: Viewport,
+) -> Int {
+  let columns = lane_count(columns)
+  let next = case step {
+    Left -> current - 1
+    Right -> current + 1
+    First -> 0
+    Last -> total - 1
+    Up -> move_vertical(current, total, columns, -1)
+    Down -> move_vertical(current, total, columns, 1)
+    PageUp -> move_vertical(current, total, columns, 0 - page_rows(window))
+    PageDown -> move_vertical(current, total, columns, page_rows(window))
+  }
+  int.max(0, int.min(next, total - 1))
+}
+
+fn move_vertical(current: Int, total: Int, columns: Int, stride: Int) -> Int {
+  let last_row = ceil_div(total, columns) - 1
+  let row = int.max(0, int.min(last_row, current / columns + stride))
+  row * columns + current % columns
+}
+
+/// Keyboard intent for a focusable data viewport.
+pub type BrowseAction {
+  Move(Navigation)
+  ToggleCurrent
+  IgnoreKey
+}
+
+/// Make a viewport one tab stop. Arrows, Page Up/Down, Home/End and Space
+/// send intents; unrecognized keys retain default behavior.
+pub fn on_browse(
+  node: ui.Node(msg),
+  on_action: fn(BrowseAction) -> msg,
+) -> ui.Node(msg) {
+  node
+  |> ui.tab_index(0)
+  |> ui.listen("key_down", False, fn(key) {
+    let action = case key {
+      "ArrowUp" -> Move(Up)
+      "ArrowDown" -> Move(Down)
+      "ArrowLeft" -> Move(Left)
+      "ArrowRight" -> Move(Right)
+      "PageUp" -> Move(PageUp)
+      "PageDown" -> Move(PageDown)
+      "Home" | "Ctrl+Home" -> Move(First)
+      "End" | "Ctrl+End" -> Move(Last)
+      "Space" | "Ctrl+Space" -> ToggleCurrent
+      _ -> IgnoreKey
+    }
+    #(on_action(action), action != IgnoreKey)
+  })
+}
+
+/// Render only the rows intersecting a viewport. The callback is called once
+/// per visible index on each render. Assign stable IDs to interactive items.
+pub fn virtual_list(
+  id: String,
+  window: Viewport,
+  render: fn(Int) -> ui.Node(msg),
+  on_wheel: fn(Int) -> msg,
+) -> ui.Node(msg) {
+  let #(first, last) = visible(window)
+  let children =
+    generate(first, last, fn(index) {
+      render(index) |> fixed_row(window.row_height)
+    })
+  clipped_window(id, window, first, children, on_wheel) |> ui.role("list")
+}
+
+/// Return the number of visual rows needed for `total` cards.
+pub fn grid_rows(total: Int, columns: Int) -> Int {
+  ceil_div(total, lane_count(columns))
+}
+
+/// Render visible rows of an equal-width card grid. Construct the viewport
+/// with `grid_rows(total, columns)`; `render` receives item indexes, not rows.
+/// Lane count is clamped to the layout engine's range, 1–64.
+pub fn virtual_grid(
+  id: String,
+  window: Viewport,
+  total: Int,
+  columns: Int,
+  render: fn(Int) -> ui.Node(msg),
+  on_wheel: fn(Int) -> msg,
+) -> ui.Node(msg) {
+  let columns = lane_count(columns)
+  let window =
+    viewport(
+      grid_rows(total, columns),
+      window.offset,
+      window.height,
+      window.row_height,
+    )
+  let #(first, last) = visible(window)
+  let children =
+    generate(first, last, fn(line) {
+      let start = line * columns
+      let end = int.min(total, start + columns)
+      ui.row(generate(start, end, render))
+      |> fixed_row(window.row_height)
+      |> lusx.inline([s.grid(columns)])
+    })
+  clipped_window(id, window, first, children, on_wheel) |> ui.role("list")
+}
+
+fn fixed_row(node: ui.Node(msg), height: Int) -> ui.Node(msg) {
+  node |> lusx.inline([s.h_px(height), s.w_percent(100)])
+}
+
+fn clipped_window(
+  id: String,
+  window: Viewport,
+  first: Int,
+  rows: List(ui.Node(msg)),
+  on_wheel: fn(Int) -> msg,
+) -> ui.Node(msg) {
+  ui.column([
+    ui.column(rows)
+    |> lusx.inline([
+      s.w_percent(100),
+      s.start(),
+      s.stretch(),
+      s.translate(0, first * window.row_height - window.offset),
+    ]),
+  ])
+  |> ui.id(id)
+  |> lusx.inline([
+    s.h_px(window.height),
+    s.w_percent(100),
+    s.start(),
+    s.stretch(),
+    s.clip(),
+  ])
+  |> ui.listen("wheel", False, fn(raw) {
+    let delta = case string.split_once(raw, ",") {
+      Ok(#(_, dy)) -> parse_int(dy)
+      Error(_) -> 0
+    }
+    #(on_wheel(delta), offset(scroll(window, delta)) != window.offset)
+  })
+}
+
+/// Identity is stable across reorderings. Use a unique ID within each view;
+/// interactive row IDs are prefixed with the widget ID.
+pub type Row(row) {
+  Row(id: String, value: row)
+}
+
+/// Define a column with its stable ID, header label, preferred logical width
+/// and cell renderer. Narrow layouts share shrinkage among columns.
+pub type Column(row, msg) {
+  Column(id: String, title: String, width: Int, cell: fn(row) -> ui.Node(msg))
+}
+
+/// Render a read-only table from a small, already loaded list of rows.
+/// Columns keep their minimum widths in narrow windows; scroll horizontally
+/// to see remaining columns. For large sources, pass one `page` or a grid.
+pub fn table(
+  id: String,
+  columns: List(Column(row, msg)),
+  rows: List(Row(row)),
+) -> ui.Node(msg) {
+  let header =
+    header_line(
+      list.map(columns, fn(column) {
+        cell_box(column.width, header_text(column.title))
+        |> ui.role("columnheader")
+      }),
+    )
+  let body = case rows {
+    [] -> [empty_rows("没有记录")]
+    _ ->
+      list.index_map(rows, fn(row, index) {
+        ui.row(row_cells(columns, row.value, "cell"))
+        |> ui.role("row")
+        |> ui.id(id <> "-row-" <> row.id)
+        |> decorate_row(index, False)
+        |> fixed_row(40)
+      })
+  }
+  let width =
+    list.fold(columns, 0, fn(total, column) { total + int.max(1, column.width) })
+  ui.column([
+    ui.column([header, ..body])
+    |> lusx.inline([s.w_px(width), s.min_w_percent(100), s.stretch(), s.start()]),
+  ])
+  |> ui.id(id)
+  |> ui.role("table")
+  |> ui.tab_index(0)
+  |> lusx.inline([
+    s.w_percent(100),
+    s.min_w(0),
+    s.items_start(),
+    s.start(),
+    s.scroll(),
+  ])
+}
+
+/// Direction for a column sort. Sorting itself is owned by the data provider.
+pub type Direction {
+  Ascending
+  Descending
+}
+
+/// Active sort column and direction.
+pub type Sort {
+  Sort(column: String, direction: Direction)
+}
+
+/// Choose ascending for a new column; reverse the current column otherwise.
+pub fn next_sort(previous: Option(Sort), column: String) -> Sort {
+  case previous {
+    Some(Sort(current, Ascending)) if current == column ->
+      Sort(column, Descending)
+    _ -> Sort(column, Ascending)
+  }
+}
+
+/// Loaded row and its controlled selection flag. Selection should be stored
+/// by row identity, not by a mutable position in the sort order.
+pub type GridRow(row) {
+  GridRow(row: Row(row), selected: Bool)
+}
+
+/// Intents from an interactive grid. Drag deltas are relative to press; save
+/// the original requested width on BeginResize, not on each DragResize.
+pub type GridAction {
+  Browse(BrowseAction)
+  BodyBlur
+  Scroll(Int)
+  ToggleAt(Int)
+  SortBy(String)
+  BeginResize(String)
+  DragResize(String, Int)
+  StepResize(String, Int)
+  EndResize
+  IgnoreGridAction
+}
+
+/// Controlled data grid configuration. `cursor` is a display index, separate
+/// from selection. `focus` requests focus on the stable body tab stop.
+pub type Grid(row, msg) {
+  Grid(
+    id: String,
+    window: Viewport,
+    columns: List(Column(row, msg)),
+    sortable: List(String),
+    sort: Option(Sort),
+    cursor: Int,
+    focus: Bool,
+    load: fn(Int) -> GridRow(row),
+    on_action: fn(GridAction) -> msg,
+  )
+}
+
+/// Render an interactive table with sticky headers, sortable controls,
+/// keyboard and pointer resize handles, and independently selected rows.
+pub fn data_grid(grid: Grid(row, msg)) -> ui.Node(msg) {
+  let send = grid.on_action
+  let header =
+    header_line([
+      selection_gutter(),
+      ..list.map(grid.columns, fn(column) { grid_header(grid, column) })
+    ])
+  let #(first, last) = visible(grid.window)
+  let rows = case grid.window.total {
+    0 -> [empty_rows("没有记录")]
+    _ -> generate(first, last, fn(index) { grid_row(grid, index) })
+  }
+  let body =
+    clipped_window(grid.id <> "-rows", grid.window, first, rows, fn(delta) {
+      send(Scroll(delta))
+    })
+    |> ui.role("group")
+    |> ui.label("数据行")
+    |> ui.focus(grid.focus)
+    |> ui.on("blur", fn(_) { send(BodyBlur) })
+    |> on_browse(fn(action) { send(Browse(action)) })
+  ui.column([header, body])
+  |> ui.id(grid.id)
+  |> ui.role("grid")
+  |> table_layout()
+}
+
+fn grid_header(grid: Grid(row, msg), column: Column(row, msg)) -> ui.Node(msg) {
+  let send = grid.on_action
+  let key = column.id
+  let #(sort_label, indicator) = case grid.sort {
+    Some(Sort(id, direction)) if id == column.id -> {
+      let #(label, rotation) = case direction {
+        Ascending -> #("升序", 180)
+        Descending -> #("降序", 0)
+      }
+      #(column.title <> "，" <> label, [
+        c.icon("chevron_down", "")
+        |> lusx.inline([s.w(4), s.h(4), s.rotate(rotation)]),
+      ])
+    }
+    _ -> #(column.title, [])
+  }
+  let title = case list.contains(grid.sortable, column.id) {
+    True ->
+      ui.row([header_text(column.title), ..indicator])
+      |> ui.id(grid.id <> "-sort-" <> column.id)
+      |> ui.label(sort_label <> "，切换排序")
+      |> ui.role("button")
+      |> ui.tab_index(0)
+      |> ui.on("click", fn(_) { send(SortBy(key)) })
+      |> lusx.inline([
+        s.items_center(),
+        s.start(),
+        s.gap(1),
+        s.h(10),
+        s.hover([s.bg_token("selection")]),
+        s.clip(),
+      ])
+    False -> header_text(column.title)
+  }
+  ui.row([
+    title |> lusx.inline([s.grow(), s.shrink(), s.min_w(0)]),
+    resize_handle(grid.id <> "-resize-" <> key, key, column.title, send),
+  ])
+  |> ui.role("columnheader")
+  |> lusx.inline([
+    s.w_px(int.max(1, column.width)),
+    s.min_w(0),
+    s.grow(),
+    s.shrink(),
+    s.items_center(),
+    s.clip(),
+  ])
+}
+
+fn resize_handle(
+  id: String,
+  column: String,
+  title: String,
+  send: fn(GridAction) -> msg,
+) -> ui.Node(msg) {
+  ui.row([
+    ui.column([]) |> lusx.inline([s.w_px(1), s.h(5), s.bg_token("border")]),
+  ])
+  |> ui.id(id)
+  |> ui.label("调整" <> title <> "列宽；使用左右方向键")
+  |> ui.role("separator")
+  |> ui.tab_index(0)
+  |> ui.on("pointer_down", fn(_) { send(BeginResize(column)) })
+  |> ui.on("pointer_up", fn(_) { send(EndResize) })
+  |> ui.on("pointer_cancel", fn(_) { send(EndResize) })
+  |> ui.listen("drag", False, fn(raw) {
+    let action = case string.split(raw, ",") {
+      [_, _, dx, _, _, _] ->
+        case int.parse(dx) {
+          Ok(delta) -> DragResize(column, delta)
+          Error(_) -> IgnoreGridAction
+        }
+      _ -> IgnoreGridAction
+    }
+    #(send(action), action != IgnoreGridAction)
+  })
+  |> ui.listen("key_down", False, fn(key) {
+    let action = case key {
+      "ArrowLeft" -> StepResize(column, -16)
+      "ArrowRight" -> StepResize(column, 16)
+      _ -> IgnoreGridAction
+    }
+    #(send(action), action != IgnoreGridAction)
+  })
+  |> lusx.inline([
+    s.w(10),
+    s.h(10),
+    s.center(),
+    s.items_center(),
+    s.hover([s.bg_token("selection")]),
+    s.active([s.bg_token("control_pressed")]),
+  ])
+}
+
+fn grid_row(grid: Grid(row, msg), index: Int) -> ui.Node(msg) {
+  let GridRow(row, selected) = grid.load(index)
+  let send = grid.on_action
+  let toggle =
+    ui.row(case selected {
+      True -> [c.icon("check", "") |> lusx.inline([s.w(4), s.h(4)])]
+      False -> []
+    })
+    |> lusx.inline([
+      s.w(5),
+      s.h(5),
+      s.rounded_px(5),
+      s.center(),
+      s.items_center(),
+      s.border(1, 0x769d91),
+      s.checked([s.bg_token("accent"), s.text_token("on_accent")]),
+    ])
+    |> ui.checked(selected)
+  let cursor = grid.cursor == index
+  let mark =
+    ui.row([])
+    |> lusx.inline([
+      s.w_px(2),
+      s.h(4),
+      ..case cursor {
+        True -> [s.bg_token("accent")]
+        False -> []
+      }
+    ])
+  let gutter =
+    ui.row([mark, toggle])
+    |> ui.role("gridcell")
+    |> gutter_style()
+    |> lusx.inline([s.gap(1)])
+  ui.row([gutter, ..row_cells(grid.columns, row.value, "gridcell")])
+  |> ui.id(grid.id <> "-row-" <> row.id)
+  |> ui.role("row")
+  |> ui.selected(selected)
+  |> ui.tab_index(-1)
+  |> ui.on("click", fn(_) { send(ToggleAt(index)) })
+  |> decorate_row(index, cursor)
+  |> fixed_row(grid.window.row_height)
+}
+
+fn gutter_style(node: ui.Node(msg)) -> ui.Node(msg) {
+  node |> lusx.inline([s.w(12), s.h_percent(100), s.center(), s.items_center()])
+}
+
+fn selection_gutter() -> ui.Node(msg) {
+  ui.row([]) |> ui.role("columnheader") |> ui.label("选择") |> gutter_style()
+}
+
+fn table_layout(node: ui.Node(msg)) -> ui.Node(msg) {
+  node
+  |> lusx.inline([
+    s.w_percent(100),
+    s.stretch(),
+    s.start(),
+    s.min_w(0),
+    s.clip(),
+  ])
+}
+
+fn header_line(cells: List(ui.Node(msg))) -> ui.Node(msg) {
+  ui.row(cells)
+  |> ui.role("row")
+  |> fixed_row(44)
+  |> lusx.inline([s.start(), s.items_center(), s.bg_token("subtle"), s.clip()])
+}
+
+fn header_text(label: String) -> ui.Node(msg) {
+  c.label(label) |> lusx.inline([s.px(3), s.truncate(), s.shrink()])
+}
+
+fn cell_box(width: Int, node: ui.Node(msg)) -> ui.Node(msg) {
+  ui.row([node |> lusx.inline([s.min_w(0), s.shrink(), s.truncate()])])
+  |> lusx.inline([
+    s.w_px(int.max(1, width)),
+    s.min_w(0),
+    s.grow(),
+    s.shrink(),
+    s.h_percent(100),
+    s.start(),
+    s.items_center(),
+    s.clip(),
+  ])
+}
+
+fn row_cells(
+  columns: List(Column(row, msg)),
+  row: row,
+  role: String,
+) -> List(ui.Node(msg)) {
+  list.map(columns, fn(column) {
+    cell_box(column.width, column.cell(row)) |> ui.role(role)
+  })
+}
+
+fn decorate_row(node: ui.Node(msg), index: Int, cursor: Bool) -> ui.Node(msg) {
+  let surface = case cursor, index % 2 {
+    True, _ -> "disabled"
+    False, 0 -> "panel"
+    False, _ -> "surface"
+  }
+  node
+  |> lusx.inline([
+    s.start(),
+    s.items_center(),
+    s.bg_token(surface),
+    s.hover([s.bg_token("subtle")]),
+    s.selected([s.bg_token("selection")]),
+  ])
+}
+
+fn empty_rows(message: String) -> ui.Node(msg) {
+  c.text(message) |> lusx.inline([s.p(4), s.text_token("muted")])
+}
+
+/// A clamped, zero-based page and its half-open interval in the source. An
+/// empty source has count 0 and index, start and end 0.
+pub type Page {
+  Page(index: Int, count: Int, start: Int, end: Int, total: Int)
+}
+
+/// Calculate a page without slicing or materializing any rows.
+pub fn page(total: Int, requested_page: Int, page_size: Int) -> Page {
+  let total = int.max(0, total)
+  let size = int.max(1, page_size)
+  let count = ceil_div(total, size)
+  let index = int.max(0, int.min(requested_page, count - 1))
+  let start = index * size
+  Page(index, count, start, start + int.min(size, total - start), total)
+}
+
+/// Materialize just one page from an indexed source. `load` receives an
+/// absolute source index, and is not called if the page is empty.
+pub fn page_items(page: Page, load: fn(Int) -> item) -> List(item) {
+  generate(page.start, page.end, load)
+}
+
+/// Render one set of page controls; clicks emit zero-based page indexes.
+pub fn pagination(
+  id: String,
+  page: Page,
+  on_page: fn(Int) -> msg,
+) -> ui.Node(msg) {
+  let first = page.index == 0
+  let last = page.index + 1 >= page.count
+  let current = case page.count {
+    0 -> 0
+    _ -> page.index + 1
+  }
+  c.row([
+    c.button(id <> "-first", "首页", c.Quiet, first, on_page(0)),
+    c.button(id <> "-previous", "上一页", c.Quiet, first, on_page(page.index - 1)),
+    c.text(int.to_string(current) <> " / " <> int.to_string(page.count))
+      |> lusx.inline([s.text_px(13), s.text_token("muted"), s.px(2), s.nowrap()]),
+    c.button(id <> "-next", "下一页", c.Quiet, last, on_page(page.index + 1)),
+    c.button(id <> "-last", "末页", c.Quiet, last, on_page(page.count - 1)),
+  ])
+  |> ui.id(id)
+  |> ui.role("navigation")
+  |> ui.label("分页")
+  |> lusx.inline([s.gap(1), s.wrap()])
+}
+
+/// A tree item with a stable, unique identity and its direct children. An
+/// empty child list makes a leaf; branches are visited only while expanded.
+pub type TreeItem {
+  TreeItem(id: String, label: String, children: List(TreeItem))
+}
+
+/// A controlled tree action. Selecting a node also makes it the roving tab
+/// stop. Expansion never changes the caller's data source.
+pub type TreeAction {
+  ChooseNode(String)
+  SetExpanded(String, Bool)
+  IgnoreTreeAction
+}
+
+type Branch {
+  Branch(item: TreeItem, depth: Int, parent: Option(String), open: Bool)
+}
+
+/// Render a collapsible tree with roving focus, arrow keys and Home/End. Tell
+/// the view which branches are expanded and which visible item is active.
+pub fn tree_view(
+  id: String,
+  roots: List(TreeItem),
+  expanded: fn(String) -> Bool,
+  active: Option(String),
+  on_action: fn(TreeAction) -> msg,
+) -> ui.Node(msg) {
+  let branches = collect_branches(roots, expanded, 0, None, []) |> list.reverse
+  let nodes = case branches {
+    [] -> [empty_rows("没有目录")]
+    [first, ..] -> {
+      let current = case active {
+        Some(item) ->
+          case list.any(branches, fn(branch) { branch.item.id == item }) {
+            True -> item
+            False -> first.item.id
+          }
+        None -> first.item.id
+      }
+      list.index_map(branches, fn(branch, index) {
+        tree_row(id, branch, branches, index, current, active, on_action)
+      })
+    }
+  }
+  ui.column(nodes) |> ui.id(id) |> ui.role("tree") |> table_layout()
+}
+
+fn collect_branches(
+  nodes: List(TreeItem),
+  expanded: fn(String) -> Bool,
+  depth: Int,
+  parent: Option(String),
+  acc: List(Branch),
+) -> List(Branch) {
+  case nodes {
+    [] -> acc
+    [item, ..rest] -> {
+      let open = item.children != [] && expanded(item.id)
+      let acc = [Branch(item, depth, parent, open), ..acc]
+      let acc = case open {
+        True ->
+          collect_branches(
+            item.children,
+            expanded,
+            depth + 1,
+            Some(item.id),
+            acc,
+          )
+        False -> acc
+      }
+      collect_branches(rest, expanded, depth, parent, acc)
+    }
+  }
+}
+
+fn tree_row(
+  id: String,
+  branch: Branch,
+  branches: List(Branch),
+  index: Int,
+  current: String,
+  active: Option(String),
+  on_action: fn(TreeAction) -> msg,
+) -> ui.Node(msg) {
+  let TreeItem(key, label, children) = branch.item
+  let #(marker, activate) = case children, branch.open {
+    [], _ -> #(ui.row([]) |> lusx.inline([s.w(4)]), ChooseNode(key))
+    _, True -> #(c.icon("chevron_down", ""), SetExpanded(key, False))
+    _, False -> #(c.icon("chevron_right", ""), SetExpanded(key, True))
+  }
+  let node =
+    c.row([
+      marker,
+      c.text(label) |> lusx.inline([s.truncate(), s.min_w(0), s.shrink()]),
+    ])
+  let node = case children {
+    [] -> node
+    _ ->
+      node
+      |> ui.attr("a11y_expanded", case branch.open {
+        True -> "true"
+        False -> "false"
+      })
+      |> ui.on("expand", fn(_) { on_action(SetExpanded(key, True)) })
+      |> ui.on("collapse", fn(_) { on_action(SetExpanded(key, False)) })
+  }
+  node
+  |> ui.id(id <> "-item-" <> key)
+  |> ui.role("treeitem")
+  |> ui.label(label)
+  |> ui.tab_index(case key == current {
+    True -> 0
+    False -> -1
+  })
+  |> ui.focus(active == Some(key))
+  |> ui.selected(active == Some(key))
+  |> ui.on("click", fn(_) { on_action(activate) })
+  |> ui.listen("key_down", False, fn(key) {
+    let action = tree_key(key, branch, branches, index)
+    #(on_action(action), action != IgnoreTreeAction)
+  })
+  |> fixed_row(40)
+  |> decorate_row(index, False)
+  |> lusx.inline([s.padding(0, 12, 0, 12 + branch.depth * 20), s.min_w(0)])
+}
+
+fn tree_key(
+  key: String,
+  branch: Branch,
+  branches: List(Branch),
+  index: Int,
+) -> TreeAction {
+  let item = branch.item
+  case key, item.children, branch.open {
+    "ArrowRight", [child, ..], True -> ChooseNode(child.id)
+    "ArrowRight", [_, ..], False -> SetExpanded(item.id, True)
+    "ArrowLeft", _, True -> SetExpanded(item.id, False)
+    "ArrowLeft", _, False ->
+      case branch.parent {
+        Some(id) -> ChooseNode(id)
+        None -> IgnoreTreeAction
+      }
+    "ArrowDown", _, _ -> choose_tree_at(branches, index + 1)
+    "ArrowUp", _, _ -> choose_tree_at(branches, index - 1)
+    "Home", _, _ -> choose_tree_at(branches, 0)
+    "End", _, _ -> choose_tree_at(branches, list.length(branches) - 1)
+    _, _, _ -> IgnoreTreeAction
+  }
+}
+
+fn choose_tree_at(branches: List(Branch), index: Int) -> TreeAction {
+  case index < 0 {
+    True -> IgnoreTreeAction
+    False ->
+      case list.drop(branches, index) {
+        [branch, ..] -> ChooseNode(branch.item.id)
+        [] -> IgnoreTreeAction
+      }
+  }
+}
+
+fn parse_int(value: String) -> Int {
+  case int.parse(value) {
+    Ok(number) -> number
+    Error(_) -> 0
+  }
+}
+
+fn lane_count(columns: Int) -> Int {
+  int.max(1, int.min(64, columns))
+}
+
+fn ceil_div(value: Int, divisor: Int) -> Int {
+  case value <= 0 {
+    True -> 0
+    False -> 1 + { value - 1 } / divisor
+  }
+}
+
+fn generate(first: Int, end: Int, build: fn(Int) -> a) -> List(a) {
+  // Count down and prepend to produce display order without a second list.
+  generate_into(first, end, build, [])
+}
+
+fn generate_into(
+  first: Int,
+  end: Int,
+  build: fn(Int) -> a,
+  acc: List(a),
+) -> List(a) {
+  case first >= end {
+    True -> acc
+    False -> generate_into(first, end - 1, build, [build(end - 1), ..acc])
+  }
+}

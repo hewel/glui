@@ -1,9 +1,6 @@
-use std::{
-    collections::HashMap,
-    rc::{Rc, Weak},
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 
-use anyrender::{AntiAliasing, BoxShadowKind, PaintScene};
+use anyrender::{AntiAliasing, BoxShadowKind, PaintScene, Scene as PaintFragment};
 use kurbo::{Affine, Point, Rect, Stroke, Vec2};
 use parley::Layout;
 use peniko::{BlendMode, Color, Fill, Gradient};
@@ -17,8 +14,8 @@ mod assets;
 mod layout;
 mod text;
 
-use assets::Asset;
-use layout::{content_rect, hit_shape, positive};
+use assets::{Asset, AssetCache, AssetSlot};
+use layout::{content_rect, content_rect_parts, hit_shape, positive};
 use text::{Shaper, TextBlock, caret_rect, draw_label, draw_selection, frame};
 
 const AA: AntiAliasing = AntiAliasing::Enabled;
@@ -28,6 +25,8 @@ struct PaintedNode {
     children: Vec<TaffyId>,
     parent: Option<NodeId>,
     depth: usize,
+    index: usize,
+    subtree_end: usize,
     kind: Option<Kind>,
     rect: Rect,
     location: Vec2,
@@ -42,12 +41,17 @@ struct PaintedNode {
     scroll_min: Vec2,
     scroll_max: Vec2,
     style: Resolved,
+    stacking: bool,
+    states: u8,
+    inherited_changed: bool,
     disabled: bool,
     blocked: bool,
     label: Option<Box<TextBlock>>,
     wrap: bool,
-    image_source: Option<Rc<str>>,
-    asset: Option<Rc<Asset>>,
+    multiline: bool,
+    asset: Option<Rc<AssetSlot>>,
+    asset_completed: bool,
+    fragment: RefCell<Option<(bool, bool, PaintFragment)>>,
     dirty: bool,
     seen: bool,
 }
@@ -59,6 +63,8 @@ impl PaintedNode {
             children: Vec::new(),
             parent: None,
             depth: 0,
+            index: 0,
+            subtree_end: 0,
             kind: None,
             rect: Rect::ZERO,
             location: Vec2::ZERO,
@@ -73,12 +79,17 @@ impl PaintedNode {
             scroll_min: Vec2::ZERO,
             scroll_max: Vec2::ZERO,
             style: Resolved::default(),
+            stacking: false,
+            states: 0,
+            inherited_changed: false,
             disabled: false,
             blocked: false,
             label: None,
             wrap: false,
-            image_source: None,
+            multiline: false,
             asset: None,
+            asset_completed: false,
+            fragment: RefCell::new(None),
             dirty: true,
             seen: false,
         }
@@ -123,7 +134,8 @@ pub(crate) struct Painter {
     order: Vec<NodeId>,
     hits: Vec<NodeId>,
     layers: Vec<usize>,
-    assets: HashMap<Rc<str>, Weak<Asset>>,
+    assets: AssetCache,
+    resource_generation: Option<u64>,
     viewport: Option<((u32, u32), f64)>,
     bounds: Rect,
     structure_dirty: bool,
@@ -134,6 +146,7 @@ pub(crate) struct Painter {
     focus_visible: bool,
     active: Option<NodeId>,
     system_dark: bool,
+    resolved_dark: bool,
     selection: Option<(NodeId, usize, usize)>,
     preedit: Option<Preedit>,
     diagnostic: Option<Diagnostic>,
@@ -148,7 +161,8 @@ impl Default for Painter {
             order: Vec::new(),
             hits: Vec::new(),
             layers: Vec::new(),
-            assets: HashMap::new(),
+            assets: AssetCache::default(),
+            resource_generation: None,
             viewport: None,
             bounds: Rect::ZERO,
             structure_dirty: false,
@@ -159,6 +173,7 @@ impl Default for Painter {
             focus_visible: true,
             active: None,
             system_dark: false,
+            resolved_dark: false,
             selection: None,
             preedit: None,
             diagnostic: None,
@@ -188,8 +203,24 @@ impl Painter {
 
     pub(super) fn set_focus(&mut self, id: Option<NodeId>) {
         if self.focused != id {
+            if let Some(item) = self.focused.and_then(|id| self.nodes.get_mut(&id))
+                && let Some(label) = &mut item.label
+            {
+                let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+                let content = content_rect_parts(item.rect, &item.style, scale);
+                label.offset = frame(
+                    label.visible(),
+                    content,
+                    item.style.text,
+                    item.wrap,
+                    item.multiline,
+                    None,
+                );
+                label.caret = None;
+            }
             self.focused = id;
             self.layout_dirty = true;
+            self.editor_dirty = true;
         }
     }
 
@@ -264,7 +295,31 @@ impl Painter {
         was_composing
     }
 
+    pub(crate) fn poll_assets(&mut self) -> bool {
+        let updated = self.assets.poll();
+        self.layout_dirty |= updated;
+        updated
+    }
+
+    pub(crate) fn asset_deadline(&self) -> Option<Instant> {
+        self.assets.deadline()
+    }
+
     pub(super) fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
+        let generation = crate::resources::generation();
+        if self.resource_generation != Some(generation) {
+            self.resource_generation = Some(generation);
+            self.assets.clear();
+            self.shaper.refresh_fonts();
+            for item in self.nodes.values_mut() {
+                item.asset = None;
+                item.dirty = true;
+            }
+            self.layout_dirty = true;
+            if let Some(diagnostic) = &mut self.diagnostic {
+                diagnostic.viewport = None;
+            }
+        }
         if self.layout_dirty || self.viewport != Some((size, scale)) {
             self.layout(scene, size, scale);
         }
@@ -383,16 +438,37 @@ impl Painter {
             return false;
         };
         loop {
-            let item = self.nodes.get_mut(&id).unwrap();
-            if item.scroll_by(delta) {
-                self.update_geometry();
+            if self.access_scroll_by(id, delta) {
                 return true;
             }
-            let Some(parent) = item.parent else {
+            let Some(parent) = self.nodes[&id].parent else {
                 return false;
             };
             id = parent;
         }
+    }
+
+    pub(crate) fn access_selection(&self, id: NodeId) -> Option<(usize, usize)> {
+        self.selection
+            .filter(|selected| selected.0 == id)
+            .map(|(_, anchor, caret)| (anchor, caret))
+    }
+
+    pub(crate) fn access_scroll(&self, id: NodeId) -> Option<(Vec2, Vec2)> {
+        let item = self.nodes.get(&id).filter(|item| item.scroll_enabled)?;
+        Some((item.scroll, item.scroll_max + item.scroll_min))
+    }
+
+    pub(crate) fn access_scroll_by(&mut self, id: NodeId, delta: Vec2) -> bool {
+        let Some(item) = self.nodes.get_mut(&id) else {
+            return false;
+        };
+        if !item.scroll_by(delta) {
+            return false;
+        }
+        let descendants = item.index + 1..item.subtree_end;
+        self.update_geometry_range(descendants);
+        true
     }
 
     pub(super) fn reveal(&mut self, id: NodeId) {
@@ -416,16 +492,58 @@ impl Painter {
                 reveal(rect.x0, rect.x1, item.rect.width()),
                 reveal(rect.y0, rect.y1, item.rect.height()),
             );
-            if self.nodes.get_mut(&ancestor).unwrap().scroll_by(delta) {
-                self.update_geometry();
-            }
+            self.access_scroll_by(ancestor, delta);
         }
     }
 
     pub(super) fn has_raster(&self, id: NodeId) -> bool {
         self.nodes
             .get(&id)
-            .is_some_and(|item| matches!(item.asset.as_deref(), Some(Asset::Raster(_))))
+            .and_then(|item| item.asset.as_ref()?.ready())
+            .is_some_and(|asset| matches!(asset, Asset::Raster(..)))
+    }
+
+    /// Visible world bounds, in physical pixels relative to the window surface.
+    pub(crate) fn bounds_for(&self, id: NodeId) -> Option<Rect> {
+        self.visible_rect(id)
+    }
+
+    pub(crate) fn describe(&self, id: NodeId) -> String {
+        self.nodes
+            .get(&id)
+            .map_or_else(String::new, |node| node.style.describe())
+    }
+
+    pub(crate) fn debug_text(
+        &mut self,
+        target: &mut impl PaintScene,
+        text: &str,
+        rect: Rect,
+        scale: f64,
+        ink: Color,
+    ) {
+        let mut layout = Layout::default();
+        self.shaper.shape(
+            &mut layout,
+            text,
+            TextStyle {
+                size: 13.0,
+                align: TextAlign::Left,
+                wrap: TextWrap::Wrap,
+                ..TextStyle::default()
+            },
+            scale as f32,
+            None,
+        );
+        layout.break_all_lines(Some(rect.width() as f32));
+        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+        draw_label(
+            target,
+            &layout,
+            Affine::translate(rect.origin().to_vec2()),
+            ink,
+        );
+        target.pop_layer();
     }
 
     pub(super) fn visible_rect(&self, id: NodeId) -> Option<Rect> {
@@ -568,24 +686,35 @@ impl Painter {
         let canvas = self
             .order
             .first()
-            .and_then(|id| self.nodes[id].style.canvas)
-            .unwrap_or(Color::WHITE);
-        target.fill(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            canvas,
-            None,
-            &self.bounds,
-            AA,
-        );
+            .and_then(|id| self.nodes[id].style.canvas);
+        let transparent = scene
+            .nodes
+            .first()
+            .is_some_and(|root| root.attrs.transparent);
+        if let Some(canvas) = canvas.or((!transparent).then_some(Color::WHITE)) {
+            target.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                canvas,
+                None,
+                &self.bounds,
+                AA,
+            );
+        }
         let mut layers = std::mem::take(&mut self.layers);
         target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &self.bounds);
-        for node in &scene.nodes {
+        let mut index = 0;
+        while let Some(node) = scene.nodes.get(index) {
             let item = &self.nodes[&node.id];
             while layers.last().is_some_and(|depth| *depth >= item.depth) {
                 layers.pop();
                 target.pop_layer();
             }
+            if !positive(item.clip) {
+                index = item.subtree_end;
+                continue;
+            }
+            index += 1;
             if let Some(opacity) = item.style.opacity {
                 target.push_layer(
                     Fill::NonZero,
@@ -601,7 +730,7 @@ impl Painter {
             if positive(item.clip)
                 && (positive(item.clip.intersect(item.visual_rect)) || item.style.shadow.is_some())
             {
-                self.paint_node(node, item, target, scale);
+                self.paint_layer(node, item, target, scale);
             }
             if item.clips && !item.children.is_empty() {
                 target.push_clip_layer(
@@ -622,15 +751,46 @@ impl Painter {
         self.paint_diagnostic(target, scale);
     }
 
-    fn paint_node(
+    fn paint_layer(
         &self,
         node: &Node,
         item: &PaintedNode,
         target: &mut impl PaintScene,
         scale: f64,
     ) {
+        let cached = node.kind != Kind::Input
+            && (item.asset.is_some()
+                || !node.attrs.canvas.is_empty()
+                || item.style.shadow.is_some()
+                || item.style.gradient.is_some()
+                || item.style.opacity.is_some());
+        if !cached {
+            self.paint_node(node, item, target, scale, item.transform);
+            return;
+        }
+        let active = self.active == Some(node.id);
+        let focus = self.focus_visible && self.focused == Some(node.id);
+        let mut layer = item.fragment.borrow_mut();
+        let (old_active, old_focus, fragment) =
+            layer.get_or_insert_with(|| (active, focus, PaintFragment::new()));
+        if *old_active != active || *old_focus != focus || fragment.commands.is_empty() {
+            *old_active = active;
+            *old_focus = focus;
+            fragment.reset();
+            self.paint_node(node, item, fragment, scale, Affine::IDENTITY);
+        }
+        fragment.replay(target, item.transform);
+    }
+
+    fn paint_node(
+        &self,
+        node: &Node,
+        item: &PaintedNode,
+        target: &mut impl PaintScene,
+        scale: f64,
+        transform: Affine,
+    ) {
         let style = &item.style;
-        let transform = item.transform;
         let rect = item.rect;
         let radius = f64::from(style.radius) * scale;
         let shape = rect.to_rounded_rect(radius);
@@ -669,15 +829,32 @@ impl Painter {
                 radius,
                 transform,
                 f64::from(width) * scale,
-                color,
+                if style.high_contrast && contrast(color, style.surface()) < 3.0 {
+                    contrast_ink(style.surface())
+                } else {
+                    color
+                },
                 0.0,
             );
         }
         let content = content_rect(item, scale);
         if positive(content) {
-            if let Some(asset) = item.asset.as_ref() {
+            if !node.attrs.canvas.is_empty() {
                 target.push_clip_layer(Fill::NonZero, transform, &shape);
-                asset.draw(target, content, transform, ink);
+                super::canvas::draw(target, &node.attrs.canvas, content, transform, scale);
+                target.pop_layer();
+            }
+            if let Some(slot) = item.asset.as_ref() {
+                target.push_clip_layer(Fill::NonZero, transform, &shape);
+                if let Some(asset) = slot.ready() {
+                    asset.draw(target, content, transform, ink);
+                } else if item.label.is_none() {
+                    let icon = if slot.completed() { "warning" } else { "image" };
+                    let size = (24.0 * scale).min(content.width()).min(content.height());
+                    let center = content.center();
+                    let icon_rect = Rect::from_center_size(center, (size, size));
+                    Asset::Icon(icon).draw(target, icon_rect, transform, placeholder_ink(style));
+                }
                 target.pop_layer();
             }
             if let Some(label) = &item.label {
@@ -707,7 +884,11 @@ impl Painter {
                 } else {
                     ink
                 };
-                draw_label(target, layout, origin, ink);
+                if preedit.is_none() {
+                    label.draw(target, origin, ink);
+                } else {
+                    draw_label(target, layout, origin, ink);
+                }
                 let caret = if focused {
                     match preedit {
                         Some(p) if p.cursor.is_some() => p.caret,
@@ -723,15 +904,20 @@ impl Painter {
                 target.pop_layer();
             }
         }
-        if self.focus_visible && self.focused == Some(node.id) && !item.blocked && !style.focus_rule
+        if self.focus_visible
+            && self.focused == Some(node.id)
+            && !item.blocked
+            && (!style.focus_rule || style.high_contrast)
         {
             let accent = style.palette.color("accent").unwrap();
-            let focus = if contrast(accent, style.surface()) >= 3.0 {
+            let threshold = if style.high_contrast { 7.0 } else { 3.0 };
+            let focus = if contrast(accent, style.surface()) >= threshold {
                 accent
             } else {
                 contrast_ink(style.surface())
             };
-            stroke_inset(target, rect, radius, transform, 2.0 * scale, focus, scale);
+            let width = if style.high_contrast { 3.0 } else { 2.0 };
+            stroke_inset(target, rect, radius, transform, width * scale, focus, scale);
         }
     }
 
@@ -888,6 +1074,9 @@ fn contrast(a: Color, b: Color) -> f32 {
 }
 
 fn placeholder_ink(style: &Resolved) -> Color {
+    if style.high_contrast {
+        return contrast_ink(style.surface());
+    }
     let muted = style.palette.color("muted").unwrap();
     if contrast(muted, style.surface()) >= 4.5 {
         muted

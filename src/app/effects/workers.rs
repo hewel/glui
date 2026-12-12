@@ -1,11 +1,20 @@
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::storage::{Stamp, Storage};
+use rusqlite::types::Value as SqlValue;
+
+use super::storage::{FileEntry, Stamp, Storage};
+use super::{database, platform};
+
+pub(super) const MAX_CLIPBOARD: usize = 1024 * 1024;
+pub(super) const MAX_HTTP_BODY: usize = 10 * 1024 * 1024;
+const QUEUE_SIZE: usize = 32;
+const HTTP_CONCURRENCY: usize = 4;
+static HTTP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
 pub(super) enum Error {
@@ -17,6 +26,9 @@ pub(super) enum Error {
     Io(String),
     Clipboard(String),
     InvalidRequest(String),
+    AlreadyExists,
+    Database(String),
+    Platform(String),
 }
 
 impl From<io::Error> for Error {
@@ -27,6 +39,7 @@ impl From<io::Error> for Error {
         }
         match error.kind() {
             io::ErrorKind::NotFound => Self::NotFound,
+            io::ErrorKind::AlreadyExists => Self::AlreadyExists,
             io::ErrorKind::InvalidInput
             | io::ErrorKind::NotADirectory
             | io::ErrorKind::IsADirectory => Self::InvalidPath,
@@ -43,6 +56,10 @@ pub(super) enum Reply {
     Unit,
     Text(String),
     Http(Response),
+    Files(Vec<FileEntry>),
+    Count(i64),
+    Rows(Vec<Vec<SqlValue>>),
+    Page(database::Page),
 }
 
 pub(super) struct Request {
@@ -60,12 +77,76 @@ pub(super) struct Response {
     pub(super) body: String,
 }
 
+/// A statically registered, pure Rust operation. Parameter types are checked
+/// where the ABI is decoded; only owned Send data reaches the CPU worker.
+pub(super) struct Module {
+    reply_bytes: usize,
+    invoke: Box<dyn FnOnce() -> Outcome<Reply> + Send>,
+}
+
+impl Module {
+    pub(super) fn register<T: Send + 'static, R: 'static>(
+        arg: T,
+        operation: fn(T) -> Outcome<R>,
+        encode: fn(R) -> Reply,
+        reply_bytes: usize,
+    ) -> Self {
+        Self {
+            reply_bytes,
+            invoke: Box::new(move || operation(arg).map(encode)),
+        }
+    }
+}
+
 pub(super) enum Task {
     Read(bool, String),
     Write(bool, String, String),
     Remove(bool, String),
     ReadClipboard,
     WriteClipboard(String),
+    ListFiles(String),
+    CreateFile(String, String),
+    MakeDirectory(String),
+    RemoveDirectory(String),
+    Database(database::Command),
+    Platform(platform::Command),
+    Compute(Module),
+}
+
+impl Task {
+    pub(super) fn reply_budget(&self) -> usize {
+        match self {
+            Self::Read(..) => super::MAX_TEXT,
+            Self::ReadClipboard => MAX_CLIPBOARD,
+            Self::ListFiles(_) => 1024 * 1024,
+            Self::Compute(module) => module.reply_bytes,
+            Self::Database(command)
+                if !matches!(command.operation, database::Operation::Execute) =>
+            {
+                database::MAX_RESULT_BYTES
+            }
+            Self::Platform(platform::Command::PickFile) => 4096,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn permission(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Read(..)
+            | Self::Write(..)
+            | Self::Remove(..)
+            | Self::ListFiles(_)
+            | Self::CreateFile(..)
+            | Self::MakeDirectory(_)
+            | Self::RemoveDirectory(_) => "filesystem",
+            Self::ReadClipboard | Self::WriteClipboard(_) => "clipboard",
+            Self::Database(_) => "database",
+            Self::Platform(platform::Command::Notify(..)) => "notifications",
+            Self::Platform(platform::Command::PickFile) => "file_picker",
+            Self::Platform(platform::Command::OpenLink(_)) => "open_links",
+            Self::Compute(_) => return None,
+        })
+    }
 }
 
 pub(super) struct Cancellation {
@@ -82,11 +163,11 @@ impl Cancellation {
     }
 
     pub(super) fn cancel(&self) {
-        self.flag.store(true, Ordering::Relaxed);
+        self.flag.store(true, Ordering::Release);
     }
 
     pub(super) fn cancelled(&self) -> bool {
-        self.flag.load(Ordering::Relaxed) || cancelled(self.parent.as_ref())
+        self.flag.load(Ordering::Acquire) || cancelled(self.parent.as_ref())
     }
 }
 
@@ -97,7 +178,7 @@ pub(super) fn cancelled(scope: Option<&Arc<Cancellation>>) -> bool {
 type Action<State> = Box<dyn FnOnce(&mut State) + Send>;
 
 struct Lane<State> {
-    worker: Option<(Sender<Action<State>>, JoinHandle<()>)>,
+    worker: Option<(SyncSender<Action<State>>, JoinHandle<()>)>,
 }
 
 impl<State: 'static> Lane<State> {
@@ -108,7 +189,7 @@ impl<State: 'static> Lane<State> {
         action: impl FnOnce(&mut State) -> Option<Outcome<T>> + Send + 'static,
     ) -> Outcome<Receiver<Outcome<T>>> {
         if self.worker.is_none() {
-            let (tx, rx) = mpsc::channel::<Action<State>>();
+            let (tx, rx) = mpsc::sync_channel::<Action<State>>(QUEUE_SIZE);
             let worker = thread::Builder::new().name(name.into()).spawn(move || {
                 let mut state = initial();
                 for action in rx {
@@ -119,12 +200,15 @@ impl<State: 'static> Lane<State> {
         }
         let (replies, rx) = mpsc::channel();
         let (tx, _) = self.worker.as_ref().expect("worker started");
-        tx.send(Box::new(move |state| {
+        tx.try_send(Box::new(move |state| {
             if let Some(result) = action(state) {
                 let _ = replies.send(result);
             }
         }))
-        .map_err(|_| disconnected())?;
+        .map_err(|err| match err {
+            TrySendError::Full(_) => Error::Io("the effect queue is full".into()),
+            TrySendError::Disconnected(_) => disconnected(),
+        })?;
         Ok(rx)
     }
 }
@@ -143,24 +227,57 @@ impl<State> Drop for Lane<State> {
 pub(super) struct Pending {
     pub(super) rx: Receiver<Outcome<Reply>>,
     _disk: Option<Arc<()>>,
+    cancellation: Option<Arc<Cancellation>>,
 }
+
+impl Pending {
+    pub(super) fn interactive(
+        rx: Receiver<Outcome<Reply>>,
+        cancellation: Arc<Cancellation>,
+    ) -> Self {
+        Self {
+            rx,
+            _disk: None,
+            cancellation: Some(cancellation),
+        }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(scope) = &self.cancellation {
+            scope.cancel();
+        }
+    }
+}
+
+// A clipboard backend owns the platform selection, not just a VM handle. Keep
+// it alive across windows/reloads. These bounded lanes can't stall VM replacement.
+static CLIPBOARD: Mutex<Lane<Option<arboard::Clipboard>>> = Mutex::new(Lane { worker: None });
+static CPU: Mutex<Lane<()>> = Mutex::new(Lane { worker: None });
 
 pub(super) struct Workers {
     pub(super) storage: Arc<Storage>,
-    disk: Lane<Arc<Storage>>,
-    clipboard: Lane<Option<arboard::Clipboard>>,
+    disk: Arc<Mutex<Lane<Arc<Storage>>>>,
     disk_pending: Arc<()>,
-    network: Arc<()>,
 }
 
 impl Workers {
     pub(super) fn new(storage: Storage) -> Self {
         Self {
             storage: Arc::new(storage),
-            disk: Lane { worker: None },
-            clipboard: Lane { worker: None },
+            disk: Arc::new(Mutex::new(Lane { worker: None })),
             disk_pending: Arc::new(()),
-            network: Arc::new(()),
+        }
+    }
+
+    // Secondary windows and replacements post to the same FIFO so a new VM
+    // cannot overtake work submitted by the old one. Reply counts remain local.
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            disk: self.disk.clone(),
+            disk_pending: Arc::new(()),
         }
     }
 
@@ -169,28 +286,44 @@ impl Workers {
         task: Task,
         scope: Option<&Arc<Cancellation>>,
     ) -> Outcome<Pending> {
-        let scope = scope.cloned();
         let disk = match task {
             Task::ReadClipboard | Task::WriteClipboard(_) => {
-                let rx = self.clipboard.post(
+                let cancellation = Cancellation::new(scope);
+                let scope = cancellation.clone();
+                let rx = CLIPBOARD.lock().map_err(|_| disconnected())?.post(
                     "gleam-ui-clipboard",
                     || None,
                     move |clipboard| {
-                        (!cancelled(scope.as_ref())).then(|| access_clipboard(clipboard, task))
+                        (!scope.cancelled()).then(|| access_clipboard(clipboard, task))
                     },
                 )?;
-                return Ok(Pending { rx, _disk: None });
+                return Ok(Pending::interactive(rx, cancellation));
             }
+            Task::Compute(module) => {
+                let cancellation = Cancellation::new(scope);
+                let scope = cancellation.clone();
+                let rx = CPU.lock().map_err(|_| disconnected())?.post(
+                    "gleam-ui-cpu",
+                    || (),
+                    move |_| (!scope.cancelled()).then(|| (module.invoke)()),
+                )?;
+                return Ok(Pending::interactive(rx, cancellation));
+            }
+            Task::Platform(command) => return platform::start(command, scope),
             task => task,
         };
+        let scope = scope.cloned();
         let storage = self.storage.clone();
         let ticket = self.disk_pending.clone();
-        let rx = self.disk.post(
+        let rx = self.disk.lock().map_err(|_| disconnected())?.post(
             "gleam-ui-storage",
             || storage,
             move |storage| {
                 let result = (!cancelled(scope.as_ref())).then(|| {
-                    storage.claim()?;
+                    let _lease = storage.claim()?;
+                    if cancelled(scope.as_ref()) {
+                        return Err(Error::Timeout);
+                    }
                     match disk {
                         Task::Read(local, path) => storage.read(local, &path).map(Reply::Text),
                         Task::Write(local, path, text) => {
@@ -199,7 +332,20 @@ impl Workers {
                         Task::Remove(local, path) => {
                             storage.remove(local, &path).map(|()| Reply::Unit)
                         }
-                        _ => unreachable!("clipboard operations use their own lane"),
+                        Task::ListFiles(path) => storage.list(&path).map(Reply::Files),
+                        Task::CreateFile(path, text) => {
+                            storage.create_file(&path, &text).map(|()| Reply::Unit)
+                        }
+                        Task::MakeDirectory(path) => {
+                            storage.make_directory(&path).map(|()| Reply::Unit)
+                        }
+                        Task::RemoveDirectory(path) => {
+                            storage.remove_directory(&path).map(|()| Reply::Unit)
+                        }
+                        Task::Database(command) => {
+                            database::execute(storage, command, scope.as_ref())
+                        }
+                        _ => unreachable!("non-disk tasks use separate workers"),
                     }
                 });
                 drop(ticket);
@@ -211,6 +357,7 @@ impl Workers {
         Ok(Pending {
             rx,
             _disk: Some(self.disk_pending.clone()),
+            cancellation: None,
         })
     }
 
@@ -220,18 +367,23 @@ impl Workers {
 
     pub(super) fn watch(&mut self, path: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
         let storage = self.storage.clone();
-        self.disk.post(
+        self.disk.lock().map_err(|_| disconnected())?.post(
             "gleam-ui-storage",
             || storage,
-            move |storage| Some(storage.stamp(&path)),
+            move |storage| Some(storage.claim().and_then(|_lease| storage.stamp(&path))),
         )
     }
 
     pub(super) fn network_available(&self) -> bool {
-        Arc::strong_count(&self.network) <= 4
+        HTTP_ACTIVE.load(Ordering::Acquire) < HTTP_CONCURRENCY
     }
 
-    pub(super) fn http(&self, request: Request, deadline: Instant) -> Outcome<Http> {
+    pub(super) fn http(
+        &self,
+        request: Request,
+        deadline: Instant,
+        scope: Option<&Arc<Cancellation>>,
+    ) -> Outcome<Http> {
         let request = http_request(request)?;
         let timeout = deadline.saturating_duration_since(Instant::now());
         if timeout.is_zero() {
@@ -240,6 +392,9 @@ impl Workers {
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .allow_non_standard_methods(true)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .max_response_header_size(super::MAX_EVENT_DATA)
             .timeout_global(Some(timeout));
         // Local services must stay local even when the environment uses a proxy.
         if request.uri().host().is_some_and(|host| {
@@ -253,14 +408,16 @@ impl Workers {
         }
         let agent = ureq::Agent::new_with_config(config.build());
         let worker_agent = agent.clone();
-        let slot = self.network.clone();
+        let slot = platform::Slot::claim(&HTTP_ACTIVE, HTTP_CONCURRENCY)?;
         let (tx, rx) = mpsc::channel();
+        let scope = scope.cloned();
         thread::Builder::new()
             .name("gleam-ui-http".into())
             .spawn(move || {
-                let result = http(&worker_agent, request).map(Reply::Http);
+                if !cancelled(scope.as_ref()) {
+                    let _ = tx.send(http(&worker_agent, request).map(Reply::Http));
+                }
                 drop(slot);
-                let _ = tx.send(result);
             })?;
         Ok(Http {
             agent: Some(agent),
@@ -276,11 +433,21 @@ fn access_clipboard(clipboard: &mut Option<arboard::Clipboard>, task: Task) -> O
     }
     let clipboard = clipboard.as_mut().expect("clipboard initialized");
     match task {
-        Task::ReadClipboard => clipboard.get_text().map(Reply::Text),
-        Task::WriteClipboard(text) => clipboard.set_text(text).map(|()| Reply::Unit),
+        Task::ReadClipboard => {
+            let text = clipboard.get_text().map_err(error)?;
+            if text.len() > MAX_CLIPBOARD {
+                return Err(Error::Clipboard(
+                    "clipboard text exceeds the size limit".into(),
+                ));
+            }
+            Ok(Reply::Text(text))
+        }
+        Task::WriteClipboard(text) => clipboard
+            .set_text(text)
+            .map(|()| Reply::Unit)
+            .map_err(error),
         _ => unreachable!("only clipboard operations reach this lane"),
     }
-    .map_err(error)
 }
 
 pub(super) fn disconnected() -> Error {
@@ -301,29 +468,23 @@ impl Drop for Http {
 }
 
 fn http_request(request: Request) -> Outcome<ureq::http::Request<String>> {
-    let invalid = |error: ureq::http::Error| Error::InvalidRequest(error.to_string());
+    let url = platform::http_url(&request.url)?;
     let mut builder = ureq::http::Request::builder()
         .method(request.method.as_str())
-        .uri(request.url);
+        .uri(url.as_str());
     for (name, value) in request.headers {
         builder = builder.header(name, value);
     }
-    let request = builder.body(request.body).map_err(invalid)?;
-    if !matches!(request.uri().scheme_str(), Some("http" | "https"))
-        || request.uri().host().is_none()
-    {
-        return Err(Error::InvalidRequest(
-            "expected an absolute HTTP or HTTPS URL".into(),
-        ));
-    }
-    Ok(request)
+    builder
+        .body(request.body)
+        .map_err(|_| Error::InvalidRequest("invalid HTTP method, URL, or header".into()))
 }
 
 fn http(agent: &ureq::Agent, request: ureq::http::Request<String>) -> Outcome<Response> {
     let network_error = |error: ureq::Error| match &error {
         ureq::Error::Timeout(_) => Error::Timeout,
         ureq::Error::Io(io) if io.kind() == io::ErrorKind::TimedOut => Error::Timeout,
-        _ => Error::Network(error.to_string()),
+        _ => Error::Network("HTTP transport or response decoding failed".into()),
     };
     let mut response = if request.body().is_empty() {
         agent.run(request.map(|_| ()))
@@ -345,7 +506,7 @@ fn http(agent: &ureq::Agent, request: ureq::http::Request<String>) -> Outcome<Re
     let body = response
         .body_mut()
         .with_config()
-        .limit(10 * 1024 * 1024)
+        .limit(MAX_HTTP_BODY as u64)
         .read_to_string()
         .map_err(network_error)?;
     Ok(Response {

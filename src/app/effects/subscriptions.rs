@@ -8,9 +8,10 @@ use ui_vm::{Value, Vm};
 
 use super::storage::{self, Stamp};
 use super::workers::{Outcome, Workers};
-use super::{Delivery, WORKER_POLL, saturating_add, variant};
+use super::{Delivery, MAX_DEPTH, WORKER_POLL, platform_event_name, saturating_add, variant};
 
 const FILE_POLL: Duration = Duration::from_millis(250);
+const MAX_SUBSCRIPTIONS: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Subscriptions {
@@ -35,6 +36,7 @@ enum Source {
     Open,
     Close,
     Theme,
+    Platform(String),
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -60,9 +62,11 @@ impl Subscriptions {
         value: &Value,
         workers: &mut Workers,
         now: Instant,
+        allow_files: bool,
     ) -> Result<()> {
         let mut entries = Vec::new();
-        flatten(value, now, &mut entries)?;
+        let mut budget = MAX_SUBSCRIPTIONS;
+        flatten(value, now, &mut entries, 0, &mut budget, allow_files)?;
         // Match repeating sources by identity and occurrence. Callbacks may capture a
         // new model, but re-rendering must not keep resetting the timer or baseline.
         let mut previous = HashMap::<Key, VecDeque<Progress>>::new();
@@ -102,6 +106,29 @@ impl Subscriptions {
             self.poll_start = 0;
         }
         Ok(())
+    }
+
+    pub(super) fn drop_files(&mut self) {
+        self.entries
+            .retain(|entry| !matches!(entry.source, Source::File(..)));
+        self.poll_start = 0;
+    }
+
+    pub(super) fn platform(&self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {
+        let mut text = None;
+        self.entries
+            .iter()
+            .filter_map(|Entry { source, handler }| {
+                if matches!(source, Source::Platform(expected) if expected == name) {
+                    Some(
+                        vm.apply(handler, &[text.get_or_insert_with(|| Value::string(data))])
+                            .context("running platform subscription callback"),
+                    )
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     pub(super) fn poll(&mut self, workers: &mut Workers, now: Instant) -> Option<Delivery> {
@@ -247,7 +274,19 @@ impl Watch {
     }
 }
 
-fn flatten(value: &Value, now: Instant, entries: &mut Vec<Entry>) -> Result<()> {
+fn flatten(
+    value: &Value,
+    now: Instant,
+    entries: &mut Vec<Entry>,
+    depth: usize,
+    budget: &mut usize,
+    allow_files: bool,
+) -> Result<()> {
+    ensure!(
+        depth < MAX_DEPTH && *budget > 0,
+        "subscription tree exceeds the size limit"
+    );
+    *budget -= 1;
     let (tag, fields) = variant(value)?;
     let callback = |v: &Value| {
         ensure!(
@@ -259,8 +298,8 @@ fn flatten(value: &Value, now: Instant, entries: &mut Vec<Entry>) -> Result<()> 
     let (source, handler) = match (tag, fields) {
         (0, []) => return Ok(()),
         (1, [children]) => {
-            for child in children.list()? {
-                flatten(child, now, entries)?;
+            for child in children.list_iter()? {
+                flatten(child, now, entries, depth + 1, budget, allow_files)?;
             }
             return Ok(());
         }
@@ -273,6 +312,10 @@ fn flatten(value: &Value, now: Instant, entries: &mut Vec<Entry>) -> Result<()> 
         }
         (3, [path, then]) => {
             let path = path.text()?;
+            let then = callback(then)?;
+            if !allow_files {
+                return Ok(());
+            }
             ensure!(
                 storage::file_path(path),
                 "expected a safe relative file watch path"
@@ -286,17 +329,29 @@ fn flatten(value: &Value, now: Instant, entries: &mut Vec<Entry>) -> Result<()> 
                         rx: None,
                     },
                 ),
-                callback(then)?,
+                then,
             )
         }
         (4, [then]) => (Source::Resize, callback(then)?),
         (5, [then]) => (Source::Focus, callback(then)?),
-        (6, [key, message]) => (Source::Key(key.text()?.to_owned()), message.clone()),
+        (6, [key, message]) => {
+            let key = key.text()?;
+            ensure!(key.len() <= 64, "subscription key exceeds the size limit");
+            (Source::Key(key.to_owned()), message.clone())
+        }
         (7, [then]) => (Source::Keys, callback(then)?),
         (8, [then]) => (Source::Background, callback(then)?),
         (9, [message]) => (Source::Open, message.clone()),
         (10, [message]) => (Source::Close, message.clone()),
         (11, [then]) => (Source::Theme, callback(then)?),
+        (12, [name, then]) => {
+            let name = name.text()?;
+            ensure!(
+                platform_event_name(name),
+                "invalid platform subscription name"
+            );
+            (Source::Platform(name.to_owned()), callback(then)?)
+        }
         _ => bail!("invalid Subscription constructor {tag}/{}", fields.len()),
     };
     entries.push(Entry { source, handler });

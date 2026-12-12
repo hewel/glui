@@ -1,0 +1,29 @@
+await_idle
+see 桌面工作台
+see 等待系统提供显示器信息。
+platform display | {"scale":1.5,"width":1290,"height":1095,"x":null,"y":null,"position_supported":false,"mode":"normal","monitor":{"name":"测试显示器","scale":1.5}}
+see 测试显示器 · 1290 × 1095 px · 1.5× · 位置由 Wayland 合成器管理
+platform file_drop | ["/tmp/会议纪要.txt","/tmp/演示文稿.pdf"]
+see /tmp/会议纪要.txt
+see 已接收 2 个文件。
+click_id lock
+see 已保护此窗口。
+event close | 
+see 此窗口受保护。关闭保护后可重试。
+click_id lock
+see 此窗口可关闭。
+platform window_opened | reference
+see 已打开：系统边框窗口
+platform window_error | 此桌面没有托盘服务
+see 未完成：此桌面没有托盘服务
+rewind 1
+platform shortcut_registered | {"id":"preview","trigger":"Ctrl+Alt+D"}
+absent 系统快捷键已绑定：Ctrl+Alt+D
+resume
+wait 系统快捷键已绑定：Ctrl+Alt+D
+platform shortcut_unregistered | preview
+see 系统快捷键已释放。
+platform window_id | preview
+see 透明预览
+see 此窗口的圆角外侧应显示桌面或后方窗口。
+absent 桌面工作台

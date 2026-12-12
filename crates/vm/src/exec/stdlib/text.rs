@@ -14,10 +14,11 @@ impl Execution {
         if matches!(op, StringConcat) {
             let mut len = 0;
             for value in first.list_iter()? {
+                let value = value.text()?;
                 self.spend(1)?;
-                len += value.text()?.len();
+                self.spend(value.len())?;
+                len += value.len();
             }
-            self.spend(len)?;
             let mut output = String::with_capacity(len);
             for value in first.list_iter()? {
                 output.push_str(value.text()?);
@@ -146,10 +147,13 @@ impl Execution {
             StringReplace => {
                 let pattern = text(1)?;
                 let replacement = text(2)?;
-                if pattern.is_empty() || pattern == replacement {
+                if input.is_empty() || pattern.is_empty() {
                     return Ok(first.clone());
                 }
                 self.spend(pattern.len().saturating_add(replacement.len()))?;
+                if pattern == replacement {
+                    return Ok(first.clone());
+                }
                 let matches = input.matches(pattern).count();
                 if matches == 0 {
                     return Ok(first.clone());

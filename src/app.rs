@@ -9,12 +9,17 @@ use anyhow::{Context, Result, ensure};
 use ui_bytecode::{Content, Kind, Package, Program, Template};
 use ui_vm::{Value, Vm};
 
-mod effects;
+mod access;
+mod budget;
+mod canvas;
+pub(crate) mod effects;
 mod events;
 mod fragment;
 mod paint;
+mod renderer;
 mod smoke;
 mod style;
+mod tools;
 mod window;
 
 use effects::Effects;
@@ -23,8 +28,11 @@ use fragment::{Fragment, Identity};
 use style::Style;
 type NodeId = u64;
 
+const MAX_NODES: usize = 32_768;
+
 #[derive(Default)]
 struct Scene {
+    bytes: usize,
     nodes: Vec<Node>,
     index: HashMap<NodeId, usize>,
     // Preorder offset of each compiled site, followed by a sentinel.
@@ -124,17 +132,25 @@ enum Change {
 }
 
 struct App {
+    namespace: String,
+    permissions: Vec<String>,
+    symbols: ui_bytecode::Symbols,
+    template: Rc<Template>,
+    windows: Rc<()>,
+    tools: tools::Tools,
     title: String,
     size: (u32, u32),
     vm: Vm,
     model: Value,
     effects: Effects,
     dev: Option<crate::dev::Updates>,
-    reopened: bool,
+    remount: Option<Remount>,
     deps: Dependencies,
     targets: Vec<Target>,
     next_id: NodeId,
     pending: Vec<Change>,
+    pending_bytes: usize,
+    startup: Option<Vec<effects::Prepared>>,
     scene: Scene,
     painter: paint::Painter,
     hovered: Option<NodeId>,
@@ -144,21 +160,31 @@ struct App {
 
 pub(super) fn run(package: Package, dev: Option<crate::dev::Updates>) -> Result<()> {
     let effects = Effects::new(&package.namespace)?;
-    let mut app = App::new(package, None, 1, effects)?;
+    let mut app = App::new(package, None, 1, effects, "main")?;
+    if dev.is_some() || std::env::var_os("GLEAM_UI_INSPECT").is_some() {
+        app.enable_tools();
+    }
     app.dev = dev;
     window::run(app)
 }
 
-pub(super) fn smoke(package: Package, path: &Path, scenario: Option<&Path>) -> Result<()> {
+pub(super) enum Headless<'a> {
+    Smoke(Option<&'a Path>),
+    Inspect,
+    Snapshot(&'a Path),
+    Bench,
+}
+
+pub(super) fn headless(package: Package, path: Option<&Path>, mode: Headless<'_>) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let storage = std::env::var_os("GLEAM_UI_SMOKE_DIR").map(std::path::PathBuf::from);
     let storage = storage.as_deref().unwrap_or(temp.path());
     let effects = Effects::at(&package.namespace, storage)?;
     smoke::run(
-        App::new(package, None, 1, effects)?,
+        App::new(package, None, 1, effects, "main")?,
         path,
         storage,
-        scenario,
+        mode,
     )
 }
 
@@ -167,10 +193,20 @@ impl App {
         package: Package,
         preserved: Option<Value>,
         next_id: NodeId,
-        effects: Effects,
+        mut effects: Effects,
+        key: &str,
     ) -> Result<Self> {
-        let deps = Dependencies::new(&package.program);
+        let width = u32::from(package.window.width);
+        let height = u32::from(package.window.height);
+        ensure!(
+            (1..=8192).contains(&width)
+                && (1..=8192).contains(&height)
+                && width * height <= 16_777_216,
+            "window exceeds surface budget"
+        );
+        effects.set_permissions(&package.permissions);
         let mut vm = Vm::new(package.program)?;
+        let deps = Dependencies::new(vm.program());
         vm.begin();
         let (model, command) = if let Some(model) = preserved {
             (model, None)
@@ -178,35 +214,113 @@ impl App {
             let initial = vm.call(vm.program().init, &[])?;
             split_transition(&vm, initial)?
         };
+        let template = Rc::new(package.template);
         let mut app = Self {
+            namespace: package.namespace,
+            permissions: package.permissions,
+            symbols: package.symbols,
+            template: Rc::clone(&template),
+            windows: Rc::new(()),
+            tools: tools::Tools::default(),
             title: package.window.title,
-            size: (package.window.width.into(), package.window.height.into()),
+            size: (width, height),
             vm,
             model,
             effects,
             dev: None,
-            reopened: false,
+            remount: None,
             deps,
             targets: Vec::new(),
             next_id,
             pending: Vec::new(),
+            pending_bytes: 0,
+            startup: Some(Vec::new()),
             scene: Scene::default(),
             painter: paint::Painter::default(),
             hovered: None,
             focused: None,
             pressed: None,
         };
-        app.mount(package.template)?;
-        app.schedule(command)?;
+        app.mount(&template)?;
+        app.schedule_for(&app.model.clone(), command)?;
+        app.platform("window_id", key)?;
+        app.platform(
+            "motion",
+            if std::env::var_os("GLEAM_UI_REDUCED_MOTION").is_some_and(|v| v == "1") {
+                "reduced"
+            } else {
+                "full"
+            },
+        )?;
+        app.platform("locale", access::system_locale())?;
+        app.platform(
+            "contrast",
+            if access::system_high_contrast() {
+                "high"
+            } else {
+                "normal"
+            },
+        )?;
+        // A candidate VM is disposable until every fallible startup transition
+        // has validated. In particular, a rejected reload must not issue writes.
+        let startup = app.startup.take().expect("staging initialization");
+        app.effects.submit_startup(startup)?;
+        app.apply_focus();
+        if key == "main" {
+            crate::resources::install(
+                package.assets,
+                app.permissions
+                    .iter()
+                    .any(|p| p == "filesystem")
+                    .then(|| app.effects.storage()),
+            );
+        }
         Ok(app)
     }
 
-    fn mount(&mut self, template: Template) -> Result<()> {
-        ensure!(!template.sites.is_empty(), "empty UI template");
+    fn secondary(&self, key: &str) -> Result<Self> {
+        ensure!(
+            !key.is_empty() && key != "main",
+            "secondary window needs a distinct ID"
+        );
+        let package = Package {
+            namespace: self.namespace.clone(),
+            permissions: self.permissions.clone(),
+            template: (*self.template).clone(),
+            program: self.vm.program().clone(),
+            window: ui_bytecode::Window {
+                title: self.title.clone(),
+                width: self.size.0 as u16,
+                height: self.size.1 as u16,
+            },
+            symbols: self.symbols.clone(),
+            assets: Default::default(),
+        };
+        let mut child = Self::new(
+            package,
+            None,
+            1,
+            self.effects.replacement(&self.namespace)?,
+            key,
+        )?;
+        child.windows = Rc::clone(&self.windows);
+        if self.tools.enabled() {
+            child.enable_tools();
+        }
+        Ok(child)
+    }
+
+    fn mount(&mut self, template: &Template) -> Result<()> {
+        ensure!(
+            !template.sites.is_empty() && template.sites.len() <= MAX_NODES,
+            "invalid UI template size"
+        );
+        let mut budget = budget::Budget::new(0, 0)?;
         let mut targets = vec![None; self.vm.program().slots.len()];
         let mut open = Vec::new();
-        for (site, spec) in template.sites.into_iter().enumerate() {
+        for (site, spec) in template.sites.iter().enumerate() {
             let start = self.scene.nodes.len();
+            ensure!(start < MAX_NODES, "scene node limit exceeded");
             let parent = match spec.parent {
                 None => {
                     ensure!(site == 0, "multiple UI roots");
@@ -220,6 +334,7 @@ impl App {
                     Some(self.scene.offsets[p])
                 }
             };
+            ensure!(open.len() < 128, "static UI nesting limit exceeded");
             self.scene.offsets.push(start);
             let mut bind = |slot: usize, target| -> Result<Value> {
                 let target_slot = targets.get_mut(slot).context("invalid UI binding")?;
@@ -232,16 +347,19 @@ impl App {
                     .call(function, &[&self.model])
                     .with_context(|| format!("mounting slot {slot}"))
             };
-            match spec.content {
+            match &spec.content {
                 Content::Element {
                     kind,
                     style,
-                    mut text,
+                    text,
                     placeholder,
                     binding,
                     click,
                     input,
                 } => {
+                    let kind = *kind;
+                    budget.charge_nodes(1)?;
+                    budget.charge_bytes(placeholder.len())?;
                     let container = matches!(kind, Kind::Column | Kind::Row);
                     ensure!(
                         container || parent.is_some(),
@@ -255,22 +373,28 @@ impl App {
                     if container {
                         open.push(site);
                     }
-                    if let Some(slot) = binding {
+                    let text = if let Some(slot) = *binding {
                         ensure!(!container, "container with text binding");
-                        bind(slot, Target::Label(site))?
-                            .text()?
-                            .clone_into(&mut text);
-                    }
+                        let value = bind(slot, Target::Label(site))?;
+                        let value = value.text()?;
+                        budget.charge_bytes(value.len())?;
+                        value.to_owned()
+                    } else {
+                        budget.charge_bytes(text.len())?;
+                        text.clone()
+                    };
                     let click = click.map(|s| bind(s, Target::Click(site))).transpose()?;
                     let input = input.map(|s| bind(s, Target::Input(site))).transpose()?;
-                    let style = template.styles.get(style).context("invalid style index")?;
+                    let style = template.styles.get(*style).context("invalid style index")?;
+                    budget.charge_style_work(style.declarations.len())?;
+                    budget.charge_bytes(style::retained_text_bytes(style))?;
                     self.scene.nodes.push(Node {
                         id: self.next_id,
                         identity: Identity::Root,
                         parent,
                         kind,
                         text,
-                        placeholder,
+                        placeholder: placeholder.clone(),
                         style: style.into(),
                         click,
                         input,
@@ -280,7 +404,7 @@ impl App {
                     self.next_id += 1;
                 }
                 Content::Fragment(slot) => {
-                    let value = bind(slot, Target::Fragment(site))?;
+                    let value = bind(*slot, Target::Fragment(site))?;
                     let tree = Fragment::plan(
                         &mut self.vm,
                         &mut self.next_id,
@@ -288,6 +412,7 @@ impl App {
                         start..start,
                         parent,
                         &value,
+                        &mut budget,
                     )?;
                     tree.mount(&mut self.scene.nodes);
                 }
@@ -297,12 +422,16 @@ impl App {
             .into_iter()
             .collect::<Option<_>>()
             .context("unbound UI slot")?;
+        self.scene.bytes = budget.bytes();
         self.scene.offsets.push(self.scene.nodes.len());
         self.scene.reindex();
         Ok(())
     }
 
     fn activate(&mut self, id: NodeId) -> Result<()> {
+        if self.tools.paused() {
+            return Ok(());
+        }
         let msg = self
             .scene
             .node(id)
@@ -313,6 +442,9 @@ impl App {
     }
 
     fn input(&mut self, id: NodeId, text: String) -> Result<()> {
+        if self.tools.paused() {
+            return Ok(());
+        }
         let change = self
             .scene
             .node(id)
@@ -324,23 +456,54 @@ impl App {
     }
 
     fn update(&mut self, msg: Value) -> Result<()> {
+        let start = self.tools.enabled().then(Instant::now);
         let transition = self
             .vm
             .call(self.vm.program().update, &[&self.model, &msg])?;
         let (next, command) = split_transition(&self.vm, transition)?;
-        self.deps.schedule(&mut self.vm, &self.model, &next)?;
+        self.plan(&next)?;
+        let trace = start.map(|_| self.describe_event(&msg, command.as_ref()));
+        self.schedule_for(&next, command)?;
+        self.publish(next);
+        self.apply_focus();
+        if let (Some(start), Some(event)) = (start, trace) {
+            self.record(event, start.elapsed());
+        }
+        Ok(())
+    }
+
+    fn plan(&mut self, next: &Value) -> Result<()> {
+        self.deps.schedule(&mut self.vm, &self.model, next)?;
         // Plan and validate every binding before publishing the model and scene.
         self.pending.clear();
         let mut next_id = self.next_id;
+        // Debit all replaced ranges first. A large subtree can move between
+        // two slots without exceeding the limit in the finished scene.
+        let mut count = self.scene.nodes.len();
+        let mut bytes = self.scene.bytes;
+        for &slot in &self.deps.dirty {
+            match self.targets[slot] {
+                Target::Fragment(site) => {
+                    let nodes = &self.scene.nodes[self.scene.range(site)];
+                    count -= nodes.len();
+                    bytes -= nodes.iter().map(budget::retained_bytes).sum::<usize>();
+                }
+                Target::Label(site) => {
+                    bytes -= self.scene.nodes[self.scene.offsets[site]].text.len()
+                }
+                _ => (),
+            }
+        }
+        let mut budget = budget::Budget::new(count, bytes)?;
         for &slot in &self.deps.dirty {
             let function = self.vm.program().slots[slot].function;
             let value = self
                 .vm
-                .call(function, &[&next])
+                .call(function, &[next])
                 .with_context(|| format!("refreshing slot {slot}"))?;
             self.pending.push(match self.targets[slot] {
                 Target::Label(site) => {
-                    value.text()?;
+                    budget.charge_bytes(value.text()?.len())?;
                     Change::Label(site, value)
                 }
                 Target::Click(site) => Change::Click(site, value),
@@ -355,13 +518,20 @@ impl App {
                         range,
                         parent,
                         &value,
+                        &mut budget,
                     )?;
                     Change::Fragment(site, fragment)
                 }
             });
         }
-        self.model = next;
         self.next_id = next_id;
+        self.pending_bytes = budget.bytes();
+        Ok(())
+    }
+
+    fn publish(&mut self, next: Value) {
+        self.model = next;
+        self.scene.bytes = self.pending_bytes;
         // A later fragment may use offsets from the old tree. Commit right-to-left.
         self.pending.sort_unstable_by_key(|change| {
             std::cmp::Reverse(match change {
@@ -378,7 +548,7 @@ impl App {
                     let node = &mut self.scene.nodes[self.scene.offsets[site]];
                     let text = value.text().expect("label already validated");
                     if text != node.text {
-                        text.clone_into(&mut node.text);
+                        node.text = text.to_owned();
                         self.painter.invalidate(node.id);
                     }
                 }
@@ -402,18 +572,25 @@ impl App {
                 }
             }
         }
-        self.schedule(command)
     }
 
-    fn schedule(&mut self, command: Option<Value>) -> Result<()> {
+    fn schedule_for(&mut self, model: &Value, command: Option<Value>) -> Result<()> {
+        let prepared = command
+            .as_ref()
+            .map(|effect| self.effects.prepare(effect))
+            .transpose()?;
         if let Some(id) = self.vm.program().subscriptions {
-            let subscriptions = self.vm.call(id, &[&self.model])?;
+            let subscriptions = self.vm.call(id, &[model])?;
             self.effects.subscribe(&subscriptions)?;
         }
-        if let Some(effect) = command {
-            self.effects.submit(&effect)?;
+        if let Some(effect) = prepared {
+            if let Some(startup) = &mut self.startup {
+                startup.push(effect);
+                Effects::validate_startup(startup)?;
+            } else {
+                self.effects.submit_prepared(effect);
+            }
         }
-        self.apply_focus();
         Ok(())
     }
 
@@ -428,7 +605,24 @@ impl App {
         false
     }
 
+    fn platform(&mut self, name: &str, data: &str) -> Result<()> {
+        if self.tools.paused() {
+            return self.tools.defer(name, data);
+        }
+        self.vm.begin();
+        for msg in self.effects.platform(name, data, &mut self.vm)? {
+            self.update(msg)?;
+        }
+        Ok(())
+    }
+
     fn event(&mut self, name: &str, data: &str) -> Result<()> {
+        if self.tools.paused() {
+            if name != "close" {
+                return Ok(());
+            }
+            self.resume_live();
+        }
         self.vm.begin();
         for msg in self.effects.event(&mut self.vm, name, data)? {
             self.update(msg)?;
@@ -437,9 +631,18 @@ impl App {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        let effects = self.effects.deadline();
-        let dev = self.dev.as_ref().map(|dev| dev.deadline());
-        effects.into_iter().chain(dev).min()
+        if self.tools.paused() {
+            return self.painter.asset_deadline();
+        }
+        if !self.tools.deferred.is_empty() {
+            return Some(Instant::now());
+        }
+        self.effects
+            .deadline()
+            .into_iter()
+            .chain(self.dev.as_ref().map(|dev| dev.deadline()))
+            .chain(self.painter.asset_deadline())
+            .min()
     }
 
     fn poll_effects(&mut self) -> Result<bool> {
@@ -457,16 +660,43 @@ impl App {
     }
 
     fn tick(&mut self) -> Result<bool> {
-        let mut changed = self.poll_effects()?;
+        let mut changed = self.painter.poll_assets();
+        if self.tools.paused() {
+            return Ok(changed);
+        }
+        while let Some((name, data)) = self.tools.deferred.pop_front() {
+            self.platform(&name, &data)?;
+            changed = true;
+        }
+        changed |= self.poll_effects()?;
         // Let pending writes and their callbacks settle before replacing the VM.
         if let Some(result) = self
             .dev
             .as_mut()
             .and_then(|dev| dev.poll(self.effects.pending_io()))
         {
-            let reload = result.and_then(|package| {
+            let package = match result {
+                Ok(package) => package,
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    self.compiler_error(error);
+                    return Ok(true);
+                }
+            };
+            let reload: Result<()> = (|| {
                 let schema = &self.vm.program().model_schema;
-                let compatible = !schema.is_empty()
+                let same_authority = package.namespace == self.namespace
+                    && package.permissions.len() == self.permissions.len()
+                    && self
+                        .permissions
+                        .iter()
+                        .all(|p| package.permissions.contains(p));
+                ensure!(
+                    same_authority || Rc::strong_count(&self.windows) == 1,
+                    "Close secondary windows before reloading a change to application identity or permissions."
+                );
+                let compatible = same_authority
+                    && !schema.is_empty()
                     && schema == &package.program.model_schema
                     && !self.model.contains_closure()
                     && self.effects.is_idle();
@@ -476,9 +706,16 @@ impl App {
                 );
                 let previous = compatible.then(|| self.model.clone());
                 let effects = self.effects.replacement(&package.namespace)?;
-                let mut next = Self::new(package, previous, self.next_id, effects)?;
+                let mut next = Self::new(package, previous, self.next_id, effects, "main")?;
+                next.windows = Rc::clone(&self.windows);
+                next.enable_tools();
+                next.tools.inherit(&self.tools);
                 next.dev = self.dev.take();
-                next.reopened = !compatible;
+                next.remount = Some(if compatible {
+                    Remount::Preserve
+                } else {
+                    Remount::Reopen
+                });
                 if compatible {
                     next.effects.inherit_lifecycle(&self.effects);
                 }
@@ -503,15 +740,19 @@ impl App {
                     }
                 );
                 Ok(())
-            });
+            })();
             if let Err(error) = reload {
-                eprintln!("{error:#}");
-                self.painter.set_diagnostic(Some(format!("{error:#}")));
+                self.handle_error(error);
             }
             changed = true;
         }
         Ok(changed)
     }
+}
+
+enum Remount {
+    Preserve,
+    Reopen,
 }
 
 fn split_transition(vm: &Vm, transition: Value) -> Result<(Value, Option<Value>)> {

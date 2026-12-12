@@ -1,5 +1,6 @@
 import gleam/list
 
+/// Recoverable filesystem, SQL, network, or desktop operation failures.
 pub type Error {
   NotFound
   InvalidPath
@@ -9,6 +10,9 @@ pub type Error {
   Io(String)
   Clipboard(String)
   InvalidRequest(String)
+  AlreadyExists
+  Database(String)
+  Platform(String)
 }
 
 pub type Request {
@@ -23,6 +27,26 @@ pub type Request {
 
 pub type Response {
   Response(status: Int, headers: List(#(String, String)), body: String)
+}
+
+/// A child of a sandbox directory. Directories report a size of zero;
+/// regular files report bytes on disk.
+pub type FileEntry {
+  FileEntry(name: String, is_directory: Bool, size: Int)
+}
+
+/// A bound SQLite parameter or returned cell. SqlBlob uses standard base64.
+pub type SqlValue {
+  SqlNull
+  SqlInt(Int)
+  SqlFloat(Float)
+  SqlText(String)
+  SqlBlob(String)
+}
+
+/// A bounded read-only query page. Each row follows the order of `columns`.
+pub type Page {
+  Page(columns: List(String), rows: List(List(SqlValue)), has_more: Bool)
 }
 
 // Constructor order and arity are the native host ABI.
@@ -44,6 +68,23 @@ pub opaque type Effect(msg) {
   RemoveFile(String, fn(Result(Nil, Error)) -> msg)
   ReadClipboard(fn(Result(String, Error)) -> msg)
   WriteClipboard(String, fn(Result(Nil, Error)) -> msg)
+  Window(String, String)
+  ListFiles(String, fn(Result(List(FileEntry), Error)) -> msg)
+  CreateFile(String, String, fn(Result(Nil, Error)) -> msg)
+  MakeDirectory(String, fn(Result(Nil, Error)) -> msg)
+  RemoveDirectory(String, fn(Result(Nil, Error)) -> msg)
+  DbExecute(String, String, List(SqlValue), fn(Result(Int, Error)) -> msg)
+  DbQuery(
+    String,
+    String,
+    List(SqlValue),
+    fn(Result(List(List(SqlValue)), Error)) -> msg,
+  )
+  DbPage(String, String, Int, Int, fn(Result(Page, Error)) -> msg)
+  Notify(String, String, fn(Result(Nil, Error)) -> msg)
+  PickFile(fn(Result(String, Error)) -> msg)
+  OpenLink(String, fn(Result(Nil, Error)) -> msg)
+  Markdown(String, fn(Result(String, Error)) -> msg)
 }
 
 pub fn none() -> Effect(msg) {
@@ -85,8 +126,8 @@ pub fn focus(id: String) -> Effect(msg) {
   Focus(id)
 }
 
-/// Send a text HTTP request. All HTTP status codes return a Response; transport,
-/// timeout, and decoding failures return an Error.
+/// Send a text HTTP request with the `network` permission. HTTP statuses,
+/// including redirects, return a Response; redirects are not followed.
 pub fn http(
   request: Request,
   then: fn(Result(Response, Error)) -> msg,
@@ -138,10 +179,12 @@ pub fn remove_file(
   RemoveFile(path, then)
 }
 
+/// Read system clipboard text. Requires `clipboard`.
 pub fn read_clipboard(then: fn(Result(String, Error)) -> msg) -> Effect(msg) {
   ReadClipboard(then)
 }
 
+/// Replace system clipboard text. Requires `clipboard`.
 pub fn write_clipboard(
   contents: String,
   then: fn(Result(Nil, Error)) -> msg,
@@ -149,16 +192,124 @@ pub fn write_clipboard(
   WriteClipboard(contents, then)
 }
 
+/// Submit a desktop command; use ui/window for typed constructors. Failures can
+/// be received with `subscription.platform("window_error", handler)`.
+pub fn window(command: String, data: String) -> Effect(msg) {
+  Window(command, data)
+}
+
+/// List a sandbox directory (`""` for the root), directories first.
+/// Hidden symlinks, special files, and unusable names are not returned.
+pub fn list_files(
+  path: String,
+  then: fn(Result(List(FileEntry), Error)) -> msg,
+) -> Effect(msg) {
+  ListFiles(path, then)
+}
+
+/// Atomically create a text file without replacing an existing file.
+pub fn create_file(
+  path: String,
+  contents: String,
+  then: fn(Result(Nil, Error)) -> msg,
+) -> Effect(msg) {
+  CreateFile(path, contents, then)
+}
+
+/// Create a sandbox directory and any missing parents.
+pub fn make_directory(
+  path: String,
+  then: fn(Result(Nil, Error)) -> msg,
+) -> Effect(msg) {
+  MakeDirectory(path, then)
+}
+
+/// Remove an empty, non-root sandbox directory.
+pub fn remove_directory(
+  path: String,
+  then: fn(Result(Nil, Error)) -> msg,
+) -> Effect(msg) {
+  RemoveDirectory(path, then)
+}
+
+/// Commit a single SQL write statement to a named app database. `params` are
+/// bound positionally. Returns the SQLite count of directly affected rows.
+pub fn db_execute(
+  database: String,
+  sql: String,
+  params: List(SqlValue),
+  then: fn(Result(Int, Error)) -> msg,
+) -> Effect(msg) {
+  DbExecute(database, sql, params, then)
+}
+
+/// Run a single read-only SQLite statement with positional parameters.
+pub fn db_query(
+  database: String,
+  sql: String,
+  params: List(SqlValue),
+  then: fn(Result(List(List(SqlValue)), Error)) -> msg,
+) -> Effect(msg) {
+  DbQuery(database, sql, params, then)
+}
+
+/// Page a single read-only SQLite statement. Use a stable ORDER BY for paging.
+pub fn db_page(
+  database: String,
+  sql: String,
+  offset: Int,
+  limit: Int,
+  then: fn(Result(Page, Error)) -> msg,
+) -> Effect(msg) {
+  DbPage(database, sql, offset, limit, then)
+}
+
+/// Show a system notification. Requires `notifications`.
+pub fn notify(
+  title: String,
+  message: String,
+  then: fn(Result(Nil, Error)) -> msg,
+) -> Effect(msg) {
+  Notify(title, message, then)
+}
+
+/// Ask the system to pick a file. Requires `file_picker`; NotFound means
+/// no file was selected. This does not grant access to the selected path.
+pub fn pick_file(then: fn(Result(String, Error)) -> msg) -> Effect(msg) {
+  PickFile(then)
+}
+
+/// Open an absolute HTTP(S) URL with the system handler. Requires `open_links`.
+pub fn open_link(
+  url: String,
+  then: fn(Result(Nil, Error)) -> msg,
+) -> Effect(msg) {
+  OpenLink(url, then)
+}
+
+/// Parse CommonMark in the background and return JSON preview blocks. Does
+/// not render HTML, fetch links or images, or require a system permission.
+pub fn markdown(
+  source: String,
+  then: fn(Result(String, Error)) -> msg,
+) -> Effect(msg) {
+  Markdown(source, then)
+}
+
+/// Turn a recoverable failure into a short message suitable for display.
 pub fn error_message(error: Error) -> String {
   case error {
     NotFound -> "Not found"
     InvalidPath -> "Invalid path"
     PermissionDenied -> "Permission denied"
     Timeout -> "Request timed out"
+    AlreadyExists -> "Already exists"
     Network(message)
     | Io(message)
     | Clipboard(message)
-    | InvalidRequest(message) -> message
+    | InvalidRequest(message)
+    | Database(message)
+    | Platform(message) -> message
   }
 }
 
@@ -188,5 +339,28 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     ReadClipboard(then) -> ReadClipboard(fn(result) { transform(then(result)) })
     WriteClipboard(contents, then) ->
       WriteClipboard(contents, fn(result) { transform(then(result)) })
+    Window(command, data) -> Window(command, data)
+    ListFiles(path, then) ->
+      ListFiles(path, fn(result) { transform(then(result)) })
+    CreateFile(path, contents, then) ->
+      CreateFile(path, contents, fn(result) { transform(then(result)) })
+    MakeDirectory(path, then) ->
+      MakeDirectory(path, fn(result) { transform(then(result)) })
+    RemoveDirectory(path, then) ->
+      RemoveDirectory(path, fn(result) { transform(then(result)) })
+    DbExecute(database, sql, params, then) ->
+      DbExecute(database, sql, params, fn(result) { transform(then(result)) })
+    DbQuery(database, sql, params, then) ->
+      DbQuery(database, sql, params, fn(result) { transform(then(result)) })
+    DbPage(database, sql, offset, limit, then) ->
+      DbPage(database, sql, offset, limit, fn(result) {
+        transform(then(result))
+      })
+    Notify(title, message, then) ->
+      Notify(title, message, fn(result) { transform(then(result)) })
+    PickFile(then) -> PickFile(fn(result) { transform(then(result)) })
+    OpenLink(url, then) -> OpenLink(url, fn(result) { transform(then(result)) })
+    Markdown(source, then) ->
+      Markdown(source, fn(result) { transform(then(result)) })
   }
 }
