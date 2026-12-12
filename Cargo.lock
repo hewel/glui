@@ -234,6 +234,7 @@ dependencies = [
  "stylo_traits",
  "taffy",
  "thin-vec",
+ "thread_local",
  "url",
 ]
 
@@ -1204,6 +1205,7 @@ dependencies = [
  "blitz-shell",
  "blitz-traits",
  "bytemuck",
+ "fontique",
  "ibex-compile",
  "ibex-heap",
  "ibex-seam",

@@ -88,6 +88,8 @@ impl<'a> App<'a> {
             .with_context(|| format!("initializing mount {generation}"))?;
         let (document, body) = new_document(
             DocumentConfig {
+                #[cfg(feature = "parallel-layout")]
+                font_ctx: Some(layout_fonts()),
                 viewport: Some(Viewport {
                     window_size: self.size,
                     ..Viewport::default()
@@ -107,6 +109,29 @@ impl<'a> App<'a> {
             error: Rc::default(),
         })
     }
+}
+
+#[cfg(feature = "parallel-layout")]
+fn layout_fonts() -> blitz_dom::FontContext {
+    use fontique::{Blob, Script};
+    use std::sync::Arc;
+
+    let mut fonts = blitz_dom::FontContext::new();
+    // Supplying our own context bypasses Blitz's registration of the marker font.
+    fonts
+        .collection
+        .register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
+
+    // Blitz clones this cache for each worker. Resolve Latin, numbers/punctuation
+    // and Fontique's unconditional Han fallback once, before the clones would
+    // contend on the system-font lock. Leave the system's choices intact.
+    for script in [*b"Latn", *b"Zyyy", *b"Hani"] {
+        fonts
+            .collection
+            .fallback_families(Script::from_bytes(script))
+            .next();
+    }
+    fonts
 }
 
 // The host owns a fixed, standards-mode shell. Only the body receives bridge operations.

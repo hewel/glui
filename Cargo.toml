@@ -13,9 +13,10 @@ name = "disclosure"
 required-features = ["gui-bench"]
 
 [features]
-default = ["gpu", "parallel-raster"]
+default = ["gpu", "parallel-raster", "parallel-layout"]
 gpu = ["dep:anyrender_vello", "dep:bytemuck", "dep:pollster", "dep:smallvec", "dep:vello", "dep:vello_shaders"]
 parallel-raster = ["anyrender_vello_cpu/multithreading"]
+parallel-layout = ["blitz-dom/parallel-construct", "dep:fontique"]
 gui-bench = ["dep:ibex-heap", "dep:serde_json", "dep:sha2"]
 
 [dependencies]
@@ -23,6 +24,7 @@ anyhow = "1"
 blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["system-fonts"] }
 blitz-shell = { version = "=0.3.0-beta.7", default-features = false }
 blitz-traits = "=0.3.0-beta.7"
+fontique = { version = "0.14", optional = true }
 winit = "=0.31.0-beta.5"
 anyrender = "0.16"
 anyrender_vello = { version = "0.17", optional = true }
