@@ -9,6 +9,10 @@ use super::{Batch, MAX_BATCH_STRING_BYTES, MAX_OPS, Op, Tuple};
 const MAX_JSON_BYTES: usize = MAX_BATCH_STRING_BYTES * 6 + MAX_OPS * 64 + 2;
 
 pub(crate) fn decode_json(encoded: &str) -> Result<Vec<Op<'static>>> {
+    from_values(parse(encoded)?)
+}
+
+pub(crate) fn parse(encoded: &str) -> Result<Vec<Json>> {
     ensure!(
         encoded.len() <= MAX_JSON_BYTES,
         "JSON batch byte limit exceeded"
@@ -20,6 +24,10 @@ pub(crate) fn decode_json(encoded: &str) -> Result<Vec<Op<'static>>> {
         values.len() <= MAX_OPS,
         "operation {MAX_OPS}: batch operation limit exceeded"
     );
+    Ok(values)
+}
+
+pub(crate) fn from_values(values: Vec<Json>) -> Result<Vec<Op<'static>>> {
     let mut batch = Batch::new(values.len());
     for (index, value) in values.into_iter().enumerate() {
         let Json::Array(fields) = value else {

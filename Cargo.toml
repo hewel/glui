@@ -26,7 +26,10 @@ ibex-value = { path = "../../js-runtime/ibex/crates/ibex-value" }
 ibex-seam = { path = "../../js-runtime/ibex/crates/ibex-seam" }
 
 [dev-dependencies]
+anyrender = "0.16"
+blitz-paint = { version = "=0.3.0-beta.7", default-features = false }
 serde_json = "1"
+stats_alloc = "0.1.10"
 
 [profile.dev]
 debug = 0

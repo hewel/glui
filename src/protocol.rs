@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 
 mod direct;
 #[cfg(test)]
-mod json;
+pub(crate) mod json;
 
 pub(crate) use direct::decode;
 #[cfg(test)]

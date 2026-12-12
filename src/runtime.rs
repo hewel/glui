@@ -168,3 +168,5 @@ impl Runtime {
 
 #[cfg(test)]
 mod comparison;
+#[cfg(all(test, feature = "gui-bench"))]
+mod profile;

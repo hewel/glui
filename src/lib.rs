@@ -192,3 +192,10 @@ impl Drop for Mount {
 
 #[cfg(test)]
 mod tests;
+
+// gui-bench's payload generator resolves both modules from the crate root.
+#[cfg(all(test, feature = "gui-bench"))]
+#[path = "../profile/scene.rs"]
+mod scene;
+#[cfg(all(test, feature = "gui-bench"))]
+use scene::{cli, dashboard};
