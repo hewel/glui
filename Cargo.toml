@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/bytecode", "crates/vm"]
+resolver = "3"
+
 [package]
 name = "gleam-vm"
 version = "0.1.0"
@@ -8,11 +12,12 @@ publish = false
 anyhow = "1"
 anyrender = "0.16"
 anyrender_vello_cpu = { version = "0.20", features = ["softbuffer_window_renderer"] }
-bitcode = { version = "=0.6.9", features = ["serde"] }
 bytemuck = "1"
 kurbo = "0.13"
 parley = { version = "0.14", features = ["bytemuck", "complex-scripts"] }
 peniko = "0.6"
-serde = { version = "1", features = ["derive"] }
 taffy = "0.16"
+ui-bytecode = { path = "crates/bytecode" }
+ui-vm = { path = "crates/vm" }
+unicode-segmentation = "1"
 winit = "=0.31.0-beta.5"

@@ -24,33 +24,74 @@
          io.initialise_beam_compiler()?;
      }
      let start = Instant::now();
---- a/compiler-core/src/build/package_compiler.rs
-+++ b/compiler-core/src/build/package_compiler.rs
+--- a/compiler-core/Cargo.toml
++++ b/compiler-core/Cargo.toml
+@@ -9,6 +9,7 @@
+ license = "Apache-2.0"
+ 
+ [dependencies]
++ui-bytecode = { path = "../../../crates/bytecode" }
+ # Error message and warning formatting
+ codespan-reporting = "0"
+ # Graph data structures
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1618,6 +1618,7 @@
+  "time",
+  "toml 1.1.4+spec-1.1.0",
+  "tracing",
++ "ui-bytecode",
+  "unicode-segmentation",
+  "vec1",
+  "xxhash-rust",
+@@ -4467,6 +4468,14 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+ 
++[[package]]
++name = "ui-bytecode"
++version = "0.1.0"
++dependencies = [
++ "bitcode",
++ "serde",
++]
++
+ [[package]]
+ name = "unic-langid"
+ version = "0.9.6"
+--- a/compiler-core/src/build/project_compiler.rs
++++ b/compiler-core/src/build/project_compiler.rs
 @@ -1,6 +1,8 @@
  // SPDX-License-Identifier: Apache-2.0
  // SPDX-FileCopyrightText: 2020 The Gleam contributors
  
 +mod native_ui;
 +
- #[cfg(test)]
- mod tests;
+ use crate::{
+     Error, Result,
+     analyse::TargetSupport,
+@@ -206,13 +208,20 @@
+         self.write_prelude()?;
  
-@@ -217,6 +219,15 @@
+         // Dependencies are compiled first.
+-        let _ = self.compile_dependencies()?;
++        let dependencies = self.compile_dependencies()?;
  
-         tracing::debug!("performing_code_generation");
+         // We reset the warning count as we don't want to fail the build if a
+         // dependency has warnings, only if the root package does.
+         self.warnings.reset_count();
  
-+        if !self.perform_codegen && self.write_entrypoint
+         let root_package = self.compile_root_package().into_result()?;
++        if matches!(self.options.codegen, Codegen::None)
 +            && let Ok(entry) = std::env::var("GLEAM_VM_ENTRY")
-+            && let Some(module) = modules.iter().find(|m| m.name == entry.as_str())
 +        {
-+            if let Err(error) = native_ui::lower(module, self.root, &self.io) {
-+                return error.into();
-+            }
++            native_ui::lower(
++                &entry, &root_package.modules, &dependencies, self.paths.root(), &self.io,
++            )?;
 +        }
-+
-         if let Err(error) = self.perform_codegen(&modules, &cached_module_names) {
-             return error.into();
-         }
+ 
+         // TODO: test
+         if self.options.warnings_as_errors && self.warnings.count() > 0 {
 --- a/compiler-core/src/error.rs
 +++ b/compiler-core/src/error.rs
 @@ -127,6 +127,9 @@

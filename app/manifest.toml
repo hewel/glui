@@ -8,7 +8,9 @@
 
 packages = [
   { name = "gleam_stdlib", version = "1.3.1", build_tools = ["gleam"], requirements = [], otp_app = "gleam_stdlib", source = "hex", outer_checksum = "69D902D3C23D5559956C5C1A2FAFD5B33CFEC98BD0E9BDD9309A45F2BA9FBA7D" },
+  { name = "gleam_ui", version = "0.1.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], source = "local", path = "../packages/ui" },
 ]
 
 [requirements]
 gleam_stdlib = { version = "1.3.1" }
+gleam_ui = { path = "../packages/ui" }

@@ -1,14 +1,35 @@
-// Shared verbatim with the Gleam compiler fork. Changing the wire format requires a new version.
+//! The compiler and the standalone runner share this versioned wire format.
 use serde::{Deserialize, Serialize};
 
-pub const HEADER: &[u8] = b"GGUI\x01";
+mod view;
+pub use view::*;
+
+pub const HEADER: &[u8] = b"GGUI\x02";
 pub type Reg = u16;
 pub type Id = u16;
 
 #[derive(Serialize, Deserialize)]
 pub struct Package {
-    pub template: super::template::Template,
+    pub window: Window,
+    pub template: Template,
     pub program: Program,
+}
+
+impl Package {
+    pub fn encode(&self) -> Result<Vec<u8>, bitcode::Error> {
+        let payload = bitcode::serialize(self)?;
+        let mut bytes = Vec::with_capacity(HEADER.len() + payload.len());
+        bytes.extend_from_slice(HEADER);
+        bytes.extend_from_slice(&payload);
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let payload = bytes
+            .strip_prefix(HEADER)
+            .ok_or("expected GGUI v2; rebuild the application")?;
+        bitcode::deserialize(payload).map_err(|e| format!("decoding GGUI package: {e}"))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -39,6 +60,16 @@ pub struct Function {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Op {
     Int(Reg, i64),
+    Bool(Reg, bool),
+    Eq(Reg, Reg, Reg),
+    Lt(Reg, Reg, Reg),
+    Le(Reg, Reg, Reg),
+    Not(Reg, Reg),
+    List(Reg, Vec<Reg>, Option<Reg>),
+    Closure(Reg, Id, Vec<Reg>),
+    Apply(Reg, Reg, Vec<Reg>),
+    Builtin(Reg, Builtin, Vec<Reg>),
+    TailCall(Id, Vec<Reg>),
     Text(Reg, String),
     Move(Reg, Reg),
     Field(Reg, Reg, u16),
@@ -52,4 +83,18 @@ pub enum Op {
     Jump(u16),
     Call(Reg, Id, Vec<Reg>),
     Return(Reg),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum Builtin {
+    Map,
+    Filter,
+    Reverse,
+    Length,
+    Fold,
+    Any,
+    All,
+    Append,
+    IsEmpty,
+    Trim,
 }

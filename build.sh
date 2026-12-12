@@ -1,17 +1,38 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
-root=$PWD
+root=$(cd "$(dirname "$0")" && pwd)
+project="$root/app"
+entry=todos
+run=false
+mode=
+usage() {
+    echo 'usage: ./build.sh [--project DIR] [--entry MODULE] [--run] [--smoke | --dump]' >&2
+    exit 2
+}
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --project) [ "$#" -gt 1 ] || usage; project=$2; shift ;;
+        --entry) [ "$#" -gt 1 ] || usage; entry=$2; shift ;;
+        --run) run=true ;;
+        --smoke|--dump) [ -z "$mode" ] || usage; run=true; mode=$1 ;;
+        *) usage ;;
+    esac
+    shift
+done
+case "$entry" in ''|/*|*/|*//*|*[!a-z0-9_/]*) usage ;; esac
+project=$(cd "$project" && pwd)
+cd "$root"
 version=1.19.2
 checksum=d8796325dad02802dccc91568a90a00e43247cad1d87ddbd9779a99d3c435d61
 archive=build/gleam-$version.tar.gz
 fork=build/gleam-fork
 mkdir -p build
 work=$(mktemp -d "$root/build/gleam-app.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+stage=
+trap 'rm -rf "$work" ${stage:+"$stage"}' EXIT
 
-# Keep the host and compiler on exactly the same instruction and template definitions.
-sha256sum compiler/gleam.patch compiler/*.rs src/bytecode.rs src/template.rs > "$work/stamp"
+# The backend is linked, not copied. Cargo tracks its sources and the protocol crate.
+sha256sum compiler/gleam.patch > "$work/stamp"
 echo "$checksum" >> "$work/stamp"
 if ! cmp -s "$work/stamp" "$fork/.vm-patch"; then
     if [ ! -f "$archive" ]; then
@@ -24,10 +45,9 @@ if ! cmp -s "$work/stamp" "$fork/.vm-patch"; then
     mkdir "$work/fork"
     tar -xzf "$archive" --strip-components=1 -C "$work/fork"
     patch --quiet -p1 -F0 -t -N -d "$work/fork" < compiler/gleam.patch
-    pass="$work/fork/compiler-core/src/build/package_compiler/native_ui"
-    mkdir "$pass"
-    cp compiler/native_ui.rs "$pass.rs"
-    cp compiler/lower.rs src/bytecode.rs src/template.rs "$pass/"
+    pass="$work/fork/compiler-core/src/build/project_compiler"
+    mkdir -p "$pass"
+    ln -s ../../../../../../compiler "$pass/native_ui"
     mv "$work/stamp" "$work/fork/.vm-patch"
     if [ -d "$fork" ]; then mv "$fork" "$work/old"; fi
     mv "$work/fork" "$fork"
@@ -36,8 +56,24 @@ CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --quiet -p gleam \
     --manifest-path "$fork/Cargo.toml" --target-dir build/gleam-target
 compiler="$root/build/gleam-target/debug/gleam"
 
-# Gleam doesn't include external lowering options in its module cache key.
-cp -R app/src app/gleam.toml app/manifest.toml "$work/"
-cd "$work"
-GLEAM_VM_ENTRY=counter "$compiler" check
-mv counter.gui "$root/build/counter.gui"
+# A clean sibling preserves relative path dependencies and keeps every typed
+# module available even when the user's ordinary Gleam build cache is warm.
+stage=$(mktemp -d "$project/../.gleam-ui.XXXXXXXX")
+cp -R "$project/src" "$project/gleam.toml" "$stage/"
+if [ -f "$project/manifest.toml" ]; then cp "$project/manifest.toml" "$stage/"; fi
+(cd "$stage" && GLEAM_VM_ENTRY="$entry" "$compiler" check)
+out="build/$entry.gui"
+mkdir -p "$(dirname "$out")"
+mv "$stage/application.gui" "$out"
+rm -rf "$work" "$stage"
+trap - EXIT
+if [ "$run" = true ]; then
+    set -- "$out"
+    if [ -n "$mode" ]; then set -- "$@" "$mode"; fi
+    if [ "$mode" = --smoke ] && [ -f "$project/test/$entry.smoke" ]; then
+        set -- "$@" "$project/test/$entry.smoke"
+    fi
+    exec cargo run --locked --quiet -- "$@"
+else
+    echo "$out"
+fi

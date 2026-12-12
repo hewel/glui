@@ -3,6 +3,8 @@ import lusx
 import lusx/style as s
 import ui
 
+pub const window = #("Gleam · Counter", 420, 300)
+
 pub type Model {
   Model(count: Int)
 }

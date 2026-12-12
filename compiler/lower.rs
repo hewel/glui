@@ -1,39 +1,41 @@
-use super::{
-    Result,
-    bytecode::{Function, Id, Op, Program, Reg, Slot},
-};
+use super::Result;
 use crate::{
-    analyse::Inferred,
-    ast::{
-        BinOp, CallArg, Pattern, TypedArg, TypedClause, TypedExpr as Expr, TypedFunction,
-        TypedPattern, TypedStatement,
-    },
-    strings::convert_string_escape_chars,
-    type_::{ModuleValueConstructor, ValueConstructor, ValueConstructorVariant},
+    ast::{TypedArg, TypedExpr as Expr, TypedFunction, TypedStatement},
+    build::Module,
+    type_::{Type, collapse_links},
 };
-use num_traits::ToPrimitive;
 use src_span::SrcSpan;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use ui_bytecode::{Builtin, Function, Id, Op, Program, Reg, Slot};
 
-pub(super) fn program(
-    functions: &[TypedFunction],
-    view: &TypedFunction,
-    slots: &[&Expr],
+mod emit;
+mod scope;
+
+use emit::Emitter;
+
+pub(super) fn program<'a>(
+    modules: &[&'a Module],
+    entry: &'a Module,
+    view: &'a TypedFunction,
+    slots: &[&'a Expr],
+    error_module: &mut &'a Module,
 ) -> Result<Program> {
+    *error_module = entry;
     let [view_model] = view.arguments.as_slice() else {
         return Err((view.location, "Expected one model argument on view."));
     };
-    let mut work = Worklist {
-        definitions: functions
-            .iter()
-            .filter_map(|function| Some((function.name.as_ref()?.1.as_str(), function)))
-            .collect(),
-        ids: BTreeMap::new(),
-        pending: Vec::new(),
-    };
-    let (init_fn, _) =
-        work.entry::<0>("init", view.location, "Export a public init() function.")?;
-    let (update_fn, [update_model, update_message]) = work.entry::<2>(
+    if !view.publicity.is_public() {
+        return Err((view.location, "Export a public view(model) function."));
+    }
+    let mut work = Worklist::new(modules);
+    let (init_fn, _) = Worklist::entry::<0>(
+        entry,
+        "init",
+        view.location,
+        "Export a public init() function.",
+    )?;
+    let (update_fn, [update_model, update_message]) = Worklist::entry::<2>(
+        entry,
         "update",
         view.location,
         "Export a public update(model, message) function.",
@@ -77,49 +79,92 @@ pub(super) fn program(
         ));
     }
 
-    let init = work.require("init", init_fn)?;
-    let update = work.require("update", update_fn)?;
-    for &slot in slots {
-        let _ = work.push(Pending::Slot(slot), slot.location())?;
+    // Only project fields out of captures if doing so cannot evaluate a variant-specific
+    // field before the matching branch gets to run.
+    let project_model = match collapse_links(view_model.type_.clone()).as_ref() {
+        Type::Tuple { .. } => true,
+        Type::Named { module, name, .. } => {
+            work.modules.get(module.as_str()).is_some_and(|module| {
+                module
+                    .ast
+                    .definitions
+                    .custom_types
+                    .iter()
+                    .any(|type_| type_.name == *name && type_.constructors.len() == 1)
+            })
+        }
+        _ => false,
+    };
+    let init = work.named(entry.name.as_str(), "init", init_fn.location)?;
+    let update = work.named(entry.name.as_str(), "update", update_fn.location)?;
+    for &expr in slots {
+        let _ = work.queue(Job::Slot(expr), expr.location())?;
     }
-
-    // IDs are assigned when queued, before lowering any callees, including recursive ones.
-    let mut functions = Vec::with_capacity(work.pending.len());
     let mut slot_entries = Vec::with_capacity(slots.len());
-    while let Some(&pending) = work.pending.get(functions.len()) {
-        let function = match pending {
-            Pending::Function(name, function) => {
+    while let Some((id, job)) = work.pending.pop_front() {
+        let function = match job {
+            Job::Named(module, name, function) => {
+                *error_module = module;
                 if function.external_erlang.is_some() || function.external_javascript.is_some() {
                     return Err((
                         function.location,
                         "Native bytecode cannot use external functions.",
                     ));
                 }
-                let mut emitter = Emitter::new(&mut work, &function.arguments, function.location)?;
-                let value = emitter.body(function.body.iter(), function.location)?;
-                emitter.finish(name.to_owned(), value)
-            }
-            Pending::Slot(expr) => {
-                let id = narrow(
-                    functions.len(),
-                    expr.location(),
-                    "Too many bytecode functions.",
+                let mut reads = None;
+                let mut emitter = Emitter::new(
+                    &mut work,
+                    &mut reads,
+                    false,
+                    None,
+                    &function.arguments,
+                    function.location,
                 )?;
-                let mut emitter = Emitter::new(&mut work, &view.arguments, view.location)?;
-                emitter.reads = Some(BTreeSet::new());
-                let value = emitter.expr(expr)?;
+                emitter.function_body(function.body.iter(), function.location)?;
+                emitter
+                    .finish(format!("{}.{name}", module.name), function.location)?
+                    .0
+            }
+            Job::Slot(expr) => {
+                *error_module = entry;
+                let mut reads = Some(BTreeSet::new());
+                let mut emitter = Emitter::new(
+                    &mut work,
+                    &mut reads,
+                    project_model,
+                    None,
+                    &view.arguments,
+                    view.location,
+                )?;
+                emitter.bind_model();
+                if slots.len() == 1
+                    && view.body.len() > 1
+                    && matches!(view.body.last(), Some(TypedStatement::Expression(root)) if std::ptr::eq(root, expr))
+                {
+                    emitter.function_body(view.body.iter(), view.location)?;
+                } else {
+                    emitter.return_expr(expr)?;
+                }
+                let (function, _) =
+                    emitter.finish(format!("view$slot{}", slot_entries.len()), expr.location())?;
                 slot_entries.push(Slot {
                     function: id,
-                    reads: emitter
-                        .reads
-                        .take()
-                        .map(|fields| fields.into_iter().collect()),
+                    reads: reads.map(|fields| fields.into_iter().collect()),
                 });
-                emitter.finish(format!("view$slot{}", slot_entries.len() - 1), value)
+                function
             }
         };
-        functions.push(function);
+        let place = work.functions.get_mut(usize::from(id)).ok_or((
+            view.location,
+            "Invalid native bytecode function identifier.",
+        ))?;
+        *place = Some(function);
     }
+    let functions = work
+        .functions
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or((view.location, "A native bytecode function was not emitted."))?;
     Ok(Program {
         functions,
         init,
@@ -128,30 +173,42 @@ pub(super) fn program(
     })
 }
 
+type Name<'a> = (&'a str, &'a str);
+type Reads = Option<BTreeSet<u16>>;
+
 #[derive(Clone, Copy)]
-enum Pending<'a> {
-    Function(&'a str, &'a TypedFunction),
+enum Job<'a> {
+    Named(&'a Module, &'a str, &'a TypedFunction),
     Slot(&'a Expr),
 }
 
 struct Worklist<'a> {
-    definitions: BTreeMap<&'a str, &'a TypedFunction>,
-    ids: BTreeMap<&'a str, Id>,
-    pending: Vec<Pending<'a>>,
+    modules: BTreeMap<&'a str, &'a Module>,
+    ids: BTreeMap<Name<'a>, Id>,
+    pending: VecDeque<(Id, Job<'a>)>,
+    functions: Vec<Option<Function>>,
 }
 
 impl<'a> Worklist<'a> {
+    fn new(modules: &[&'a Module]) -> Self {
+        Self {
+            modules: modules
+                .iter()
+                .map(|&module| (module.name.as_str(), module))
+                .collect(),
+            ids: BTreeMap::new(),
+            pending: VecDeque::new(),
+            functions: Vec::new(),
+        }
+    }
+
     fn entry<const ARITY: usize>(
-        &self,
+        module: &'a Module,
         name: &str,
-        location: SrcSpan,
+        span: SrcSpan,
         error: &'static str,
     ) -> Result<(&'a TypedFunction, &'a [TypedArg; ARITY])> {
-        let function = self
-            .definitions
-            .get(name)
-            .copied()
-            .ok_or((location, error))?;
+        let function = find_function(module, name).ok_or((span, error))?;
         if !function.publicity.is_public() {
             return Err((function.location, error));
         }
@@ -163,385 +220,135 @@ impl<'a> Worklist<'a> {
         Ok((function, arguments))
     }
 
-    fn push(&mut self, pending: Pending<'a>, location: SrcSpan) -> Result<Id> {
-        let id = narrow(self.pending.len(), location, "Too many bytecode functions.")?;
-        self.pending.push(pending);
+    fn reserve(&mut self, span: SrcSpan) -> Result<Id> {
+        let id = narrow(self.functions.len(), span, "Too many bytecode functions.")?;
+        self.functions.push(None);
         Ok(id)
     }
 
-    fn require(&mut self, name: &'a str, function: &'a TypedFunction) -> Result<Id> {
-        if let Some(&id) = self.ids.get(name) {
+    fn queue(&mut self, job: Job<'a>, span: SrcSpan) -> Result<Id> {
+        let id = self.reserve(span)?;
+        self.pending.push_back((id, job));
+        Ok(id)
+    }
+
+    fn add(&mut self, function: Function, span: SrcSpan) -> Result<Id> {
+        let id = narrow(self.functions.len(), span, "Too many bytecode functions.")?;
+        self.functions.push(Some(function));
+        Ok(id)
+    }
+
+    fn named(&mut self, module: &'a str, name: &'a str, span: SrcSpan) -> Result<Id> {
+        let key = (module, name);
+        if let Some(&id) = self.ids.get(&key) {
             return Ok(id);
         }
-        let id = self.push(Pending::Function(name, function), function.location)?;
+        let error = (
+            span,
+            "Cannot resolve the native function to a typed Gleam definition.",
+        );
+        let &module = self.modules.get(module).ok_or(error)?;
+        let function = find_function(module, name).ok_or(error)?;
+        let id = self.queue(Job::Named(module, name, function), span)?;
+        let _ = self.ids.insert(key, id);
+        Ok(id)
+    }
+
+    fn wrapper(
+        &mut self,
+        name: Name<'a>,
+        arity: u16,
+        intrinsic: Intrinsic,
+        span: SrcSpan,
+    ) -> Result<Id> {
+        if let Some(&id) = self.ids.get(&name) {
+            return Ok(id);
+        }
+        let registers = arity
+            .checked_add(1)
+            .ok_or((span, "Too many bytecode registers."))?;
+        let function = Function {
+            name: format!("{}.{}", name.0, name.1),
+            arity,
+            registers,
+            code: vec![
+                intrinsic.op(arity, (0..arity).collect(), span)?,
+                Op::Return(arity),
+            ],
+        };
+        let id = self.add(function, span)?;
         let _ = self.ids.insert(name, id);
         Ok(id)
     }
 }
 
-struct Emitter<'w, 'a> {
-    work: &'w mut Worklist<'a>,
-    locals: Vec<(&'a str, Reg)>,
-    arity: u16,
-    registers: u16,
-    code: Vec<Op>,
-    // Tracked only for slots. Once register 0 is read as a whole, fields no longer suffice.
-    reads: Option<BTreeSet<u16>>,
+fn find_function<'a>(module: &'a Module, name: &str) -> Option<&'a TypedFunction> {
+    module.ast.definitions.functions.iter().find(|function| {
+        function
+            .name
+            .as_ref()
+            .is_some_and(|(_, identifier)| identifier == name)
+    })
 }
 
-impl<'w, 'a> Emitter<'w, 'a> {
-    fn new(work: &'w mut Worklist<'a>, args: &'a [TypedArg], location: SrcSpan) -> Result<Self> {
-        let arity = narrow(
-            args.len(),
-            location,
-            "Too many bytecode function arguments.",
-        )?;
-        let locals = args
-            .iter()
-            .zip(0..arity)
-            .filter_map(|(arg, reg)| Some((arg.get_variable_name()?.as_str(), reg)))
-            .collect();
-        Ok(Self {
-            work,
-            locals,
-            arity,
-            registers: arity,
-            code: Vec::new(),
-            reads: None,
+#[derive(Clone, Copy)]
+enum Intrinsic {
+    Variant(u16),
+    Bool(bool),
+    Builtin(Builtin),
+    IntToString,
+}
+
+impl Intrinsic {
+    fn standard(module: &str, name: &str) -> Option<(Self, u16)> {
+        let (builtin, arity) = match (module, name) {
+            ("gleam/int", "to_string") => return Some((Self::IntToString, 1)),
+            ("gleam/string", "trim") => (Builtin::Trim, 1),
+            ("gleam/list", "map") => (Builtin::Map, 2),
+            ("gleam/list", "filter") => (Builtin::Filter, 2),
+            ("gleam/list", "reverse") => (Builtin::Reverse, 1),
+            ("gleam/list", "length") => (Builtin::Length, 1),
+            ("gleam/list", "fold") => (Builtin::Fold, 3),
+            ("gleam/list", "any") => (Builtin::Any, 2),
+            ("gleam/list", "all") => (Builtin::All, 2),
+            ("gleam/list", "append") => (Builtin::Append, 2),
+            ("gleam/list", "is_empty") => (Builtin::IsEmpty, 1),
+            _ => return None,
+        };
+        Some((Self::Builtin(builtin), arity))
+    }
+
+    fn record((module, name): Name<'_>, tag: u16) -> Self {
+        match (module, name) {
+            ("gleam", "False") => Self::Bool(false),
+            ("gleam", "True") => Self::Bool(true),
+            _ => Self::Variant(tag),
+        }
+    }
+
+    fn tag(self, span: SrcSpan) -> Result<u16> {
+        match self {
+            Self::Bool(value) => Ok(u16::from(value)),
+            Self::Variant(tag) => Ok(tag),
+            _ => Err((span, "Expected a native constructor tag.")),
+        }
+    }
+
+    fn op(self, dst: Reg, args: Vec<Reg>, span: SrcSpan) -> Result<Op> {
+        Ok(match self {
+            Self::Variant(tag) => Op::MakeVariant(dst, tag, args),
+            Self::Bool(value) => Op::Bool(dst, value),
+            Self::Builtin(builtin) => Op::Builtin(dst, builtin, args),
+            Self::IntToString => {
+                let [src] = args.as_slice() else {
+                    return Err((span, "Expected one integer argument."));
+                };
+                Op::IntToString(dst, *src)
+            }
         })
     }
-
-    fn finish(mut self, name: String, value: Reg) -> Function {
-        self.code.push(Op::Return(value));
-        Function {
-            name,
-            arity: self.arity,
-            registers: self.registers,
-            code: self.code,
-        }
-    }
-
-    fn register(&mut self, location: SrcSpan) -> Result<Reg> {
-        let reg = self.registers;
-        self.registers = reg
-            .checked_add(1)
-            .ok_or((location, "Too many bytecode registers."))?;
-        Ok(reg)
-    }
-
-    fn emit(&mut self, location: SrcSpan, op: impl FnOnce(Reg) -> Op) -> Result<Reg> {
-        let dst = self.register(location)?;
-        self.code.push(op(dst));
-        Ok(dst)
-    }
-
-    fn body(
-        &mut self,
-        statements: impl IntoIterator<Item = &'a TypedStatement>,
-        location: SrcSpan,
-    ) -> Result<Reg> {
-        let mut value = None;
-        for statement in statements {
-            let TypedStatement::Expression(expr) = statement else {
-                return Err((
-                    statement.location(),
-                    "Native bytecode supports only expression statements.",
-                ));
-            };
-            value = Some(self.expr(expr)?);
-        }
-        value.ok_or((location, "Expected a Gleam function body."))
-    }
-
-    fn local(&self, name: &str) -> Option<Reg> {
-        self.locals
-            .iter()
-            .rev()
-            .find_map(|&(local, reg)| (local == name).then_some(reg))
-    }
-
-    fn expr(&mut self, expr: &'a Expr) -> Result<Reg> {
-        let span = expr.location();
-        match expr {
-            Expr::Var {
-                name,
-                constructor:
-                    ValueConstructor {
-                        variant: ValueConstructorVariant::LocalVariable { .. },
-                        ..
-                    },
-                ..
-            } => {
-                let reg = self
-                    .local(name.as_str())
-                    .ok_or((span, "Unbound variable in native bytecode."))?;
-                if reg == 0 {
-                    self.reads = None;
-                }
-                Ok(reg)
-            }
-            Expr::Int { int_value, .. } => {
-                let value = int_value
-                    .to_i64()
-                    .ok_or((span, "Native integers must fit in i64."))?;
-                self.emit(span, |dst| Op::Int(dst, value))
-            }
-            Expr::String { value, .. } => self.emit(span, |dst| {
-                Op::Text(dst, convert_string_escape_chars(value).to_string())
-            }),
-            Expr::RecordAccess { record, index, .. } => {
-                let index = narrow(
-                    *index,
-                    span,
-                    "Record field index is too large for bytecode.",
-                )?;
-                let model_access = matches!(record.as_ref(), Expr::Var { name, constructor: ValueConstructor { variant: ValueConstructorVariant::LocalVariable { .. }, .. }, .. } if self.local(name.as_str()) == Some(0));
-                let src = if model_access && let Some(reads) = &mut self.reads {
-                    let _ = reads.insert(index);
-                    0
-                } else {
-                    self.expr(record)?
-                };
-                self.emit(span, |dst| Op::Field(dst, src, index))
-            }
-            Expr::BinOp {
-                operator,
-                left,
-                right,
-                ..
-            } => {
-                let op: fn(Reg, Reg, Reg) -> Op = match operator {
-                    BinOp::AddInt => Op::Add,
-                    BinOp::SubInt => Op::Sub,
-                    BinOp::MultInt => Op::Mul,
-                    BinOp::Concatenate => Op::Concat,
-                    _ => return Err((span, "Native bytecode supports only +, -, *, and <>.")),
-                };
-                let left = self.expr(left)?;
-                let right = self.expr(right)?;
-                self.emit(span, |dst| op(dst, left, right))
-            }
-            Expr::NegateInt { value, .. } => {
-                if let Expr::Int { int_value, .. } = value.as_ref() {
-                    let value = int_value
-                        .to_i128()
-                        .and_then(i128::checked_neg)
-                        .and_then(|value| i64::try_from(value).ok())
-                        .ok_or((span, "Native integers must fit in i64."))?;
-                    self.emit(span, |dst| Op::Int(dst, value))
-                } else {
-                    let value = self.expr(value)?;
-                    let zero = self.emit(span, |dst| Op::Int(dst, 0))?;
-                    self.emit(span, |dst| Op::Sub(dst, zero, value))
-                }
-            }
-            Expr::Call { fun, arguments, .. } => self.call(fun, arguments, span),
-            Expr::Case {
-                subjects, clauses, ..
-            } => self.case(subjects, clauses, span),
-            Expr::Block { statements, .. } => self.body(statements.iter(), span),
-            _ => match record_constructor(expr) {
-                Some((tag, 0)) => self.emit(span, |dst| Op::MakeVariant(dst, tag, Vec::new())),
-                _ => Err((span, "Unsupported expression in native bytecode.")),
-            },
-        }
-    }
-
-    fn call(
-        &mut self,
-        fun: &'a Expr,
-        arguments: &'a [CallArg<Expr>],
-        span: SrcSpan,
-    ) -> Result<Reg> {
-        if let Some((tag, arity)) = record_constructor(fun) {
-            if arguments.len() != usize::from(arity) {
-                return Err((span, "Constructor arity does not match its bytecode call."));
-            }
-            let fields = self.arguments(arguments)?;
-            return self.emit(span, |dst| Op::MakeVariant(dst, tag, fields));
-        }
-        if matches!(fun, Expr::ModuleSelect { .. })
-            && fun
-                .module_function_name()
-                .is_some_and(|(module, name)| module == "gleam/int" && name == "to_string")
-            && let [argument] = arguments
-        {
-            let value = self.expr(&argument.value)?;
-            return self.emit(span, |dst| Op::IntToString(dst, value));
-        }
-        // The analyser registers all local functions before inference, shadowing unqualified
-        // imports. Use the source binding name as well as the resolved declaration, so an
-        // imported alias cannot be mistaken for a local definition of its original name.
-        if let Expr::Var {
-            name: binding,
-            constructor:
-                ValueConstructor {
-                    variant: ValueConstructorVariant::ModuleFn { name, location, .. },
-                    ..
-                },
-            ..
-        } = fun
-            && binding == name
-            && let Some(&function) = self.work.definitions.get(binding.as_str())
-            && function.location == *location
-        {
-            let id = self.work.require(binding.as_str(), function)?;
-            let args = self.arguments(arguments)?;
-            return self.emit(span, |dst| Op::Call(dst, id, args));
-        }
-        Err((
-            fun.location(),
-            "Native bytecode calls must target a local function, a constructor, or gleam/int.to_string.",
-        ))
-    }
-
-    fn arguments(&mut self, arguments: &'a [CallArg<Expr>]) -> Result<Vec<Reg>> {
-        // The typed AST has already placed labelled arguments in declaration order.
-        arguments.iter().map(|arg| self.expr(&arg.value)).collect()
-    }
-
-    fn case(
-        &mut self,
-        subjects: &'a [Expr],
-        clauses: &'a [TypedClause],
-        span: SrcSpan,
-    ) -> Result<Reg> {
-        let [subject] = subjects else {
-            return Err((span, "Native bytecode requires exactly one case subject."));
-        };
-        let subject = self.expr(subject)?;
-        if let [clause] = clauses
-            && matches!(case_pattern(clause)?, Pattern::Discard { .. })
-        {
-            return self.expr(&clause.then);
-        }
-        let dst = self.register(span)?;
-        let dispatch = self.code.len();
-        self.code.push(Op::SwitchTag(subject, Vec::new(), None));
-        let mut tags = Vec::new();
-        let mut fallback = None;
-        let mut jumps = Vec::new();
-        for (index, clause) in clauses.iter().enumerate() {
-            let pattern = case_pattern(clause)?;
-            let target = narrow(
-                self.code.len(),
-                clause.location,
-                "Bytecode case target is too large.",
-            )?;
-            let scope = self.locals.len();
-            match pattern {
-                Pattern::Constructor {
-                    constructor: Inferred::Known(constructor),
-                    arguments,
-                    ..
-                } => {
-                    if fallback.is_none() {
-                        tags.push((constructor.constructor_index, target));
-                    }
-                    for (index, argument) in arguments.iter().enumerate() {
-                        match &argument.value {
-                            Pattern::Discard { .. } => {}
-                            Pattern::Variable { name, location, .. } => {
-                                let field = narrow(
-                                    index,
-                                    *location,
-                                    "Pattern field index is too large for bytecode.",
-                                )?;
-                                let value =
-                                    self.emit(*location, |dst| Op::Field(dst, subject, field))?;
-                                self.locals.push((name.as_str(), value));
-                            }
-                            pattern => {
-                                return Err((
-                                    pattern.location(),
-                                    "Constructor patterns may only bind or discard payload fields.",
-                                ));
-                            }
-                        }
-                    }
-                }
-                Pattern::Discard { .. } => {
-                    let _ = fallback.get_or_insert(target);
-                }
-                _ => {
-                    return Err((
-                        pattern.location(),
-                        "Native bytecode cases require constructor patterns or a wildcard.",
-                    ));
-                }
-            }
-            let value = self.expr(&clause.then)?;
-            self.locals.truncate(scope);
-            self.code.push(Op::Move(dst, value));
-            if index + 1 < clauses.len() {
-                jumps.push(self.code.len());
-                self.code.push(Op::Jump(0));
-            }
-        }
-        let branch = match (tags.is_empty(), fallback) {
-            (true, Some(target)) => Op::Jump(target),
-            (true, None) => return Err((span, "Expected at least one case clause.")),
-            (false, _) => Op::SwitchTag(subject, tags, fallback),
-        };
-        *self
-            .code
-            .get_mut(dispatch)
-            .expect("reserved the case dispatch") = branch;
-        if !jumps.is_empty() {
-            let end = narrow(self.code.len(), span, "Bytecode case exit is too large.")?;
-            for jump in jumps {
-                *self
-                    .code
-                    .get_mut(jump)
-                    .expect("reserved the case exit jump") = Op::Jump(end);
-            }
-        }
-        Ok(dst)
-    }
 }
 
-fn case_pattern(clause: &TypedClause) -> Result<&TypedPattern> {
-    if let [pattern] = clause.pattern.as_slice()
-        && clause.guard.is_none()
-        && clause.alternative_patterns.is_empty()
-    {
-        Ok(pattern)
-    } else {
-        Err((
-            clause.location,
-            "Native bytecode cases do not support guards or alternative patterns.",
-        ))
-    }
-}
-
-fn record_constructor(expr: &Expr) -> Option<(u16, u16)> {
-    match expr {
-        Expr::Var {
-            constructor:
-                ValueConstructor {
-                    variant:
-                        ValueConstructorVariant::Record {
-                            variant_index,
-                            arity,
-                            ..
-                        },
-                    ..
-                },
-            ..
-        }
-        | Expr::ModuleSelect {
-            constructor:
-                ModuleValueConstructor::Record {
-                    variant_index,
-                    arity,
-                    ..
-                },
-            ..
-        } => Some((*variant_index, *arity)),
-        _ => None,
-    }
-}
-
-fn narrow(value: impl TryInto<u16>, location: SrcSpan, error: &'static str) -> Result<u16> {
-    value.try_into().map_err(|_| (location, error))
+fn narrow(value: impl TryInto<u16>, span: SrcSpan, error: &'static str) -> Result<u16> {
+    value.try_into().map_err(|_| (span, error))
 }

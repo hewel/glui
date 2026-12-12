@@ -8,6 +8,7 @@ pub type Style {
   TextColor(Int)
   Background(Int)
   Hover(List(Style))
+  Start
 }
 
 pub fn p(units: Int) -> Style {
@@ -44,4 +45,8 @@ pub fn bg(rgb: Int) -> Style {
 
 pub fn hover(styles: List(Style)) -> Style {
   Hover(styles)
+}
+
+pub fn start() -> Style {
+  Start
 }

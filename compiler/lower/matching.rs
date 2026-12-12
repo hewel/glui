@@ -1,0 +1,282 @@
+use super::*;
+use crate::{
+    analyse::Inferred,
+    ast::{Pattern, TypedClauseGuard},
+};
+
+impl<'a> Emitter<'_, 'a> {
+    pub(super) fn case(
+        &mut self,
+        subjects: &'a [Expr],
+        clauses: &'a [TypedClause],
+        span: SrcSpan,
+        dst: Option<Reg>,
+    ) -> Result<()> {
+        let subjects = subjects
+            .iter()
+            .map(|subject| self.expr(subject))
+            .collect::<Result<Vec<_>>>()?;
+        let mut candidates = clauses
+            .iter()
+            .flat_map(|clause| clause.patterns().map(move |patterns| (clause, patterns)))
+            .peekable();
+        if candidates.peek().is_none() {
+            return Err((span, "Expected at least one native case clause."));
+        }
+        let mut exits = Vec::new();
+        let mut failures = Some(Vec::new());
+        while let Some((clause, patterns)) = candidates.next() {
+            self.patch_failures(failures.as_deref().unwrap_or_default(), clause.location)?;
+            if let Some(failures) = &mut failures {
+                failures.clear();
+            }
+            if patterns.len() != subjects.len() {
+                return Err((
+                    clause.location,
+                    "Native case pattern count does not match the subjects.",
+                ));
+            }
+            self.scoped(|this| {
+                for (pattern, &operand) in patterns.iter().zip(&subjects) {
+                    this.pattern(pattern, operand, &mut failures)?;
+                }
+                if let Some(guard) = &clause.guard {
+                    let src = this.guard(guard)?;
+                    this.test(src, 1, guard.location(), &mut failures)?;
+                }
+                if let Some(dst) = dst {
+                    let value = this.read(&clause.then)?;
+                    this.frame.code.push(Op::Move(dst, value));
+                } else {
+                    this.return_expr(&clause.then)?;
+                }
+                Ok(())
+            })?;
+            if failures.as_ref().is_none_or(Vec::is_empty) {
+                // This pattern and guard always succeed; later clauses are unreachable.
+                break;
+            }
+            if dst.is_some() && candidates.peek().is_some() {
+                exits.push(self.frame.code.len());
+                self.frame.code.push(Op::Jump(0));
+            }
+        }
+        if !exits.is_empty() {
+            let end = self.pc(span)?;
+            for jump in exits {
+                let Some(place) = self.frame.code.get_mut(jump) else {
+                    return Err((span, "Invalid native bytecode case exit."));
+                };
+                *place = Op::Jump(end);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_tag(&mut self, src: Reg, tag: u16, span: SrcSpan) -> Result<usize> {
+        let success = narrow(
+            self.frame.code.len() + 1,
+            span,
+            "Bytecode branch target is too large.",
+        )?;
+        let at = self.frame.code.len();
+        self.frame
+            .code
+            .push(Op::SwitchTag(src, vec![(tag, success)], None));
+        Ok(at)
+    }
+
+    pub(super) fn patch_failures(&mut self, failures: &[usize], span: SrcSpan) -> Result<()> {
+        if !failures.is_empty() {
+            let target = self.pc(span)?;
+            for &index in failures {
+                let Some(Op::SwitchTag(_, _, fallback)) = self.frame.code.get_mut(index) else {
+                    return Err((span, "Expected a native case branch."));
+                };
+                *fallback = Some(target);
+            }
+        }
+        Ok(())
+    }
+
+    fn test(
+        &mut self,
+        src: Reg,
+        tag: u16,
+        span: SrcSpan,
+        failures: &mut Option<Vec<usize>>,
+    ) -> Result<()> {
+        if let Some(failures) = failures {
+            failures.push(self.check_tag(src, tag, span)?);
+        }
+        Ok(())
+    }
+
+    // `None` means an irrefutable let pattern: Gleam already verified that it matches.
+    pub(super) fn pattern(
+        &mut self,
+        pattern: &'a TypedPattern,
+        operand: Operand,
+        failures: &mut Option<Vec<usize>>,
+    ) -> Result<()> {
+        let span = pattern.location();
+        match pattern {
+            Pattern::Discard { .. } => Ok(()),
+            Pattern::Variable { name, .. } => {
+                self.frame.locals.push((name.as_str(), operand));
+                Ok(())
+            }
+            Pattern::Assign { name, pattern, .. } => {
+                self.pattern(pattern, operand, failures)?;
+                self.frame.locals.push((name.as_str(), operand));
+                Ok(())
+            }
+            Pattern::Constructor {
+                constructor: Inferred::Known(constructor),
+                arguments,
+                ..
+            } => {
+                if failures.is_some() && !(matches!(operand, Operand::Model) && self.project_model)
+                {
+                    let src = self.value(operand, span)?;
+                    let tag = Intrinsic::record(
+                        (constructor.module.as_str(), constructor.name.as_str()),
+                        constructor.constructor_index,
+                    )
+                    .tag(span)?;
+                    self.test(src, tag, span, failures)?;
+                }
+                // Labelled fields, including generated spread discards, are in declaration order.
+                for (index, arg) in arguments.iter().enumerate() {
+                    self.pattern_field(&arg.value, operand, index, failures)?;
+                }
+                Ok(())
+            }
+            Pattern::Tuple { elements, .. } => {
+                for (index, pattern) in elements.iter().enumerate() {
+                    self.pattern_field(pattern, operand, index, failures)?;
+                }
+                Ok(())
+            }
+            Pattern::List { elements, tail, .. } => {
+                let mut list = operand;
+                for (index, head) in elements.iter().enumerate() {
+                    // A list test depends on shape, not on a fixed model field.
+                    let src = self.value(list, span)?;
+                    self.test(src, 1, head.location(), failures)?;
+                    self.pattern_field(head, Operand::Register(src), 0, failures)?;
+                    if index + 1 != elements.len()
+                        || tail.is_none()
+                        || tail
+                            .as_ref()
+                            .is_some_and(|t| !matches!(t.pattern, Pattern::Discard { .. }))
+                    {
+                        list = Operand::Register(self.emit(span, |dst| Op::Field(dst, src, 1))?);
+                    }
+                }
+                if let Some(tail) = tail {
+                    self.pattern(&tail.pattern, list, failures)?;
+                } else if failures.is_some() {
+                    let src = self.value(list, span)?;
+                    self.test(src, 0, span, failures)?;
+                }
+                Ok(())
+            }
+            Pattern::Int { int_value, .. } => {
+                if failures.is_some() {
+                    let expected = self.integer(int_value.to_i64(), span)?;
+                    self.literal_pattern(operand, expected, span, failures)?;
+                }
+                Ok(())
+            }
+            Pattern::String { value, .. } => {
+                if failures.is_some() {
+                    let expected = self.text(value, span)?;
+                    self.literal_pattern(operand, expected, span, failures)?;
+                }
+                Ok(())
+            }
+            _ => Err((span, "Unsupported pattern in native bytecode.")),
+        }
+    }
+
+    fn pattern_field(
+        &mut self,
+        pattern: &'a TypedPattern,
+        src: Operand,
+        index: usize,
+        failures: &mut Option<Vec<usize>>,
+    ) -> Result<()> {
+        if !matches!(pattern, Pattern::Discard { .. }) {
+            let field = self.field(src, index, pattern.location())?;
+            self.pattern(pattern, Operand::Register(field), failures)?;
+        }
+        Ok(())
+    }
+
+    fn literal_pattern(
+        &mut self,
+        operand: Operand,
+        expected: Reg,
+        span: SrcSpan,
+        failures: &mut Option<Vec<usize>>,
+    ) -> Result<()> {
+        let src = self.value(operand, span)?;
+        let matches = self.emit(span, |dst| Op::Eq(dst, src, expected))?;
+        self.test(matches, 1, span, failures)
+    }
+
+    fn guard(&mut self, guard: &'a TypedClauseGuard) -> Result<Reg> {
+        let span = guard.location();
+        match guard {
+            TypedClauseGuard::Block { value, .. } => self.guard(value),
+            TypedClauseGuard::BinaryOperator {
+                operator,
+                left,
+                right,
+                ..
+            } => self.binary(
+                *operator,
+                span,
+                |this| this.guard(left),
+                |this| this.guard(right),
+            ),
+            TypedClauseGuard::Not { expression, .. } => {
+                let src = self.guard(expression)?;
+                self.emit(span, |dst| Op::Not(dst, src))
+            }
+            TypedClauseGuard::Var { .. } => {
+                let value = self.guard_container(guard)?;
+                self.value(value, span)
+            }
+            TypedClauseGuard::TupleIndex { tuple, index, .. } => {
+                let operand = self.guard_container(tuple)?;
+                self.field(operand, *index, span)
+            }
+            TypedClauseGuard::FieldAccess {
+                container,
+                index: Some(index),
+                ..
+            } => {
+                let operand = self.guard_container(container)?;
+                self.field(operand, *index, span)
+            }
+            TypedClauseGuard::ModuleSelect { literal, .. }
+            | TypedClauseGuard::Constant(literal) => self.constant(literal, span),
+            _ => Err((span, "Unsupported case guard in native bytecode.")),
+        }
+    }
+
+    fn guard_container(&mut self, guard: &'a TypedClauseGuard) -> Result<Operand> {
+        match guard {
+            TypedClauseGuard::Block { value, .. } => self.guard_container(value),
+            TypedClauseGuard::Var { name, .. } => {
+                let span = guard.location();
+                self.frame
+                    .resolve(name.as_str(), span)?
+                    .ok_or((span, "Unbound variable in native case guard."))
+            }
+            _ => self.guard(guard).map(Operand::Register),
+        }
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "ui-bytecode"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bitcode = { version = "=0.6.9", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }

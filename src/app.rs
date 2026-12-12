@@ -1,24 +1,44 @@
-use anyhow::{Context, Result, bail, ensure};
-use anyrender::ImageRenderer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    rc::Rc,
+};
+
+use anyhow::{Context, Result, ensure};
 use peniko::Color;
+use ui_bytecode::{Content, Kind, Package, Program, Template};
+use ui_vm::{Value, Vm};
 
-use crate::bytecode::Package;
-use crate::machine::Machine;
-use crate::template::{self, Kind, Node, Template};
-
+mod fragment;
 mod paint;
+mod smoke;
 mod window;
 
-const SIZE: (u32, u32) = (420, 300);
+use fragment::{Fragment, Identity};
+type NodeId = u64;
 
+#[derive(Default)]
 struct Scene {
     nodes: Vec<Node>,
-    styles: Vec<Style>,
-    bindings: Vec<(usize, usize)>,
+    index: HashMap<NodeId, usize>,
+    // Preorder offset of each compiled site, followed by a sentinel.
+    offsets: Vec<usize>,
 }
 
-#[derive(Clone, Copy)]
+struct Node {
+    id: NodeId,
+    identity: Identity,
+    parent: Option<usize>,
+    kind: Kind,
+    style: Style,
+    text: String,
+    placeholder: String,
+    click: Option<Value>,
+    input: Option<Value>,
+    render: Option<Value>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Style {
     bg: Option<Color>,
     hover_bg: Option<Color>,
@@ -29,10 +49,11 @@ struct Style {
     radius: f32,
     width: Option<f32>,
     height: Option<f32>,
+    start: bool,
 }
 
-impl From<template::Style> for Style {
-    fn from(s: template::Style) -> Self {
+impl From<ui_bytecode::Style> for Style {
+    fn from(s: ui_bytecode::Style) -> Self {
         let rgb = |value: u32| {
             let [_, r, g, b] = value.to_be_bytes();
             Color::from_rgb8(r, g, b)
@@ -47,142 +68,335 @@ impl From<template::Style> for Style {
             radius: s.radius.into(),
             width: s.width.map(f32::from),
             height: s.height.map(f32::from),
+            start: s.start,
         }
     }
+}
+
+impl Scene {
+    fn node(&self, id: NodeId) -> Option<&Node> {
+        self.index.get(&id).map(|&i| &self.nodes[i])
+    }
+
+    fn reindex(&mut self) {
+        self.index.clear();
+        self.index.extend(
+            self.nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (node.id, index)),
+        );
+    }
+
+    fn range(&self, site: usize) -> std::ops::Range<usize> {
+        self.offsets[site]..self.offsets[site + 1]
+    }
+}
+
+#[derive(Default)]
+struct Dependencies {
+    fields: BTreeMap<u16, Vec<usize>>,
+    whole: Vec<usize>,
+    dirty: Vec<usize>,
+}
+
+impl Dependencies {
+    fn new(program: &Program) -> Self {
+        let mut deps = Self::default();
+        for (index, slot) in program.slots.iter().enumerate() {
+            if let Some(fields) = &slot.reads {
+                for &field in fields {
+                    deps.fields.entry(field).or_default().push(index);
+                }
+            } else {
+                deps.whole.push(index);
+            }
+        }
+        deps
+    }
+
+    fn schedule(&mut self, vm: &mut Vm, previous: &Value, next: &Value) -> Result<()> {
+        self.dirty.clear();
+        if !self.whole.is_empty() {
+            if vm.same(previous, next)? {
+                return Ok(());
+            }
+            self.dirty.extend_from_slice(&self.whole);
+        }
+        for (&field, users) in &self.fields {
+            if !vm.same(previous.field(field)?, next.field(field)?)? {
+                self.dirty.extend_from_slice(users);
+            }
+        }
+        self.dirty.sort_unstable();
+        self.dirty.dedup();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Label(usize),
+    Click(usize),
+    Input(usize),
+    Fragment(usize),
+}
+
+enum Change {
+    Label(usize, Value),
+    Click(usize, Value),
+    Input(usize, Value),
+    Fragment(usize, Fragment),
 }
 
 struct App {
-    vm: Machine,
+    title: String,
+    size: (u32, u32),
+    vm: Vm,
+    model: Value,
+    deps: Dependencies,
+    targets: Vec<Target>,
+    next_id: NodeId,
+    pending: Vec<Change>,
     scene: Scene,
     painter: paint::Painter,
-    hovered: Option<usize>,
-    focused: Option<usize>,
-    pressed: Option<usize>,
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    pressed: Option<NodeId>,
 }
 
-pub(super) fn run(package: Package, smoke: bool) -> Result<()> {
-    let Template {
-        nodes,
-        styles,
-        bindings,
-    } = package.template;
-    ensure!(!nodes.is_empty(), "empty UI template");
-    for (i, node) in nodes.iter().enumerate() {
-        ensure!(node.style < styles.len(), "invalid style on node {i}");
-        ensure!(
-            match node.parent {
-                None => i == 0 && matches!(node.kind, Kind::Column | Kind::Row),
-                Some(p) => p < i && matches!(nodes[p].kind, Kind::Column | Kind::Row),
-            },
-            "invalid parent on node {i}"
-        );
-        ensure!(
-            node.click.is_some() == (node.kind == Kind::Button),
-            "invalid button binding on node {i}"
-        );
-    }
-    for &(index, _) in &bindings {
-        ensure!(
-            nodes
-                .get(index)
-                .is_some_and(|node| matches!(node.kind, Kind::Text | Kind::Button)),
-            "invalid text node {index}"
-        );
-    }
-    let mut app = App {
-        vm: Machine::new(package.program)?,
-        scene: Scene {
-            nodes,
-            styles: styles.into_iter().map(Style::from).collect(),
-            bindings,
-        },
-        painter: paint::Painter::default(),
-        hovered: None,
-        focused: None,
-        pressed: None,
-    };
-    app.refresh()?;
-    if smoke { app.smoke() } else { window::run(app) }
+pub(super) fn run(package: Package) -> Result<()> {
+    window::run(App::new(package)?)
+}
+
+pub(super) fn smoke(package: Package, scenario: Option<&Path>) -> Result<()> {
+    smoke::run(App::new(package)?, scenario)
 }
 
 impl App {
-    fn activate(&mut self, index: usize) -> Result<()> {
-        let id = self.scene.nodes[index]
-            .click
-            .context("missing click binding")?;
-        self.vm.click(id)?;
-        self.refresh()
+    fn new(package: Package) -> Result<Self> {
+        let deps = Dependencies::new(&package.program);
+        let mut vm = Vm::new(package.program)?;
+        vm.begin();
+        let model = vm.call(vm.program().init, &[])?;
+        let mut app = Self {
+            title: package.window.title,
+            size: (package.window.width.into(), package.window.height.into()),
+            vm,
+            model,
+            deps,
+            targets: Vec::new(),
+            next_id: 1,
+            pending: Vec::new(),
+            scene: Scene::default(),
+            painter: paint::Painter::default(),
+            hovered: None,
+            focused: None,
+            pressed: None,
+        };
+        app.mount(package.template)?;
+        Ok(app)
     }
 
-    fn refresh(&mut self) -> Result<()> {
-        for &(node, slot) in &self.scene.bindings {
-            let next = self.vm.text(slot)?;
-            let current = &mut self.scene.nodes[node].text;
-            if current != next {
-                next.clone_into(current);
-                self.painter.invalidate(node);
+    fn mount(&mut self, template: Template) -> Result<()> {
+        ensure!(!template.sites.is_empty(), "empty UI template");
+        let mut targets = vec![None; self.vm.program().slots.len()];
+        let mut open = Vec::new();
+        for (site, spec) in template.sites.into_iter().enumerate() {
+            let start = self.scene.nodes.len();
+            let parent = match spec.parent {
+                None => {
+                    ensure!(site == 0, "multiple UI roots");
+                    None
+                }
+                Some(p) => {
+                    while open.last().is_some_and(|&index| index != p) {
+                        open.pop();
+                    }
+                    ensure!(open.last() == Some(&p), "invalid parent at site {site}");
+                    Some(self.scene.offsets[p])
+                }
+            };
+            self.scene.offsets.push(start);
+            let mut bind = |slot: usize, target| -> Result<Value> {
+                let target_slot = targets.get_mut(slot).context("invalid UI binding")?;
+                ensure!(
+                    target_slot.replace(target).is_none(),
+                    "duplicate binding {slot}"
+                );
+                let function = self.vm.program().slots[slot].function;
+                self.vm
+                    .call(function, &[&self.model])
+                    .with_context(|| format!("mounting slot {slot}"))
+            };
+            match spec.content {
+                Content::Element {
+                    kind,
+                    style,
+                    mut text,
+                    placeholder,
+                    binding,
+                    click,
+                    input,
+                } => {
+                    let container = matches!(kind, Kind::Column | Kind::Row);
+                    ensure!(
+                        container || parent.is_some(),
+                        "root must be a row or column"
+                    );
+                    ensure!(
+                        click.is_some() == matches!(kind, Kind::Button | Kind::Input)
+                            && input.is_some() == (kind == Kind::Input),
+                        "invalid event binding at site {site}"
+                    );
+                    if container {
+                        open.push(site);
+                    }
+                    if let Some(slot) = binding {
+                        ensure!(!container, "container with text binding");
+                        bind(slot, Target::Label(site))?
+                            .text()?
+                            .clone_into(&mut text);
+                    }
+                    let click = click.map(|s| bind(s, Target::Click(site))).transpose()?;
+                    let input = input.map(|s| bind(s, Target::Input(site))).transpose()?;
+                    let style = *template.styles.get(style).context("invalid style index")?;
+                    self.scene.nodes.push(Node {
+                        id: self.next_id,
+                        identity: Identity::Root,
+                        parent,
+                        kind,
+                        text,
+                        placeholder,
+                        style: style.into(),
+                        click,
+                        input,
+                        render: None,
+                    });
+                    self.next_id += 1;
+                }
+                Content::Fragment(slot) => {
+                    let value = bind(slot, Target::Fragment(site))?;
+                    let tree = Fragment::plan(
+                        &mut self.vm,
+                        &mut self.next_id,
+                        &self.scene.nodes,
+                        start..start,
+                        parent,
+                        &value,
+                    )?;
+                    tree.mount(&mut self.scene.nodes);
+                }
             }
         }
+        self.targets = targets
+            .into_iter()
+            .collect::<Option<_>>()
+            .context("unbound UI slot")?;
+        self.scene.offsets.push(self.scene.nodes.len());
+        self.scene.reindex();
         Ok(())
     }
 
-    fn smoke(mut self) -> Result<()> {
-        let [(value, _)] = self.scene.bindings.as_slice() else {
-            bail!("expected one counter binding")
-        };
-        let value = *value;
-        let mut renderer = VelloCpuImageRenderer::new(SIZE.0, SIZE.1);
-        let mut frame = Vec::new();
-        let render =
-            |app: &mut Self, renderer: &mut VelloCpuImageRenderer, buffer: &mut Vec<u8>| {
-                renderer.reset();
-                renderer.render_to_vec(
-                    |target| {
-                        app.painter
-                            .paint(&app.scene, target, SIZE, 1.0, None, None, None);
-                    },
-                    buffer,
-                );
-            };
-        render(&mut self, &mut renderer, &mut frame);
-        ensure!(
-            self.scene.nodes[value].text == "0",
-            "expected zero on mount"
-        );
-        let initial = frame.clone();
-        for (label, expected) in [
-            ("增加", "1"),
-            ("减少", "0"),
-            ("减少", "-1"),
-            ("归零", "0"),
-            ("归零", "0"),
-        ] {
-            let id = self
-                .scene
-                .nodes
-                .iter()
-                .position(|n| n.click.is_some() && n.text == label)
-                .with_context(|| format!("missing button: {label}"))?;
-            let (x, y) = self.painter.center(id);
-            ensure!(self.painter.hit(x, y) == Some(id), "missed {label}");
-            self.activate(id)?;
-            render(&mut self, &mut renderer, &mut frame);
-            ensure!(
-                self.scene.nodes[value].text == expected,
-                "wrong value after {label}"
-            );
-            ensure!(
-                (frame == initial) == (expected == "0"),
-                "wrong pixels after {label}"
-            );
-            println!("{label} → {expected}");
+    fn activate(&mut self, id: NodeId) -> Result<()> {
+        let msg = self
+            .scene
+            .node(id)
+            .and_then(|node| node.click.clone())
+            .context("stale click target")?;
+        self.vm.begin();
+        self.update(msg)
+    }
+
+    fn input(&mut self, id: NodeId, text: String) -> Result<()> {
+        let change = self
+            .scene
+            .node(id)
+            .and_then(|node| node.input.as_ref())
+            .context("stale input target")?;
+        self.vm.begin();
+        let msg = self.vm.apply(change, &[&Value::Text(Rc::new(text))])?;
+        self.update(msg)
+    }
+
+    fn update(&mut self, msg: Value) -> Result<()> {
+        let next = self
+            .vm
+            .call(self.vm.program().update, &[&self.model, &msg])?;
+        self.deps.schedule(&mut self.vm, &self.model, &next)?;
+        // Finish all fallible work before publishing either the model or the scene.
+        self.pending.clear();
+        let mut next_id = self.next_id;
+        for &slot in &self.deps.dirty {
+            let function = self.vm.program().slots[slot].function;
+            let value = self
+                .vm
+                .call(function, &[&next])
+                .with_context(|| format!("refreshing slot {slot}"))?;
+            self.pending.push(match self.targets[slot] {
+                Target::Label(site) => {
+                    value.text()?;
+                    Change::Label(site, value)
+                }
+                Target::Click(site) => Change::Click(site, value),
+                Target::Input(site) => Change::Input(site, value),
+                Target::Fragment(site) => {
+                    let range = self.scene.range(site);
+                    let parent = self.scene.nodes[range.start].parent;
+                    let fragment = Fragment::plan(
+                        &mut self.vm,
+                        &mut next_id,
+                        &self.scene.nodes,
+                        range,
+                        parent,
+                        &value,
+                    )?;
+                    Change::Fragment(site, fragment)
+                }
+            });
         }
-        println!(
-            "Gleam native smoke OK: {} nodes, {} styles, {} text binding",
-            self.scene.nodes.len(),
-            self.scene.styles.len(),
-            self.scene.bindings.len()
-        );
+        self.model = next;
+        self.next_id = next_id;
+        // A later fragment may use offsets from the old tree. Commit right-to-left.
+        self.pending.sort_unstable_by_key(|change| {
+            std::cmp::Reverse(match change {
+                Change::Label(site, _)
+                | Change::Click(site, _)
+                | Change::Input(site, _)
+                | Change::Fragment(site, _) => *site,
+            })
+        });
+        let mut structural = false;
+        for change in self.pending.drain(..) {
+            match change {
+                Change::Label(site, value) => {
+                    let node = &mut self.scene.nodes[self.scene.offsets[site]];
+                    let text = value.text().expect("label already validated");
+                    if text != node.text {
+                        text.clone_into(&mut node.text);
+                        self.painter.invalidate(node.id);
+                    }
+                }
+                Change::Click(site, msg) => {
+                    self.scene.nodes[self.scene.offsets[site]].click = Some(msg)
+                }
+                Change::Input(site, change) => {
+                    self.scene.nodes[self.scene.offsets[site]].input = Some(change)
+                }
+                Change::Fragment(site, tree) => {
+                    structural |= tree.commit(site, &mut self.scene, &mut self.painter)
+                }
+            }
+        }
+        if structural {
+            self.scene.reindex();
+            self.painter.structure_changed();
+            for state in [&mut self.hovered, &mut self.focused, &mut self.pressed] {
+                if state.is_some_and(|id| !self.scene.index.contains_key(&id)) {
+                    *state = None;
+                }
+            }
+        }
         Ok(())
     }
 }

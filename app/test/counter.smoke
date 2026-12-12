@@ -1,0 +1,15 @@
+see 0
+click 增加
+see 1
+changed
+click 减少
+see 0
+initial
+click 减少
+see -1
+changed
+click 归零
+see 0
+initial
+click 归零
+initial
