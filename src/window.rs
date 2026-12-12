@@ -2,7 +2,6 @@ use std::rc::Rc;
 use std::task::Context as TaskContext;
 
 use anyhow::{Context, Result};
-use anyrender_vello_cpu::VelloCpuWindowRenderer;
 use blitz_dom::{DocGuard, DocGuardMut, Document, EventDriver, EventHandler, NodeId};
 use blitz_shell::{BlitzApplication, BlitzShellProxy, ControlFlow, EventLoop, WindowConfig};
 use blitz_traits::events::{DomEvent, DomEventData, EventState, UiEvent};
@@ -11,8 +10,12 @@ use winit::window::WindowAttributes;
 
 use crate::{App, Event, Mount, Nodes, Target};
 
+#[cfg(feature = "gpu")]
+mod renderer;
+
 impl App<'_> {
-    /// Run a native Vello CPU window on the calling UI thread until close or failure.
+    /// Run a native window on the calling UI thread. Prefer hardware Vello and
+    /// fall back to CPU rendering without remounting the document.
     pub fn run(&self) -> Result<()> {
         let mount = self.mount()?;
         let error = Rc::clone(&mount.error);
@@ -26,9 +29,17 @@ impl App<'_> {
             .with_title(self.title)
             .with_decorations(self.decorations)
             .with_surface_size(LogicalSize::new(self.size.0, self.size.1));
+        #[cfg(feature = "gpu")]
+        let renderer = renderer::Renderer::new(
+            event_loop.owned_display_handle(),
+            app.proxy.clone(),
+            mount.document().id(),
+        );
+        #[cfg(not(feature = "gpu"))]
+        let renderer = anyrender_vello_cpu::VelloCpuWindowRenderer::new();
         app.add_window(WindowConfig::with_attributes(
             Box::new(mount),
-            VelloCpuWindowRenderer::new(),
+            renderer,
             attributes,
         ));
         let result = event_loop.run_app(Box::new(app));
