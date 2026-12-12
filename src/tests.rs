@@ -3,8 +3,7 @@ use super::*;
 fn fixture(click: &str) -> String {
     format!(
         r#"
-    globalThis.prototypeTurn = function (encoded) {{
-        const {{ type, id, value }} = JSON.parse(encoded);
+    globalThis.blitzTurn = function (type, id, value, height) {{
         const ops = [];
         switch (type) {{
             case 'mount':
@@ -17,13 +16,13 @@ fn fixture(click: &str) -> String {
                 ops.push(['setText',2,value]);
                 break;
             case 'scroll':
-                ops.push(['setText',2,value.top + '/' + value.height]);
+                ops.push(['setText',2,value + '/' + height]);
                 break;
             case 'dispose':
                 ops.push(['remove',1]);
                 break;
         }}
-        return JSON.stringify(ops);
+        return ops;
     }};"#
     )
 }

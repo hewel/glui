@@ -116,7 +116,9 @@ export function start(mount: Mount, vocabulary = blitz) {
     }
   }
 
-  function turn(type: string, id: number, value: unknown) {
+  globalThis.blitzTurn = (type, id, value, height) => {
+    // The native caller consumes the returned array synchronously, before the next call.
+    ops.length = committed = 0
     switch (type) {
       case "mount": {
         if (scope !== undefined) throw new Error("Already mounted")
@@ -134,7 +136,7 @@ export function start(mount: Mount, vocabulary = blitz) {
         for (let node = nodes.get(id); node !== undefined; node = node.parent) {
           const handler = node.handlers?.[type]
           if (handler === undefined) continue
-          node.dispatch!(type, handler, value)
+          node.dispatch!(type, handler, type === "scroll" ? { top: value, height } : value)
           break
         }
         break
@@ -155,15 +157,13 @@ export function start(mount: Mount, vocabulary = blitz) {
     if (committed !== ops.length) throw new Error("Uncommitted native operation")
     return ops
   }
-
-  globalThis.prototypeTurn = (encoded) => {
-    const request = JSON.parse(encoded)
-    const result = JSON.stringify(turn(request.type, request.id, request.value))
-    ops.length = committed = 0
-    return result
-  }
 }
 
 declare global {
-  var prototypeTurn: (encoded: string) => string
+  var blitzTurn: (
+    type: "mount" | "click" | "input" | "scroll" | "dispose",
+    id: number,
+    value?: string | number,
+    height?: number
+  ) => Op[]
 }

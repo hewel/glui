@@ -2,8 +2,12 @@ use std::borrow::Cow;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
+mod direct;
+#[cfg(test)]
 mod json;
 
+pub(crate) use direct::decode;
+#[cfg(test)]
 pub(crate) use json::decode_json;
 
 pub(crate) type Id = u32;
