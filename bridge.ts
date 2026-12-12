@@ -4,18 +4,12 @@ import * as Scope from "effect/Scope"
 import * as Renderer from "../../ui/packages/ui/src/Renderer.ts"
 import type * as View from "../../ui/packages/ui/src/View.ts"
 import { CurrentExecutor } from "../../ui/packages/ui/src/internal/executor.ts"
+import { encoder, type Op } from "./encoder.ts"
 
 export const blitz: View.Vocabulary<View.Elements & { readonly Host: never }> = {
   name: "blitz",
   tags: {}
 }
-
-type Op =
-  | ["el", id: number, tag: string]
-  | ["text" | "setText", id: number, text: string]
-  | ["attr", id: number, name: string, value: string | null]
-  | ["insert", parent: number, id: number, before: number | null]
-  | ["remove", id: number]
 
 type Handle = {
   readonly id: number
@@ -45,7 +39,7 @@ function detach(node: Handle) {
 export function start(mount: Mount, vocabulary = blitz) {
   const root: Handle = { id: 0 }
   const nodes = new Map<number, Handle>()
-  const ops: Op[] = []
+  const ops = encoder()
   const tasks: Array<() => void> = []
   const executor = { scheduler: undefined, schedule: (task: () => void) => { tasks.push(task) } }
   let nextId = 1
@@ -70,19 +64,19 @@ export function start(mount: Mount, vocabulary = blitz) {
     runsMounts: false,
     createElement(tag) {
       const node = allocate()
-      ops.push(["el", node.id, tag])
+      ops.el(node.id, tag)
       return node
     },
     createText(text) {
       const node = allocate()
-      ops.push(["text", node.id, text])
+      ops.text(node.id, text)
       return node
     },
     setText(node, text) {
-      ops.push(["setText", node.id, text])
+      ops.setText(node.id, text)
     },
     setAttr(node, name, value) {
-      ops.push(["attr", node.id, name, value ?? null])
+      ops.attr(node.id, name, value ?? null)
     },
     setProp(_node, name) {
       throw new Error(`Blitz does not support the property ${name}; use attributes instead`)
@@ -98,12 +92,12 @@ export function start(mount: Mount, vocabulary = blitz) {
       else previous.next = node
       if (before === undefined) parent.last = node
       else before.previous = node
-      ops.push(["insert", parent.id, node.id, before?.id ?? null])
+      ops.insert(parent.id, node.id, before?.id ?? null)
     },
     remove(node) {
       detach(node)
       forget(node)
-      ops.push(["remove", node.id])
+      ops.remove(node.id)
     },
     parentOf: (node) => node.parent,
     nextOf: (node) => node.next,
@@ -116,9 +110,10 @@ export function start(mount: Mount, vocabulary = blitz) {
     }
   }
 
-  globalThis.blitzTurn = (type, id, value, height) => {
-    // The native caller consumes the returned array synchronously, before the next call.
-    ops.length = committed = 0
+  globalThis.blitzTurn = (type, id, value, height, words) => {
+    // The previous batch has been consumed synchronously before this entry.
+    ops.begin(words)
+    committed = 0
     switch (type) {
       case "mount": {
         if (scope !== undefined) throw new Error("Already mounted")
@@ -155,7 +150,7 @@ export function start(mount: Mount, vocabulary = blitz) {
     for (let i = 0; i < tasks.length; i++) tasks[i]!()
     tasks.length = 0
     if (committed !== ops.length) throw new Error("Uncommitted native operation")
-    return ops
+    return ops.finish()
   }
 }
 
@@ -164,6 +159,7 @@ declare global {
     type: "mount" | "click" | "input" | "scroll" | "dispose",
     id: number,
     value?: string | number,
-    height?: number
+    height?: number,
+    words?: Uint32Array
   ) => Op[]
 }

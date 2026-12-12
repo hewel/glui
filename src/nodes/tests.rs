@@ -1,16 +1,10 @@
 use blitz_dom::{DocumentConfig, LocalName};
-use blitz_html::HtmlDocument;
 
 use super::*;
 
 fn fixture() -> (BaseDocument, Nodes) {
-    let document = HtmlDocument::from_html(
-        "<!doctype html><html><head></head><body></body></html>",
-        DocumentConfig::default(),
-    )
-    .into_inner();
-    let nodes = Nodes::new(document.find_body_node().unwrap().id);
-    (document, nodes)
+    let (document, body) = crate::new_document(DocumentConfig::default(), "");
+    (document, Nodes::new(body))
 }
 
 fn element(id: Id, tag: &'static str) -> Op<'static> {
@@ -128,6 +122,60 @@ fn updates_text_and_attributes_without_replacing_nodes() {
     document.clear_changes();
     commit(&mut document, &mut nodes, &[]);
     assert!(!document.has_changes());
+}
+
+#[test]
+fn repeated_inline_styles_are_independent_before_and_after_layout() {
+    let (mut document, mut nodes) = fixture();
+    let style = |id| Op::Attr(id, "style".into(), Some("width: 32px".into()));
+    commit(
+        &mut document,
+        &mut nodes,
+        &[
+            element(1, "div"),
+            style(1),
+            append(ROOT, 1),
+            element(2, "div"),
+            Op::Attr(2, "class".into(), Some("cell".into())),
+            style(2),
+            append(ROOT, 2),
+            element(3, "div"),
+            style(3),
+            append(ROOT, 3),
+        ],
+    );
+    let [first, second, third] = [1, 2, 3].map(|id| nodes.native(id).unwrap());
+    document.set_style_property(first, "width", "64px");
+    document.resolve_at_time_origin();
+    assert_eq!(document.resolved_style_value(first, "width"), "64px");
+    assert_eq!(document.resolved_style_value(second, "width"), "32px");
+    assert_eq!(
+        document
+            .get_node(second)
+            .unwrap()
+            .element_data()
+            .unwrap()
+            .attr(local_name!("style")),
+        Some("width: 32px")
+    );
+
+    document.set_style_property(second, "width", "48px");
+    document.resolve_at_time_origin();
+    assert_eq!(document.resolved_style_value(second, "width"), "48px");
+    assert_eq!(document.resolved_style_value(third, "width"), "32px");
+
+    commit(
+        &mut document,
+        &mut nodes,
+        &[
+            Op::Attr(3, "style".into(), None),
+            style(3),
+            Op::Attr(3, "style".into(), Some("width: 16px".into())),
+        ],
+    );
+    document.resolve_at_time_origin();
+    assert_eq!(document.resolved_style_value(second, "width"), "48px");
+    assert_eq!(document.resolved_style_value(third, "width"), "16px");
 }
 
 #[test]

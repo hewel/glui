@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "maxOps": 65536,
+  "operations": {
+    "el": ["id", "tag"],
+    "text": ["id", "string"],
+    "setText": ["id", "string"],
+    "attr": ["id", "attr", "string?"],
+    "insert": ["id", "id", "id?"],
+    "remove": ["id"]
+  },
+  "tags": ["div", "span", "button", "input", "section", "p"],
+  "attributes": ["class", "id", "type", "style", "value", "title", "placeholder", "aria-label", "aria-expanded", "data-state"]
+}

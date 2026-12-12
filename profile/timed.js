@@ -1,7 +1,9 @@
 // Only the profiler wraps the application. Keep both timers and the outer envelope identical.
 {
+  const json = globalThis.blitzJson
+  const micro = globalThis.blitzMicro
   const dispatch = globalThis.blitzTurn
-  globalThis.blitzTurn = function(type, id, value, height) {
+  globalThis.blitzTurn = function(type, id, value, height, words) {
     if (json) {
       const request = JSON.parse(type)
       type = request.type
@@ -13,10 +15,12 @@
       }
     }
     const start = performance.now()
-    const ops = dispatch(type, id, value, height)
+    const ops = dispatch(type, id, value, height, words)
     const rendered = performance.now()
     const result = json ? JSON.stringify(ops) : ops
     const encoded = performance.now()
-    return [result, rendered - start, encoded - rendered]
+    // Synthetic turns do nothing but emit commands. Include the writer itself,
+    // not just JSON.stringify, in the transport comparison.
+    return micro ? [result, 0, encoded - start] : [result, rendered - start, encoded - rendered]
   }
 }

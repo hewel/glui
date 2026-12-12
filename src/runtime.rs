@@ -1,13 +1,12 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use ibex_compile::{CompileOptions, compile_source};
 use ibex_seam::{HostRoot, RunOutcome};
 use ibex_value::Value;
 use ibex_vm::{Vm, VmConfig, VmError, object::get_prop_result};
-#[cfg(test)]
+#[cfg(any(test, feature = "gui-bench"))]
 use serde_json::json;
 
-use crate::Event;
 use crate::protocol::{self, Id, Op};
+use crate::{Event, Script, compile::compile};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Request<'a> {
@@ -33,7 +32,7 @@ impl Request<'_> {
         KINDS[self.kind()]
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "gui-bench"))]
     fn encode(self) -> String {
         let kind = self.name();
         match self {
@@ -67,22 +66,44 @@ fn failure(error: VmError) -> anyhow::Error {
 }
 
 impl Runtime {
-    pub(crate) fn new(source: &str, fuel: u64) -> Result<Self> {
-        let code = compile_source(
-            source,
-            &CompileOptions {
-                filename: "app.js".into(),
-                is_typescript: false,
-                ..Default::default()
-            },
-        )
-        .map_err(|_| anyhow!("compiling application script failed"))?;
+    #[cfg(all(test, feature = "gui-bench"))]
+    fn new(source: &str, fuel: u64) -> Result<Self> {
+        Self::initialize(Script::Source(source), fuel, |_| Ok(()))
+    }
+
+    pub(super) fn initialize(
+        script: Script<'_>,
+        fuel: u64,
+        mut sample: impl FnMut(&'static str) -> Result<()>,
+    ) -> Result<Self> {
+        // Ibex takes ownership of the module bytes for the lifetime of this realm.
+        let code = match script {
+            Script::Source(source) => compile(source, "app.js")
+                .map_err(|_| anyhow!("compiling application script failed"))?,
+            Script::Bytecode(code) => code.to_vec(),
+            #[cfg(feature = "gui-bench")]
+            Script::Program(program) => program.code().to_vec(),
+        };
+        sample(if matches!(script, Script::Source(_)) {
+            "compile"
+        } else {
+            "bytecode"
+        })?;
         let mut vm = Vm::new(VmConfig::default()).map_err(failure)?;
         ibex_web_core::install(&mut vm).context("installing Ibex Web Core")?;
+        sample("ibex")?;
         vm.set_fuel_budget(30_000_000);
+        #[cfg(feature = "gui-bench")]
+        if let Script::Program(program) = script {
+            program.install_payload(&mut vm)?;
+        }
         vm.run_module(code)
             .map_err(failure)
             .context("loading application script")?;
+        #[cfg(feature = "gui-bench")]
+        if let Script::Program(program) = script {
+            program.finish_load(&mut vm)?;
+        }
         let name = vm.roots.atoms.intern("blitzTurn");
         let global = Value::from_object(vm.roots.intrinsics.global_obj);
         let entry = get_prop_result(&mut vm, global, name, None)
@@ -98,6 +119,7 @@ impl Runtime {
                 Ok(vm.pin_host_root(Value::from_string(string), 0))
             })
             .collect::<Result<_>>()?;
+        sample("effect")?;
         Ok(Self {
             vm,
             dispatcher,
@@ -157,7 +179,7 @@ impl Runtime {
         protocol::decode(&self.vm, result).context("decode")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "gui-bench"))]
     fn json_argument(&mut self, request: Request<'_>) -> Result<Value> {
         self.vm
             .alloc_str(&request.encode())
@@ -166,7 +188,11 @@ impl Runtime {
     }
 }
 
+#[cfg(feature = "gui-bench")]
+pub(crate) mod candidates;
 #[cfg(test)]
 mod comparison;
+#[cfg(feature = "gui-bench")]
+mod frame;
 #[cfg(all(test, feature = "gui-bench"))]
 mod profile;

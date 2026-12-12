@@ -4,8 +4,9 @@ import { elements, type Spec } from "../../../gui-bench/apps/effect-shared/data.
 import { OrderList } from "../../../gui-bench/apps/effect-shared/orders.ts"
 import { start } from "../bridge.ts"
 
-// The Rust fixture embeds the same immutable gui-bench payload before either VM starts.
-declare const benchSpec: typeof Spec.Type
+// The payload varies per VM; the same module handles every scenario and row count.
+declare const blitzPayload: string
+const benchSpec: typeof Spec.Type = JSON.parse(blitzPayload)
 const props = { spec: benchSpec }
 if (benchSpec.scenario === "app") {
   start((root) => Renderer.mount(Dashboard, props, root), elements)

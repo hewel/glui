@@ -1,11 +1,5 @@
-use std::time::Duration;
-
 use anyhow::{Context, Result, bail, ensure};
-use blitz_dom::{BaseDocument, Document, NodeId};
-use blitz_traits::events::{
-    BlitzPointerEvent, BlitzPointerId, MouseEventButton, PointerCoords, UiEvent, UiEventData,
-};
-use blitz_traits::time::Timestamp;
+use blitz_dom::{BaseDocument, NodeId};
 use ibex_blitz::Mount;
 
 pub fn smoke(mut mount: Mount) -> Result<()> {
@@ -51,50 +45,8 @@ fn counter(document: &BaseDocument, expected: &str) -> Result<(NodeId, NodeId)> 
 }
 
 fn smoke_click(document: &mut Mount) -> Result<(NodeId, NodeId)> {
-    let (identity, rect) = {
-        let mut dom = document.inner_mut();
-        dom.resolve_at_time_origin();
-        let identity = counter(&dom, "Count: 0")?;
-        let rect = dom
-            .get_client_bounding_rect(identity.0)
-            .context("button has no layout")?;
-        ensure!(
-            rect.width > 0.0 && rect.height > 0.0,
-            "button has empty layout"
-        );
-        (identity, rect)
-    };
-
-    let x = (rect.x + rect.width / 2.0) as f32;
-    let y = (rect.y + rect.height / 2.0) as f32;
-    let mut pointer = BlitzPointerEvent {
-        id: BlitzPointerId::mouse(),
-        is_primary: true,
-        coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
-        },
-        button: MouseEventButton::Main,
-        buttons: MouseEventButton::Main.into(),
-        mods: Default::default(),
-        details: Default::default(),
-        element: Default::default(),
-        active_pointers: Default::default(),
-    };
-    document.handle_ui_event(UiEvent::new(
-        UiEventData::PointerDown(pointer.clone()),
-        Timestamp::ZERO,
-    ));
-    pointer.buttons = Default::default();
-    document.handle_ui_event(UiEvent::new(
-        UiEventData::PointerUp(pointer),
-        Timestamp::ZERO + Duration::from_millis(1),
-    ));
-
+    let identity = counter(document.document(), "Count: 0")?;
+    crate::pointer::click(document, identity.0)?;
     if let Some(error) = document.take_error() {
         return Err(error);
     }

@@ -24,6 +24,7 @@ impl App<'_> {
         let mut app = BlitzApplication::new(proxy, queue);
         let attributes = WindowAttributes::default()
             .with_title(self.title)
+            .with_decorations(self.decorations)
             .with_surface_size(LogicalSize::new(self.size.0, self.size.1));
         app.add_window(WindowConfig::with_attributes(
             Box::new(mount),

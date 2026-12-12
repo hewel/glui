@@ -42,6 +42,13 @@ fn text(mount: &Mount) -> &str {
 }
 
 #[test]
+fn bytecode_never_falls_back_to_source_on_bad_input() {
+    let script = fixture("");
+    let error = App::from_bytecode(script.as_bytes()).mount().err().unwrap();
+    assert!(format!("{error:#}").contains("bytecode verification failed"));
+}
+
+#[test]
 fn stale_events_do_not_reach_a_new_mount_with_the_same_ids() -> Result<()> {
     let script = fixture("ops.push(['setText',2,'clicked']);");
     let app = App::new(&script);

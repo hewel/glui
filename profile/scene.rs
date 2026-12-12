@@ -1,4 +1,4 @@
-use crate::App;
+use crate::{App, Program};
 
 #[path = "../../../gui-bench/apps/shared/cli.rs"]
 #[rustfmt::skip]
@@ -16,17 +16,13 @@ const CSS: &str = concat!(
     include_str!("../../../gui-bench/apps/effect-blitz/src/dashboard.css"),
 );
 
-pub(crate) fn script(scenario: cli::Scenario) -> String {
-    let data = payload::payload(scenario);
-    format!(
-        "const benchSpec={data};\n{}",
-        include_str!("../build/dashboard.js")
-    )
-}
+pub(crate) use payload::payload as data;
 
-pub(crate) fn app(script: &str) -> App<'_> {
-    let mut app = App::new(script);
+pub(crate) fn app(program: &Program) -> App<'_> {
+    let mut app = program.app();
     app.size = SIZE;
+    // The runner's hit targets and layout probes are in client coordinates.
+    app.decorations = false;
     app.css = CSS;
     app.fuel = 2_000_000_000;
     app

@@ -8,8 +8,10 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "paths": {
-      "effect/*": ["../../ui/packages/ui/node_modules/effect/dist/*"]
+      "effect/*": ["../../ui/packages/ui/node_modules/effect/dist/*"],
+      "lusx-ts": ["../../lui/packages/lusx-ts/dist/index"],
+      "lusx-ts/*": ["../../lui/packages/lusx-ts/dist/*"]
     }
   },
-  "include": ["app.ts"]
+  "include": ["app.ts", "styles/*.ts", "numeric.ts", "frame.ts"]
 }

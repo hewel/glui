@@ -2,13 +2,14 @@
 mod scene;
 
 use anyhow::Result;
-use ibex_blitz::App;
+use ibex_blitz::{App, Program};
 use scene::{cli, dashboard};
 
 fn main() -> Result<()> {
     let scenario = cli::from_env("dashboard");
-    let script = scene::script(scenario);
-    let mut app = scene::app(&script);
+    let codec = std::env::var("BLITZ_CODEC").unwrap_or_else(|_| "direct".into());
+    let program = Program::dashboard(&codec, &scene::data(scenario))?;
+    let mut app = scene::app(&program);
     app.title = scenario.title();
     app.run()
 }
@@ -21,8 +22,8 @@ mod tests {
 
     #[test]
     fn committed_ime_text_filters_the_dashboard_without_replacing_the_editor() -> Result<()> {
-        let script = scene::script(cli::Scenario::App { count: 30 });
-        let mut mount = scene::app(&script).mount()?;
+        let program = Program::dashboard("direct", &scene::data(cli::Scenario::App { count: 30 }))?;
+        let mut mount = scene::app(&program).mount()?;
         mount.inner_mut().resolve_at_time_origin();
         let input = mount.document().query_selector(".search").unwrap().unwrap();
         assert!(mount.document().query_selector(".order").unwrap().is_some());
@@ -45,8 +46,11 @@ mod tests {
 
     #[test]
     fn pending_scroll_replaces_only_the_virtual_window() -> Result<()> {
-        let script = scene::script(cli::Scenario::List { count: 10_000 });
-        let mut mount = scene::app(&script).mount()?;
+        let program = Program::dashboard(
+            "direct",
+            &scene::data(cli::Scenario::List { count: 10_000 }),
+        )?;
+        let mut mount = scene::app(&program).mount()?;
         mount.inner_mut().resolve_at_time_origin();
         let page = mount
             .document()

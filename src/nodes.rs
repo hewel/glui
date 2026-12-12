@@ -1,7 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::sync::atomic::Ordering;
 
 use anyhow::{Result, anyhow, ensure};
-use blitz_dom::{BaseDocument, Namespace, Node, NodeId, QualName, ns};
+use blitz_dom::{BaseDocument, ElementData, Namespace, Node, NodeId, QualName, local_name, ns};
 
 use crate::protocol::{Id, MAX_OPS, Op};
 
@@ -13,6 +14,14 @@ pub(crate) struct Nodes {
     logical_to_native: HashMap<Id, NodeId>,
     native_to_logical: HashMap<NodeId, Id>,
     issued: Id,
+}
+
+// Called only between create_element and its first non-attribute operation.
+fn fresh_element(document: &mut BaseDocument, node: NodeId) -> &mut ElementData {
+    document
+        .get_node_mut(node)
+        .and_then(Node::element_data_mut)
+        .expect("newly created element")
 }
 
 impl Nodes {
@@ -73,6 +82,9 @@ impl Nodes {
             return Ok(());
         }
         let mut document = document.mutate();
+        // Borrow style strings only for this replay, never across VM calls or documents.
+        let mut styles = HashMap::new();
+        let mut initial_attrs_end = 0;
         for (index, op) in ops.iter().enumerate() {
             let resolve = |id| {
                 self.native(id)
@@ -81,10 +93,20 @@ impl Nodes {
             };
             match op {
                 Op::Element(id, tag) => {
-                    let node = document.create_element(
-                        QualName::new(None, ns!(html), tag.as_ref().into()),
-                        Vec::new(),
-                    );
+                    let node = document
+                        .create_element(QualName::new(None, ns!(html), tag.local()), Vec::new());
+                    // Effect emits initial attributes immediately after creation.
+                    // Reserve below ThinVec's four-slot minimum for small elements;
+                    // repeated writes to one name must not inflate the reservation.
+                    let count = ops[index + 1..]
+                        .iter()
+                        .take(4)
+                        .take_while(|op| matches!(op, Op::Attr(target, _, Some(_)) if target == id))
+                        .count();
+                    initial_attrs_end = index + 1 + count;
+                    if count > 0 {
+                        fresh_element(document.doc, node).attrs.reserve_exact(count);
+                    }
                     self.record(*id, node);
                 }
                 Op::Text(id, text) => {
@@ -95,12 +117,49 @@ impl Nodes {
                     let node = resolve(*id)?;
                     document.set_node_text(node, text);
                 }
+                // Detached nodes have no style snapshots or selector matches yet.
+                // All subsequent edits go through Blitz's usual invalidation path.
+                Op::Attr(id, name, Some(css))
+                    if index < initial_attrs_end && &**name == "style" =>
+                {
+                    let node = resolve(*id)?;
+                    let name = QualName::new(None, ns!(), local_name!("style"));
+                    match styles.entry(css.as_ref()) {
+                        Entry::Occupied(entry) => {
+                            let data = fresh_element(document.doc, node);
+                            data.attrs.set(name, css);
+                            data.style_attribute = Some(Clone::clone(entry.get()));
+                        }
+                        Entry::Vacant(entry) => {
+                            document.set_attribute(node, name, css);
+                            let block = fresh_element(document.doc, node)
+                                .style_attribute
+                                .clone()
+                                .expect("Blitz parsed the style attribute");
+                            // CSSOM must copy before writing, even if no style
+                            // traversal has marked this declaration as shared yet.
+                            block
+                                .read_with(&document.doc.guard().read())
+                                .immutable
+                                .store(true, Ordering::Relaxed);
+                            entry.insert(block);
+                        }
+                    }
+                }
                 Op::Attr(id, name, value) => {
                     let node = resolve(*id)?;
-                    let name = QualName::new(None, Namespace::default(), name.as_ref().into());
+                    let name = QualName::new(None, Namespace::default(), name.local());
                     match value {
                         Some(value) => document.set_attribute(node, name, value),
                         None => document.clear_attribute(node, name),
+                    }
+                }
+                #[cfg(feature = "gui-bench")]
+                Op::Variable(id, name, value) => {
+                    let node = resolve(*id)?;
+                    match value {
+                        Some(value) => document.set_style_property(node, name, value),
+                        None => document.remove_style_property(node, name),
                     }
                 }
                 Op::Insert(parent, id, before) => {
@@ -189,16 +248,20 @@ impl Preflight<'_> {
                 }
                 Ok(())
             }
-            Op::Attr(id, _, _) => {
-                unrooted(*id)?;
-                if self.node(*id)?.kind != Kind::Element {
-                    return Err("attribute update requires an element");
-                }
-                Ok(())
-            }
+            Op::Attr(id, _, _) => self.element(*id),
+            #[cfg(feature = "gui-bench")]
+            Op::Variable(id, ..) => self.element(*id),
             Op::Insert(parent, id, before) => self.insert(*parent, *id, *before),
             Op::Remove(id) => self.remove(*id),
         }
+    }
+
+    fn element(&self, id: Id) -> Validation<()> {
+        unrooted(id)?;
+        if self.node(id)?.kind != Kind::Element {
+            return Err("attribute update requires an element");
+        }
+        Ok(())
     }
 
     fn create(&mut self, id: Id, kind: Kind, index: usize) -> Validation<()> {

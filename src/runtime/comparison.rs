@@ -4,16 +4,7 @@ use super::*;
 use crate::{App, Mount};
 
 // No codec fallback in a live VM: each side runs the same bundle in a fresh realm.
-const JSON_ENTRY: &str = r#"
-{
-    const turn = globalThis.blitzTurn;
-    globalThis.blitzTurn = function (encoded) {
-        const r = JSON.parse(encoded);
-        return JSON.stringify(r.type === 'scroll'
-            ? turn(r.type, r.id, r.value.top, r.value.height)
-            : turn(r.type, r.id, r.value));
-    };
-}"#;
+const JSON_ENTRY: &str = include_str!("../../profile/json.js");
 
 pub(super) fn same_tree(left: &Mount, right: &Mount) {
     fn visit(a: &Mount, b: &Mount, id: Id) -> usize {
@@ -44,7 +35,8 @@ pub(super) fn same_tree(left: &Mount, right: &Mount) {
 #[test]
 fn counter_has_identical_commits_and_stable_identity_across_collections() -> Result<()> {
     let bundle = include_str!("../../build/app.js");
-    let mut direct = App::new(bundle).initialize()?;
+    let mut direct =
+        App::from_bytecode(include_bytes!(concat!(env!("OUT_DIR"), "/app.ibc"))).initialize()?;
     let mut json = App::new(&format!("{bundle}\n{JSON_ENTRY}")).initialize()?;
     let mut a = direct.runtime.take().unwrap();
     let mut b = json.runtime.take().unwrap();
