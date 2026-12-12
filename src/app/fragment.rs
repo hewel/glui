@@ -108,12 +108,11 @@ impl Fragment {
             if let Some(old) = scene.node(node.id) {
                 interaction_changed |= old.attrs.modal != node.attrs.modal
                     || old.attrs.disabled != node.attrs.disabled;
-                if old.style != node.style
-                    || old.text != node.text
+                let content_changed = old.text != node.text
                     || old.placeholder != node.placeholder
-                    || old.attrs != node.attrs
-                {
-                    painter.invalidate(node.id);
+                    || old.attrs != node.attrs;
+                if content_changed || old.style != node.style {
+                    painter.mark_changed(node.id, content_changed);
                 }
             }
         }

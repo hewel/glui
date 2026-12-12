@@ -167,7 +167,7 @@ impl Painter {
             .viewport
             .is_none_or(|(size, scale)| f64::from(size.0) / scale != logical_width)
             || self.system_dark != self.resolved_dark;
-        let refresh_sources = std::mem::take(&mut self.layout_dirty)
+        let refresh_all = std::mem::take(&mut self.refresh_all)
             || structure_changed
             || viewport_changed
             || resolve_all;
@@ -182,6 +182,10 @@ impl Painter {
         let old_zoom = self.viewport.map_or(scale, |(_, old)| old);
         self.viewport = Some((size, scale));
         self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+        if refresh_all {
+            // Queued preorder indices describe the old tree.
+            self.invalidated.clear();
+        }
         let Some(&root) = self.order.first() else {
             self.visible.clear();
             return;
@@ -196,23 +200,28 @@ impl Painter {
                 .modal
                 .map(|start| start..self.nodes[&scene.nodes[start].id].subtree_end),
             viewport_changed,
-            refresh_sources,
+            refresh_sources: refresh_all || !self.invalidated.is_empty(),
             resolve_all,
             layout_changed: tree_changed || viewport_changed,
             geometry_changed: false,
         };
-        if refresh_sources {
+        if refresh_all {
             for node in &scene.nodes {
-                self.refresh_node(node, &mut pass, false);
+                let inherited = node
+                    .parent
+                    .is_some_and(|p| self.nodes[&scene.nodes[p].id].inherited_changed);
+                self.refresh_node(node, &mut pass, inherited);
             }
+        } else {
+            self.apply_changes(scene, &mut pass, previous);
+        }
+        if pass.refresh_sources {
             self.assets.trim();
             self.assets.start_pending();
-        } else {
-            self.apply_interaction(scene, &mut pass, previous);
         }
         if !pass.layout_changed {
             if pass.geometry_changed {
-                self.update_geometry();
+                self.update_visible();
             }
             return;
         }
@@ -293,54 +302,23 @@ impl Painter {
             item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
             item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
             item.clamp_scroll();
-            let Some(label) = &mut item.label else {
-                continue;
-            };
-            let content = content_rect_parts(item.rect, &item.style, scale);
-            if label.needs_fit(content, item.wrap) {
-                let actual_asset = item
-                    .asset
-                    .as_ref()
-                    .is_some_and(|slot| slot.ready().is_some());
-                let value = ValueForText::new(node, actual_asset).map_or("", |v| v.value);
-                // Editable text keeps all its indices even when visually clipped.
-                let mut text_style = item.style.text;
-                if node.kind == super::Kind::Input && text_style.wrap == TextWrap::Truncate {
-                    text_style.wrap = TextWrap::NoWrap;
-                }
-                label.fit(
-                    &mut self.shaper,
-                    value,
-                    text_style,
-                    zoom,
-                    content,
-                    item.wrap,
-                );
-                label.offset = super::text::frame(
-                    label.visible(),
-                    content,
-                    text_style,
-                    item.wrap,
-                    item.multiline,
-                    None,
-                );
-            }
+            item.fit_label(node, &mut self.shaper, scale);
         }
         self.update_geometry();
     }
 
-    fn apply_interaction(&mut self, scene: &Scene, pass: &mut LayoutPass, previous: Interaction) {
-        let mut indices = self.interaction.candidates(previous).map(|id| {
-            id.and_then(|id| self.nodes.get(&id))
-                .map_or(usize::MAX, |item| item.index)
-        });
+    fn apply_changes(&mut self, scene: &Scene, pass: &mut LayoutPass, previous: Interaction) {
+        let mut indices = std::mem::take(&mut self.invalidated);
+        indices.extend(
+            self.interaction
+                .candidates(previous)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| self.nodes.get(&id).map(|item| item.index)),
+        );
         indices.sort_unstable();
-        let mut last = usize::MAX;
-        for index in indices.into_iter().take_while(|&index| index != usize::MAX) {
-            if index == last {
-                continue;
-            }
-            last = index;
+        indices.dedup();
+        for index in indices.drain(..) {
             let node = &scene.nodes[index];
             if !self.refresh_node(node, pass, false) {
                 continue;
@@ -358,6 +336,7 @@ impl Painter {
                 }
             }
         }
+        self.invalidated = indices;
     }
 
     fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, inherited: bool) -> bool {
@@ -365,8 +344,6 @@ impl Painter {
         let parent = old.parent.map(|id| &self.nodes[&id]);
         let parent_style = parent.map(|item| &item.style);
         let stacking = parent_style.is_some_and(|style| style.stack);
-        let inherited = inherited
-            || (pass.refresh_sources && parent.is_some_and(|item| item.inherited_changed));
         let (disabled, blocked) = if pass.refresh_sources {
             let disabled = node.attrs.disabled || parent.is_some_and(|item| item.disabled);
             let blocked = disabled
@@ -430,8 +407,9 @@ impl Painter {
         let style_changed = resolved.as_ref().is_some_and(|style| *style != item.style);
         // Stacking also changes the placement of direct children, even when
         // the inherited text and palette are unchanged.
-        item.inherited_changed =
-            style_changed && (!item.style.inherits_like(style) || item.style.stack != style.stack);
+        item.inherited_changed = disabled != item.disabled
+            || (style_changed
+                && (!item.style.inherits_like(style) || item.style.stack != style.stack));
         item.states = states;
         item.state_mask = state_mask;
         let needs_flex = parent_changed
@@ -443,7 +421,7 @@ impl Painter {
         if item.blocked != blocked || style_changed || pass.scroll_scale.is_some() || item.dirty {
             *item.fragment.get_mut() = None;
         }
-        pass.geometry_changed |= item.style.shadow.is_some() != style.shadow.is_some()
+        let geometry_changed = item.style.shadow.is_some() != style.shadow.is_some()
             || item.style.translate != style.translate
             || item.style.rotate != style.rotate
             || item.style.scale != style.scale;
@@ -465,16 +443,37 @@ impl Painter {
                 asset_changed = true;
             }
         }
-        let needs_rebuild = item.dirty
+        item.dirty = false;
+        let needs_rebuild = std::mem::take(&mut item.content_dirty)
             || asset_changed
             || pass.scroll_scale.is_some()
             || item.style.text != style.text
             || item.kind != Some(node.kind);
         if needs_rebuild {
-            item.wrap = wraps(node, style);
+            let wrap = wraps(node, style);
+            // Without wrapping the measured size is independent of the parent
+            // constraints. Equal metrics leave all of Taffy's cached answers valid.
+            let old_size = if !pass.layout_changed
+                && !wrap
+                && !item.wrap
+                && !asset_changed
+                && item.kind == Some(node.kind)
+            {
+                item.label.as_mut().map(|label| {
+                    label.measure(
+                        None,
+                        AvailableSpace::MaxContent,
+                        false,
+                        pass.zoom,
+                        node.kind == Kind::Input,
+                    )
+                })
+            } else {
+                None
+            };
+            item.wrap = wrap;
             item.multiline = node.attrs.mode == "multiline";
             *item.fragment.get_mut() = None;
-            item.dirty = false;
             item.kind = Some(node.kind);
             let measured = item.label.is_some() || item.asset.is_some() || asset_changed;
             let is_asset = item
@@ -492,7 +491,18 @@ impl Painter {
             } else {
                 item.label = None;
             }
-            if measured || item.label.is_some() {
+            if let (Some(old), Some(label)) = (old_size, &mut item.label)
+                && old
+                    == label.measure(
+                        None,
+                        AvailableSpace::MaxContent,
+                        false,
+                        pass.zoom,
+                        node.kind == Kind::Input,
+                    )
+            {
+                self.editor_dirty = true;
+            } else if measured || item.label.is_some() {
                 self.tree.mark_dirty(item.taffy).unwrap();
                 pass.layout_changed = true;
             }
@@ -516,33 +526,57 @@ impl Painter {
         if let Some(scale) = pass.scroll_scale {
             item.scroll *= scale;
         }
-        item.inherited_changed
+        if needs_rebuild && !pass.layout_changed {
+            item.fit_label(node, &mut self.shaper, self.viewport.unwrap().1);
+        }
+        let propagate = item.inherited_changed;
+        if geometry_changed && !pass.layout_changed {
+            pass.geometry_changed = true;
+            let mut next = Some(node.id);
+            while let Some(id) = next {
+                if !self.refresh_bounds(id) {
+                    break;
+                }
+                next = self.nodes[&id]
+                    .parent
+                    .filter(|parent| !self.nodes[parent].clips);
+            }
+        }
+        propagate
     }
 
     fn update_geometry(&mut self) {
-        let scale = self.viewport.unwrap().1;
-        // Child bounds already include their local transforms. A clipping
-        // container bounds its descendants regardless of their scroll offset.
-        for &id in self.order.iter().rev() {
-            let item = &self.nodes[&id];
-            let mut bounds = Some(item.rect);
-            if item.style.shadow.is_some() {
-                bounds = None;
-            } else if !item.clips {
-                let mut child = item.index + 1;
-                while child < item.subtree_end {
-                    let next = &self.nodes[&self.order[child]];
-                    bounds = bounds.zip(next.subtree_bounds).map(|(a, b)| a.union(b));
-                    if bounds.is_none() {
-                        break;
-                    }
-                    child = next.subtree_end;
-                }
-            }
-            let bounds = bounds.map(|rect| item.local_transform(scale).transform_rect_bbox(rect));
-            self.nodes.get_mut(&id).unwrap().subtree_bounds = bounds;
+        for index in (0..self.order.len()).rev() {
+            self.refresh_bounds(self.order[index]);
         }
         self.update_visible();
+    }
+
+    // Child bounds already include their local transforms. A clipping
+    // container bounds its descendants regardless of their scroll offset.
+    fn refresh_bounds(&mut self, id: NodeId) -> bool {
+        let scale = self.viewport.unwrap().1;
+        let item = &self.nodes[&id];
+        let mut bounds = Some(item.rect);
+        if item.style.shadow.is_some() {
+            bounds = None;
+        } else if !item.clips {
+            let mut child = item.index + 1;
+            while child < item.subtree_end {
+                let next = &self.nodes[&self.order[child]];
+                bounds = bounds.zip(next.subtree_bounds).map(|(a, b)| a.union(b));
+                if bounds.is_none() {
+                    break;
+                }
+                child = next.subtree_end;
+            }
+        }
+        let bounds = bounds.map(|rect| item.local_transform(scale).transform_rect_bbox(rect));
+        if bounds == item.subtree_bounds {
+            return false;
+        }
+        self.nodes.get_mut(&id).unwrap().subtree_bounds = bounds;
+        true
     }
 
     // Offscreen rows do not maintain world geometry on every wheel event.
@@ -618,6 +652,33 @@ impl Painter {
 }
 
 impl PaintedNode {
+    fn fit_label(&mut self, node: &Node, shaper: &mut super::Shaper, scale: f64) {
+        let Some(label) = &mut self.label else { return };
+        let content = content_rect_parts(self.rect, &self.style, scale);
+        if !label.needs_fit(content, self.wrap) {
+            return;
+        }
+        let actual_asset = self
+            .asset
+            .as_ref()
+            .is_some_and(|slot| slot.ready().is_some());
+        let value = ValueForText::new(node, actual_asset).map_or("", |v| v.value);
+        // Editable text keeps all its indices even when visually clipped.
+        let mut style = self.style.text;
+        if node.kind == Kind::Input && style.wrap == TextWrap::Truncate {
+            style.wrap = TextWrap::NoWrap;
+        }
+        label.fit(shaper, value, style, scale as f32, content, self.wrap);
+        label.offset = super::text::frame(
+            label.visible(),
+            content,
+            style,
+            self.wrap,
+            self.multiline,
+            None,
+        );
+    }
+
     fn local_transform(&self, scale: f64) -> Affine {
         let style = &self.style;
         let translation = Vec2::new(

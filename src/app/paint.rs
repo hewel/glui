@@ -59,6 +59,7 @@ struct PaintedNode {
     asset_completed: bool,
     fragment: RefCell<Option<(bool, bool, PaintFragment)>>,
     dirty: bool,
+    content_dirty: bool,
     seen: bool,
 }
 
@@ -101,6 +102,7 @@ impl PaintedNode {
             asset_completed: false,
             fragment: RefCell::new(None),
             dirty: true,
+            content_dirty: true,
             seen: false,
         }
     }
@@ -169,7 +171,8 @@ pub(crate) struct Painter {
     viewport: Option<((u32, u32), f64)>,
     bounds: Rect,
     structure_dirty: bool,
-    layout_dirty: bool,
+    refresh_all: bool,
+    invalidated: Vec<usize>,
     editor_dirty: bool,
     interaction: Interaction,
     styled_interaction: Interaction,
@@ -194,7 +197,8 @@ impl Default for Painter {
             viewport: None,
             bounds: Rect::ZERO,
             structure_dirty: false,
-            layout_dirty: false,
+            refresh_all: false,
+            invalidated: Vec::new(),
             editor_dirty: false,
             interaction: Interaction::default(),
             styled_interaction: Interaction::default(),
@@ -209,22 +213,30 @@ impl Default for Painter {
 
 impl Painter {
     pub(crate) fn invalidate(&mut self, id: NodeId) {
+        self.mark_changed(id, true);
+    }
+
+    pub(super) fn mark_changed(&mut self, id: NodeId, content_changed: bool) {
         if let Some(item) = self.nodes.get_mut(&id) {
-            item.dirty = true;
-            self.layout_dirty = true;
+            if !item.dirty {
+                self.invalidated.push(item.index);
+                item.dirty = true;
+            }
+            item.content_dirty |= content_changed;
         }
     }
 
     pub(crate) fn structure_changed(&mut self) {
         self.structure_dirty = true;
-        self.layout_dirty = true;
+        self.refresh_all = true;
     }
 
     /// Whether toggling hover may change this node or its descendants in the
     /// prepared viewport. Call after preparing for the current scene and size.
     /// Pointer effects and the pressed overlay are handled by the caller.
     pub(crate) fn hover_affects_paint(&self, id: NodeId) -> bool {
-        self.layout_dirty
+        self.refresh_all
+            || !self.invalidated.is_empty()
             || self.viewport.is_none()
             || self.interaction != self.styled_interaction
             || self.resource_generation != Some(crate::resources::generation())
@@ -273,7 +285,7 @@ impl Painter {
     pub(super) fn set_system_dark(&mut self, dark: bool) {
         if self.system_dark != dark {
             self.system_dark = dark;
-            self.layout_dirty = true;
+            self.refresh_all = true;
         }
     }
 
@@ -329,7 +341,7 @@ impl Painter {
 
     pub(crate) fn poll_assets(&mut self) -> bool {
         let updated = self.assets.poll();
-        self.layout_dirty |= updated;
+        self.refresh_all |= updated;
         updated
     }
 
@@ -346,13 +358,15 @@ impl Painter {
             for item in self.nodes.values_mut() {
                 item.asset = None;
                 item.dirty = true;
+                item.content_dirty = true;
             }
-            self.layout_dirty = true;
+            self.refresh_all = true;
             if let Some(diagnostic) = &mut self.diagnostic {
                 diagnostic.viewport = None;
             }
         }
-        if self.layout_dirty
+        if self.refresh_all
+            || !self.invalidated.is_empty()
             || self.viewport != Some((size, scale))
             || self.interaction != self.styled_interaction
         {
@@ -1360,6 +1374,37 @@ mod tests {
         let (x, y) = painter.center(3);
         assert_eq!(painter.hit(x, y), Some(3));
         assert_eq!(painter.rect(3).unwrap().x0, second.x0 - 16.0);
+    }
+
+    #[test]
+    fn local_transform_can_bring_an_overflowing_child_back_into_view() {
+        let button = |dx| {
+            node(
+                3,
+                Kind::Button,
+                Some(2),
+                &[("width", 36), ("height", 24), ("translate", dx)],
+            )
+        };
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Row, None, &[("start", 0), ("overflow", 1)]),
+                node(4, Kind::Row, Some(0), &[("width", 140)]),
+                node(2, Kind::Row, Some(0), &[("width", 36), ("height", 24)]),
+                button(0),
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (100, 24), 1.0);
+        assert_eq!(painter.visible_rect(3), None);
+        for (offset, expected) in [(-120, Some(3)), (0, None)] {
+            scene.nodes[3] = button(offset);
+            painter.mark_changed(3, false);
+            painter.prepare(&scene, (100, 24), 1.0);
+            assert_eq!(painter.hit(30.0, 12.0), expected);
+        }
     }
 
     #[test]
