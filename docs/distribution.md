@@ -46,6 +46,8 @@ gleam-ui diagnostics --project counter-app
 
 Native windows prefer a hardware GPU and fall back to software. Set `GLEAM_UI_RENDERER=cpu` at launch to force software, or `GLEAM_UI_GPU=0` when building from source to omit GPU support from the runtime or SDK. To measure interactive performance, set `GLEAM_UI_PERF=1`, interact with a window, then close it normally. Standard error reports the renderer and per-window P50/P95 in batches of 120 frames and at backend change or close. `frame_ms` measures frame preparation through renderer return; `input_ms` starts with the first redraw-triggering input delivered for that frame. Neither measures monitor scanout. `bench` is CPU-only and offscreen.
 
+On supported Vulkan devices, native windows reuse compiled pipelines across launches in `gleam-ui/pipelines` under the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows). This cache is disposable. Missing, invalid or unwritable cache files do not disable GPU rendering. `GLEAM_UI_PERF=1` reports bytes loaded and pipeline initialization time; the driver decides whether it can reuse the data.
+
 Store application assets in `priv/`. Use paths relative to that directory, with `/` between segments, for example `asset:images/logo.png`. Symbolic links are not supported. `build` writes raw `.gui` bytecode under `build/native/`. `package` embeds that bytecode and its assets in the native executable; there is no runtime `priv/` directory or `.gui` sidecar. The executable also accepts `--inspect`, `--snapshot FILE`, `--bench`, `--diagnostics`, `--dump`, and `--smoke [SCENARIO]` directly.
 
 ## Produce installers locally

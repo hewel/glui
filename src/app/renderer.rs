@@ -6,9 +6,7 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Rect, Shape};
 
 #[cfg(feature = "gpu")]
-use anyrender::WindowRenderer;
-#[cfg(feature = "gpu")]
-use std::sync::atomic::{AtomicBool, Ordering};
+mod gpu;
 
 /// Native presentation uses Vello/wgpu when built with `gpu` and a hardware
 /// adapter is available, otherwise a Vello CPU rasterizer and softbuffer.
@@ -23,15 +21,13 @@ pub(super) struct Renderer {
     transparent: bool,
     #[cfg(feature = "gpu")]
     prefer_gpu: bool,
-    #[cfg(feature = "gpu")]
-    gpu_size: (u32, u32),
 }
 
 #[allow(clippy::large_enum_variant)]
 enum Backend {
     Cpu(Cpu),
     #[cfg(feature = "gpu")]
-    Gpu(Box<anyrender_vello::VelloWindowRenderer>, Arc<AtomicBool>),
+    Gpu(Box<gpu::Gpu>),
 }
 
 impl Renderer {
@@ -48,8 +44,6 @@ impl Renderer {
             transparent,
             #[cfg(feature = "gpu")]
             prefer_gpu: std::env::var("GLEAM_UI_RENDERER").as_deref() != Ok("cpu"),
-            #[cfg(feature = "gpu")]
-            gpu_size: (0, 0),
         }
     }
 
@@ -64,7 +58,11 @@ impl Renderer {
         self.size = (width, height);
         #[cfg(feature = "gpu")]
         if self.prefer_gpu {
-            let probe = || Self::probe(&window, width, height, self.transparent);
+            let probe = || {
+                crate::diagnostics::probe_gpu(|| {
+                    gpu::Gpu::new(window.clone(), width, height, self.transparent)
+                })
+            };
             // Linux exposes the surface handles directly. Other platforms can
             // marshal handle access back to the event loop, so never join a
             // worker there. Gleam, input and layout stay on the UI thread.
@@ -82,10 +80,9 @@ impl Renderer {
                 prepare();
                 backend
             };
-            if let Some((gpu, lost)) = backend {
+            if let Some(gpu) = backend {
                 self.window = Some(window);
-                self.backend = Some(Backend::Gpu(gpu, lost));
-                self.gpu_size = (width, height);
+                self.backend = Some(Backend::Gpu(gpu));
                 return Ok(());
             }
             eprintln!("Gleam UI: hardware GPU unavailable, using CPU rendering");
@@ -97,45 +94,6 @@ impl Renderer {
         prepare();
         self.backend = Some(Backend::Cpu(Cpu::new(window)?));
         Ok(())
-    }
-
-    #[cfg(feature = "gpu")]
-    fn probe(
-        window: &Arc<dyn WindowHandle>,
-        width: u32,
-        height: u32,
-        transparent: bool,
-    ) -> Option<(Box<anyrender_vello::VelloWindowRenderer>, Arc<AtomicBool>)> {
-        // Native Vello reports adapter/surface failures by panicking. Keep
-        // this boundary on the probing thread, separate from UI failures.
-        crate::diagnostics::probe_gpu(|| {
-            let options = anyrender_vello::VelloRendererOptions::new()
-                .base_color(if transparent {
-                    peniko::Color::TRANSPARENT
-                } else {
-                    peniko::Color::WHITE
-                })
-                .composite_alpha_mode(if transparent {
-                    anyrender::CompositeAlphaMode::Transparent
-                } else {
-                    anyrender::CompositeAlphaMode::Opaque
-                });
-            let mut gpu = Box::new(anyrender_vello::VelloWindowRenderer::with_options(options));
-            gpu.resume(window.clone(), width, height, || {});
-            if !gpu.complete_resume() {
-                return None;
-            }
-            let handle = gpu.current_device_handle()?;
-            if handle.adapter.get_info().device_type == anyrender_vello::wgpu::DeviceType::Cpu {
-                return None;
-            }
-            let lost = Arc::new(AtomicBool::new(false));
-            let flag = lost.clone();
-            handle
-                .device
-                .set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
-            Some((gpu, lost))
-        })
     }
 
     pub(crate) fn is_gpu(&self) -> bool {
@@ -162,18 +120,13 @@ impl Renderer {
     pub(super) fn render(&mut self, app: &mut super::App, scale: f64, active: bool) -> Result<()> {
         let (width, height) = self.size;
         #[cfg(feature = "gpu")]
-        if let Some(Backend::Gpu(gpu, lost)) = &mut self.backend {
-            if !lost.load(Ordering::Acquire)
-                && gpu_call(|| {
-                    if self.gpu_size != (width, height) {
-                        gpu.set_size(width, height);
-                    }
-                    gpu.render(|target| paint(app, target, self.size, scale, active));
+        if let Some(Backend::Gpu(gpu)) = &mut self.backend {
+            if gpu_call(|| {
+                gpu.render(width, height, |target| {
+                    paint(app, target, self.size, scale, active)
                 })
-                .is_some()
-                && !lost.load(Ordering::Acquire)
+            }) == Some(true)
             {
-                self.gpu_size = (width, height);
                 return Ok(());
             }
             // Only repeat painting, never input processing or Gleam updates.

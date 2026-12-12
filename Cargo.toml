@@ -10,7 +10,7 @@ publish = false
 
 [features]
 default = ["gpu"]
-gpu = ["dep:anyrender_vello"]
+gpu = ["dep:anyrender_vello", "dep:crc32fast", "dep:pollster", "dep:vello", "dep:wgpu_context"]
 
 [dependencies]
 accesskit = "0.25.2"
@@ -23,6 +23,7 @@ base64 = "0.22"
 bytemuck = "1"
 cap-fs-ext = "3"
 cap-std = "3"
+crc32fast = { version = "1", optional = true }
 global-hotkey = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 kurbo = "0.13"
@@ -32,6 +33,7 @@ notify-rust = "4"
 open = "5"
 parley = { version = "0.14", features = ["bytemuck", "complex-scripts"] }
 peniko = "0.6"
+pollster = { version = "1", optional = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6.2"
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
@@ -50,6 +52,8 @@ ui-vm = { path = "crates/vm" }
 unicode-segmentation = "1"
 ureq = "3"
 url = "2"
+vello = { version = "0.12", features = ["wgpu"], optional = true }
+wgpu_context = { version = "0.11", optional = true }
 winit = "=0.31.0-beta.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]

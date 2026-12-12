@@ -80,6 +80,8 @@ fn action(label: String, msg: Msg) -> ui.Node(Msg) {
 
 用 `GLEAM_UI_PERF=1 ./gleam-ui run --entry grid` 打开真实窗口，滚动、点击或输入后正常关闭。终端显示实际使用的后端，每 120 帧、后端切换和关闭时按窗口输出本批 P50、P95。`frame_ms` 从准备绘制到渲染器返回；`input_ms` 从收到触发重绘的首个输入算到同一终点，每帧只采样一次，包含事件处理和等待重绘的时间。两者都不测屏幕实际亮起时间。`bench` 仅测预热后 15 帧的 CPU 离屏绘制。
 
+支持管线缓存的 Vulkan 设备会在用户缓存目录的 `gleam-ui/pipelines` 下保存编译结果，供下次启动复用。`GLEAM_UI_PERF=1` 会显示读取的缓存大小和管线初始化耗时。缓存可以删除；缺失、损坏或不可写不会禁用 GPU。
+
 透明窗口需要兼容的 GPU 和桌面合成器。托盘、原生菜单和全局快捷键依赖当前桌面服务。Wayland 窗口位置由合成器管理。
 
 SDK 0.2 使用 GGUI v4。编译器、运行时与 `gleam_ui` 保持同一发行版本；升级后重新编译所有 `.gui`，不要混装构造器 ABI。`compiler/gleam.lock` 固定上游版本和摘要。更换上游请先运行 `compiler/check.sh VERSION SHA256`，只有原生场景及 Erlang 参考输出一致时才会更新固定版本。正式发布前还需在目标系统验证安装器、签名和桌面功能，见[分发说明](docs/distribution.md)。
