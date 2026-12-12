@@ -13,7 +13,10 @@ use taffy::{
 };
 use ui_bytecode::{Kind, StyleRule};
 
-use super::{Node, PaintedNode, Painter, Scene, ValueForText, contrast, contrast_ink, focusable};
+use super::{
+    Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText, contrast, contrast_ink,
+    focusable,
+};
 use crate::app::{
     access,
     style::{Dimension, Overflow, Resolved, TextAlign, TextWrap},
@@ -41,6 +44,45 @@ pub(super) fn wraps(node: &Node, style: &Resolved) -> bool {
         return false;
     }
     !matches!(style.text.wrap, TextWrap::NoWrap | TextWrap::Truncate)
+}
+
+impl Interaction {
+    fn candidates(self, previous: Self) -> [Option<NodeId>; 6] {
+        let hover_changed = self.hovered != previous.hovered;
+        let focus_changed =
+            self.focused != previous.focused || self.focus_visible != previous.focus_visible;
+        let active_changed = self.active != previous.active;
+        [
+            previous.hovered.filter(|_| hover_changed),
+            self.hovered.filter(|_| hover_changed),
+            previous.focused.filter(|_| focus_changed),
+            self.focused.filter(|_| focus_changed),
+            previous.active.filter(|_| active_changed),
+            self.active.filter(|_| active_changed),
+        ]
+    }
+
+    fn states(self, id: NodeId) -> u8 {
+        let focused = self.focused == Some(id);
+        flag(self.hovered == Some(id), StyleRule::HOVER)
+            | flag(focused, StyleRule::FOCUS)
+            | flag(focused && self.focus_visible, StyleRule::FOCUS_VISIBLE)
+            | flag(self.active == Some(id), StyleRule::ACTIVE)
+    }
+}
+
+struct LayoutPass {
+    root: NodeId,
+    viewport: Size<f32>,
+    zoom: f32,
+    logical_width: f64,
+    scroll_scale: Option<f64>,
+    structure_changed: bool,
+    viewport_changed: bool,
+    refresh_sources: bool,
+    resolve_all: bool,
+    layout_changed: bool,
+    geometry_changed: bool,
 }
 
 impl Painter {
@@ -111,9 +153,11 @@ impl Painter {
     pub(super) fn layout(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
         let structure_changed =
             std::mem::take(&mut self.structure_dirty) || self.viewport.is_none();
-        let mut layout_changed = structure_changed || self.viewport != Some((size, scale));
-        let mut geometry_changed = layout_changed;
+        let viewport_changed = self.viewport != Some((size, scale));
+        let layout_changed = structure_changed || viewport_changed;
         let resolve_all = layout_changed || self.system_dark != self.resolved_dark;
+        let refresh_sources = std::mem::take(&mut self.layout_dirty) || resolve_all;
+        let previous = std::mem::replace(&mut self.styled_interaction, self.interaction);
         self.resolved_dark = self.system_dark;
         if structure_changed {
             self.sync_tree(scene);
@@ -123,132 +167,46 @@ impl Painter {
             width: size.0 as f32,
             height: size.1 as f32,
         };
-        let logical_width = f64::from(size.0) / scale;
         let old_zoom = self.viewport.map_or(scale, |(_, old)| old);
-        let rescale = old_zoom != scale;
         self.viewport = Some((size, scale));
         self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
-        self.layout_dirty = false;
-        self.hits.clear();
+        if refresh_sources {
+            self.hits.clear();
+        }
         let Some(&root) = self.order.first() else {
             return;
         };
-
-        for node in &scene.nodes {
-            let parent = self.nodes[&node.id].parent.map(|id| &self.nodes[&id]);
-            let parent_style = parent.map(|item| &item.style);
-            let stacking = parent_style.is_some_and(|style| style.stack);
-            let disabled = node.attrs.disabled || parent.is_some_and(|item| item.disabled);
-            let allowed = !scene.blocked(node.id);
-            let states = flag(allowed && self.hovered == Some(node.id), StyleRule::HOVER)
-                | flag(allowed && self.focused == Some(node.id), StyleRule::FOCUS)
-                | flag(
-                    allowed && self.focus_visible && self.focused == Some(node.id),
-                    StyleRule::FOCUS_VISIBLE,
-                )
-                | flag(allowed && self.active == Some(node.id), StyleRule::ACTIVE)
-                | flag(disabled, StyleRule::DISABLED)
-                | flag(node.attrs.selected, StyleRule::SELECTED)
-                | flag(node.attrs.checked, StyleRule::CHECKED)
-                | flag(node.attrs.invalid, StyleRule::INVALID);
-            let old = &self.nodes[&node.id];
-            let resolve = resolve_all
-                || old.dirty
-                || old.states != states
-                || parent.is_some_and(|p| p.inherited_changed);
-            let resolved = resolve.then(|| {
-                let mut style =
-                    node.style
-                        .resolve(parent_style, states, logical_width, self.system_dark);
-                tune_style(&mut style, node, parent_style.is_none(), &mut self.shaper);
-                style
-            });
-            let item = self.nodes.get_mut(&node.id).unwrap();
-            let style = resolved.as_ref().unwrap_or(&item.style);
-            let style_changed = *style != item.style;
-            item.inherited_changed = style_changed && !item.style.inherits_like(style);
-            item.states = states;
-            let needs_flex = structure_changed
-                || rescale
-                || node.id == root
-                || style_changed
-                || item.kind != Some(node.kind)
-                || item.stacking != stacking;
-            if item.blocked == allowed || style_changed || rescale || item.dirty {
-                *item.fragment.get_mut() = None;
-            }
-            geometry_changed |= item.style.translate != style.translate
-                || item.style.rotate != style.rotate
-                || item.style.scale != style.scale;
-            item.disabled = disabled;
-            item.blocked = !allowed;
-            item.stacking = stacking;
-            if item.asset.as_ref().map_or("", |slot| slot.source.as_ref()) != node.attrs.image {
-                item.asset =
-                    (!node.attrs.image.is_empty()).then(|| self.assets.request(&node.attrs.image));
-                item.asset_completed = false;
-                item.dirty = true;
-            }
-            let completed = item.asset.as_ref().is_some_and(|slot| slot.completed());
-            if item.asset_completed != completed {
-                item.asset_completed = completed;
-                item.dirty = true;
-            }
-            let is_asset = item
-                .asset
-                .as_ref()
-                .is_some_and(|slot| slot.ready().is_some());
-            let needs_rebuild = item.dirty
-                || rescale
-                || item.style.text != style.text
-                || item.kind != Some(node.kind);
-            item.wrap = wraps(node, style);
-            item.multiline = node.attrs.mode == "multiline";
-            if needs_rebuild {
-                *item.fragment.get_mut() = None;
-                item.dirty = false;
-                item.kind = Some(node.kind);
-                if let Some(value) = ValueForText::new(node, is_asset) {
-                    item.label.get_or_insert_with(Box::default).rebuild(
-                        &mut self.shaper,
-                        value,
-                        style.text,
-                        zoom,
-                        node.kind != Kind::Input && !node.attrs.a11y_private,
-                    );
-                } else {
-                    item.label = None;
-                }
-                self.tree.mark_dirty(item.taffy).unwrap();
-                layout_changed = true;
-            }
-            if let Some(style) = resolved {
-                item.style = style;
-            }
-            if needs_flex {
-                let flex = flex_style(
-                    node,
-                    &item.style,
-                    zoom,
-                    (node.id == root).then_some(viewport),
-                    stacking,
-                );
-                if self.tree.style(item.taffy).unwrap() != &flex {
-                    self.tree.set_style(item.taffy, flex).unwrap();
-                    layout_changed = true;
+        let mut pass = LayoutPass {
+            root,
+            viewport,
+            zoom,
+            logical_width: f64::from(size.0) / scale,
+            scroll_scale: (old_zoom != scale).then(|| scale / old_zoom),
+            structure_changed,
+            viewport_changed,
+            refresh_sources,
+            resolve_all,
+            layout_changed,
+            geometry_changed: false,
+        };
+        if refresh_sources {
+            for node in &scene.nodes {
+                let item = &self.nodes[&node.id];
+                let inherited = item
+                    .parent
+                    .is_some_and(|id| self.nodes[&id].inherited_changed);
+                self.refresh_node(scene, node, &mut pass, inherited);
+                if !self.nodes[&node.id].blocked && focusable(node) {
+                    self.hits.push(node.id);
                 }
             }
-            if allowed && focusable(node) {
-                self.hits.push(node.id);
-            }
-            if rescale {
-                item.scroll *= scale / old_zoom;
-            }
+            self.assets.trim();
+            self.assets.start_pending();
+        } else {
+            self.apply_interaction(scene, &mut pass, previous);
         }
-        self.assets.trim();
-        self.assets.start_pending();
-        if !layout_changed {
-            if geometry_changed {
+        if !pass.layout_changed {
+            if pass.geometry_changed {
                 self.update_geometry();
             }
             return;
@@ -357,6 +315,173 @@ impl Painter {
             }
         }
         self.update_geometry();
+    }
+
+    fn apply_interaction(&mut self, scene: &Scene, pass: &mut LayoutPass, previous: Interaction) {
+        let mut indices = self.interaction.candidates(previous).map(|id| {
+            id.and_then(|id| self.nodes.get(&id))
+                .map_or(usize::MAX, |item| item.index)
+        });
+        indices.sort_unstable();
+        let mut last = usize::MAX;
+        for index in indices.into_iter().take_while(|&index| index != usize::MAX) {
+            if index == last {
+                continue;
+            }
+            last = index;
+            let node = &scene.nodes[index];
+            if !self.refresh_node(scene, node, pass, false) {
+                continue;
+            }
+            // Preorder ensures any parent state change is applied before a
+            // child candidate. Skip branches that override the inherited change.
+            let mut at = index + 1;
+            let end = self.nodes[&node.id].subtree_end;
+            while at < end {
+                let child = &scene.nodes[at];
+                if self.refresh_node(scene, child, pass, true) {
+                    at += 1;
+                } else {
+                    at = self.nodes[&child.id].subtree_end;
+                }
+            }
+        }
+    }
+
+    fn refresh_node(
+        &mut self,
+        scene: &Scene,
+        node: &Node,
+        pass: &mut LayoutPass,
+        inherited: bool,
+    ) -> bool {
+        let old = &self.nodes[&node.id];
+        let parent = old.parent.map(|id| &self.nodes[&id]);
+        let parent_style = parent.map(|item| &item.style);
+        let stacking = parent_style.is_some_and(|style| style.stack);
+        let (disabled, blocked) = if pass.refresh_sources {
+            (
+                node.attrs.disabled || parent.is_some_and(|item| item.disabled),
+                scene.blocked(node.id),
+            )
+        } else {
+            (old.disabled, old.blocked)
+        };
+        let state_mask = if pass.resolve_all || old.dirty {
+            node.style.state_mask(pass.logical_width)
+        } else {
+            old.state_mask
+        };
+        let states = (if blocked {
+            0
+        } else {
+            self.interaction.states(node.id)
+        } | flag(disabled, StyleRule::DISABLED)
+            | flag(node.attrs.selected, StyleRule::SELECTED)
+            | flag(node.attrs.checked, StyleRule::CHECKED)
+            | flag(node.attrs.invalid, StyleRule::INVALID))
+            & state_mask;
+        let resolve = pass.resolve_all || old.dirty || old.states != states || inherited;
+        if !pass.refresh_sources && !resolve && old.stacking == stacking {
+            return false;
+        }
+        let resolved = resolve.then(|| {
+            let mut style =
+                node.style
+                    .resolve(parent_style, states, pass.logical_width, self.system_dark);
+            tune_style(&mut style, node, parent_style.is_none(), &mut self.shaper);
+            style
+        });
+        let item = self.nodes.get_mut(&node.id).unwrap();
+        let style = resolved.as_ref().unwrap_or(&item.style);
+        let style_changed = *style != item.style;
+        // Stacking also changes the placement of direct children, even when
+        // the inherited text and palette are unchanged.
+        item.inherited_changed =
+            style_changed && (!item.style.inherits_like(style) || item.style.stack != style.stack);
+        item.states = states;
+        item.state_mask = state_mask;
+        let needs_flex = pass.structure_changed
+            || pass.scroll_scale.is_some()
+            || (node.id == pass.root && pass.viewport_changed)
+            || item.kind != Some(node.kind)
+            || item.stacking != stacking
+            || (style_changed && !flex_like(&item.style, style));
+        if item.blocked != blocked || style_changed || pass.scroll_scale.is_some() || item.dirty {
+            *item.fragment.get_mut() = None;
+        }
+        pass.geometry_changed |= item.style.translate != style.translate
+            || item.style.rotate != style.rotate
+            || item.style.scale != style.scale;
+        item.disabled = disabled;
+        item.blocked = blocked;
+        item.stacking = stacking;
+        let mut asset_changed = false;
+        if pass.refresh_sources {
+            if item.asset.as_ref().map_or("", |slot| slot.source.as_ref()) != node.attrs.image {
+                item.asset =
+                    (!node.attrs.image.is_empty()).then(|| self.assets.request(&node.attrs.image));
+                item.asset_completed = false;
+                asset_changed = true;
+            }
+            let completed = item.asset.as_ref().is_some_and(|slot| slot.completed());
+            if item.asset_completed != completed {
+                item.asset_completed = completed;
+                asset_changed = true;
+            }
+        }
+        let needs_rebuild = item.dirty
+            || asset_changed
+            || pass.scroll_scale.is_some()
+            || item.style.text != style.text
+            || item.kind != Some(node.kind);
+        item.wrap = wraps(node, style);
+        item.multiline = node.attrs.mode == "multiline";
+        if needs_rebuild {
+            *item.fragment.get_mut() = None;
+            item.dirty = false;
+            item.kind = Some(node.kind);
+            let measured = item.label.is_some() || item.asset.is_some() || asset_changed;
+            let is_asset = item
+                .asset
+                .as_ref()
+                .is_some_and(|slot| slot.ready().is_some());
+            if let Some(value) = ValueForText::new(node, is_asset) {
+                item.label.get_or_insert_with(Box::default).rebuild(
+                    &mut self.shaper,
+                    value,
+                    style.text,
+                    pass.zoom,
+                    node.kind != Kind::Input && !node.attrs.a11y_private,
+                );
+            } else {
+                item.label = None;
+            }
+            if measured || item.label.is_some() {
+                self.tree.mark_dirty(item.taffy).unwrap();
+                pass.layout_changed = true;
+            }
+        }
+        if let Some(style) = resolved {
+            item.style = style;
+        }
+        if needs_flex {
+            let flex = flex_style(
+                node,
+                &item.style,
+                pass.zoom,
+                (node.id == pass.root).then_some(pass.viewport),
+                stacking,
+            );
+            if self.tree.style(item.taffy).unwrap() != &flex {
+                self.tree.set_style(item.taffy, flex).unwrap();
+                pass.layout_changed = true;
+            }
+        }
+        if let Some(scale) = pass.scroll_scale {
+            item.scroll *= scale;
+        }
+        item.inherited_changed
     }
 
     pub(super) fn update_geometry(&mut self) {
@@ -489,6 +614,38 @@ fn dimension<T: TaffyAuto + FromLength + FromPercent>(value: Dimension, zoom: f3
         Dimension::Px(px) => length(px * zoom),
         Dimension::Percent(pct) => percent(pct),
     }
+}
+
+// Compare only the inputs consumed by flex_style. In particular, don't
+// rebuild/allocate grid tracks in response to colors or other paint changes.
+fn flex_like(a: &Resolved, b: &Resolved) -> bool {
+    a.rtl == b.rtl
+        && a.width == b.width
+        && a.height == b.height
+        && a.min_width == b.min_width
+        && a.min_height == b.min_height
+        && a.max_width == b.max_width
+        && a.max_height == b.max_height
+        && a.aspect == b.aspect
+        && a.padding == b.padding
+        && a.margin == b.margin
+        && a.gap_x == b.gap_x
+        && a.gap_y == b.gap_y
+        && a.main == b.main
+        && a.cross == b.cross
+        && a.grow == b.grow
+        && a.shrink == b.shrink
+        && a.wrap == b.wrap
+        && a.direction == b.direction
+        && a.basis == b.basis
+        && a.grid == b.grid
+        && a.stack == b.stack
+        && a.span == b.span
+        && a.absolute == b.absolute
+        && a.inset == b.inset
+        && a.overflow == b.overflow
+        && a.border.map(|(width, _)| width) == b.border.map(|(width, _)| width)
+        && (a.text.wrap == TextWrap::Truncate) == (b.text.wrap == TextWrap::Truncate)
 }
 
 fn flex_style(

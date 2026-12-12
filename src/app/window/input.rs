@@ -133,7 +133,13 @@ impl Input {
                     PointerSource::Touch { finger_id, .. } => Some(finger_id),
                     _ => None,
                 };
-                self.pointer_move(app, position, window.scale_factor(), finger)?
+                let changed = self.pointer_move(app, position, window.scale_factor(), finger)?;
+                // No handlers ran and no button capture needs reconciliation. In
+                // particular, don't sync the focused editor on every mouse sample.
+                if !changed && self.pointer.pressed.is_empty() {
+                    return Ok(false);
+                }
+                changed
             }
             WindowEvent::PointerLeft {
                 primary: true,
@@ -216,10 +222,7 @@ impl Input {
                 event,
                 is_synthetic: false,
                 ..
-            } => {
-                self.key(app, window, &event)?;
-                true
-            }
+            } => self.key(app, window, &event)?,
             WindowEvent::Ime(event) => self.ime_event(app, event)?,
             _ => return Ok(false),
         };
@@ -283,11 +286,11 @@ impl Input {
                 is_synthetic: false,
                 ..
             } => {
-                self.key(app, window, &event)?;
+                let changed = self.key(app, window, &event)?;
                 if !app.tools.paused() {
                     self.restore_playback(app, window);
                 }
-                return Ok(true);
+                return Ok(changed);
             }
             WindowEvent::Focused(active) => return self.window_focus(app, window, active),
             WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -617,15 +620,25 @@ impl Input {
         if next == old {
             return Ok(false);
         }
+        let mut changed = !self.pointer.pressed.is_empty()
+            || app.tools.inspecting_hover()
+            || old.is_some_and(|id| app.painter.hover_affects_paint(id))
+            || next.is_some_and(|id| app.painter.hover_affects_paint(id));
         if let Some(id) = old
             && let Some(point) = position.or(last)
+            && has_handler(&app.scene, id, "pointer_leave")
         {
-            dispatch_pointer(app, id, "pointer_leave", point, scale)?;
+            app.dispatch(id, "pointer_leave", &pointer_data(app, id, point, scale))?;
+            changed = true;
         }
-        if let Some((id, point)) = next.zip(position) {
-            dispatch_pointer(app, id, "pointer_enter", point, scale)?;
+        // The leave handler may have changed the receiving subtree.
+        if let Some((id, point)) = next.zip(position)
+            && has_handler(&app.scene, id, "pointer_enter")
+        {
+            app.dispatch(id, "pointer_enter", &pointer_data(app, id, point, scale))?;
+            changed = true;
         }
-        Ok(true)
+        Ok(changed)
     }
 
     fn pointer_move(
@@ -637,9 +650,11 @@ impl Input {
     ) -> Result<bool> {
         let mut changed = self.update_hover(app, Some(position), scale)?;
         if self.pointer.pressed.is_empty() {
-            if let Some(id) = self.pointer.hover {
-                changed |= has_handler(&app.scene, id, "pointer_move");
-                dispatch_pointer(app, id, "pointer_move", position, scale)?;
+            if let Some(id) = self.pointer.hover
+                && has_handler(&app.scene, id, "pointer_move")
+            {
+                app.dispatch(id, "pointer_move", &pointer_data(app, id, position, scale))?;
+                changed = true;
             }
             return Ok(changed);
         }
@@ -901,7 +916,7 @@ impl Input {
         Ok(handler || moved)
     }
 
-    fn key(&mut self, app: &mut App, window: &dyn Window, event: &KeyEvent) -> Result<()> {
+    fn key(&mut self, app: &mut App, window: &dyn Window, event: &KeyEvent) -> Result<bool> {
         let (active, modifiers) = self
             .playback
             .as_ref()
@@ -909,7 +924,7 @@ impl Input {
                 (playback.active, playback.modifiers)
             });
         if !active {
-            return Ok(());
+            return Ok(false);
         }
         let pressed = event.state == ElementState::Pressed;
         if let Some(index) = self
@@ -920,15 +935,26 @@ impl Input {
             if !pressed {
                 self.intercepted.swap_remove(index);
             }
-            return Ok(());
+            return Ok(false);
+        }
+        let paused = app.tools.paused();
+        if !pressed {
+            if !paused
+                && let Some(id) = app.focused.or_else(|| key_target(&app.scene))
+                && has_handler(&app.scene, id, "key_up")
+            {
+                let chord = chord(event.key_without_modifiers.as_ref(), modifiers);
+                app.dispatch(id, "key_up", &chord)?;
+                return Ok(true);
+            }
+            return Ok(false);
         }
         let chord = chord(event.key_without_modifiers.as_ref(), modifiers);
-        let paused = app.tools.paused();
-        if pressed && !event.repeat {
+        if !event.repeat {
             if chord == "Escape" && !paused && !self.pointer.pressed.is_empty() {
                 self.intercepted.push(event.physical_key);
                 self.cancel_pointer(app, window.scale_factor())?;
-                return Ok(());
+                return Ok(true);
             }
             if matches!(
                 chord.as_str(),
@@ -936,31 +962,28 @@ impl Input {
             ) && app.debug_key(&chord)?
             {
                 self.intercepted.push(event.physical_key);
-                return Ok(());
+                return Ok(true);
             }
         }
         if paused {
-            if pressed {
-                self.intercepted.push(event.physical_key);
-            }
-            return Ok(());
+            self.intercepted.push(event.physical_key);
+            return Ok(false);
         }
-        if pressed {
-            app.painter.set_focus_visible(true);
+        app.painter.set_focus_visible(true);
+        if let Some(id) = app.focused.or_else(|| key_target(&app.scene))
+            && (app.dispatch(id, "key_down", &chord)?
+                || (event.repeat && app.dispatch(id, "key_repeat", &chord)?))
+        {
+            return Ok(true);
         }
-        let target = app.focused.or_else(|| key_target(&app.scene));
-        if let Some(id) = target {
-            if app.dispatch(id, if pressed { "key_down" } else { "key_up" }, &chord)? {
-                return Ok(());
-            }
-            if pressed && event.repeat && app.dispatch(id, "key_repeat", &chord)? {
-                return Ok(());
-            }
+        if !app.painter.is_composing() {
+            app.event("key", &chord)?;
+            self.default_key(app, window, event)?;
         }
-        if !pressed || app.painter.is_composing() {
-            return Ok(());
-        }
-        app.event("key", &chord)?;
+        Ok(true)
+    }
+
+    fn default_key(&mut self, app: &mut App, window: &dyn Window, event: &KeyEvent) -> Result<()> {
         let key = event.logical_key.as_ref();
         if key == Key::Named(NamedKey::Tab)
             && !self.modifiers.control_key()

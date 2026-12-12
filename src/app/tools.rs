@@ -51,6 +51,9 @@ impl Tools {
     pub(super) fn enabled(&self) -> bool {
         self.enabled
     }
+    pub(super) fn inspecting_hover(&self) -> bool {
+        self.panel && self.selected.is_none()
+    }
     pub(super) fn paused(&self) -> bool {
         self.cursor.is_some()
     }

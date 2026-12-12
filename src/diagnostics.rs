@@ -5,9 +5,28 @@ pub(crate) fn report(namespace: &str, message: &str) {
     write(namespace, "runtime");
 }
 
+// Native Vello reports an unavailable adapter by panicking inside resume.
+// Only the thread doing that recoverable probe should bypass crash reporting.
+#[cfg(feature = "gpu")]
+thread_local! {
+    static PROBING_GPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "gpu")]
+pub(crate) fn probe_gpu<T>(probe: impl FnOnce() -> Option<T>) -> Option<T> {
+    let previous = PROBING_GPU.replace(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe));
+    PROBING_GPU.set(previous);
+    result.ok().flatten()
+}
+
 pub(crate) fn install() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        #[cfg(feature = "gpu")]
+        if PROBING_GPU.get() {
+            return;
+        }
         if let Some(place) = info.location() {
             write(
                 "host",

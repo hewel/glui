@@ -9,6 +9,7 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["gpu"]
 gpu = ["dep:anyrender_vello"]
 
 [dependencies]

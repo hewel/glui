@@ -35,6 +35,9 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+# Hot reload and inspection are runtime modes, not Rust debug builds.
+if [ "$run" = true ]; then profile=release; fi
+case "$mode" in --dev|--bench|--package) profile=release ;; esac
 caller=$PWD
 case "$snapshot" in ''|/*|[A-Za-z]:*) ;; *) snapshot="$caller/$snapshot" ;; esac
 case "$selected" in ''|/*|[A-Za-z]:*) ;; *) selected="$caller/$selected" ;; esac
@@ -146,7 +149,7 @@ if [ "$mode" = --compiler ]; then printf '%s\n' "$compiler"; exit 0; fi
 if [ "$mode" != --check ] && { [ "$run" = true ] || [ -n "$mode" ] || [ "$profile" = release ]; }; then
     build_runtime() {
         set -- build --locked --quiet --bin gleam-vm
-        if [ "${GLEAM_UI_GPU:-0}" = 1 ]; then set -- "$@" --features gpu; fi
+        if [ "${GLEAM_UI_GPU:-1}" = 0 ]; then set -- "$@" --no-default-features; fi
         if [ "$profile" = release ]; then set -- "$@" --release; fi
         cargo "$@"
     }

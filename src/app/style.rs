@@ -20,6 +20,7 @@ pub(super) struct Style(Rc<InternedStyle>);
 struct InternedStyle {
     raw: ui_bytecode::Style,
     text_bytes: usize,
+    state_mask: u8,
 }
 
 #[derive(Default)]
@@ -48,6 +49,10 @@ fn intern(raw: Cow<'_, ui_bytecode::Style>) -> Style {
         }
         let item = Rc::new(InternedStyle {
             text_bytes: retained_text_bytes(&raw),
+            state_mask: raw
+                .declarations
+                .iter()
+                .fold(0, |mask, d| mask | d.rule.states),
             raw: raw.into_owned(),
         });
         bucket.push(Rc::downgrade(&item));
@@ -228,6 +233,16 @@ pub(super) struct TextStyle {
     pub wrap: TextWrap,
 }
 
+impl TextStyle {
+    fn inherited(self) -> Self {
+        Self {
+            align: TextAlign::default(),
+            wrap: TextWrap::default(),
+            ..self
+        }
+    }
+}
+
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
@@ -367,7 +382,7 @@ impl Resolved {
         self.palette == other.palette
             && self.surface == other.surface
             && self.ink == other.ink
-            && self.text == other.text
+            && self.text.inherited() == other.text.inherited()
             && self.rtl == other.rtl
             && self.high_contrast == other.high_contrast
     }
@@ -415,6 +430,24 @@ impl Style {
         self.0.text_bytes
     }
 
+    /// Pseudo-states with declarations that can match at this viewport width.
+    pub(super) fn state_mask(&self, width: f64) -> u8 {
+        let all = self.0.state_mask;
+        if all == 0 {
+            return 0;
+        }
+        let mut mask = 0;
+        for declaration in &self.0.raw.declarations {
+            if declaration.rule.states != 0 && declaration.rule.matches(all, width) {
+                mask |= declaration.rule.states;
+                if mask == all {
+                    break;
+                }
+            }
+        }
+        mask
+    }
+
     pub fn resolve(
         &self,
         parent: Option<&Resolved>,
@@ -428,13 +461,7 @@ impl Style {
             result.palette = parent.palette.clone();
             result.surface = parent.surface;
             result.ink = parent.ink;
-            result.text.size = parent.text.size;
-            result.text.weight = parent.text.weight;
-            result.text.tracking = parent.text.tracking;
-            result.text.line_height = parent.text.line_height;
-            result.text.font = parent.text.font;
-            result.text.locale = parent.text.locale;
-            result.text.base_direction = parent.text.base_direction;
+            result.text = parent.text.inherited();
             result.rtl = parent.rtl;
             result.high_contrast = parent.high_contrast;
         }

@@ -1,0 +1,134 @@
+//! Opt-in, per-window timings. The endpoint is the native renderer returning,
+//! not compositor scanout. Keep only the oldest pending input in each frame.
+use std::time::{Duration, Instant};
+
+use winit::{event::WindowEvent, window::WindowId};
+
+const BATCH: usize = 120;
+
+pub(super) struct Metrics {
+    window: WindowId,
+    backend: Option<&'static str>,
+    pending: Option<Instant>,
+    frames: Vec<Duration>,
+    inputs: Vec<Duration>,
+}
+
+impl Metrics {
+    pub(super) fn from_env(window: WindowId) -> Option<Self> {
+        (std::env::var("GLEAM_UI_PERF").as_deref() == Ok("1")).then(|| Self::new(window))
+    }
+
+    fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            backend: None,
+            pending: None,
+            frames: Vec::with_capacity(BATCH),
+            inputs: Vec::with_capacity(BATCH),
+        }
+    }
+
+    pub(super) fn received(&self, event: &WindowEvent) -> Option<Instant> {
+        (self.pending.is_none()
+            && matches!(
+                event,
+                WindowEvent::PointerEntered { .. }
+                    | WindowEvent::PointerLeft { .. }
+                    | WindowEvent::PointerMoved { .. }
+                    | WindowEvent::PointerButton { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::PinchGesture { .. }
+                    | WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::Ime(_)
+            ))
+        .then(Instant::now)
+    }
+
+    pub(super) fn queue_input(&mut self, received: Instant) {
+        self.pending.get_or_insert(received);
+    }
+
+    pub(super) fn presented(&mut self, gpu: bool, started: Instant, finished: Instant) {
+        let backend = if gpu { "gpu" } else { "cpu" };
+        if self.backend != Some(backend) {
+            self.report();
+            self.backend = Some(backend);
+            eprintln!("Gleam UI perf: {:?} renderer={backend}", self.window);
+        }
+        self.frames.push(finished - started);
+        if let Some(received) = self.pending.take() {
+            self.inputs.push(finished - received);
+        }
+        if self.frames.len() == BATCH {
+            self.report();
+        }
+    }
+
+    fn report(&mut self) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let (median, p95) = percentiles(&mut self.frames);
+        let backend = self.backend.unwrap();
+        eprint!(
+            "Gleam UI perf: {:?} renderer={backend} frames={} frame_ms p50={median:.2} p95={p95:.2}",
+            self.window,
+            self.frames.len(),
+        );
+        if self.inputs.is_empty() {
+            eprintln!(" input_frames=0");
+        } else {
+            let (median, p95) = percentiles(&mut self.inputs);
+            eprintln!(
+                " input_frames={} input_ms p50={median:.2} p95={p95:.2}",
+                self.inputs.len(),
+            );
+        }
+        self.frames.clear();
+        self.inputs.clear();
+    }
+}
+
+impl Drop for Metrics {
+    fn drop(&mut self) {
+        self.report();
+    }
+}
+
+fn percentiles(samples: &mut [Duration]) -> (f64, f64) {
+    samples.sort_unstable();
+    let ms = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.0;
+    (ms(50), ms(95))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesced_input_counts_once_and_includes_queue_time_but_not_idle_frames() {
+        let mut m = Metrics::new(WindowId::from_raw(1));
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        m.queue_input(start);
+        m.queue_input(at(5));
+        m.presented(true, at(9), at(12));
+        m.presented(true, at(100), at(102));
+        assert_eq!(m.inputs, [Duration::from_millis(12)]);
+        assert_eq!(
+            m.frames,
+            [Duration::from_millis(3), Duration::from_millis(2)]
+        );
+        m.queue_input(at(103));
+        m.presented(false, at(104), at(108));
+        assert_eq!(m.inputs, [Duration::from_millis(5)]);
+    }
+
+    #[test]
+    fn nearest_rank_p95_excludes_the_slowest_of_twenty_frames() {
+        let mut frames: Vec<_> = (1..=20).rev().map(Duration::from_millis).collect();
+        assert_eq!(percentiles(&mut frames), (10.0, 19.0));
+        assert_eq!(percentiles(&mut frames[..1]), (1.0, 1.0));
+    }
+}

@@ -43,6 +43,7 @@ struct PaintedNode {
     style: Resolved,
     stacking: bool,
     states: u8,
+    state_mask: u8,
     inherited_changed: bool,
     disabled: bool,
     blocked: bool,
@@ -81,6 +82,7 @@ impl PaintedNode {
             style: Resolved::default(),
             stacking: false,
             states: 0,
+            state_mask: 0,
             inherited_changed: false,
             disabled: false,
             blocked: false,
@@ -127,6 +129,25 @@ struct Diagnostic {
     viewport: Option<((u32, u32), f64)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Interaction {
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    focus_visible: bool,
+    active: Option<NodeId>,
+}
+
+impl Default for Interaction {
+    fn default() -> Self {
+        Self {
+            hovered: None,
+            focused: None,
+            focus_visible: true,
+            active: None,
+        }
+    }
+}
+
 pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
@@ -141,10 +162,8 @@ pub(crate) struct Painter {
     structure_dirty: bool,
     layout_dirty: bool,
     editor_dirty: bool,
-    hovered: Option<NodeId>,
-    focused: Option<NodeId>,
-    focus_visible: bool,
-    active: Option<NodeId>,
+    interaction: Interaction,
+    styled_interaction: Interaction,
     system_dark: bool,
     resolved_dark: bool,
     selection: Option<(NodeId, usize, usize)>,
@@ -168,10 +187,8 @@ impl Default for Painter {
             structure_dirty: false,
             layout_dirty: false,
             editor_dirty: false,
-            hovered: None,
-            focused: None,
-            focus_visible: true,
-            active: None,
+            interaction: Interaction::default(),
+            styled_interaction: Interaction::default(),
             system_dark: false,
             resolved_dark: false,
             selection: None,
@@ -194,16 +211,29 @@ impl Painter {
         self.layout_dirty = true;
     }
 
+    /// Whether toggling hover may change this node or its descendants in the
+    /// prepared viewport. Call after preparing for the current scene and size.
+    /// Pointer effects and the pressed overlay are handled by the caller.
+    pub(crate) fn hover_affects_paint(&self, id: NodeId) -> bool {
+        self.layout_dirty
+            || self.viewport.is_none()
+            || self.interaction != self.styled_interaction
+            || self.resource_generation != Some(crate::resources::generation())
+            || self.nodes.get(&id).is_none_or(|item| {
+                !item.blocked && item.state_mask & ui_bytecode::StyleRule::HOVER != 0
+            })
+    }
+
     pub(super) fn set_hover(&mut self, id: Option<NodeId>) {
-        if self.hovered != id {
-            self.hovered = id;
-            self.layout_dirty = true;
-        }
+        self.interaction.hovered = id;
     }
 
     pub(super) fn set_focus(&mut self, id: Option<NodeId>) {
-        if self.focused != id {
-            if let Some(item) = self.focused.and_then(|id| self.nodes.get_mut(&id))
+        if self.interaction.focused != id {
+            if let Some(item) = self
+                .interaction
+                .focused
+                .and_then(|id| self.nodes.get_mut(&id))
                 && let Some(label) = &mut item.label
             {
                 let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
@@ -218,24 +248,17 @@ impl Painter {
                 );
                 label.caret = None;
             }
-            self.focused = id;
-            self.layout_dirty = true;
+            self.interaction.focused = id;
             self.editor_dirty = true;
         }
     }
 
     pub(super) fn set_focus_visible(&mut self, visible: bool) {
-        if self.focus_visible != visible {
-            self.focus_visible = visible;
-            self.layout_dirty = true;
-        }
+        self.interaction.focus_visible = visible;
     }
 
     pub(super) fn set_active(&mut self, id: Option<NodeId>) {
-        if self.active != id {
-            self.active = id;
-            self.layout_dirty = true;
-        }
+        self.interaction.active = id;
     }
 
     pub(super) fn set_system_dark(&mut self, dark: bool) {
@@ -320,7 +343,10 @@ impl Painter {
                 diagnostic.viewport = None;
             }
         }
-        if self.layout_dirty || self.viewport != Some((size, scale)) {
+        if self.layout_dirty
+            || self.viewport != Some((size, scale))
+            || self.interaction != self.styled_interaction
+        {
             self.layout(scene, size, scale);
         }
         if std::mem::take(&mut self.editor_dirty) {
@@ -329,7 +355,7 @@ impl Painter {
     }
 
     fn prepare_editor(&mut self, scene: &Scene, scale: f64) {
-        let Some(id) = self.focused else {
+        let Some(id) = self.interaction.focused else {
             return;
         };
         let Some(node) = scene.node(id).filter(|node| node.kind == Kind::Input) else {
@@ -768,8 +794,8 @@ impl Painter {
             self.paint_node(node, item, target, scale, item.transform);
             return;
         }
-        let active = self.active == Some(node.id);
-        let focus = self.focus_visible && self.focused == Some(node.id);
+        let active = self.interaction.active == Some(node.id);
+        let focus = self.interaction.focus_visible && self.interaction.focused == Some(node.id);
         let mut layer = item.fragment.borrow_mut();
         let (old_active, old_focus, fragment) =
             layer.get_or_insert_with(|| (active, focus, PaintFragment::new()));
@@ -812,7 +838,7 @@ impl Painter {
         } else if let Some(bg) = style.bg {
             target.fill(Fill::NonZero, transform, bg, None, &shape, AA);
         }
-        if self.active == Some(node.id) && !item.blocked && !style.active_rule {
+        if self.interaction.active == Some(node.id) && !item.blocked && !style.active_rule {
             target.fill(
                 Fill::NonZero,
                 transform,
@@ -858,7 +884,7 @@ impl Painter {
                 target.pop_layer();
             }
             if let Some(label) = &item.label {
-                let focused = self.focused == Some(node.id);
+                let focused = self.interaction.focused == Some(node.id);
                 let preedit = self.preedit.as_ref().filter(|p| focused && p.id == node.id);
                 let (layout, offset) =
                     preedit.map_or((label.visible(), label.offset), |p| (&p.label, p.offset));
@@ -904,8 +930,8 @@ impl Painter {
                 target.pop_layer();
             }
         }
-        if self.focus_visible
-            && self.focused == Some(node.id)
+        if self.interaction.focus_visible
+            && self.interaction.focused == Some(node.id)
             && !item.blocked
             && (!style.focus_rule || style.high_contrast)
         {
@@ -1241,6 +1267,153 @@ mod tests {
         let (x, y) = painter.center(3);
         assert_eq!(painter.hit(x, y), Some(3));
         assert_eq!(painter.rect(3).unwrap().x0, second.x0 - 16.0);
+    }
+
+    #[test]
+    fn hover_visual_change_respects_the_prepared_logical_viewport() {
+        let mut responsive = node(3, Kind::Button, Some(0), &[]);
+        let mut style = ui_bytecode::Style::default();
+        for (field, value) in [("width", 20), ("height", 20)] {
+            style
+                .property(StyleRule::default(), field, [value, 0, 0, 0])
+                .unwrap();
+        }
+        let hover_wide = StyleRule::default()
+            .and("hover", 0)
+            .unwrap()
+            .and("min_width", 80)
+            .unwrap();
+        style
+            .property(hover_wide, "translate", [12, 0, 0, 0])
+            .unwrap();
+        responsive.style = style.into();
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Row, None, &[]),
+                node(2, Kind::Button, Some(0), &[("width", 20), ("height", 20)]),
+                responsive,
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+
+        let mut painter = Painter::default();
+        assert!(painter.hover_affects_paint(2));
+        painter.prepare(&scene, (120, 80), 2.0);
+        assert!(!painter.hover_affects_paint(2));
+        assert!(!painter.hover_affects_paint(3));
+        assert!(painter.hover_affects_paint(99));
+
+        let before = painter.bounds_for(3);
+        painter.set_hover(Some(3));
+        painter.prepare(&scene, (120, 80), 2.0);
+        assert_eq!(painter.bounds_for(3), before);
+
+        painter.prepare(&scene, (200, 80), 2.0);
+        assert!(painter.hover_affects_paint(3));
+        let moved = painter.rect(3).unwrap();
+        painter.set_hover(None);
+        painter.prepare(&scene, (200, 80), 2.0);
+        let resting = painter.rect(3).unwrap();
+        assert_eq!(moved.x0 - resting.x0, 24.0);
+        let edge = Point::new(resting.x0 + 1.0, resting.center().y);
+        assert_eq!(painter.hit(edge.x, edge.y), Some(3));
+        painter.set_hover(Some(3));
+        painter.prepare(&scene, (200, 80), 2.0);
+        assert_ne!(painter.hit(edge.x, edge.y), Some(3));
+
+        painter.invalidate(2);
+        assert!(painter.hover_affects_paint(2));
+        painter.prepare(&scene, (200, 80), 2.0);
+        assert!(!painter.hover_affects_paint(2));
+    }
+
+    #[test]
+    fn hover_ink_reaches_nested_text_and_focus_visible_changes_its_layout() {
+        let mut card = node(2, Kind::Column, Some(0), &[]);
+        card.click = Some(Value::Int(0));
+        let mut card_style = ui_bytecode::Style::default();
+        let hover = StyleRule::default().and("hover", 0).unwrap();
+        card_style
+            .property(hover, "text_color", [0xc03142, 0, 0, 0])
+            .unwrap();
+        card.style = card_style.into();
+        let mut caption = node(4, Kind::Button, Some(2), &[]);
+        let mut caption_style = ui_bytecode::Style::default();
+        let focus_visible = StyleRule::default().and("focus_visible", 0).unwrap();
+        caption_style
+            .property(focus_visible, "text_size", [32, 0, 0, 0])
+            .unwrap();
+        caption.style = caption_style.into();
+        caption.text = "Open details".into();
+        let mut root = node(1, Kind::Column, None, &[("start", 0), ("cross", 4)]);
+        root.attrs.contrast = "normal".into();
+        let mut scene = Scene {
+            nodes: vec![root, card, node(3, Kind::Column, Some(1), &[]), caption],
+            ..Scene::default()
+        };
+        scene.reindex();
+
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (260, 180), 1.0);
+        let resting = painter.rect(4).unwrap();
+        let original_ink = painter.nodes[&4].style.ink;
+        assert!(painter.hover_affects_paint(2));
+
+        painter.set_hover(Some(2));
+        painter.prepare(&scene, (260, 180), 1.0);
+        assert_eq!(painter.rect(4), Some(resting));
+        assert_eq!(
+            painter.nodes[&4].style.ink,
+            Some(Color::from_rgb8(0xc0, 0x31, 0x42))
+        );
+
+        painter.set_focus(Some(4));
+        painter.prepare(&scene, (260, 180), 1.0);
+        assert!(painter.rect(4).unwrap().height() > resting.height());
+
+        // Apply both changes before preparation, with one candidate below the other.
+        painter.set_hover(None);
+        painter.set_focus_visible(false);
+        painter.prepare(&scene, (260, 180), 1.0);
+        assert_eq!(painter.rect(4), Some(resting));
+        assert_eq!(painter.nodes[&4].style.ink, original_ink);
+    }
+
+    #[test]
+    fn interaction_layout_updates_stacked_child_hits() {
+        let mut root = node(1, Kind::Column, None, &[]);
+        let mut style = ui_bytecode::Style::default();
+        let hover = StyleRule::default().and("hover", 0).unwrap();
+        style
+            .property(StyleRule::default(), "start", [0; 4])
+            .unwrap();
+        style.property(hover, "layout", [65, 0, 0, 0]).unwrap();
+        root.style = style.into();
+        root.click = Some(Value::Int(0));
+        let mut scene = Scene {
+            nodes: vec![
+                root,
+                node(2, Kind::Button, Some(0), &[("width", 36), ("height", 24)]),
+                node(3, Kind::Button, Some(0), &[("width", 36), ("height", 24)]),
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (72, 60), 1.0);
+        let (x, y) = painter.center(2);
+        assert_eq!(painter.hit(x, y), Some(2));
+        painter.set_hover(Some(1));
+        painter.prepare(&scene, (72, 60), 1.0);
+        assert_eq!(painter.rect(2), painter.rect(3));
+        let (x, y) = painter.center(2);
+        assert_eq!(painter.hit(x, y), Some(3));
+        painter.set_hover(None);
+        painter.prepare(&scene, (72, 60), 1.0);
+        let (x, y) = painter.center(2);
+        assert_eq!(painter.hit(x, y), Some(2));
     }
 
     #[test]

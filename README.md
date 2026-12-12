@@ -13,6 +13,8 @@
 ./gleam-ui snapshot design.png --entry design
 ```
 
+`run`、`dev`、`preview` 和 `package` 默认使用优化后的运行时，开发模式仍支持热更新和调试。首次编译会慢一些。原生窗口默认优先使用硬件 GPU，不可用时自动切换到 CPU。要对比软件渲染，用 `GLEAM_UI_RENDERER=cpu ./gleam-ui run --entry grid`；要从源码构建不含 GPU 后端的运行时或 SDK，设置 `GLEAM_UI_GPU=0`。
+
 | 入口 | 可以尝试的操作 |
 |---|---|
 | `gallery`、`studio` | 更换主题、校验动态表单、用 Ctrl+K 搜索命令 |
@@ -74,6 +76,10 @@ fn action(label: String, msg: Msg) -> ui.Node(Msg) {
 
 用 `./gleam-ui inspect --entry gallery` 导出 JSON，运行 `./gleam-ui run --entry devtools` 后粘贴。要让调试器自动读取 F11 导出的快照，在两个终端设置相同的 `GLEAM_UI_DATA_DIR`，并在启动被调试应用前设置 `GLEAM_UI_TRACE_FILE="$GLEAM_UI_DATA_DIR/desktop_examples.devtools/files/trace.json"`。导出包含控件标识、样式、代码位置及模型摘要，不是完整模型序列化；避免把密钥或个人信息放在控件 ID 中。
 
-`gleam-ui test` 逐个执行 `test/<入口>.smoke`，每次使用隔离的数据目录；`restart` 在同一目录重新启动。示例见[计数器](app/test/counter.smoke)、[数据库](app/test/database.smoke)、[拖放](app/test/kanban.smoke)。`snapshot PATH` 写入 PNG，`matches FILE` 与场景目录下的基准图逐像素比较；文字截图要固定字体和平台。`bench` 输出预热后 15 帧的 CPU 离屏绘制时间，不包含显示器呈现和系统事件等待。构建带 GPU 的运行时或 SDK 时设置 `GLEAM_UI_GPU=1`，运行时可用 `GLEAM_UI_RENDERER=cpu` 强制软件渲染；透明窗口需要兼容的 GPU 和桌面合成器。托盘、原生菜单和全局快捷键依赖当前桌面服务。Wayland 窗口位置由合成器管理。
+`gleam-ui test` 逐个执行 `test/<入口>.smoke`，每次使用隔离的数据目录；`restart` 在同一目录重新启动。示例见[计数器](app/test/counter.smoke)、[数据库](app/test/database.smoke)、[拖放](app/test/kanban.smoke)。`snapshot PATH` 写入 PNG，`matches FILE` 与场景目录下的基准图逐像素比较；文字截图要固定字体和平台。
+
+用 `GLEAM_UI_PERF=1 ./gleam-ui run --entry grid` 打开真实窗口，滚动、点击或输入后正常关闭。终端显示实际使用的后端，每 120 帧、后端切换和关闭时按窗口输出本批 P50、P95。`frame_ms` 从准备绘制到渲染器返回；`input_ms` 从收到触发重绘的首个输入算到同一终点，每帧只采样一次，包含事件处理和等待重绘的时间。两者都不测屏幕实际亮起时间。`bench` 仅测预热后 15 帧的 CPU 离屏绘制。
+
+透明窗口需要兼容的 GPU 和桌面合成器。托盘、原生菜单和全局快捷键依赖当前桌面服务。Wayland 窗口位置由合成器管理。
 
 SDK 0.2 使用 GGUI v4。编译器、运行时与 `gleam_ui` 保持同一发行版本；升级后重新编译所有 `.gui`，不要混装构造器 ABI。`compiler/gleam.lock` 固定上游版本和摘要。更换上游请先运行 `compiler/check.sh VERSION SHA256`，只有原生场景及 Erlang 参考输出一致时才会更新固定版本。正式发布前还需在目标系统验证安装器、签名和桌面功能，见[分发说明](docs/distribution.md)。

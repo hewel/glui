@@ -12,14 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Native presentation uses Vello/wgpu when built with `gpu` and a hardware
 /// adapter is available, otherwise a Vello CPU rasterizer and softbuffer.
-/// Both paths replay the same scene (including overlays) without rerunning view code.
+/// GPU painting goes straight to Vello. Only CPU damage tracking needs a recording.
 pub(super) struct Renderer {
     #[cfg(feature = "gpu")]
     window: Option<Arc<dyn WindowHandle>>,
     size: (u32, u32),
     backend: Option<Backend>,
     frame: Scene,
-    show_damage: bool,
     #[cfg(feature = "gpu")]
     transparent: bool,
     #[cfg(feature = "gpu")]
@@ -45,7 +44,6 @@ impl Renderer {
             size: (0, 0),
             backend: None,
             frame: Scene::new(),
-            show_damage: false,
             #[cfg(feature = "gpu")]
             transparent,
             #[cfg(feature = "gpu")]
@@ -60,7 +58,6 @@ impl Renderer {
         window: Arc<dyn WindowHandle>,
         width: u32,
         height: u32,
-        on_ready: impl FnOnce() + 'static,
     ) -> Result<()> {
         self.suspend();
         self.size = (width, height);
@@ -70,7 +67,7 @@ impl Renderer {
             // Upstream Vello's native WindowRenderer reports adapter/surface
             // setup failure by panicking. Isolate it from UI state and use a
             // separate CPU surface rather than requesting a software GPU.
-            if let Some((gpu, lost)) = gpu_call(|| {
+            if let Some((gpu, lost)) = crate::diagnostics::probe_gpu(|| {
                 let options = anyrender_vello::VelloRendererOptions::new()
                     .base_color(if self.transparent {
                         peniko::Color::TRANSPARENT
@@ -97,24 +94,18 @@ impl Renderer {
                     .device
                     .set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
                 Some((gpu, lost))
-            })
-            .flatten()
-            {
+            }) {
                 self.backend = Some(Backend::Gpu(gpu, lost));
                 self.gpu_size = (width, height);
             } else {
+                eprintln!("Gleam UI: hardware GPU unavailable, using CPU rendering");
                 self.prefer_gpu = false;
             }
         }
         if self.backend.is_none() {
             self.backend = Some(Backend::Cpu(Cpu::new(window)?));
         }
-        on_ready();
         Ok(())
-    }
-
-    pub(crate) fn complete_resume(&mut self) -> bool {
-        self.backend.is_some()
     }
 
     pub(crate) fn is_gpu(&self) -> bool {
@@ -138,27 +129,16 @@ impl Renderer {
         self.size = (width, height);
     }
 
-    /// Visualize the CPU raster damage without writing into the retained frame.
-    pub(crate) fn show_damage(&mut self, enabled: bool) {
-        self.show_damage = enabled;
-    }
-
-    pub(crate) fn render(&mut self, draw: impl FnOnce(&mut Scene)) -> Result<()> {
+    pub(super) fn render(&mut self, app: &mut super::App, scale: f64, active: bool) -> Result<()> {
         let (width, height) = self.size;
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        self.frame.reset();
-        draw(&mut self.frame);
         #[cfg(feature = "gpu")]
         if let Some(Backend::Gpu(gpu, lost)) = &mut self.backend {
-            let frame = &self.frame;
             if !lost.load(Ordering::Acquire)
                 && gpu_call(|| {
                     if self.gpu_size != (width, height) {
                         gpu.set_size(width, height);
                     }
-                    gpu.render(|target| frame.replay(target, Affine::IDENTITY));
+                    gpu.render(|target| paint(app, target, self.size, scale, active));
                 })
                 .is_some()
                 && !lost.load(Ordering::Acquire)
@@ -166,17 +146,40 @@ impl Renderer {
                 self.gpu_size = (width, height);
                 return Ok(());
             }
+            // Only repeat painting, never input processing or Gleam updates.
+            eprintln!("Gleam UI: GPU rendering failed, switching to CPU rendering");
             self.prefer_gpu = false;
             self.backend = None;
-            if let Some(window) = &self.window {
-                self.backend = Some(Backend::Cpu(Cpu::new(window.clone())?));
+            if let Some(window) = self.window.take() {
+                self.backend = Some(Backend::Cpu(Cpu::new(window)?));
             }
         }
         let Some(Backend::Cpu(cpu)) = &mut self.backend else {
             return Err(anyhow!("renderer has no active window surface"));
         };
-        cpu.present(&mut self.frame, width, height, self.show_damage)
+        self.frame.reset();
+        paint(app, &mut self.frame, self.size, scale, active);
+        cpu.present(&mut self.frame, width, height, app.show_damage())
     }
+}
+
+fn paint(
+    app: &mut super::App,
+    target: &mut impl PaintScene,
+    size: (u32, u32),
+    scale: f64,
+    active: bool,
+) {
+    app.painter.paint(
+        &app.scene,
+        target,
+        size,
+        scale,
+        app.hovered,
+        app.focused.filter(|_| active),
+        app.pressed.filter(|&id| app.hovered == Some(id)),
+    );
+    app.overlay(target, scale);
 }
 
 #[cfg(feature = "gpu")]
@@ -192,10 +195,10 @@ struct Cpu {
     pixels: Vec<u32>,
     patch: Vec<u8>,
     size: (u32, u32),
-    presented: bool,
     last: Scene,
     clip_stack: Vec<Rect>,
-    damage_outline: DamageOutline,
+    last_patch: Option<Rect>,
+    history: BufferHistory,
 }
 
 impl Cpu {
@@ -212,10 +215,10 @@ impl Cpu {
             pixels: Vec::new(),
             patch: Vec::new(),
             size: (0, 0),
-            presented: false,
             last: Scene::new(),
             clip_stack: Vec::new(),
-            damage_outline: DamageOutline::default(),
+            last_patch: None,
+            history: BufferHistory::default(),
         })
     }
 
@@ -234,6 +237,9 @@ impl Cpu {
         );
         let bounds = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
         let area = if self.size != (width, height) {
+            self.history.clear();
+            self.last_patch = None;
+            self.size = (0, 0);
             self.surface
                 .resize(
                     NonZeroU32::new(width).unwrap(),
@@ -242,8 +248,6 @@ impl Cpu {
                 .map_err(|error| anyhow!("resizing CPU surface: {error}"))?;
             self.pixels.resize(width as usize * height as usize, 0);
             self.size = (width, height);
-            self.presented = false;
-            self.damage_outline = DamageOutline::default();
             Some(bounds)
         } else {
             damage(&self.last, frame, bounds, &mut self.clip_stack)
@@ -277,95 +281,199 @@ impl Cpu {
             }
         }
         std::mem::swap(&mut self.last, frame);
-        let previous_presented = std::mem::take(&mut self.presented);
-        let mut buffer = self
-            .surface
-            .buffer_mut()
-            .map_err(|error| anyhow!("acquiring CPU surface buffer: {error}"))?;
-        // A buffer one frame old already contains every undamaged pixel. With
-        // double buffering or on exposure use the retained full framebuffer.
-        let reuse = previous_presented && buffer.age() == 1;
-        let upload = self.damage_outline.composite(
-            &self.pixels,
-            &mut buffer,
-            width as usize,
+        self.last_patch = patch.or(self.last_patch);
+        let current = FrameDamage {
             patch,
-            show_damage,
-            reuse,
-        );
-        let result = match upload.and_then(pixel_rect) {
-            Some(area) => buffer.present_with_damage(&[area]),
-            None => buffer.present(),
+            outline: self.last_patch.filter(|_| show_damage),
         };
-        result.map_err(|error| anyhow!("presenting CPU surface: {error}"))?;
-        self.presented = true;
+        let mut buffer = self.surface.buffer_mut().map_err(|error| {
+            self.history.clear();
+            anyhow!("acquiring CPU surface buffer: {error}")
+        })?;
+        let age = buffer.age();
+        let upload =
+            self.history
+                .composite(&self.pixels, &mut buffer, width as usize, current, age);
+        let result = if let Some(upload) = upload {
+            let mut damage = [pixel_rect(bounds).unwrap(); MAX_DAMAGE_RECTS];
+            let mut count = 0;
+            for rect in upload.iter().filter_map(pixel_rect) {
+                damage[count] = rect;
+                count += 1;
+            }
+            let damage = &damage[..count];
+            // X11 supports u16 dimensions but only i16 damage destinations.
+            if damage
+                .iter()
+                .any(|rect| rect.x > i16::MAX as u32 || rect.y > i16::MAX as u32)
+            {
+                buffer.present()
+            } else {
+                buffer.present_with_damage(damage)
+            }
+        } else {
+            buffer.present()
+        };
+        if let Err(error) = result {
+            self.history.clear();
+            return Err(anyhow!("presenting CPU surface: {error}"));
+        }
+        self.history.record(current);
         Ok(())
     }
 }
 
-#[derive(Default)]
-struct DamageOutline {
-    last_patch: Option<Rect>,
-    visible: Option<Rect>,
+const MAX_BUFFER_AGE: usize = 3;
+// The clean patches plus the stale, last visible and next outline.
+const MAX_DAMAGE_RECTS: usize = MAX_BUFFER_AGE + 3;
+
+#[derive(Clone, Copy, Default)]
+struct FrameDamage {
+    patch: Option<Rect>,
+    outline: Option<Rect>,
 }
 
-impl DamageOutline {
+#[derive(Default)]
+struct BufferHistory {
+    frames: [FrameDamage; MAX_BUFFER_AGE],
+    len: usize,
+}
+
+impl BufferHistory {
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn record(&mut self, frame: FrameDamage) {
+        self.frames.rotate_right(1);
+        self.frames[0] = frame;
+        self.len = (self.len + 1).min(MAX_BUFFER_AGE);
+    }
+
     fn composite(
-        &mut self,
+        &self,
         clean: &[u32],
         buffer: &mut [u32],
         stride: usize,
-        patch: Option<Rect>,
-        show: bool,
-        reuse: bool,
-    ) -> Option<Rect> {
-        self.last_patch = patch.or(self.last_patch);
-        let next = self.last_patch.filter(|_| show);
-        let moved = self.visible != next;
-        let mut upload = patch;
-        if reuse {
-            if let Some(update) = patch {
-                copy_rect(clean, buffer, stride, update);
-            }
-            if let Some(previous) = self.visible.filter(|_| moved) {
-                copy_rect(clean, buffer, stride, previous);
-                upload = Some(upload.map_or(previous, |r| r.union(previous)));
-            }
-        } else {
+        current: FrameDamage,
+        age: u8,
+    ) -> Option<DamageRects> {
+        let age = usize::from(age);
+        if age == 0 || age > self.len {
             buffer.copy_from_slice(clean);
+            if let Some(outline) = current.outline {
+                stroke_pixels(buffer, stride, outline);
+            }
+            return None;
         }
-        if let Some(rect) = next.filter(|_| moved || !reuse || patch.is_some()) {
-            stroke_pixels(buffer, stride, rect);
-            upload = Some(upload.map_or(rect, |r| r.union(rect)));
+
+        // The buffer contains frame `age - 1`. Copy clean pixels changed *since*
+        // then, not that frame's patch, and restore the outline on that buffer.
+        // Include these writes in the damage passed to backends that flush the buffer.
+        let mut upload = DamageRects::default();
+        upload.add(current.patch);
+        for frame in &self.frames[..age - 1] {
+            upload.add(frame.patch);
         }
-        self.visible = next;
-        if reuse { upload } else { None }
+        for rect in upload.iter() {
+            copy_rect(clean, buffer, stride, rect);
+        }
+        let stale = self.frames[age - 1].outline;
+        let latest = self.frames[0].outline;
+        if let Some(outline) = stale.filter(|_| stale != current.outline) {
+            for band in outline_bands(outline) {
+                if !upload.iter().any(|rect| rect.contains_rect(band)) {
+                    copy_rect(clean, buffer, stride, band);
+                }
+            }
+            upload.add(Some(outline));
+        }
+
+        if let Some(outline) = current.outline {
+            let redraw =
+                stale != current.outline || upload.iter().any(|rect| rect.overlaps(outline));
+            if redraw {
+                stroke_pixels(buffer, stride, outline);
+            }
+            if redraw || latest != current.outline {
+                upload.add(Some(outline));
+            }
+        }
+        if latest != current.outline {
+            upload.add(latest);
+        }
+
+        // Repairs to an older back buffer don't imply a visible change. A redraw
+        // without a visible change may be an exposure, so still present in full.
+        if current.patch.is_none() && latest == current.outline {
+            None
+        } else {
+            Some(upload)
+        }
+    }
+}
+
+#[derive(Default)]
+struct DamageRects {
+    rects: [Option<Rect>; MAX_DAMAGE_RECTS],
+}
+
+impl DamageRects {
+    fn add(&mut self, rect: Option<Rect>) {
+        let Some(rect) = rect else { return };
+        for entry in &mut self.rects {
+            if let Some(other) = *entry {
+                if other.contains_rect(rect) {
+                    return;
+                }
+                if rect.contains_rect(other) {
+                    *entry = None;
+                }
+            }
+        }
+        *self.rects.iter_mut().find(|entry| entry.is_none()).unwrap() = Some(rect);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.rects.iter().flatten().copied()
     }
 }
 
 fn copy_rect(source: &[u32], target: &mut [u32], stride: usize, rect: Rect) {
-    for y in rect.y0 as usize..rect.y1 as usize {
-        let row = y * stride + rect.x0 as usize..y * stride + rect.x1 as usize;
-        target[row.clone()].copy_from_slice(&source[row]);
+    let (x0, x1) = (rect.x0 as usize, rect.x1 as usize);
+    let (y0, y1) = (rect.y0 as usize, rect.y1 as usize);
+    if x0 == 0 && x1 == stride {
+        let rows = y0 * stride..y1 * stride;
+        target[rows.clone()].copy_from_slice(&source[rows]);
+    } else {
+        for y in y0..y1 {
+            let row = y * stride + x0..y * stride + x1;
+            target[row.clone()].copy_from_slice(&source[row]);
+        }
     }
 }
 
+fn outline_bands(rect: Rect) -> impl Iterator<Item = Rect> {
+    let Rect { x0, y0, x1, y1 } = rect;
+    let top = (y0 + 2.0).min(y1);
+    let bottom = (y1 - 2.0).max(top);
+    let left = (x0 + 2.0).min(x1);
+    let right = (x1 - 2.0).max(left);
+    [
+        Rect::new(x0, y0, x1, top),
+        Rect::new(x0, top, left, bottom),
+        Rect::new(right, top, x1, bottom),
+        Rect::new(x0, bottom, x1, y1),
+    ]
+    .into_iter()
+    .filter(|band| band.width() > 0.0 && band.height() > 0.0)
+}
+
 fn stroke_pixels(buffer: &mut [u32], stride: usize, rect: Rect) {
-    let (x0, y0, x1, y1) = (
-        rect.x0 as usize,
-        rect.y0 as usize,
-        rect.x1 as usize,
-        rect.y1 as usize,
-    );
-    let border = 0x00de4d2a;
-    for y in y0..y1 {
-        let row = &mut buffer[y * stride + x0..y * stride + x1];
-        if y - y0 < 2 || y1 - y <= 2 || row.len() <= 4 {
-            row.fill(border);
-        } else {
-            let end = row.len();
-            row[..2].fill(border);
-            row[end - 2..].fill(border);
+    for band in outline_bands(rect) {
+        let (x0, x1) = (band.x0 as usize, band.x1 as usize);
+        for y in band.y0 as usize..band.y1 as usize {
+            buffer[y * stride + x0..y * stride + x1].fill(0x00de4d2a);
         }
     }
 }
@@ -393,6 +501,9 @@ fn damage(previous: &Scene, current: &Scene, bounds: Rect, clips: &mut Vec<Rect>
         .take_while(|(a, b)| a == b)
         .count();
     let old = affected(old, common..old.len() - tail, bounds, clips);
+    if old == Some(bounds) {
+        return old;
+    }
     let new = affected(new, common..new.len() - tail, bounds, clips);
     old.map_or(new, |a| Some(new.map_or(a, |b| a.union(b))))
 }
@@ -516,19 +627,162 @@ mod tests {
     }
 
     #[test]
-    fn damage_outline_restores_pixels_when_moving_or_disabled() {
-        let first = Rect::new(0.0, 0.0, 3.0, 3.0);
-        let second = Rect::new(4.0, 4.0, 8.0, 8.0);
-        let clean = [0x00123723_u32; 64];
+    fn double_and_triple_buffer_swaps_repair_only_changed_regions() {
+        for buffer_count in [2, 3] {
+            let mut history = BufferHistory::default();
+            let mut clean = [0x00123723; 64];
+            let mut buffers = [[0; 64]; 3];
+            let mut last_use = [None; 3];
+            // The exposure frame still swaps, so it counts toward the next buffer's age.
+            let changes = [Some((0, 0)), Some((7, 7)), Some((2, 2)), None, Some((5, 5))];
+            for (index, change) in changes.into_iter().enumerate() {
+                let slot = index % buffer_count;
+                let age = last_use[slot].map_or(0, |last| (index - last) as u8);
+                let patch = change.map(|(x, y)| {
+                    clean[y * 8 + x] = index as u32 + 1;
+                    Rect::new(x as f64, y as f64, (x + 1) as f64, (y + 1) as f64)
+                });
+                let current = FrameDamage {
+                    patch,
+                    outline: None,
+                };
+                let upload = history.composite(&clean, &mut buffers[slot], 8, current, age);
+                assert_eq!(buffers[slot], clean, "buffer age {age}, frame {index}");
+                if age > 0 && patch.is_some() {
+                    let upload = upload.expect("aged buffers with visible damage update partially");
+                    assert!(
+                        !upload
+                            .iter()
+                            .any(|r| r.contains_rect(Rect::new(4.0, 4.0, 5.0, 5.0))),
+                        "disjoint edits must not turn into a full-window upload"
+                    );
+                } else {
+                    assert!(
+                        upload.is_none(),
+                        "new buffers and exposures present in full"
+                    );
+                }
+                history.record(current);
+                last_use[slot] = Some(index);
+            }
+        }
+    }
+
+    #[test]
+    fn damage_outline_moves_and_hides_across_buffer_swaps() {
+        let first = Rect::new(0.0, 0.0, 7.0, 6.0);
+        let second = Rect::new(5.0, 3.0, 12.0, 8.0);
+        let mut clean = [0x00123723; 96];
+        let mut history = BufferHistory::default();
+        let mut buffers = [[0; 96]; 3];
+        let steps = [
+            (Some(first), Some(first)),
+            (Some(second), Some(second)),
+            (None, Some(second)),
+            (None, Some(second)),
+            (Some(first), Some(first)),
+            (None, None),
+            (None, None),
+            (None, Some(first)),
+            (None, Some(first)),
+        ];
+        for (index, (patch, outline)) in steps.into_iter().enumerate() {
+            if let Some(patch) = patch {
+                for (i, pixel) in clean.iter_mut().enumerate() {
+                    let (x, y) = ((i % 12) as f64, (i / 12) as f64);
+                    if x >= patch.x0 && x < patch.x1 && y >= patch.y0 && y < patch.y1 {
+                        *pixel = index as u32 + 1;
+                    }
+                }
+            }
+            let current = FrameDamage { patch, outline };
+            let age = if index < buffers.len() { 0 } else { 3 };
+            let slot = index % buffers.len();
+            let upload = history.composite(&clean, &mut buffers[slot], 12, current, age);
+            let expected: [u32; 96] = std::array::from_fn(|i| {
+                let (x, y) = ((i % 12) as f64, (i / 12) as f64);
+                if outline.is_some_and(|r| {
+                    x >= r.x0
+                        && x < r.x1
+                        && y >= r.y0
+                        && y < r.y1
+                        && (x < r.x0 + 2.0 || x >= r.x1 - 2.0 || y < r.y0 + 2.0 || y >= r.y1 - 2.0)
+                }) {
+                    0x00de4d2a
+                } else {
+                    clean[i]
+                }
+            });
+            assert_eq!(buffers[slot], expected, "overlay mismatch on frame {index}");
+            if index == 7 {
+                // This back buffer already had the right outline. The window did not.
+                let upload = upload.expect("restoring a visible outline still submits damage");
+                assert!(upload.iter().any(|rect| rect.contains_rect(first)));
+            }
+            history.record(current);
+        }
+    }
+
+    #[test]
+    fn untrusted_buffer_age_restores_the_entire_current_frame() {
+        let mut history = BufferHistory::default();
+        let patch = Some(Rect::new(0.0, 0.0, 3.0, 3.0));
+        let clean = [0x00123723; 16];
         let mut buffer = clean;
-        let mut outline = DamageOutline::default();
-        outline.composite(&clean, &mut buffer, 8, Some(first), true, true);
-        assert_ne!(buffer[0], clean[0]);
-        outline.composite(&clean, &mut buffer, 8, Some(second), true, true);
-        assert_eq!(buffer[0], clean[0]);
-        assert_ne!(buffer[63], clean[63]);
-        outline.composite(&clean, &mut buffer, 8, None, false, true);
+        let initial = FrameDamage {
+            patch,
+            outline: None,
+        };
+        for _ in 0..MAX_BUFFER_AGE {
+            history.record(initial);
+        }
+
+        // A failed present can leave a painted outline in storage that still reports age one.
+        let failed = FrameDamage {
+            patch,
+            outline: patch,
+        };
+        assert!(
+            history
+                .composite(&clean, &mut buffer, 4, failed, 1)
+                .is_some()
+        );
+        assert_ne!(buffer, clean);
+        history.clear();
+        let unchanged = FrameDamage::default();
+        assert!(
+            history
+                .composite(&clean, &mut buffer, 4, unchanged, 1)
+                .is_none()
+        );
         assert_eq!(buffer, clean);
+
+        // An age outside the retained history cannot use an incomplete damage chain.
+        for _ in 0..MAX_BUFFER_AGE {
+            history.record(unchanged);
+        }
+        let mut older_buffer = [0; 16];
+        assert!(
+            history
+                .composite(&clean, &mut older_buffer, 4, unchanged, 4)
+                .is_none()
+        );
+        assert_eq!(older_buffer, clean);
+
+        // After resizing, a nonzero age must not refer to the old dimensions.
+        history.clear();
+        let resized = [0x00213734; 6];
+        let mut reused = [0; 6];
+        let resized_frame = FrameDamage {
+            patch: Some(Rect::new(0.0, 0.0, 2.0, 3.0)),
+            outline: None,
+        };
+        assert!(
+            history
+                .composite(&resized, &mut reused, 2, resized_frame, 2)
+                .is_none()
+        );
+        assert_eq!(reused, resized);
     }
 
     #[test]

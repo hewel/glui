@@ -21,6 +21,7 @@ mod desktop;
 mod editor;
 pub(super) mod focus;
 pub(super) mod input;
+mod perf;
 mod pointer;
 
 const PRIMARY: &str = "main";
@@ -95,6 +96,7 @@ struct Surface {
     handle: Arc<Box<dyn Window>>,
     surface_size: Option<PhysicalSize<u32>>,
     input: input::Input,
+    perf: Option<perf::Metrics>,
     chrome: Chrome,
     placement: Placement,
     display: Option<Display>,
@@ -291,6 +293,7 @@ impl Driver {
             app,
             access,
             renderer: Renderer::new(chrome.transparent),
+            perf: perf::Metrics::from_env(window.id()),
             handle,
             surface_size: None,
             input,
@@ -469,6 +472,7 @@ impl Surface {
     }
 
     fn event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) -> Result<()> {
+        let received = self.perf.as_ref().and_then(|perf| perf.received(&event));
         let drop = self.drop.handle(
             event_loop,
             &event,
@@ -505,6 +509,9 @@ impl Surface {
             self.publish_display(desktop::is_wayland(event_loop))?;
         }
         if changed {
+            if let (Some(perf), Some(received)) = (&mut self.perf, received) {
+                perf.queue_input(received);
+            }
             self.redraw();
         }
         Ok(())
@@ -610,13 +617,9 @@ impl Surface {
         }
         if self.surface_size.is_none() {
             self.renderer
-                .resume(self.handle.clone(), size.width, size.height, || {})?;
+                .resume(self.handle.clone(), size.width, size.height)?;
             self.surface_size = Some(size);
-        }
-        if !self.renderer.complete_resume() {
-            return Ok(());
-        }
-        if self.surface_size != Some(size) {
+        } else if self.surface_size != Some(size) {
             self.renderer.set_size(size.width, size.height);
             self.surface_size = Some(size);
         }
@@ -625,24 +628,14 @@ impl Surface {
             self.app.handle_error(error);
         }
         let app = &mut self.app;
-        let scale = window.scale_factor();
-        let focused = app.focused.filter(|_| self.input.active);
-        let pressed = app.pressed.filter(|&id| app.hovered == Some(id));
-        self.renderer.show_damage(app.show_damage());
-        self.renderer.render(|target| {
-            app.painter.paint(
-                &app.scene,
-                target,
-                (size.width, size.height),
-                scale,
-                app.hovered,
-                focused,
-                pressed,
-            );
-            app.overlay(target, scale);
-            window.pre_present_notify();
-        })?;
-        app.frame_elapsed(started.elapsed());
+        window.pre_present_notify();
+        self.renderer
+            .render(app, window.scale_factor(), self.input.active)?;
+        let finished = Instant::now();
+        app.frame_elapsed(finished - started);
+        if let Some(perf) = &mut self.perf {
+            perf.presented(self.renderer.is_gpu(), started, finished);
+        }
         self.access.sync(app, window);
         if self.chrome.transparent && !self.renderer.is_gpu() && !self.reported_transparency {
             self.reported_transparency = true;

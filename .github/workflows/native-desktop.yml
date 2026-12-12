@@ -49,7 +49,7 @@ jobs:
       - name: SDK and runtime tests
         run: |
           cargo test --locked --workspace
-          cargo check --locked --features gpu
+          cargo check --locked --no-default-features
           temp="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
           ./gleam-ui sdk "$temp/gleam-ui-sdk"
