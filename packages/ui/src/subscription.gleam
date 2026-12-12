@@ -1,0 +1,97 @@
+import gleam/list
+
+// Constructor order and arity are the native host ABI.
+pub opaque type Subscription(msg) {
+  None
+  Batch(List(Subscription(msg)))
+  Every(Int, fn(Int) -> msg)
+  File(String, fn(String) -> msg)
+  Resize(fn(Int, Int) -> msg)
+  Focus(fn(Bool) -> msg)
+  Key(String, msg)
+  Keys(fn(String) -> msg)
+  Background(fn(Bool) -> msg)
+  Open(msg)
+  Close(msg)
+  Theme(fn(String) -> msg)
+}
+
+pub fn none() -> Subscription(msg) {
+  None
+}
+
+pub fn batch(subscriptions: List(Subscription(msg))) -> Subscription(msg) {
+  Batch(subscriptions)
+}
+
+/// Receive Unix epoch milliseconds at the given interval.
+/// Missed ticks are coalesced rather than replayed.
+pub fn every(milliseconds: Int, then: fn(Int) -> msg) -> Subscription(msg) {
+  Every(milliseconds, then)
+}
+
+/// Watch an app-local file. Changes, creation, and removal emit the relative path.
+/// Rapid changes may be coalesced.
+pub fn file(path: String, then: fn(String) -> msg) -> Subscription(msg) {
+  File(path, then)
+}
+
+/// Receive width and height in logical pixels.
+pub fn resize(then: fn(Int, Int) -> msg) -> Subscription(msg) {
+  Resize(then)
+}
+
+pub fn focus(then: fn(Bool) -> msg) -> Subscription(msg) {
+  Focus(then)
+}
+
+/// Match the exact shortcut spelling, such as `Ctrl+s`.
+pub fn key(shortcut: String, message: msg) -> Subscription(msg) {
+  Key(shortcut, message)
+}
+
+pub fn keys(then: fn(String) -> msg) -> Subscription(msg) {
+  Keys(then)
+}
+
+/// Receive True when the app goes into the background and False on return.
+/// Desktop focus loss and gain count as background transitions.
+pub fn background(then: fn(Bool) -> msg) -> Subscription(msg) {
+  Background(then)
+}
+
+pub fn open(message: msg) -> Subscription(msg) {
+  Open(message)
+}
+
+pub fn close(message: msg) -> Subscription(msg) {
+  Close(message)
+}
+
+/// Receive `dark` or `light` when the platform appearance changes.
+pub fn theme(then: fn(String) -> msg) -> Subscription(msg) {
+  Theme(then)
+}
+
+pub fn map(
+  subscription: Subscription(a),
+  transform: fn(a) -> b,
+) -> Subscription(b) {
+  case subscription {
+    None -> None
+    Batch(children) ->
+      Batch(list.map(children, fn(child) { map(child, transform) }))
+    Every(milliseconds, then) ->
+      Every(milliseconds, fn(time) { transform(then(time)) })
+    File(path, then) -> File(path, fn(path) { transform(then(path)) })
+    Resize(then) -> Resize(fn(width, height) { transform(then(width, height)) })
+    Focus(then) -> Focus(fn(focused) { transform(then(focused)) })
+    Key(shortcut, message) -> Key(shortcut, transform(message))
+    Keys(then) -> Keys(fn(key) { transform(then(key)) })
+    Background(then) ->
+      Background(fn(background) { transform(then(background)) })
+    Open(message) -> Open(transform(message))
+    Close(message) -> Close(transform(message))
+    Theme(then) -> Theme(fn(theme) { transform(then(theme)) })
+  }
+}

@@ -12,12 +12,24 @@ publish = false
 anyhow = "1"
 anyrender = "0.16"
 anyrender_vello_cpu = { version = "0.20", features = ["softbuffer_window_renderer"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+base64 = "0.22"
 bytemuck = "1"
+cap-fs-ext = "3"
+cap-std = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 kurbo = "0.13"
+notify = "8"
 parley = { version = "0.14", features = ["bytemuck", "complex-scripts"] }
 peniko = "0.6"
 taffy = "0.16"
+tempfile = "3"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 ui-bytecode = { path = "crates/bytecode" }
 ui-vm = { path = "crates/vm" }
 unicode-segmentation = "1"
+ureq = "3"
 winit = "=0.31.0-beta.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

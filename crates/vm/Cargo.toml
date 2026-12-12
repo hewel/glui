@@ -6,4 +6,8 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
+getrandom = "0.3"
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+unicode-segmentation = "1"
 ui-bytecode = { path = "../bytecode" }

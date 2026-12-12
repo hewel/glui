@@ -11,6 +11,8 @@ use num_traits::ToPrimitive;
 use src_span::SrcSpan;
 use ui_bytecode::{Package, Utility, ViewTag, Window};
 
+mod dev;
+pub(super) use dev::compile;
 mod lower;
 mod view;
 
@@ -31,7 +33,7 @@ fn diagnostic(module: &Module, (span, reason): (SrcSpan, &'static str)) -> Error
     }))
 }
 
-pub(super) fn lower(
+fn lower(
     name: &str,
     roots: &[Module],
     dependencies: &[Module],
@@ -86,19 +88,25 @@ pub(super) fn lower(
             f.name.as_ref().is_some_and(|(_, name)| name == "view") && f.publicity.is_public()
         })
         .ok_or_else(|| diagnostic(entry, (start, "Export a view(model) function.")))?;
-    let Some(TypedStatement::Expression(root)) = view.body.last() else {
-        return Err(diagnostic(
-            entry,
-            (view.location, "view must end with a UI expression."),
-        ));
+    let (root, scoped) = match view.body.last() {
+        Some(TypedStatement::Expression(root)) => (root, view.body.len() > 1),
+        Some(TypedStatement::Use(use_)) => (&*use_.call, true),
+        Some(TypedStatement::Assignment(a)) => (&a.value, true),
+        _ => {
+            return Err(diagnostic(
+                entry,
+                (view.location, "view must end with a UI expression."),
+            ));
+        }
     };
-    let ir = view::View::analyze(root, view.body.len() > 1).map_err(|e| diagnostic(entry, e))?;
+    let ir = view::View::analyze(root, scoped).map_err(|e| diagnostic(entry, e))?;
     let (template, slots) = ir.emit();
     let mut source = entry;
     let program = lower::program(&modules, entry, view, &slots, &mut source)
         .map_err(|e| diagnostic(source, e))?;
     let window = window(entry).map_err(|e| diagnostic(entry, e))?;
     let package = Package {
+        namespace: format!("{}.{}", entry.ast.type_info.package, name.replace('/', ".")),
         window,
         template,
         program,

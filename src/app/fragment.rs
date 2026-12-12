@@ -4,10 +4,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use ui_bytecode::{Kind, Style, Utility, ViewTag};
+use ui_bytecode::{Kind, Style, ViewTag};
 use ui_vm::{Value, Vm};
 
-use super::{Node, NodeId, Scene, paint::Painter};
+use super::{Node, NodeId, Scene, events::Attributes, paint::Painter, style::apply_styles};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Identity {
@@ -97,15 +97,19 @@ impl Fragment {
                 }
             });
         if same_order {
+            let mut interaction_changed = false;
             let mut at = range.start;
             for edit in self.edits {
                 match edit {
                     Edit::Retain { old, .. } => at += old.len(),
                     Edit::Place(node) => {
                         let previous = &mut scene.nodes[at];
+                        interaction_changed |= previous.attrs.modal != node.attrs.modal
+                            || previous.attrs.disabled != node.attrs.disabled;
                         if previous.style != node.style
                             || previous.text != node.text
                             || previous.placeholder != node.placeholder
+                            || previous.attrs != node.attrs
                         {
                             painter.invalidate(node.id);
                         }
@@ -114,7 +118,7 @@ impl Fragment {
                     }
                 }
             }
-            return false;
+            return interaction_changed;
         }
 
         let mut replacement = Vec::with_capacity(self.len);
@@ -170,6 +174,7 @@ impl Reconciler<'_> {
         let mut node = value;
         let mut click = None;
         let mut layers = Vec::new();
+        let mut decorations = Vec::new();
         let (tag, args) = loop {
             let Value::Variant(v) = node else {
                 bail!("expected a ui.Node")
@@ -181,6 +186,7 @@ impl Reconciler<'_> {
             );
             match tag {
                 ViewTag::Styled => layers.push(&v.fields[1]),
+                ViewTag::Handle | ViewTag::Decorated => decorations.push((tag, &v.fields)),
                 ViewTag::OnClick => ensure!(
                     click.replace(v.fields[1].clone()).is_none(),
                     "duplicate on_click"
@@ -201,9 +207,24 @@ impl Reconciler<'_> {
             parent.is_some() || matches!(kind, Kind::Column | Kind::Row),
             "window root must be a row or column"
         );
+        let mut attrs = Attributes::default();
+        for (tag, fields) in decorations.into_iter().rev() {
+            if tag == ViewTag::Handle {
+                attrs.listen(fields)?;
+            } else {
+                attrs.set(fields[1].field(0)?.text()?, fields[1].field(1)?.text()?)?;
+            }
+        }
         ensure!(
-            (kind == Kind::Button) == click.is_some(),
-            "only buttons require on_click"
+            click.is_none() || kind == Kind::Button,
+            "on_click requires a button"
+        );
+        ensure!(
+            kind != Kind::Button
+                || click.is_some()
+                || attrs.handlers.iter().any(|h| h.name == "click")
+                || attrs.disabled,
+            "button requires a click handler"
         );
         let mut style = Style::default();
         for layer in layers.into_iter().rev() {
@@ -244,13 +265,14 @@ impl Reconciler<'_> {
             click,
             input,
             render,
+            attrs,
         }));
         if !matches!(kind, Kind::Column | Kind::Row) {
             return Ok(());
         }
 
         let mut keys = HashSet::new();
-        for (position, item) in args[0].list()?.iter().enumerate() {
+        for (position, item) in args[0].list_iter()?.enumerate() {
             let key = if tag == ViewTag::Keyed {
                 let key = item.field(0)?.int()?;
                 ensure!(keys.insert(key), "duplicate sibling key {key}");
@@ -291,26 +313,4 @@ impl Reconciler<'_> {
         }
         Ok(())
     }
-}
-
-fn apply_styles(style: &mut Style, value: &Value, hover: bool) -> Result<()> {
-    for attr in value.list()? {
-        let Value::Variant(v) = attr else {
-            bail!("expected a style utility")
-        };
-        let utility = Utility::get(v.tag).context("unknown style utility")?;
-        ensure!(
-            v.fields.len() == Utility::ABI[usize::from(v.tag)].1,
-            "invalid style arity"
-        );
-        match utility {
-            Utility::Hover if !hover => apply_styles(style, &v.fields[0], true)?,
-            Utility::Hover => bail!("nested hover is not supported"),
-            other => {
-                let n = v.fields.first().map(Value::int).transpose()?.unwrap_or(0);
-                style.apply(other, n, hover).map_err(anyhow::Error::msg)?;
-            }
-        }
-    }
-    Ok(())
 }

@@ -1,30 +1,103 @@
-use std::collections::HashMap;
-
-use anyrender::{AntiAliasing, Glyph, GlyphPixelSnap, PaintScene};
-use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
-use parley::{
-    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, Layout, LayoutContext,
-    PositionedLayoutItem, StyleProperty,
-};
-use peniko::{Color, Fill};
-use taffy::prelude::{
-    AlignItems, AvailableSpace, Display, FlexDirection, JustifyContent, NodeId as TaffyId,
-    Rect as FlexRect, Size, Style as FlexStyle, TaffyTree, TraversePartialTree, auto, length,
+use std::{
+    collections::HashMap,
+    rc::{Rc, Weak},
 };
 
-use super::{Kind, Node, NodeId, Scene, Style};
+use anyrender::{AntiAliasing, BoxShadowKind, PaintScene};
+use kurbo::{Affine, Point, Rect, Stroke, Vec2};
+use parley::Layout;
+use peniko::{BlendMode, Color, Fill, Gradient};
+use taffy::prelude::{NodeId as TaffyId, TaffyTree};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::style::{Resolved, TextAlign, TextStyle, TextWrap};
+use super::{Kind, Node, NodeId, Scene};
+
+mod assets;
+mod layout;
+mod text;
+
+use assets::Asset;
+use layout::{content_rect, hit_shape, positive};
+use text::{Shaper, TextBlock, caret_rect, draw_label, draw_selection, frame};
 
 const AA: AntiAliasing = AntiAliasing::Enabled;
 
 struct PaintedNode {
     taffy: TaffyId,
     children: Vec<TaffyId>,
+    parent: Option<NodeId>,
+    depth: usize,
     kind: Option<Kind>,
     rect: Rect,
-    label: Layout<()>,
-    wrap_width: Option<f32>,
+    location: Vec2,
+    transform: Affine,
+    inverse: Affine,
+    visual_rect: Rect,
+    clip: Rect,
+    clip_parent: Option<NodeId>,
+    clips: bool,
+    scroll_enabled: bool,
+    scroll: Vec2,
+    scroll_min: Vec2,
+    scroll_max: Vec2,
+    style: Resolved,
+    disabled: bool,
+    blocked: bool,
+    label: Option<Box<TextBlock>>,
+    wrap: bool,
+    image_source: Option<Rc<str>>,
+    asset: Option<Rc<Asset>>,
     dirty: bool,
     seen: bool,
+}
+
+impl PaintedNode {
+    fn new(taffy: TaffyId) -> Self {
+        Self {
+            taffy,
+            children: Vec::new(),
+            parent: None,
+            depth: 0,
+            kind: None,
+            rect: Rect::ZERO,
+            location: Vec2::ZERO,
+            transform: Affine::IDENTITY,
+            inverse: Affine::IDENTITY,
+            visual_rect: Rect::ZERO,
+            clip: Rect::ZERO,
+            clip_parent: None,
+            clips: false,
+            scroll_enabled: false,
+            scroll: Vec2::ZERO,
+            scroll_min: Vec2::ZERO,
+            scroll_max: Vec2::ZERO,
+            style: Resolved::default(),
+            disabled: false,
+            blocked: false,
+            label: None,
+            wrap: false,
+            image_source: None,
+            asset: None,
+            dirty: true,
+            seen: false,
+        }
+    }
+
+    fn clamp_scroll(&mut self) {
+        self.scroll.x = self.scroll.x.clamp(self.scroll_min.x, self.scroll_max.x);
+        self.scroll.y = self.scroll.y.clamp(self.scroll_min.y, self.scroll_max.y);
+    }
+
+    fn scroll_by(&mut self, delta: Vec2) -> bool {
+        if !self.scroll_enabled {
+            return false;
+        }
+        let previous = self.scroll;
+        self.scroll += delta;
+        self.clamp_scroll();
+        self.scroll != previous
+    }
 }
 
 struct Preedit {
@@ -33,23 +106,64 @@ struct Preedit {
     cursor: Option<usize>,
     label: Layout<()>,
     combined: String,
-    dirty: bool,
+    offset: Vec2,
+    caret: Option<Rect>,
 }
 
-#[derive(Default)]
+struct Diagnostic {
+    text: String,
+    layout: Layout<()>,
+    viewport: Option<((u32, u32), f64)>,
+}
+
 pub(crate) struct Painter {
-    fonts: FontContext,
-    text: LayoutContext<()>,
-    tree: TaffyTree<()>,
+    shaper: Shaper,
+    tree: TaffyTree<NodeId>,
     nodes: HashMap<NodeId, PaintedNode>,
+    order: Vec<NodeId>,
     hits: Vec<NodeId>,
+    layers: Vec<usize>,
+    assets: HashMap<Rc<str>, Weak<Asset>>,
     viewport: Option<((u32, u32), f64)>,
     bounds: Rect,
     structure_dirty: bool,
     layout_dirty: bool,
-    scroll: f64,
-    max_scroll: f64,
+    editor_dirty: bool,
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    focus_visible: bool,
+    active: Option<NodeId>,
+    system_dark: bool,
+    selection: Option<(NodeId, usize, usize)>,
     preedit: Option<Preedit>,
+    diagnostic: Option<Diagnostic>,
+}
+
+impl Default for Painter {
+    fn default() -> Self {
+        Self {
+            shaper: Shaper::default(),
+            tree: TaffyTree::new(),
+            nodes: HashMap::new(),
+            order: Vec::new(),
+            hits: Vec::new(),
+            layers: Vec::new(),
+            assets: HashMap::new(),
+            viewport: None,
+            bounds: Rect::ZERO,
+            structure_dirty: false,
+            layout_dirty: false,
+            editor_dirty: false,
+            hovered: None,
+            focused: None,
+            focus_visible: true,
+            active: None,
+            system_dark: false,
+            selection: None,
+            preedit: None,
+            diagnostic: None,
+        }
+    }
 }
 
 impl Painter {
@@ -58,9 +172,6 @@ impl Painter {
             item.dirty = true;
             self.layout_dirty = true;
         }
-        if let Some(preedit) = self.preedit.as_mut().filter(|preedit| preedit.id == id) {
-            preedit.dirty = true;
-        }
     }
 
     pub(crate) fn structure_changed(&mut self) {
@@ -68,13 +179,67 @@ impl Painter {
         self.layout_dirty = true;
     }
 
+    pub(super) fn set_hover(&mut self, id: Option<NodeId>) {
+        if self.hovered != id {
+            self.hovered = id;
+            self.layout_dirty = true;
+        }
+    }
+
+    pub(super) fn set_focus(&mut self, id: Option<NodeId>) {
+        if self.focused != id {
+            self.focused = id;
+            self.layout_dirty = true;
+        }
+    }
+
+    pub(super) fn set_focus_visible(&mut self, visible: bool) {
+        if self.focus_visible != visible {
+            self.focus_visible = visible;
+            self.layout_dirty = true;
+        }
+    }
+
+    pub(super) fn set_active(&mut self, id: Option<NodeId>) {
+        if self.active != id {
+            self.active = id;
+            self.layout_dirty = true;
+        }
+    }
+
+    pub(super) fn set_system_dark(&mut self, dark: bool) {
+        if self.system_dark != dark {
+            self.system_dark = dark;
+            self.layout_dirty = true;
+        }
+    }
+
+    pub(super) fn set_diagnostic(&mut self, text: Option<String>) {
+        if self.diagnostic.as_ref().map(|item| &item.text) != text.as_ref() {
+            self.diagnostic = text.map(|text| Diagnostic {
+                text,
+                layout: Layout::default(),
+                viewport: None,
+            });
+        }
+    }
+
+    pub(super) fn set_selection(&mut self, id: NodeId, anchor: usize, caret: usize) {
+        let selection = Some((id, anchor, caret));
+        if self.selection != selection {
+            self.selection = selection;
+            self.editor_dirty = true;
+        }
+    }
+
     pub(super) fn set_preedit(&mut self, id: NodeId, text: String, cursor: Option<usize>) {
         if text.is_empty() {
             self.clear_preedit();
-        } else if let Some(preedit) = self.preedit.as_mut().filter(|preedit| preedit.id == id) {
+            return;
+        }
+        if let Some(preedit) = self.preedit.as_mut().filter(|preedit| preedit.id == id) {
             preedit.text = text;
             preedit.cursor = cursor;
-            preedit.dirty = true;
         } else {
             self.preedit = Some(Preedit {
                 id,
@@ -82,9 +247,11 @@ impl Painter {
                 cursor,
                 label: Layout::default(),
                 combined: String::new(),
-                dirty: true,
+                offset: Vec2::ZERO,
+                caret: None,
             });
         }
+        self.editor_dirty = true;
     }
 
     pub(super) fn is_composing(&self) -> bool {
@@ -92,41 +259,296 @@ impl Painter {
     }
 
     pub(super) fn clear_preedit(&mut self) -> bool {
-        self.preedit.take().is_some()
+        let was_composing = self.preedit.take().is_some();
+        self.editor_dirty |= was_composing;
+        was_composing
     }
 
     pub(super) fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
         if self.layout_dirty || self.viewport != Some((size, scale)) {
             self.layout(scene, size, scale);
         }
-    }
-
-    pub(super) fn scroll_by(&mut self, pixels: f64) -> bool {
-        let old = self.scroll;
-        self.scroll = (old + pixels).clamp(0.0, self.max_scroll);
-        old != self.scroll
-    }
-
-    pub(super) fn reveal(&mut self, id: NodeId) {
-        let rect = self.nodes[&id].rect;
-        let top = self.scroll;
-        let bottom = top + self.bounds.height();
-        if rect.y0 < top || rect.height() > self.bounds.height() {
-            self.scroll_by(rect.y0 - top);
-        } else if rect.y1 > bottom {
-            self.scroll_by(rect.y1 - bottom);
+        if std::mem::take(&mut self.editor_dirty) {
+            self.prepare_editor(scene, scale);
         }
     }
 
-    pub(super) fn visible_rect(&self, id: NodeId) -> Option<Rect> {
-        let rect = self
-            .on_screen(self.nodes.get(&id)?.rect)
-            .intersect(self.bounds);
-        (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+    fn prepare_editor(&mut self, scene: &Scene, scale: f64) {
+        let Some(id) = self.focused else {
+            return;
+        };
+        let Some(node) = scene.node(id).filter(|node| node.kind == Kind::Input) else {
+            return;
+        };
+        let item = self.nodes.get_mut(&id).unwrap();
+        let content = content_rect(item, scale);
+        let Some(label) = &mut item.label else {
+            return;
+        };
+        let size = item.style.text.size;
+        let style = item.style.text;
+        let multiline = node.attrs.mode == "multiline";
+        let (anchor, caret) = self
+            .selection
+            .filter(|sel| sel.0 == id)
+            .map_or((node.text.len(), node.text.len()), |(_, a, c)| (a, c));
+        let caret_rect = caret_rect(
+            &label.layout,
+            label.to_shaped(caret),
+            scale,
+            size,
+            label.placeholder,
+        );
+        label.offset = frame(
+            &label.layout,
+            content,
+            style,
+            item.wrap,
+            multiline,
+            Some(caret_rect),
+        );
+        label.caret = Some(caret_rect + label.offset);
+
+        if let Some(preedit) = self.preedit.as_mut().filter(|preedit| preedit.id == id) {
+            let start = clamp_byte(&node.text, anchor.min(caret));
+            let end = clamp_byte(&node.text, anchor.max(caret));
+            let relative_cursor =
+                clamp_byte(&preedit.text, preedit.cursor.unwrap_or(preedit.text.len()));
+            let before = &node.text[..start];
+            let after = &node.text[end..];
+            preedit.combined.clear();
+            let (value, underline, caret) = if node.attrs.mode == "password" {
+                let mut write_mask = |part: &str| {
+                    for _ in part.graphemes(true) {
+                        preedit.combined.push('•');
+                    }
+                    preedit.combined.len()
+                };
+                let start = write_mask(before);
+                let end = write_mask(&preedit.text);
+                write_mask(after);
+                (
+                    &preedit.combined,
+                    start..end,
+                    start
+                        + preedit.text[..relative_cursor].graphemes(true).count() * '•'.len_utf8(),
+                )
+            } else {
+                preedit.combined.push_str(before);
+                preedit.combined.push_str(&preedit.text);
+                preedit.combined.push_str(after);
+                (
+                    &preedit.combined,
+                    start..start + preedit.text.len(),
+                    start + relative_cursor,
+                )
+            };
+            self.shaper.shape(
+                &mut preedit.label,
+                value,
+                style,
+                scale as f32,
+                Some(underline),
+            );
+            preedit
+                .label
+                .break_all_lines(item.wrap.then_some(content.width() as f32));
+            let caret = self::text::caret_rect(&preedit.label, caret, scale, size, false);
+            preedit.offset = frame(
+                &preedit.label,
+                content,
+                style,
+                item.wrap,
+                multiline,
+                Some(caret),
+            );
+            preedit.caret = Some(caret + preedit.offset);
+        }
     }
 
-    fn on_screen(&self, rect: Rect) -> Rect {
-        rect + Vec2::new(0.0, -self.scroll)
+    pub(super) fn scroll_at(&mut self, x: f64, y: f64, dy: f64) -> bool {
+        self.scroll_at_point(x, y, Vec2::new(0.0, dy))
+    }
+
+    pub(super) fn scroll_xy_at(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
+        if dx == 0.0 {
+            self.scroll_at(x, y, dy)
+        } else {
+            self.scroll_at_point(x, y, Vec2::new(dx, dy))
+        }
+    }
+
+    fn scroll_at_point(&mut self, x: f64, y: f64, delta: Vec2) -> bool {
+        let Some(mut id) = self.hit_node(x, y) else {
+            return false;
+        };
+        loop {
+            let item = self.nodes.get_mut(&id).unwrap();
+            if item.scroll_by(delta) {
+                self.update_geometry();
+                return true;
+            }
+            let Some(parent) = item.parent else {
+                return false;
+            };
+            id = parent;
+        }
+    }
+
+    pub(super) fn reveal(&mut self, id: NodeId) {
+        let mut parent = self.nodes.get(&id).and_then(|item| item.parent);
+        while let Some(ancestor) = parent {
+            let item = &self.nodes[&ancestor];
+            parent = item.parent;
+            if !item.scroll_enabled {
+                continue;
+            }
+            let target = &self.nodes[&id];
+            let rect = (item.inverse * target.transform).transform_rect_bbox(target.rect);
+            let reveal = |lo: f64, hi: f64, span: f64| {
+                if lo < 0.0 || hi - lo > span {
+                    lo
+                } else {
+                    (hi - span).max(0.0)
+                }
+            };
+            let delta = Vec2::new(
+                reveal(rect.x0, rect.x1, item.rect.width()),
+                reveal(rect.y0, rect.y1, item.rect.height()),
+            );
+            if self.nodes.get_mut(&ancestor).unwrap().scroll_by(delta) {
+                self.update_geometry();
+            }
+        }
+    }
+
+    pub(super) fn has_raster(&self, id: NodeId) -> bool {
+        self.nodes
+            .get(&id)
+            .is_some_and(|item| matches!(item.asset.as_deref(), Some(Asset::Raster(_))))
+    }
+
+    pub(super) fn visible_rect(&self, id: NodeId) -> Option<Rect> {
+        let item = self.nodes.get(&id)?;
+        let visible = item.visual_rect.intersect(item.clip);
+        positive(visible).then_some(visible)
+    }
+
+    #[cfg(test)]
+    fn rect(&self, id: NodeId) -> Option<Rect> {
+        Some(self.nodes.get(&id)?.visual_rect)
+    }
+
+    pub(super) fn caret_rect(&self, id: NodeId) -> Option<Rect> {
+        let item = self.nodes.get(&id)?;
+        let label = item.label.as_ref()?;
+        let rect = self
+            .preedit
+            .as_ref()
+            .filter(|p| p.id == id)
+            .and_then(|p| p.caret)
+            .or(label.caret)?;
+        let scale = self.viewport?.1;
+        let rect = item
+            .transform
+            .transform_rect_bbox(rect.intersect(content_rect(item, scale)))
+            .intersect(item.clip);
+        positive(rect).then_some(rect)
+    }
+
+    pub(super) fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
+        let item = self.nodes.get(&id)?;
+        let point = item.inverse * Point::new(x, y);
+        let scale = self.viewport?.1;
+        Some((point.x / scale, point.y / scale))
+    }
+
+    pub(super) fn text_position(&self, id: NodeId, x: f64, y: f64) -> Option<usize> {
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| item.kind == Some(Kind::Input))?;
+        Some(
+            item.label
+                .as_ref()?
+                .at_point(item.inverse * Point::new(x, y)),
+        )
+    }
+
+    pub(super) fn vertical_text_position(
+        &self,
+        id: NodeId,
+        byte: usize,
+        lines: i32,
+    ) -> Option<usize> {
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| item.kind == Some(Kind::Input))?;
+        Some(item.label.as_ref()?.move_lines(byte, lines))
+    }
+
+    pub(super) fn horizontal_text_position(
+        &self,
+        id: NodeId,
+        anchor: usize,
+        caret: usize,
+        direction: i32,
+        word: bool,
+        extend: bool,
+    ) -> Option<usize> {
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| item.kind == Some(Kind::Input))?;
+        item.label
+            .as_ref()?
+            .move_horizontal(anchor, caret, direction, word, extend)
+    }
+
+    fn contains(&self, id: NodeId, point: Point) -> bool {
+        let item = &self.nodes[&id];
+        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+        if !positive(item.visual_rect)
+            || !item.clip.contains(point)
+            || !hit_shape(item, point, scale)
+        {
+            return false;
+        }
+        let mut cursor = item.clip_parent;
+        while let Some(parent) = cursor {
+            let item = &self.nodes[&parent];
+            if !hit_shape(item, point, scale) {
+                return false;
+            }
+            cursor = item.clip_parent;
+        }
+        true
+    }
+
+    pub(crate) fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
+        self.hit_in(&self.hits, x, y)
+    }
+
+    pub(super) fn hit_node(&self, x: f64, y: f64) -> Option<NodeId> {
+        self.hit_in(&self.order, x, y)
+    }
+
+    fn hit_in(&self, order: &[NodeId], x: f64, y: f64) -> Option<NodeId> {
+        if !self.bounds.contains((x, y)) {
+            return None;
+        }
+        order
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| self.contains(id, Point::new(x, y)))
+    }
+
+    pub(crate) fn center(&self, id: NodeId) -> (f64, f64) {
+        let item = &self.nodes[&id];
+        let point = item.transform * item.rect.center();
+        (point.x, point.y)
     }
 
     pub(crate) fn paint(
@@ -139,495 +561,315 @@ impl Painter {
         focused: Option<NodeId>,
         pressed: Option<NodeId>,
     ) {
+        self.set_hover(hovered);
+        self.set_focus(focused);
+        self.set_active(pressed);
         self.prepare(scene, size, scale);
-        let root = scene.nodes[0].style;
-        let canvas = root.bg.unwrap_or(Color::WHITE);
-        let bounds = self.bounds;
-        target.fill(Fill::NonZero, Affine::IDENTITY, canvas, None, &bounds, AA);
-
-        if let Some(preedit) = self
-            .preedit
-            .as_mut()
-            .filter(|preedit| preedit.dirty && focused == Some(preedit.id))
-            && let Some(node) = scene.node(preedit.id)
-        {
-            preedit.combined.clear();
-            preedit.combined.push_str(&node.text);
-            preedit.combined.push_str(&preedit.text);
-            shape_label(
-                &mut self.text,
-                &mut self.fonts,
-                &mut preedit.label,
-                &preedit.combined,
-                node.style,
-                scale as f32,
-                None,
-                Some(node.text.len()),
-            );
-            preedit.dirty = false;
-        }
-
-        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &bounds);
-        for node in scene.nodes.iter().skip(1) {
-            let style = node.style;
+        let canvas = self
+            .order
+            .first()
+            .and_then(|id| self.nodes[id].style.canvas)
+            .unwrap_or(Color::WHITE);
+        target.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            canvas,
+            None,
+            &self.bounds,
+            AA,
+        );
+        let mut layers = std::mem::take(&mut self.layers);
+        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &self.bounds);
+        for node in &scene.nodes {
             let item = &self.nodes[&node.id];
-            let radius = f64::from(style.radius) * scale;
-            let rect = self.on_screen(item.rect);
-            let visible = rect.intersect(bounds);
-            if visible.width() <= 0.0 || visible.height() <= 0.0 {
-                continue;
+            while layers.last().is_some_and(|depth| *depth >= item.depth) {
+                layers.pop();
+                target.pop_layer();
             }
-            let bg = if hovered == Some(node.id) {
-                style.hover_bg.or(style.bg)
-            } else {
-                style.bg
-            };
-            let surface = bg.unwrap_or(canvas);
-            let down = pressed == Some(node.id);
-            if bg.is_some() || down {
-                let shape = rect.to_rounded_rect(radius);
-                if let Some(bg) = bg {
-                    target.fill(Fill::NonZero, Affine::IDENTITY, bg, None, &shape, AA);
-                }
-                if down {
-                    target.fill(
-                        Fill::NonZero,
-                        Affine::IDENTITY,
-                        contrast_ink(surface).with_alpha(0.12),
-                        None,
-                        &shape,
-                        AA,
-                    );
-                }
-            }
-            if matches!(node.kind, Kind::Button | Kind::Text | Kind::Input) {
-                let ink = style
-                    .color
-                    .or(root.color)
-                    .unwrap_or_else(|| contrast_ink(surface));
-                if node.kind == Kind::Input {
-                    let selected = focused == Some(node.id);
-                    let preedit = self
-                        .preedit
-                        .as_ref()
-                        .filter(|preedit| selected && preedit.id == node.id);
-                    let label = preedit.map_or(&item.label, |preedit| &preedit.label);
-                    let cursor = selected.then(|| match preedit {
-                        Some(preedit) => (
-                            node.text.len() + preedit.cursor.unwrap_or(preedit.text.len()),
-                            preedit.cursor.is_some(),
-                        ),
-                        None => (node.text.len(), true),
-                    });
-                    let hint_ink = (preedit.is_none() && shows_placeholder(node))
-                        .then(|| placeholder_ink(surface));
-                    paint_input(target, label, rect, style, scale, cursor, ink, hint_ink);
-                } else {
-                    paint_label(target, item, rect, style, scale, ink);
-                }
-            }
-            if focused == Some(node.id) && rect.width().min(rect.height()) > 4.0 * scale {
-                // Inset the ring so a neighboring box can't paint over it.
-                let inset = 2.0 * scale;
-                let outline = rect
-                    .inflate(-inset, -inset)
-                    .to_rounded_rect((radius - inset).max(0.0));
-                target.stroke(
-                    &Stroke::new(2.0 * scale),
+            if let Some(opacity) = item.style.opacity {
+                target.push_layer(
+                    Fill::NonZero,
+                    BlendMode::default(),
+                    opacity,
                     Affine::IDENTITY,
-                    contrast_ink(surface),
+                    &item.clip,
                     None,
-                    &outline,
-                    AA,
+                    None,
                 );
+                layers.push(item.depth);
             }
+            if positive(item.clip)
+                && (positive(item.clip.intersect(item.visual_rect)) || item.style.shadow.is_some())
+            {
+                self.paint_node(node, item, target, scale);
+            }
+            if item.clips && !item.children.is_empty() {
+                target.push_clip_layer(
+                    Fill::NonZero,
+                    item.transform,
+                    &item
+                        .rect
+                        .to_rounded_rect(f64::from(item.style.radius) * scale),
+                );
+                layers.push(item.depth);
+            }
+        }
+        while layers.pop().is_some() {
+            target.pop_layer();
         }
         target.pop_layer();
+        self.layers = layers;
+        self.paint_diagnostic(target, scale);
     }
 
-    fn sync_tree(&mut self, scene: &Scene) {
-        for node in &scene.nodes {
-            let item = self.nodes.entry(node.id).or_insert_with(|| PaintedNode {
-                taffy: self.tree.new_leaf(FlexStyle::default()).unwrap(),
-                children: Vec::new(),
-                kind: None,
-                rect: Rect::ZERO,
-                label: Layout::default(),
-                wrap_width: None,
-                dirty: true,
-                seen: false,
-            });
-            item.seen = true;
-        }
-        self.nodes.retain(|_, item| {
-            if std::mem::take(&mut item.seen) {
-                item.children.clear();
-                true
-            } else {
-                self.tree.remove(item.taffy).unwrap();
-                false
-            }
-        });
-
-        // Detach moved nodes first: attaching in preorder alone could temporarily create
-        // a cycle when a node moves above one of its former ancestors.
-        for node in &scene.nodes {
-            let id = self.nodes[&node.id].taffy;
-            let parent = node.parent.map(|index| scene.nodes[index].id);
-            if let Some(old) = self.tree.parent(id)
-                && Some(old) != parent.map(|parent| self.nodes[&parent].taffy)
-            {
-                self.tree.remove_child(old, id).unwrap();
-            }
-            if let Some(parent) = parent {
-                self.nodes.get_mut(&parent).unwrap().children.push(id);
-            }
-        }
-        for node in &scene.nodes {
-            let item = &self.nodes[&node.id];
-            let id = item.taffy;
-            if self.tree.child_count(id) != item.children.len()
-                || item
-                    .children
-                    .iter()
-                    .enumerate()
-                    .any(|(index, &child)| self.tree.child_at_index(id, index).unwrap() != child)
-            {
-                self.tree.set_children(id, &item.children).unwrap();
-            }
-        }
-    }
-
-    fn layout(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
-        let viewport = Size {
-            width: size.0 as f32,
-            height: size.1 as f32,
-        };
-        let zoom = scale as f32;
-        let rescale = self.viewport.is_none_or(|(_, old)| old != scale);
-        let resized = self.viewport.is_none_or(|(old, _)| old != size);
-        if self.structure_dirty || self.viewport.is_none() {
-            self.sync_tree(scene);
-            self.structure_dirty = false;
-        }
-        if rescale {
-            if let Some((_, old_scale)) = self.viewport {
-                self.scroll *= scale / old_scale;
-            }
-            if let Some(preedit) = self.preedit.as_mut() {
-                preedit.dirty = true;
-            }
-        }
-        self.viewport = Some((size, scale));
-        self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
-        self.layout_dirty = false;
-
-        for (index, node) in scene.nodes.iter().enumerate() {
-            let item = self.nodes.get_mut(&node.id).unwrap();
-            if !item.dirty && !rescale && item.kind == Some(node.kind) && !(index == 0 && resized) {
-                continue;
-            }
-            item.dirty = false;
-            item.kind = Some(node.kind);
-            let style = node.style;
-            let width = style.width.map(|value| value * zoom);
-            let height = style.height.map(|value| value * zoom);
-            let padding = style.padding * zoom;
-            let container = matches!(node.kind, Kind::Column | Kind::Row);
-            let mut flex = FlexStyle {
-                display: Display::Flex,
-                align_items: if style.start && node.kind == Kind::Column {
-                    AlignItems::START
-                } else if index == 0 {
-                    AlignItems::SAFE_CENTER
-                } else {
-                    AlignItems::CENTER
-                },
-                justify_content: if style.start && container {
-                    JustifyContent::START
-                } else if index == 0 {
-                    JustifyContent::SAFE_CENTER
-                } else {
-                    JustifyContent::CENTER
-                },
-                flex_shrink: 0.0,
-                ..FlexStyle::default()
-            };
-            if container {
-                flex.flex_direction = if node.kind == Kind::Row {
-                    FlexDirection::Row
-                } else {
-                    FlexDirection::Column
-                };
-                flex.padding = FlexRect::length(padding);
-                flex.gap = Size::length(style.gap * zoom);
-                flex.size = if index == 0 {
-                    viewport.map(length)
-                } else {
-                    Size {
-                        width: width.map_or_else(auto, length),
-                        height: height.map_or_else(auto, length),
-                    }
-                };
-            } else {
-                item.wrap_width = if node.kind == Kind::Input {
-                    None
-                } else {
-                    width.map(|value| (value - 2.0 * padding).max(0.0))
-                };
-                let text = if shows_placeholder(node) {
-                    &node.placeholder
-                } else {
-                    &node.text
-                };
-                shape_label(
-                    &mut self.text,
-                    &mut self.fonts,
-                    &mut item.label,
-                    text,
-                    style,
-                    zoom,
-                    item.wrap_width,
-                    None,
-                );
-                flex.size = Size {
-                    width: length(width.unwrap_or_else(|| {
-                        let advance = if node.kind == Kind::Input {
-                            item.label.full_width() + zoom
-                        } else {
-                            item.label.width()
-                        };
-                        advance + 2.0 * padding
-                    })),
-                    height: length(height.unwrap_or_else(|| item.label.height() + 2.0 * padding)),
-                };
-            }
-            self.tree.set_style(item.taffy, flex).unwrap();
-        }
-        self.tree
-            .compute_layout(
-                self.nodes[&scene.nodes[0].id].taffy,
-                viewport.map(AvailableSpace::Definite),
-            )
-            .unwrap();
-
-        self.hits.clear();
-        let mut content_bottom: f64 = 0.0;
-        for node in &scene.nodes {
-            let layout = self.tree.layout(self.nodes[&node.id].taffy).unwrap();
-            let origin = node.parent.map_or(Point::ORIGIN, |parent| {
-                self.nodes[&scene.nodes[parent].id].rect.origin()
-            });
-            let rect = Rect::from_origin_size(
-                origin + Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y)),
-                (f64::from(layout.size.width), f64::from(layout.size.height)),
+    fn paint_node(
+        &self,
+        node: &Node,
+        item: &PaintedNode,
+        target: &mut impl PaintScene,
+        scale: f64,
+    ) {
+        let style = &item.style;
+        let transform = item.transform;
+        let rect = item.rect;
+        let radius = f64::from(style.radius) * scale;
+        let shape = rect.to_rounded_rect(radius);
+        let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
+        if let Some((x, y, blur, color)) = style.shadow {
+            target.draw_box_shadow(
+                transform,
+                &shape.into(),
+                Vec2::new(f64::from(x) * scale, f64::from(y) * scale),
+                0.0,
+                f64::from(blur) * scale / 2.0,
+                color.with_alpha(0.23),
+                BoxShadowKind::Outset,
             );
-            self.nodes.get_mut(&node.id).unwrap().rect = rect;
-            if node.parent.is_some() {
-                content_bottom = content_bottom.max(rect.y1);
+        }
+        if let Some((from, to)) = style.gradient {
+            let fill = Gradient::new_linear((0.0, rect.y0), (0.0, rect.y1)).with_stops([from, to]);
+            target.fill(Fill::NonZero, transform, &fill, None, &shape, AA);
+        } else if let Some(bg) = style.bg {
+            target.fill(Fill::NonZero, transform, bg, None, &shape, AA);
+        }
+        if self.active == Some(node.id) && !item.blocked && !style.active_rule {
+            target.fill(
+                Fill::NonZero,
+                transform,
+                contrast_ink(style.surface()).with_alpha(0.12),
+                None,
+                &shape,
+                AA,
+            );
+        }
+        if let Some((width, color)) = style.border {
+            stroke_inset(
+                target,
+                rect,
+                radius,
+                transform,
+                f64::from(width) * scale,
+                color,
+                0.0,
+            );
+        }
+        let content = content_rect(item, scale);
+        if positive(content) {
+            if let Some(asset) = item.asset.as_ref() {
+                target.push_clip_layer(Fill::NonZero, transform, &shape);
+                asset.draw(target, content, transform, ink);
+                target.pop_layer();
             }
-            if focusable(node) {
-                self.hits.push(node.id);
+            if let Some(label) = &item.label {
+                let focused = self.focused == Some(node.id);
+                let preedit = self.preedit.as_ref().filter(|p| focused && p.id == node.id);
+                let (layout, offset) =
+                    preedit.map_or((label.visible(), label.offset), |p| (&p.label, p.offset));
+                let origin = transform * Affine::translate(offset);
+                target.push_clip_layer(Fill::NonZero, transform, &content);
+                if let Some((_, anchor, caret)) = self
+                    .selection
+                    .filter(|s| focused && s.0 == node.id && s.1 != s.2)
+                    && preedit.is_none()
+                    && !label.placeholder
+                {
+                    let highlight = style.palette.color("selection").unwrap();
+                    draw_selection(
+                        target,
+                        layout,
+                        origin,
+                        (label.to_shaped(anchor), label.to_shaped(caret)),
+                        highlight,
+                    );
+                }
+                let ink = if preedit.is_none() && label.placeholder {
+                    placeholder_ink(style)
+                } else {
+                    ink
+                };
+                draw_label(target, layout, origin, ink);
+                let caret = if focused {
+                    match preedit {
+                        Some(p) if p.cursor.is_some() => p.caret,
+                        Some(_) => None,
+                        None => label.caret,
+                    }
+                } else {
+                    None
+                };
+                if let Some(caret) = caret {
+                    target.fill(Fill::NonZero, transform, ink, None, &caret, AA);
+                }
+                target.pop_layer();
             }
         }
-        let padding = f64::from(scene.nodes[0].style.padding) * scale;
-        self.max_scroll = (content_bottom + padding - self.bounds.height()).max(0.0);
-        self.scroll = self.scroll.min(self.max_scroll);
-    }
-
-    pub(crate) fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
-        if !self.bounds.contains((x, y)) {
-            return None;
+        if self.focus_visible && self.focused == Some(node.id) && !item.blocked && !style.focus_rule
+        {
+            let accent = style.palette.color("accent").unwrap();
+            let focus = if contrast(accent, style.surface()) >= 3.0 {
+                accent
+            } else {
+                contrast_ink(style.surface())
+            };
+            stroke_inset(target, rect, radius, transform, 2.0 * scale, focus, scale);
         }
-        let content = Point::new(x, y + self.scroll);
-        self.hits
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| self.nodes[id].rect.contains(content))
     }
 
-    pub(crate) fn center(&self, id: NodeId) -> (f64, f64) {
-        let center = self.on_screen(self.nodes[&id].rect).center();
-        (center.x, center.y)
+    fn paint_diagnostic(&mut self, target: &mut impl PaintScene, scale: f64) {
+        let Some(diagnostic) = &mut self.diagnostic else {
+            return;
+        };
+        let pad = 14.0 * scale;
+        if self.bounds.width() <= 2.0 * pad || self.bounds.height() <= 2.0 * pad {
+            return;
+        }
+        if diagnostic.viewport != self.viewport {
+            let style = TextStyle {
+                size: 14.0,
+                align: TextAlign::Left,
+                wrap: TextWrap::Wrap,
+                ..TextStyle::default()
+            };
+            self.shaper.shape(
+                &mut diagnostic.layout,
+                &diagnostic.text,
+                style,
+                scale as f32,
+                None,
+            );
+            diagnostic
+                .layout
+                .break_all_lines(Some((self.bounds.width() - 2.0 * pad) as f32));
+            diagnostic.viewport = self.viewport;
+        }
+        let height =
+            (f64::from(diagnostic.layout.height()) + 2.0 * pad).min(self.bounds.height() * 0.45);
+        let panel = Rect::new(
+            self.bounds.x0,
+            self.bounds.y1 - height,
+            self.bounds.x1,
+            self.bounds.y1,
+        );
+        let bg = Color::from_rgb8(42, 25, 27);
+        let ink = Color::from_rgb8(255, 228, 222);
+        target.fill(Fill::NonZero, Affine::IDENTITY, bg, None, &panel, AA);
+        target.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Color::from_rgb8(228, 116, 111),
+            None,
+            &Rect::new(panel.x0, panel.y0, panel.x1, panel.y0 + 2.0 * scale),
+            AA,
+        );
+        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &panel);
+        draw_label(
+            target,
+            &diagnostic.layout,
+            Affine::translate((panel.x0 + pad, panel.y0 + pad)),
+            ink,
+        );
+        target.pop_layer();
+    }
+}
+
+fn clamp_byte(text: &str, index: usize) -> usize {
+    let mut byte = index.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
+}
+
+fn stroke_inset(
+    target: &mut impl PaintScene,
+    rect: Rect,
+    radius: f64,
+    transform: Affine,
+    width: f64,
+    color: Color,
+    inset: f64,
+) {
+    let d = width / 2.0 + inset;
+    if rect.width().min(rect.height()) > 2.0 * d {
+        target.stroke(
+            &Stroke::new(width),
+            transform,
+            color,
+            None,
+            &rect.inflate(-d, -d).to_rounded_rect((radius - d).max(0.0)),
+            AA,
+        );
     }
 }
 
 pub(super) fn focusable(node: &Node) -> bool {
-    node.click.is_some() || (node.kind == Kind::Input && node.input.is_some())
+    !node.attrs.disabled
+        && (node.click.is_some()
+            || (node.kind == Kind::Input && node.input.is_some())
+            || !node.attrs.handlers.is_empty())
 }
 
-fn shows_placeholder(node: &Node) -> bool {
-    node.kind == Kind::Input && node.text.is_empty() && !node.placeholder.is_empty()
+struct ValueForText<'a> {
+    value: &'a str,
+    placeholder: bool,
+    password: bool,
 }
 
-fn shape_label(
-    text: &mut LayoutContext<()>,
-    fonts: &mut FontContext,
-    label: &mut Layout<()>,
-    value: &str,
-    style: Style,
-    scale: f32,
-    wrap_width: Option<f32>,
-    preedit_start: Option<usize>,
-) {
-    let mut builder = text.ranged_builder(fonts, value, scale, true);
-    if let Some(font_size) = style.size {
-        builder.push_default(StyleProperty::FontSize(font_size));
-    }
-    if let Some(start) = preedit_start {
-        builder.push(StyleProperty::Underline(true), start..value.len());
-    }
-    builder.build_into(label, value);
-    label.set_alignment(
-        if style.start {
-            Alignment::Left
-        } else {
-            Alignment::Center
-        },
-        AlignmentOptions {
-            align_when_overflowing: true,
-            ..AlignmentOptions::default()
-        },
-    );
-    label.break_all_lines(wrap_width);
-}
-
-fn paint_label(
-    target: &mut impl PaintScene,
-    item: &PaintedNode,
-    rect: Rect,
-    style: Style,
-    scale: f64,
-    ink: Color,
-) {
-    let label = &item.label;
-    let width = f64::from(item.wrap_width.unwrap_or_else(|| label.width()));
-    let height = f64::from(label.height());
-    let center = rect.center();
-    let x = if style.start {
-        rect.x0 + f64::from(style.padding) * scale
-    } else {
-        center.x - width / 2.0
-    };
-    let origin = Affine::translate((x, center.y - height / 2.0));
-    let clip = x + f64::from(label.width()) > rect.x1 || height > rect.height();
-    if clip {
-        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
-    }
-    draw_label(target, label, origin, ink);
-    if clip {
-        target.pop_layer();
-    }
-}
-
-fn paint_input(
-    target: &mut impl PaintScene,
-    label: &Layout<()>,
-    rect: Rect,
-    style: Style,
-    scale: f64,
-    cursor: Option<(usize, bool)>,
-    ink: Color,
-    hint_ink: Option<Color>,
-) {
-    let padding = f64::from(style.padding) * scale;
-    let content = rect.inflate(-padding, 0.0);
-    if content.width() <= 0.0 {
-        return;
-    }
-    let height = f64::from(label.height());
-    let width = f64::from(label.full_width());
-    let caret = cursor.map(|(index, _)| {
-        let caret_width = scale.max(1.0);
-        // The hint is only paint: none of its clusters are editable caret positions.
-        if hint_ink.is_none() {
-            let caret = Cursor::from_byte_index(label, index, Affinity::Upstream)
-                .geometry(label, caret_width as f32);
-            if caret.y0 != caret.y1 {
-                return Rect::new(caret.x0, caret.y0, caret.x1, caret.y1);
-            }
+impl<'a> ValueForText<'a> {
+    fn new(node: &'a Node, actual_asset: bool) -> Option<Self> {
+        if node.kind == Kind::Input {
+            let placeholder = node.text.is_empty() && !node.placeholder.is_empty();
+            return Some(Self {
+                value: if placeholder {
+                    &node.placeholder
+                } else {
+                    &node.text
+                },
+                placeholder,
+                password: node.attrs.mode == "password",
+            });
         }
-        let caret_height = f64::from(style.size.unwrap_or(16.0)) * scale;
-        Rect::new(
-            0.0,
-            (height - caret_height) / 2.0,
-            caret_width,
-            (height + caret_height) / 2.0,
-        )
-    });
-    let mut x = if style.start {
-        content.x0
-    } else {
-        content.x0 + ((content.width() - width) / 2.0).max(0.0)
-    };
-    if let Some(caret) = caret {
-        if x + caret.x0 < content.x0 {
-            x = content.x0 - caret.x0;
-        } else if x + caret.x1 > content.x1 {
-            x = content.x1 - caret.x1;
+        if actual_asset && node.text.is_empty() {
+            return None;
         }
-    }
-    let offset = Vec2::new(x, rect.center().y - height / 2.0);
-
-    target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &content);
-    draw_label(
-        target,
-        label,
-        Affine::translate(offset),
-        hint_ink.unwrap_or(ink),
-    );
-    if let Some(caret) = caret.filter(|_| cursor.is_some_and(|(_, visible)| visible)) {
-        target.fill(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            ink,
-            None,
-            &(caret + offset),
-            AA,
-        );
-    }
-    target.pop_layer();
-}
-
-fn draw_label(target: &mut impl PaintScene, label: &Layout<()>, origin: Affine, ink: Color) {
-    for line in label.lines() {
-        for entry in line.items() {
-            if let PositionedLayoutItem::GlyphRun(glyphs) = entry {
-                let run = glyphs.run();
-                target.draw_glyphs(
-                    run.font(),
-                    run.font_size(),
-                    GlyphPixelSnap::Hinted,
-                    bytemuck::cast_slice(run.normalized_coords()),
-                    Vec2::ZERO,
-                    Fill::NonZero,
-                    ink,
-                    1.0,
-                    origin,
-                    None,
-                    glyphs.positioned_glyphs().map(|glyph| Glyph {
-                        id: glyph.id.into(),
-                        x: glyph.x,
-                        y: glyph.y,
-                    }),
-                    AA,
-                );
-                if glyphs.style().underline.is_some() {
-                    let x0 = f64::from(glyphs.offset());
-                    let y = f64::from(glyphs.baseline() + run.font_size() * 0.1);
-                    let underline = Line::new((x0, y), (x0 + f64::from(glyphs.advance()), y));
-                    target.stroke(
-                        &Stroke::new(f64::from(run.font_size() * 0.06).max(1.0)),
-                        origin,
-                        ink,
-                        None,
-                        &underline,
-                        AA,
-                    );
-                }
-            }
-        }
+        let glyph = node
+            .attrs
+            .image
+            .strip_prefix("icon:")
+            .filter(|_| !actual_asset);
+        glyph
+            .or_else(|| {
+                (!actual_asset && !node.attrs.image.is_empty() && !node.attrs.label.is_empty())
+                    .then_some(node.attrs.label.as_str())
+            })
+            .or_else(|| {
+                matches!(node.kind, Kind::Text | Kind::Button).then_some(node.text.as_str())
+            })
+            .map(|value| Self {
+                value,
+                placeholder: false,
+                password: false,
+            })
     }
 }
 
@@ -639,77 +881,201 @@ fn contrast_ink(surface: Color) -> Color {
     }
 }
 
-fn placeholder_ink(surface: Color) -> Color {
-    let muted = Color::from_rgb8(0x60, 0x71, 0x6c);
-    let background = surface.split().0.relative_luminance();
-    let foreground = muted.split().0.relative_luminance();
-    if background.max(foreground) + 0.05 >= 4.5 * (background.min(foreground) + 0.05) {
+fn contrast(a: Color, b: Color) -> f32 {
+    let a = a.split().0.relative_luminance();
+    let b = b.split().0.relative_luminance();
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn placeholder_ink(style: &Resolved) -> Color {
+    let muted = style.palette.color("muted").unwrap();
+    if contrast(muted, style.surface()) >= 4.5 {
         muted
     } else {
-        contrast_ink(surface)
+        contrast_ink(style.surface())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use ui_bytecode::StyleRule;
     use ui_vm::Value;
 
-    use super::{Kind, Node, Painter, Scene, Style};
+    use super::*;
     use crate::app::Identity;
 
-    #[test]
-    fn wheel_and_hit_use_the_reordered_content_and_clamp_after_unmount() {
-        let node = |id, kind, parent| Node {
+    fn node(id: NodeId, kind: Kind, parent: Option<usize>, properties: &[(&str, i64)]) -> Node {
+        let mut style = ui_bytecode::Style::default();
+        for &(field, value) in properties {
+            style
+                .property(StyleRule::default(), field, [value, 0, 0, 0])
+                .unwrap();
+        }
+        Node {
             id,
-            identity: Identity::Root,
-            parent,
             kind,
-            style: Style {
-                bg: None,
-                hover_bg: None,
-                color: None,
-                size: None,
-                padding: 0.0,
-                gap: 0.0,
-                radius: 0.0,
-                width: Some(40.0),
-                height: Some(24.0),
-                start: true,
-            },
+            parent,
+            identity: Identity::Root,
+            style: style.into(),
             text: String::new(),
             placeholder: String::new(),
             click: (kind == Kind::Button).then_some(Value::Int(0)),
             input: None,
             render: None,
-        };
+            attrs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn main_axis_start_does_not_collapse_stretched_cards_or_clip_natural_text() {
+        let mut label = node(5, Kind::Text, Some(0), &[("text_size", 15)]);
+        label.text = "4 行 · 43 个字符".into();
         let mut scene = Scene {
             nodes: vec![
-                node(1, Kind::Column, None),
-                node(2, Kind::Button, Some(0)),
-                node(3, Kind::Button, Some(0)),
-                node(4, Kind::Button, Some(0)),
+                node(1, Kind::Column, None, &[("cross", 4), ("start", 0)]),
+                node(
+                    2,
+                    Kind::Column,
+                    Some(0),
+                    &[("layout", 2), ("cross", 4), ("start", 0)],
+                ),
+                node(3, Kind::Column, Some(1), &[]),
+                node(4, Kind::Column, Some(1), &[]),
+                label,
             ],
             ..Scene::default()
         };
         scene.reindex();
         let mut painter = Painter::default();
-        painter.prepare(&scene, (40, 48), 1.0);
-        assert_eq!(painter.hit(20.0, 12.0), Some(2));
-        let (x, y) = painter.center(4);
-        assert_eq!(painter.hit(x, y), None);
+        painter.prepare(&scene, (800, 400), 1.0);
+        assert_eq!(painter.rect(3).unwrap().width(), 400.0);
+        assert_eq!(painter.rect(4).unwrap().x1, 800.0);
+        scene.nodes[0].style = ui_bytecode::Style::default().into();
+        painter.invalidate(1);
+        painter.prepare(&scene, (800, 400), 1.0);
+        let text = painter.nodes[&5].label.as_ref().unwrap().visible();
+        assert_eq!(text.len(), 1);
+        assert!(f64::from(text.height().floor()) <= painter.rect(5).unwrap().height());
+    }
 
-        assert!(painter.scroll_by(100.0));
-        assert_eq!(painter.hit(20.0, 36.0), Some(4));
-        let (x, y) = painter.center(2);
-        assert_eq!(painter.hit(x, y), None);
+    #[test]
+    fn nested_scroll_moves_only_its_pane_and_clamps_after_unmount() {
+        let button = |id, parent| {
+            node(
+                id,
+                Kind::Button,
+                Some(parent),
+                &[("width", 40), ("height", 24)],
+            )
+        };
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Row, None, &[("start", 0), ("overflow", 1)]),
+                node(
+                    2,
+                    Kind::Column,
+                    Some(0),
+                    &[("start", 0), ("width", 40), ("height", 48), ("overflow", 2)],
+                ),
+                button(3, 1),
+                button(4, 1),
+                button(5, 1),
+                node(
+                    6,
+                    Kind::Column,
+                    Some(0),
+                    &[("start", 0), ("width", 40), ("height", 48), ("overflow", 2)],
+                ),
+                button(7, 5),
+                button(8, 5),
+                button(9, 5),
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (80, 48), 1.0);
+        assert_eq!(painter.hit(20.0, 12.0), Some(3));
+        assert_eq!(painter.hit(60.0, 12.0), Some(7));
+        assert!(painter.scroll_at(20.0, 36.0, 100.0));
+        assert_eq!(painter.hit(20.0, 36.0), Some(5));
+        assert_eq!(painter.hit(60.0, 12.0), Some(7));
+        assert_eq!(painter.visible_rect(3), None);
 
-        scene.nodes.swap(1, 3);
-        scene.nodes.pop();
+        scene.nodes.remove(4);
+        for node in &mut scene.nodes[5..] {
+            node.parent = Some(4);
+        }
         scene.reindex();
         painter.structure_changed();
-        painter.prepare(&scene, (40, 48), 1.0);
-        assert_eq!(painter.hit(20.0, 12.0), Some(4));
-        assert_eq!(painter.hit(20.0, 36.0), Some(3));
-        assert!(!painter.scroll_by(100.0));
+        painter.prepare(&scene, (80, 48), 1.0);
+        assert_eq!(painter.hit(20.0, 12.0), Some(3));
+        assert!(!painter.scroll_at(20.0, 36.0, 100.0));
+    }
+
+    #[test]
+    fn responsive_grid_uses_logical_width_and_transformed_hit_geometry() {
+        let child = |id| node(id, Kind::Button, Some(0), &[("width", 32), ("height", 20)]);
+        let mut root = node(1, Kind::Column, None, &[]);
+        let mut style = ui_bytecode::Style::default();
+        style
+            .property(StyleRule::default(), "layout", [1, 0, 0, 0])
+            .unwrap();
+        let wide = StyleRule::default().and("min_width", 80).unwrap();
+        style.property(wide, "layout", [2, 0, 0, 0]).unwrap();
+        root.style = style.into();
+        let mut scene = Scene {
+            nodes: vec![root, child(2), child(3)],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (100, 100), 2.0);
+        assert!(painter.rect(2).unwrap().y0 < painter.rect(3).unwrap().y0);
+        painter.prepare(&scene, (200, 100), 2.0);
+        let (first, second) = (painter.rect(2).unwrap(), painter.rect(3).unwrap());
+        assert_eq!(first.y0, second.y0);
+        assert!(first.x1 <= second.x0);
+        let mut translated = ui_bytecode::Style::default();
+        translated
+            .property(StyleRule::default(), "width", [32, 0, 0, 0])
+            .unwrap();
+        translated
+            .property(StyleRule::default(), "height", [20, 0, 0, 0])
+            .unwrap();
+        translated
+            .property(StyleRule::default(), "translate", [-8, 0, 0, 0])
+            .unwrap();
+        scene.nodes[2].style = translated.into();
+        painter.invalidate(3);
+        painter.prepare(&scene, (200, 100), 2.0);
+        let (x, y) = painter.center(3);
+        assert_eq!(painter.hit(x, y), Some(3));
+        assert_eq!(painter.rect(3).unwrap().x0, second.x0 - 16.0);
+    }
+
+    #[test]
+    fn password_geometry_reports_original_bytes_and_masks_composition() {
+        let mut input = node(2, Kind::Input, Some(0), &[("width", 116), ("height", 36)]);
+        input.attrs.mode = "password".into();
+        input.text = "中a👩‍💻".into();
+        let len = input.text.len();
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[]), input],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.set_focus(Some(2));
+        painter.set_selection(2, 3, 4);
+        assert_eq!(painter.caret_rect(2), None);
+        painter.prepare(&scene, (160, 80), 1.0);
+        let (x, y) = painter.center(2);
+        assert_eq!(painter.text_position(2, x - 300.0, y), Some(0));
+        assert_eq!(painter.text_position(2, x + 300.0, y), Some(len));
+        painter.set_preedit(2, "事".into(), Some(3));
+        painter.prepare(&scene, (160, 80), 1.0);
+        assert_eq!(painter.preedit.as_ref().unwrap().combined, "•••");
+        assert!(painter.caret_rect(2).is_some());
     }
 }

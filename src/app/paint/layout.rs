@@ -1,0 +1,524 @@
+use std::rc::Rc;
+
+use kurbo::{Affine, Point, Rect, Vec2};
+use taffy::{
+    compute::compute_leaf_layout,
+    geometry::Point as FlexPoint,
+    prelude::{
+        AlignItems, AvailableSpace, Display, FlexDirection, FlexWrap, FromLength, FromPercent,
+        JustifyContent, Line, Position, Rect as FlexRect, Size, Style as FlexStyle, TaffyAuto,
+        TraversePartialTree, auto, evenly_sized_tracks, length, line, percent, span,
+    },
+    style::Overflow as FlexOverflow,
+};
+use ui_bytecode::StyleRule;
+
+use super::{Asset, Node, PaintedNode, Painter, Scene, ValueForText, focusable};
+use crate::app::style::{Dimension, Overflow, Resolved, TextWrap};
+
+pub(super) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
+    let rect = item.rect;
+    let p = item.style.padding;
+    let b = item.style.border.map_or(0.0, |(width, _)| f64::from(width));
+    let x = rect.x0 + (f64::from(p.left) + b) * scale;
+    let y = rect.y0 + (f64::from(p.top) + b) * scale;
+    Rect::new(
+        x,
+        y,
+        (rect.x1 - (f64::from(p.right) + b) * scale).max(x),
+        (rect.y1 - (f64::from(p.bottom) + b) * scale).max(y),
+    )
+}
+
+pub(super) fn wraps(node: &Node, style: &Resolved) -> bool {
+    if node.kind == super::Kind::Input && node.attrs.mode != "multiline" {
+        return false;
+    }
+    !matches!(style.text.wrap, TextWrap::NoWrap | TextWrap::Truncate)
+}
+
+impl Painter {
+    fn sync_tree(&mut self, scene: &Scene) {
+        self.order.clear();
+        for node in &scene.nodes {
+            self.order.push(node.id);
+            let item = self.nodes.entry(node.id).or_insert_with(|| {
+                PaintedNode::new(
+                    self.tree
+                        .new_leaf_with_context(FlexStyle::default(), node.id)
+                        .unwrap(),
+                )
+            });
+            item.seen = true;
+        }
+        self.nodes.retain(|_, item| {
+            if std::mem::take(&mut item.seen) {
+                item.children.clear();
+                true
+            } else {
+                self.tree.remove(item.taffy).unwrap();
+                false
+            }
+        });
+        // Detach moved nodes first, to avoid transient cycles after reconciliation.
+        for node in &scene.nodes {
+            let id = self.nodes[&node.id].taffy;
+            let parent = node.parent.map(|index| scene.nodes[index].id);
+            if let Some(old) = self.tree.parent(id)
+                && Some(old) != parent.map(|parent| self.nodes[&parent].taffy)
+            {
+                self.tree.remove_child(old, id).unwrap();
+            }
+            let depth = parent.map_or(0, |parent| {
+                let item = self.nodes.get_mut(&parent).unwrap();
+                item.children.push(id);
+                item.depth + 1
+            });
+            let item = self.nodes.get_mut(&node.id).unwrap();
+            item.parent = parent;
+            item.depth = depth;
+        }
+        for item in self.nodes.values() {
+            let id = item.taffy;
+            if self.tree.child_count(id) != item.children.len()
+                || item
+                    .children
+                    .iter()
+                    .enumerate()
+                    .any(|(index, &child)| self.tree.child_at_index(id, index).unwrap() != child)
+            {
+                self.tree.set_children(id, &item.children).unwrap();
+            }
+        }
+    }
+
+    pub(super) fn layout(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
+        if self.structure_dirty || self.viewport.is_none() {
+            self.sync_tree(scene);
+            self.structure_dirty = false;
+        }
+        let zoom = scale as f32;
+        let viewport = Size {
+            width: size.0 as f32,
+            height: size.1 as f32,
+        };
+        let logical_width = f64::from(size.0) / scale;
+        let old_zoom = self.viewport.map_or(scale, |(_, old)| old);
+        let rescale = old_zoom != scale;
+        self.viewport = Some((size, scale));
+        self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+        self.layout_dirty = false;
+        self.editor_dirty = true;
+        self.hits.clear();
+        let Some(&root) = self.order.first() else {
+            return;
+        };
+
+        for node in &scene.nodes {
+            let parent = self.nodes[&node.id].parent.map(|id| &self.nodes[&id]);
+            let parent_style = parent.map(|item| &item.style);
+            let stacking = parent_style.is_some_and(|style| style.stack);
+            let disabled = node.attrs.disabled || parent.is_some_and(|item| item.disabled);
+            let allowed = !scene.blocked(node.id);
+            let states = flag(allowed && self.hovered == Some(node.id), StyleRule::HOVER)
+                | flag(allowed && self.focused == Some(node.id), StyleRule::FOCUS)
+                | flag(
+                    allowed && self.focus_visible && self.focused == Some(node.id),
+                    StyleRule::FOCUS_VISIBLE,
+                )
+                | flag(allowed && self.active == Some(node.id), StyleRule::ACTIVE)
+                | flag(disabled, StyleRule::DISABLED)
+                | flag(node.attrs.selected, StyleRule::SELECTED)
+                | flag(node.attrs.checked, StyleRule::CHECKED)
+                | flag(node.attrs.invalid, StyleRule::INVALID);
+            let style = node
+                .style
+                .resolve(parent_style, states, logical_width, self.system_dark);
+            let item = self.nodes.get_mut(&node.id).unwrap();
+            item.disabled = disabled;
+            item.blocked = !allowed;
+            if item.image_source.as_deref().unwrap_or_default() != node.attrs.image {
+                item.image_source = None;
+                item.asset = None;
+                if !node.attrs.image.is_empty() {
+                    let source = self
+                        .assets
+                        .get_key_value(node.attrs.image.as_str())
+                        .map(|(source, _)| source.clone())
+                        .unwrap_or_else(|| Rc::from(node.attrs.image.as_str()));
+                    let asset = self.assets.entry(source.clone()).or_default();
+                    item.asset = Some(asset.upgrade().unwrap_or_else(|| {
+                        let image = Rc::new(Asset::load(&source));
+                        *asset = Rc::downgrade(&image);
+                        image
+                    }));
+                    item.image_source = Some(source);
+                }
+                item.dirty = true;
+            }
+            let is_asset = matches!(
+                item.asset.as_deref(),
+                Some(Asset::Icon(_) | Asset::Raster(_))
+            );
+            let value = ValueForText::new(node, is_asset);
+            let needs_rebuild = item.dirty
+                || rescale
+                || item.style.text != style.text
+                || item.kind != Some(node.kind);
+            item.wrap = wraps(node, &style);
+            if needs_rebuild {
+                item.dirty = false;
+                item.kind = Some(node.kind);
+                if let Some(value) = value {
+                    item.label.get_or_insert_with(Box::default).rebuild(
+                        &mut self.shaper,
+                        value.value,
+                        style.text,
+                        zoom,
+                        value.password,
+                        value.placeholder,
+                    );
+                } else {
+                    item.label = None;
+                }
+                self.tree.mark_dirty(item.taffy).unwrap();
+            }
+            item.style = style;
+            let flex = flex_style(
+                node,
+                &item.style,
+                zoom,
+                (node.id == root).then_some(viewport),
+                stacking,
+            );
+            if self.tree.style(item.taffy).unwrap() != &flex {
+                self.tree.set_style(item.taffy, flex).unwrap();
+            }
+            if allowed && focusable(node) {
+                self.hits.push(node.id);
+            }
+            if rescale {
+                item.scroll *= scale / old_zoom;
+            }
+        }
+        self.assets.retain(|_, asset| asset.strong_count() != 0);
+        let nodes = &mut self.nodes;
+        self.tree
+            .compute_layout_with_measure(
+                nodes[&root].taffy,
+                viewport.map(AvailableSpace::Definite),
+                |input, _, context, style| {
+                    compute_leaf_layout(
+                        input,
+                        style,
+                        |_, _| 0.0,
+                        |known, available| {
+                            let Some(item) = context.and_then(|id| nodes.get_mut(id)) else {
+                                return Size::ZERO;
+                            };
+                            if let Some(label) = &mut item.label {
+                                return label.measure(
+                                    known.width,
+                                    available.width,
+                                    item.wrap,
+                                    zoom,
+                                    item.kind == Some(super::Kind::Input),
+                                );
+                            }
+                            let mut size = item
+                                .asset
+                                .as_ref()
+                                .map_or(Size::ZERO, |asset| asset.size(zoom, item.style.text.size));
+                            if size.width > 0.0 && size.height > 0.0 {
+                                let aspect = size.width / size.height;
+                                size.width = known
+                                    .width
+                                    .or_else(|| known.height.map(|h| h * aspect))
+                                    .unwrap_or(size.width);
+                                size.height = known
+                                    .height
+                                    .or_else(|| known.width.map(|w| w / aspect))
+                                    .unwrap_or(size.height);
+                            }
+                            size
+                        },
+                    )
+                },
+            )
+            .unwrap();
+
+        for node in &scene.nodes {
+            let item = self.nodes.get_mut(&node.id).unwrap();
+            let layout = self.tree.layout(item.taffy).unwrap();
+            item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
+            item.rect = Rect::new(
+                0.0,
+                0.0,
+                f64::from(layout.size.width),
+                f64::from(layout.size.height),
+            );
+            item.clips = node.id == root || item.style.overflow != Overflow::Visible;
+            item.scroll_enabled = item.style.overflow == Overflow::Scroll
+                || (node.id == root && item.style.overflow != Overflow::Clip);
+            let overflow = if item.scroll_enabled {
+                let reversed = layout.scrollable_overflow_rect.is_reversed();
+                Vec2::new(
+                    f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
+                    f64::from(layout.scroll_height().max(0.0))
+                        * if reversed.y { -1.0 } else { 1.0 },
+                )
+            } else {
+                Vec2::ZERO
+            };
+            item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
+            item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
+            item.clamp_scroll();
+            let content = content_rect(item, scale);
+            if let Some(label) = &mut item.label {
+                let value = ValueForText::new(node, false).map_or("", |v| v.value);
+                // Editable text keeps all its indices even when visually clipped.
+                let mut text_style = item.style.text;
+                if node.kind == super::Kind::Input && text_style.wrap == TextWrap::Truncate {
+                    text_style.wrap = TextWrap::NoWrap;
+                }
+                label.fit(
+                    &mut self.shaper,
+                    value,
+                    text_style,
+                    zoom,
+                    content.width() as f32,
+                    item.wrap,
+                );
+                label.offset = super::text::frame(
+                    label.visible(),
+                    content,
+                    text_style,
+                    item.wrap,
+                    node.attrs.mode == "multiline",
+                    None,
+                );
+            }
+        }
+        self.update_geometry();
+    }
+
+    pub(super) fn update_geometry(&mut self) {
+        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+        for &id in &self.order {
+            let current = &self.nodes[&id];
+            let (base, clip, clip_parent) =
+                current
+                    .parent
+                    .map_or((Affine::IDENTITY, self.bounds, None), |parent| {
+                        let parent = &self.nodes[&parent];
+                        let clip = if parent.clips {
+                            parent.clip.intersect(parent.visual_rect)
+                        } else {
+                            parent.clip
+                        };
+                        (
+                            parent.transform * Affine::translate(-parent.scroll),
+                            clip,
+                            if parent.clips {
+                                current.parent
+                            } else {
+                                parent.clip_parent
+                            },
+                        )
+                    });
+            let style = &current.style;
+            let translation = Vec2::new(
+                f64::from(style.translate.0) * scale,
+                f64::from(style.translate.1) * scale,
+            );
+            let mut transform = base * Affine::translate(current.location + translation);
+            if style.rotate != 0.0 || style.scale.is_some() {
+                let center = current.rect.center().to_vec2();
+                transform = transform
+                    * Affine::translate(center)
+                    * Affine::rotate(f64::from(style.rotate).to_radians())
+                    * Affine::scale(f64::from(style.scale.unwrap_or(1.0)))
+                    * Affine::translate(-center);
+            }
+            let item = self.nodes.get_mut(&id).unwrap();
+            item.transform = transform;
+            item.inverse = transform.inverse();
+            item.visual_rect = transform.transform_rect_bbox(item.rect);
+            item.clip = clip;
+            item.clip_parent = clip_parent;
+        }
+    }
+}
+
+fn flag(when: bool, mask: u8) -> u8 {
+    if when { mask } else { 0 }
+}
+
+fn dimension<T: TaffyAuto + FromLength + FromPercent>(value: Dimension, zoom: f32) -> T {
+    match value {
+        Dimension::Auto => auto(),
+        Dimension::Px(px) => length(px * zoom),
+        Dimension::Percent(pct) => percent(pct),
+    }
+}
+
+fn flex_style(
+    node: &Node,
+    style: &Resolved,
+    zoom: f32,
+    viewport: Option<Size<f32>>,
+    stacking: bool,
+) -> FlexStyle {
+    let grid = style.grid != 0;
+    let p = style.padding;
+    let m = style.margin;
+    let root_scroll = viewport.is_some() && style.overflow != Overflow::Clip;
+    let overflow = if root_scroll || style.overflow == Overflow::Scroll {
+        FlexOverflow::Scroll
+    } else if style.overflow == Overflow::Clip {
+        FlexOverflow::Hidden
+    } else {
+        FlexOverflow::Visible
+    };
+    let cross = match style.cross {
+        1 => AlignItems::START,
+        2 => AlignItems::SAFE_CENTER,
+        3 => AlignItems::END,
+        4 => AlignItems::STRETCH,
+        5 => AlignItems::BASELINE,
+        _ if grid => AlignItems::STRETCH,
+        _ => AlignItems::SAFE_CENTER,
+    };
+    let main = match style.main {
+        1 => JustifyContent::START,
+        2 => JustifyContent::SAFE_CENTER,
+        3 => JustifyContent::END,
+        4 => JustifyContent::SPACE_BETWEEN,
+        5 => JustifyContent::SPACE_AROUND,
+        _ if grid => JustifyContent::STRETCH,
+        _ => JustifyContent::SAFE_CENTER,
+    };
+    let mut flex = FlexStyle {
+        display: if grid { Display::Grid } else { Display::Flex },
+        flex_direction: match style.direction {
+            1 => FlexDirection::Row,
+            2 => FlexDirection::Column,
+            3 => FlexDirection::RowReverse,
+            4 => FlexDirection::ColumnReverse,
+            _ if node.kind == super::Kind::Row => FlexDirection::Row,
+            _ => FlexDirection::Column,
+        },
+        flex_wrap: match style.wrap {
+            1 => FlexWrap::Wrap,
+            2 => FlexWrap::WrapReverse,
+            _ => FlexWrap::NoWrap,
+        },
+        flex_basis: dimension(style.basis, zoom),
+        flex_grow: style.grow,
+        flex_shrink: style.shrink,
+        align_items: cross,
+        justify_items: cross,
+        justify_content: main,
+        position: if style.absolute {
+            Position::Absolute
+        } else {
+            Position::Relative
+        },
+        overflow: FlexPoint {
+            x: overflow,
+            y: overflow,
+        },
+        size: viewport.map_or(
+            Size {
+                width: dimension(style.width, zoom),
+                height: dimension(style.height, zoom),
+            },
+            |v| v.map(length),
+        ),
+        min_size: if viewport.is_some() {
+            Size::auto()
+        } else {
+            Size {
+                width: if style.text.wrap == TextWrap::Truncate
+                    && style.min_width == Dimension::Auto
+                {
+                    length(0.0)
+                } else {
+                    dimension(style.min_width, zoom)
+                },
+                height: dimension(style.min_height, zoom),
+            }
+        },
+        max_size: if viewport.is_some() {
+            Size::auto()
+        } else {
+            Size {
+                width: dimension(style.max_width, zoom),
+                height: dimension(style.max_height, zoom),
+            }
+        },
+        aspect_ratio: style.aspect,
+        margin: FlexRect {
+            top: length(m.top * zoom),
+            right: length(m.right * zoom),
+            bottom: length(m.bottom * zoom),
+            left: length(m.left * zoom),
+        },
+        gap: Size {
+            width: length(style.gap_x * zoom),
+            height: length(style.gap_y * zoom),
+        },
+        padding: FlexRect {
+            top: length(p.top * zoom),
+            right: length(p.right * zoom),
+            bottom: length(p.bottom * zoom),
+            left: length(p.left * zoom),
+        },
+        border: FlexRect::length(style.border.map_or(0.0, |(width, _)| width * zoom)),
+        ..FlexStyle::default()
+    };
+    let [top, right, bottom, left] = style
+        .inset
+        .map(|value| value.map_or_else(auto, |px| length(px * zoom)));
+    flex.inset = FlexRect {
+        top,
+        right,
+        bottom,
+        left,
+    };
+    if grid {
+        flex.grid_template_columns = evenly_sized_tracks(style.grid);
+        if style.stack {
+            // The layers occupy the same cell. An auto row would grow to
+            // fit a scroll pane's entire content instead of its viewport.
+            flex.grid_template_rows = evenly_sized_tracks(1);
+        }
+    }
+    if stacking && !style.absolute {
+        let cell = || Line {
+            start: line(1),
+            end: line(2),
+        };
+        flex.grid_column = cell();
+        flex.grid_row = cell();
+    } else if style.span > 0 {
+        flex.grid_column.end = span(style.span);
+    }
+    flex
+}
+
+pub(super) fn positive(rect: Rect) -> bool {
+    rect.width() > 0.0 && rect.height() > 0.0
+}
+
+pub(super) fn hit_shape(item: &PaintedNode, point: Point, scale: f64) -> bool {
+    use kurbo::Shape;
+    let local = item.inverse * point;
+    if item.style.radius > 0.0 {
+        item.rect
+            .to_rounded_rect(f64::from(item.style.radius) * scale)
+            .contains(local)
+    } else {
+        item.rect.contains(local)
+    }
+}

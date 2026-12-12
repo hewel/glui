@@ -2,3 +2,4 @@
 /target/
 /app/build/
 /packages/*/build/
+/.gleam-ui.*/

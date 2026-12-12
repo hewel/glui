@@ -1,27 +1,60 @@
 use super::{builtin_arity, exec::target};
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashSet, rc::Rc};
-use ui_bytecode::{Function, Op, Program, Reg};
+use std::rc::Rc;
+use ui_bytecode::{BitKind, BitSize, BitSpec, Function, Op, Program, Reg};
+
+const ADDRESS_SPACE: usize = u16::MAX as usize + 1;
+const FLOW_WORD_LIMIT: usize = 4_000_000;
+const VERIFICATION_WORK_LIMIT: usize = 32_000_000;
+
+struct Budget(usize);
+
+impl Budget {
+    fn spend(&mut self, work: usize) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(work)
+            .context("bytecode verification budget exceeded")?;
+        Ok(())
+    }
+}
 
 pub(super) fn program(program: &Program) -> Result<()> {
     ensure!(
-        program.functions.len() <= usize::from(u16::MAX) + 1,
+        program.functions.len() <= ADDRESS_SPACE,
         "function table exceeds the bytecode address space"
     );
     target(program, program.init, 0).context("invalid init entry point")?;
     target(program, program.update, 2).context("invalid update entry point")?;
+    if let Some(id) = program.subscriptions {
+        target(program, id, 1).context("invalid subscriptions entry point")?;
+    }
+    ensure!(
+        program.slots.len() <= ADDRESS_SPACE,
+        "slot table exceeds the bytecode address space"
+    );
+    let mut budget = Budget(VERIFICATION_WORK_LIMIT);
     for (index, slot) in program.slots.iter().enumerate() {
+        if let Some(reads) = &slot.reads {
+            budget.spend(reads.len())?;
+        }
         target(program, slot.function, 1)
             .with_context(|| format!("invalid function for slot {index}"))?;
     }
+    let mut tags = [0; ADDRESS_SPACE / 64];
     for (index, function) in program.functions.iter().enumerate() {
-        verify_function(program, function)
+        verify_function(program, function, &mut budget, &mut tags)
             .with_context(|| format!("invalid bytecode in function {index} `{}`", function.name))?;
     }
     Ok(())
 }
 
-fn verify_function(program: &Program, function: &Function) -> Result<()> {
+fn verify_function(
+    program: &Program,
+    function: &Function,
+    budget: &mut Budget,
+    tags: &mut [u64],
+) -> Result<()> {
     ensure!(
         function.arity <= function.registers,
         "arity {} exceeds register count {}",
@@ -31,20 +64,37 @@ fn verify_function(program: &Program, function: &Function) -> Result<()> {
     let len = function.code.len();
     ensure!(len > 0, "empty function body");
     ensure!(
-        len <= usize::from(u16::MAX) + 1,
+        len <= ADDRESS_SPACE,
         "function body exceeds the bytecode address space"
     );
 
+    ensure!(function.locations.len() <= len, "too many source locations");
+    let mut previous = None;
+    for &(pc, ref location) in &function.locations {
+        budget.spend(1)?;
+        ensure!(
+            usize::from(pc) < len,
+            "source location has invalid instruction index {pc}"
+        );
+        ensure!(
+            previous.is_none_or(|previous| pc > previous),
+            "source locations must be strictly increasing"
+        );
+        ensure!(
+            !location.is_empty(),
+            "empty source location at instruction {pc}"
+        );
+        previous = Some(pc);
+    }
     let mut leaders = vec![false; len];
     leaders[0] = true;
-    let mut tags = HashSet::new();
     for (pc, op) in function.code.iter().enumerate() {
-        verify_instruction(program, function, pc, op, &mut leaders, &mut tags)
+        verify_instruction(program, function, pc, op, &mut leaders, tags, budget)
             .with_context(|| format!("instruction {pc}"))?;
     }
     // Definite initialization is meaningful only for instructions reachable
     // from entry; the pass above checks the structure of dead code too.
-    verify_register_flow(function, &leaders)
+    verify_register_flow(function, &leaders, budget)
 }
 
 fn verify_instruction(
@@ -53,8 +103,10 @@ fn verify_instruction(
     pc: usize,
     op: &Op,
     leaders: &mut [bool],
-    tags: &mut HashSet<u16>,
+    tags: &mut [u64],
+    budget: &mut Budget,
 ) -> Result<()> {
+    budget.spend(1)?;
     let (dst, sources) = operands(op);
     if let Some(dst) = dst {
         ensure!(
@@ -63,6 +115,7 @@ fn verify_instruction(
         );
     }
     for src in sources {
+        budget.spend(1)?;
         ensure!(
             src < function.registers,
             "source register {src} out of range"
@@ -93,12 +146,32 @@ fn verify_instruction(
                 args.len()
             );
         }
+        Op::Native(_, native, args) => {
+            let arity = native.arity();
+            ensure!(
+                args.len() == arity,
+                "native {native:?} expects {arity} arguments, got {}",
+                args.len()
+            );
+        }
         Op::SwitchTag(_, cases, _) => {
-            tags.clear();
+            budget.spend(cases.len())?;
             for &(tag, _) in cases {
-                ensure!(tags.insert(tag), "duplicate switch tag {tag}");
+                let (word, bit) = bit(tag);
+                ensure!(tags[word] & bit == 0, "duplicate switch tag {tag}");
+                tags[word] |= bit;
+            }
+            for &(tag, _) in cases {
+                let (word, bit) = bit(tag);
+                tags[word] &= !bit;
             }
         }
+        Op::BitArray(_, segments) => {
+            for segment in segments {
+                verify_bitspec(segment.spec)?;
+            }
+        }
+        Op::BitTake(_, _, spec) => verify_bitspec(*spec)?,
         _ => {}
     }
     if let Some(targets) = targets(op) {
@@ -121,36 +194,81 @@ fn verify_instruction(
     Ok(())
 }
 
+fn verify_bitspec(spec: BitSpec) -> Result<()> {
+    if let BitSize::Dynamic(_, unit) = spec.size {
+        ensure!((1..=256).contains(&unit), "invalid bit segment unit {unit}");
+    }
+    match spec.kind {
+        BitKind::Bits | BitKind::Bytes => {}
+        BitKind::Int | BitKind::Float => ensure!(
+            !matches!(spec.size, BitSize::Rest),
+            "numeric bit segments cannot use a rest size"
+        ),
+        _ => ensure!(
+            matches!(spec.size, BitSize::Default),
+            "Unicode bit segments cannot have an explicit size"
+        ),
+    }
+    Ok(())
+}
+
+fn size_operand(size: BitSize) -> Option<Reg> {
+    match size {
+        BitSize::Dynamic(reg, _) => Some(reg),
+        _ => None,
+    }
+}
+
 fn operands(op: &Op) -> (Option<Reg>, impl Iterator<Item = Reg> + '_) {
     let (dst, first, second, rest): (_, _, _, &[Reg]) = match op {
-        Op::Int(dst, _) | Op::Bool(dst, _) | Op::Text(dst, _) => (Some(*dst), None, None, &[]),
+        Op::Int(dst, _)
+        | Op::Float(dst, _)
+        | Op::Bool(dst, _)
+        | Op::Text(dst, _)
+        | Op::BitArray(dst, _) => (Some(*dst), None, None, &[]),
         Op::Move(dst, src)
         | Op::Field(dst, src, _)
+        | Op::StripPrefix(dst, src, _)
         | Op::IntToString(dst, src)
         | Op::Not(dst, src) => (Some(*dst), Some(*src), None, &[]),
+        Op::BitTake(dst, src, spec) => (Some(*dst), Some(*src), size_operand(spec.size), &[]),
         Op::Add(dst, a, b)
         | Op::Sub(dst, a, b)
         | Op::Mul(dst, a, b)
+        | Op::Binary(dst, _, a, b)
         | Op::Eq(dst, a, b)
         | Op::Lt(dst, a, b)
         | Op::Le(dst, a, b)
         | Op::Concat(dst, a, b) => (Some(*dst), Some(*a), Some(*b), &[]),
         Op::Call(dst, _, args)
         | Op::Builtin(dst, _, args)
+        | Op::Native(dst, _, args)
         | Op::Closure(dst, _, args)
         | Op::MakeVariant(dst, _, args) => (Some(*dst), None, None, args),
         Op::TailCall(_, args) => (None, None, None, args),
+        Op::TailApply(fun, args) => (None, Some(*fun), None, args),
         Op::Apply(dst, fun, args) => (Some(*dst), Some(*fun), None, args),
         Op::List(dst, items, tail) => (Some(*dst), *tail, None, items),
-        Op::Return(src) | Op::SwitchTag(src, _, _) => (None, Some(*src), None, &[]),
-        Op::Jump(_) => (None, None, None, &[]),
+        Op::Return(src) | Op::PanicValue(src) | Op::SwitchTag(src, _, _) => {
+            (None, Some(*src), None, &[])
+        }
+        Op::Jump(_) | Op::Panic(_) => (None, None, None, &[]),
+    };
+    let segments = match op {
+        Op::BitArray(_, segments) => segments.as_slice(),
+        _ => &[],
     };
     (
         dst,
         [first, second]
             .into_iter()
             .flatten()
-            .chain(rest.iter().copied()),
+            .chain(rest.iter().copied())
+            .chain(
+                segments
+                    .iter()
+                    .flat_map(|seg| std::iter::once(seg.value).chain(size_operand(seg.spec.size))),
+            ),
     )
 }
 
@@ -159,13 +277,15 @@ fn targets(op: &Op) -> Option<impl Iterator<Item = u16> + '_> {
     let (cases, other): (&[(u16, u16)], Option<u16>) = match op {
         Op::SwitchTag(_, cases, other) => (cases, *other),
         Op::Jump(target) => (&[], Some(*target)),
-        Op::Return(_) | Op::TailCall(..) => (&[], None),
+        Op::Return(_) | Op::TailCall(..) | Op::TailApply(..) | Op::Panic(_) | Op::PanicValue(_) => {
+            (&[], None)
+        }
         _ => return None,
     };
     Some(cases.iter().map(|&(_, pc)| pc).chain(other))
 }
 
-fn verify_register_flow(function: &Function, leaders: &[bool]) -> Result<()> {
+fn verify_register_flow(function: &Function, leaders: &[bool], budget: &mut Budget) -> Result<()> {
     let mut blocks = Vec::new();
     let mut index = vec![0; leaders.len()];
     for (pc, &leader) in leaders.iter().enumerate() {
@@ -176,8 +296,14 @@ fn verify_register_flow(function: &Function, leaders: &[bool]) -> Result<()> {
     }
     blocks.push(leaders.len());
     let block_count = blocks.len() - 1;
+    let words = usize::from(function.registers).div_ceil(64);
+    ensure!(
+        block_count * words <= FLOW_WORD_LIMIT,
+        "function register flow exceeds the verification size limit"
+    );
+    budget.spend(words + usize::from(function.arity))?;
     let mut entries = vec![None; block_count];
-    let mut initial = vec![0; usize::from(function.registers).div_ceil(64)];
+    let mut initial = vec![0; words];
     for reg in 0..function.arity {
         let (word, mask) = bit(reg);
         initial[word] |= mask;
@@ -192,8 +318,10 @@ fn verify_register_flow(function: &Function, leaders: &[bool]) -> Result<()> {
         let end = blocks[block + 1];
         let mut available = Rc::clone(entries[block].as_ref().expect("queued reachable block"));
         for (pc, op) in (start..end).zip(&function.code[start..end]) {
+            budget.spend(1)?;
             let (dst, sources) = operands(op);
             for src in sources {
+                budget.spend(1)?;
                 let (word, mask) = bit(src);
                 ensure!(
                     available[word] & mask != 0,
@@ -203,22 +331,27 @@ fn verify_register_flow(function: &Function, leaders: &[bool]) -> Result<()> {
             if let Some(dst) = dst {
                 let (word, mask) = bit(dst);
                 if available[word] & mask == 0 {
+                    if Rc::strong_count(&available) != 1 {
+                        budget.spend(words)?;
+                    }
                     Rc::make_mut(&mut available)[word] |= mask;
                 }
             }
         }
-        let mut merge = |next: usize| {
-            if intersect(&mut entries[next], &available) && !queued[next] {
+        let mut merge = |next: usize| -> Result<()> {
+            budget.spend(1)?;
+            if intersect(&mut entries[next], &available, budget)? && !queued[next] {
                 queued[next] = true;
                 pending.push(next);
             }
+            Ok(())
         };
         if let Some(targets) = targets(&function.code[end - 1]) {
             for target in targets {
-                merge(index[usize::from(target)]);
+                merge(index[usize::from(target)])?;
             }
         } else {
-            merge(block + 1);
+            merge(block + 1)?;
         }
     }
     Ok(())
@@ -231,21 +364,32 @@ fn bit(reg: Reg) -> (usize, u64) {
 
 // A join keeps only registers initialized on every incoming path. A block's
 // state can only shrink after its first visit, even along a back edge.
-fn intersect(entry: &mut Option<Rc<Vec<u64>>>, incoming: &Rc<Vec<u64>>) -> bool {
+fn intersect(
+    entry: &mut Option<Rc<Vec<u64>>>,
+    incoming: &Rc<Vec<u64>>,
+    budget: &mut Budget,
+) -> Result<bool> {
     let Some(current) = entry else {
         *entry = Some(Rc::clone(incoming));
-        return true;
+        return Ok(true);
     };
-    if Rc::ptr_eq(current, incoming)
-        || !current
-            .iter()
-            .zip(incoming.iter())
-            .any(|(&current, &incoming)| current & incoming != current)
-    {
-        return false;
+    if Rc::ptr_eq(current, incoming) {
+        return Ok(false);
     }
-    for (current, &incoming) in Rc::make_mut(current).iter_mut().zip(incoming.iter()) {
+    budget.spend(current.len())?;
+    let Some(first_changed) = current
+        .iter()
+        .zip(incoming.iter())
+        .position(|(&current, &incoming)| current & incoming != current)
+    else {
+        return Ok(false);
+    };
+    budget.spend(current.len())?;
+    for (current, &incoming) in Rc::make_mut(current)[first_changed..]
+        .iter_mut()
+        .zip(&incoming[first_changed..])
+    {
         *current &= incoming;
     }
-    true
+    Ok(true)
 }

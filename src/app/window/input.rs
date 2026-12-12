@@ -1,0 +1,1116 @@
+use std::{collections::HashMap, time::Instant};
+
+use anyhow::{Result, bail};
+use kurbo::Rect;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{
+    ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData,
+    ImeSurroundingText, Theme, Window,
+};
+
+use super::super::{App, Kind, NodeId, Scene};
+use super::editor::{Edit, Editor, Mode, Move};
+use super::focus::{self, Focus};
+use super::pointer::{Drag, Pointer, Position, Press};
+
+#[derive(Default)]
+pub(super) struct Input {
+    pub(super) active: bool,
+    pointer: Pointer,
+    modifiers: ModifiersState,
+    focus: Focus,
+    announced_focus: Option<NodeId>,
+    reveal: bool,
+    ime: ImeState,
+    editors: HashMap<NodeId, Editor>,
+    clipboard: Option<arboard::Clipboard>,
+    size: Option<(u32, u32)>,
+}
+
+impl Input {
+    pub(super) fn open(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+        self.size = None;
+        self.active = window.has_focus();
+        if let Some(theme) = window.theme() {
+            self.theme(app, theme)?;
+        }
+        app.event("open", "")?;
+        self.resize(app, window, window.surface_size())?;
+        app.event("focus", if self.active { "true" } else { "false" })?;
+        self.settle(app, window)?;
+        Ok(())
+    }
+
+    pub(super) fn event(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        event: WindowEvent,
+    ) -> Result<bool> {
+        let changed = match event {
+            WindowEvent::SurfaceResized(size) => {
+                self.resize(app, window, size)?;
+                true
+            }
+            WindowEvent::ScaleFactorChanged { .. } => true,
+            WindowEvent::ThemeChanged(theme) => {
+                self.theme(app, theme)?;
+                true
+            }
+            WindowEvent::Focused(active) => self.window_focus(app, window, active)?,
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                false
+            }
+            WindowEvent::PointerEntered {
+                primary: true,
+                position,
+                ..
+            } => {
+                prepare(app, window, self.active);
+                self.update_hover(app, Some(position), window.scale_factor())?
+            }
+            WindowEvent::PointerMoved {
+                primary: true,
+                position,
+                ..
+            } => {
+                prepare(app, window, self.active);
+                self.pointer_move(app, position, window.scale_factor())?
+            }
+            WindowEvent::PointerLeft {
+                primary: true,
+                position,
+                ..
+            } => {
+                // Backends keep delivering motion and the release to the pressed surface.
+                // Leaving its bounds drops hover, but does not end the logical capture.
+                let last = self.pointer.position;
+                self.pointer.position = position.or(last);
+                self.update_hover(app, None, window.scale_factor())?
+            }
+            WindowEvent::PointerButton {
+                primary: true,
+                button,
+                position,
+                state,
+                ..
+            } => {
+                let Some(button) = button.mouse_button() else {
+                    return Ok(false);
+                };
+                if state == ElementState::Pressed {
+                    app.painter.set_focus_visible(false);
+                }
+                prepare(app, window, self.active);
+                self.pointer_button(app, window, button, position, state)?
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                prepare(app, window, self.active);
+                self.wheel(app, delta, window.scale_factor())?
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                if event.state == ElementState::Pressed {
+                    app.painter.set_focus_visible(true);
+                }
+                self.key(app, window, &event)?;
+                true
+            }
+            WindowEvent::Ime(event) => self.ime_event(app, event)?,
+            _ => return Ok(false),
+        };
+        Ok(self.settle(app, window)? || changed)
+    }
+
+    pub(super) fn window_focus(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        active: bool,
+    ) -> Result<bool> {
+        if active == self.active {
+            return Ok(false);
+        }
+        self.active = active;
+        if !active {
+            self.cancel_pointer(app, window.scale_factor())?;
+            self.update_hover(app, None, window.scale_factor())?;
+            self.modifiers = ModifiersState::empty();
+        }
+        app.event("focus", if active { "true" } else { "false" })?;
+        Ok(true)
+    }
+
+    fn resize(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        size: PhysicalSize<u32>,
+    ) -> Result<()> {
+        let size = size.to_logical::<u32>(window.scale_factor());
+        let size = (size.width, size.height);
+        if self.size != Some(size) {
+            self.size = Some(size);
+            app.event("resize", &format!("{},{}", size.0, size.1))?;
+        }
+        Ok(())
+    }
+
+    fn theme(&mut self, app: &mut App, theme: Theme) -> Result<()> {
+        let dark = theme == Theme::Dark;
+        app.painter.set_system_dark(dark);
+        app.event("theme", if dark { "dark" } else { "light" })
+    }
+
+    pub(super) fn prepare_frame(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+        self.resize(app, window, window.surface_size())?;
+        prepare(app, window, self.active);
+        self.reveal_focus(app);
+        self.update_hover(app, self.pointer.position, window.scale_factor())?;
+        self.settle(app, window)?;
+        prepare(app, window, self.active);
+        self.reveal_focus(app);
+        self.sync_ime(app, window);
+        Ok(())
+    }
+
+    fn reveal_focus(&mut self, app: &mut App) {
+        if std::mem::take(&mut self.reveal)
+            && let Some(id) = app.focused
+        {
+            app.painter.reveal(id);
+        }
+    }
+
+    pub(super) fn settle(&mut self, app: &mut App, window: &dyn Window) -> Result<bool> {
+        let mut index = 0;
+        while index < self.pointer.pressed.len() {
+            let press = self.pointer.pressed[index];
+            if app.scene.blocked(press.target) {
+                self.pointer.pressed.remove(index);
+                let point = self.pointer.position.unwrap_or(press.start);
+                dispatch_pointer(
+                    app,
+                    press.target,
+                    "pointer_cancel",
+                    point,
+                    window.scale_factor(),
+                )?;
+            } else {
+                index += 1;
+            }
+        }
+
+        let previous = self.announced_focus;
+        let mut visited = Vec::new();
+        loop {
+            let next = self.focus.reconcile(&app.scene, app.focused);
+            app.focused = next;
+            let next = next.filter(|_| self.active);
+            if next == self.announced_focus {
+                break;
+            }
+            if let Some(old) = self.announced_focus.take() {
+                if let Some(editor) = self.editors.get_mut(&old) {
+                    editor.end_group();
+                }
+                self.ime.reset(app, window);
+                app.dispatch(old, "blur", "")?;
+            } else if let Some(id) = next {
+                if visited.contains(&id) {
+                    bail!("focus handlers repeatedly refocus the same controls");
+                }
+                visited.push(id);
+                self.announced_focus = next;
+                self.reveal = true;
+                app.dispatch(id, "focus", "")?;
+            }
+        }
+        self.editors
+            .retain(|&id, _| app.scene.node(id).is_some_and(|node| node.input.is_some()));
+        if let Some(id) = app.focused {
+            self.sync_editor(app, id);
+        }
+        self.update_pressed(app);
+        self.sync_ime(app, window);
+        Ok(previous != self.announced_focus)
+    }
+
+    fn sync_ime(&mut self, app: &mut App, window: &dyn Window) {
+        let field = app.focused.filter(|_| self.active).and_then(|id| {
+            let node = app.scene.node(id)?;
+            let editor = self.editors.get(&id)?;
+            Some((id, Mode::from(node.attrs.mode.as_str()), editor))
+        });
+        self.ime.sync(app, window, field);
+    }
+
+    fn request_focus(&mut self, app: &mut App, target: Option<NodeId>) {
+        self.focus.set(&app.scene, target);
+        app.focused = self.focus.current;
+    }
+
+    fn raw_target(app: &App, position: Position) -> Option<NodeId> {
+        app.painter
+            .hit_node(position.x, position.y)
+            .filter(|&id| !app.scene.blocked(id))
+    }
+
+    fn pointer_target(app: &App, position: Position) -> Option<NodeId> {
+        let id = Self::raw_target(app, position)?;
+        // A label or decoration within a control moves with the control's hit area.
+        // Use the control's own origin, not the origin of that incidental child.
+        focus::ancestors(&app.scene, id)
+            .find(|node| {
+                node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
+            })
+            .map(|node| node.id)
+            .or(Some(id))
+    }
+
+    fn update_hover(
+        &mut self,
+        app: &mut App,
+        position: Option<Position>,
+        scale: f64,
+    ) -> Result<bool> {
+        let last = self.pointer.position;
+        self.pointer.position = position;
+        let next = position.and_then(|point| Self::pointer_target(app, point));
+        let old = self.pointer.hover;
+        self.pointer.hover = next;
+        app.hovered = next;
+        if next == old {
+            return Ok(false);
+        }
+        if let Some(id) = old
+            && let Some(point) = position.or(last)
+        {
+            dispatch_pointer(app, id, "pointer_leave", point, scale)?;
+        }
+        if let Some((id, point)) = next.zip(position) {
+            dispatch_pointer(app, id, "pointer_enter", point, scale)?;
+        }
+        Ok(true)
+    }
+
+    fn pointer_move(&mut self, app: &mut App, position: Position, scale: f64) -> Result<bool> {
+        let mut changed = self.update_hover(app, Some(position), scale)?;
+        if self.pointer.pressed.is_empty() {
+            if let Some(id) = self.pointer.hover {
+                changed |= has_handler(&app.scene, id, "pointer_move");
+                dispatch_pointer(app, id, "pointer_move", position, scale)?;
+            }
+            return Ok(changed);
+        }
+        let mut last_target = None;
+        let mut prevented = false;
+        for press in &mut self.pointer.pressed {
+            if app.scene.blocked(press.target) {
+                continue;
+            }
+            if last_target != Some(press.target) {
+                prevented = dispatch_pointer(app, press.target, "pointer_move", position, scale)?;
+                last_target = Some(press.target);
+            }
+            if prevented {
+                continue;
+            }
+            if press.button == MouseButton::Left
+                && press.drag == Drag::Pending
+                && press.moved(position, scale)
+            {
+                press.drag =
+                    if dispatch_pointer(app, press.drag_target, "drag_start", position, scale)? {
+                        Drag::Prevented
+                    } else {
+                        Drag::Started
+                    };
+            }
+            if press.drag == Drag::Started
+                && !dispatch_pointer(app, press.drag_target, "drag", position, scale)?
+                && press.default
+                && app.focused == Some(press.target)
+                && let Some(byte) = app
+                    .painter
+                    .text_position(press.target, position.x, position.y)
+                && let Some((editor, _)) = editor(&mut self.editors, app, press.target)
+            {
+                editor.place(byte, true);
+                let (anchor, caret) = editor.selection();
+                app.painter.set_selection(press.target, anchor, caret);
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    fn pointer_button(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        button: MouseButton,
+        position: Position,
+        state: ElementState,
+    ) -> Result<bool> {
+        let scale = window.scale_factor();
+        let physical_button = button;
+        let button = if cfg!(target_os = "macos")
+            && button == MouseButton::Left
+            && self.modifiers.control_key()
+        {
+            MouseButton::Right
+        } else {
+            button
+        };
+        self.update_hover(app, Some(position), scale)?;
+        let hit = self.pointer.hover;
+        if state == ElementState::Pressed {
+            if button != MouseButton::Left {
+                self.pointer.reset_click();
+            }
+            if let Some(target) = hit {
+                let drag_target = focus::ancestors(&app.scene, target)
+                    .find(|node| {
+                        node.attrs.handlers.iter().any(|handler| {
+                            matches!(
+                                handler.name.as_str(),
+                                "drag_start" | "drag" | "drop" | "drag_end"
+                            )
+                        })
+                    })
+                    .map_or(target, |node| node.id);
+                let mut press = Press::new(physical_button, target, drag_target, position);
+                press.button = button;
+                press.default = !dispatch_pointer(app, target, "pointer_down", position, scale)?;
+                if !app.scene.blocked(target) {
+                    if press.default && button == MouseButton::Left {
+                        if let Some(id) = focus::pointer_focus(&app.scene, target) {
+                            if self.ime.field == Some(id) && app.painter.is_composing() {
+                                self.ime.reset(app, window);
+                            }
+                            self.request_focus(app, Some(id));
+                            prepare(app, window, self.active);
+                            if let Some(byte) =
+                                app.painter.text_position(id, position.x, position.y)
+                            {
+                                let extend = self.modifiers.shift_key();
+                                self.edit(app, id, |editor, _| {
+                                    editor.place(byte, extend);
+                                    false
+                                })?;
+                            }
+                        } else if !focus::ancestors(&app.scene, target).any(|node| {
+                            (node.attrs.tab_index < 0 && node.attrs.tab_index != i32::MIN)
+                                || node.attrs.modal
+                        }) {
+                            self.request_focus(app, None);
+                        }
+                    }
+                    self.pointer.press(press);
+                }
+            } else if button == MouseButton::Left
+                && app.scene.modal.is_none()
+                && app.painter.hit_node(position.x, position.y).is_none()
+            {
+                self.request_focus(app, None);
+                self.pointer.reset_click();
+            }
+        } else if let Some(press) = self.pointer.release(physical_button) {
+            let button = press.button;
+            if !app.scene.blocked(press.target) {
+                let prevented = dispatch_pointer(app, press.target, "pointer_up", position, scale)?;
+                if press.drag == Drag::Started {
+                    if !prevented {
+                        let destination = hit
+                            .and_then(|id| {
+                                focus::ancestors(&app.scene, id).find(|node| {
+                                    node.attrs
+                                        .handlers
+                                        .iter()
+                                        .any(|handler| handler.name == "drop")
+                                })
+                            })
+                            .map_or(press.drag_target, |node| node.id);
+                        dispatch_pointer(app, destination, "drop", position, scale)?;
+                    }
+                    dispatch_pointer(app, press.drag_target, "drag_end", position, scale)?;
+                }
+                if press.default
+                    && press.drag == Drag::Pending
+                    && !press.moved(position, scale)
+                    && !prevented
+                    && hit == Some(press.target)
+                    && !app.scene.blocked(press.target)
+                {
+                    match button {
+                        MouseButton::Left => {
+                            let id = press.target;
+                            let double =
+                                self.pointer
+                                    .double_click(id, position, scale, Instant::now());
+                            let data = pointer_data(app, id, position, scale);
+                            activate(app, id, "click", &data)?;
+                            if double
+                                && !app.scene.blocked(id)
+                                && !app.dispatch(id, "double_click", &data)?
+                            {
+                                prepare(app, window, self.active);
+                                if let Some(byte) =
+                                    app.painter.text_position(id, position.x, position.y)
+                                {
+                                    self.edit(app, id, |editor, _| {
+                                        editor.select_word(byte);
+                                        false
+                                    })?;
+                                }
+                            }
+                        }
+                        MouseButton::Right => {
+                            dispatch_pointer(app, press.target, "context_menu", position, scale)?;
+                        }
+                        _ => {
+                            dispatch_pointer(app, press.target, "aux_click", position, scale)?;
+                        }
+                    }
+                } else if button == MouseButton::Left {
+                    self.pointer.reset_click();
+                }
+            }
+        } else if let Some(target) = hit {
+            dispatch_pointer(app, target, "pointer_up", position, scale)?;
+        }
+        self.update_pressed(app);
+        Ok(true)
+    }
+
+    fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
+        for press in self.pointer.pressed.drain(..) {
+            let point = self.pointer.position.unwrap_or(press.start);
+            dispatch_pointer(app, press.target, "pointer_cancel", point, scale)?;
+        }
+        self.pointer.reset_click();
+        self.update_pressed(app);
+        Ok(())
+    }
+
+    fn update_pressed(&self, app: &mut App) {
+        let press = self
+            .pointer
+            .pressed
+            .iter()
+            .find(|press| press.button == MouseButton::Left && press.default);
+        app.pressed = press.map(|press| press.target);
+        app.painter.set_active(app.pressed);
+    }
+
+    fn wheel(&mut self, app: &mut App, delta: MouseScrollDelta, scale: f64) -> Result<bool> {
+        let Some(point) = self.pointer.position else {
+            return Ok(false);
+        };
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => {
+                (f64::from(x) * 40.0 * scale, f64::from(y) * 40.0 * scale)
+            }
+            MouseScrollDelta::PixelDelta(point) => (point.x, point.y),
+            _ => return Ok(false),
+        };
+        let Some(id) = Self::pointer_target(app, point) else {
+            return Ok(false);
+        };
+        let handler = has_handler(&app.scene, id, "wheel");
+        if handler {
+            let (x, y) = local(app, id, point, scale);
+            if app.dispatch(
+                id,
+                "wheel",
+                &format!("{x},{y},{},{}", -dx / scale, -dy / scale),
+            )? {
+                return Ok(true);
+            }
+        }
+        let moved = app.painter.scroll_xy_at(point.x, point.y, -dx, -dy);
+        if moved {
+            self.reveal = false;
+            self.update_hover(app, Some(point), scale)?;
+        }
+        Ok(handler || moved)
+    }
+
+    fn key(&mut self, app: &mut App, window: &dyn Window, event: &KeyEvent) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        let pressed = event.state == ElementState::Pressed;
+        let target = app.focused.or_else(|| key_target(&app.scene));
+        let chord = chord(event.key_without_modifiers.as_ref(), self.modifiers);
+        if let Some(id) = target {
+            if app.dispatch(id, if pressed { "key_down" } else { "key_up" }, &chord)? {
+                return Ok(());
+            }
+            if pressed && event.repeat && app.dispatch(id, "key_repeat", &chord)? {
+                return Ok(());
+            }
+        }
+        if !pressed || app.painter.is_composing() {
+            return Ok(());
+        }
+        app.event("key", &chord)?;
+        let key = event.logical_key.as_ref();
+        if key == Key::Named(NamedKey::Tab)
+            && !self.modifiers.control_key()
+            && !self.modifiers.alt_key()
+            && !self.modifiers.meta_key()
+        {
+            let next = focus::tab(&app.scene, app.focused, self.modifiers.shift_key());
+            self.request_focus(app, next);
+            return Ok(());
+        }
+        let focused = app.focused.filter(|&id| !app.scene.blocked(id));
+        let Some(id) = focused
+            .or_else(|| key_target(&app.scene))
+            .filter(|&id| !app.scene.blocked(id))
+        else {
+            return Ok(());
+        };
+        let node = app.scene.node(id).unwrap();
+        let is_input = focused.is_some() && node.input.is_some();
+        if !event.repeat
+            && (key == Key::Named(NamedKey::ContextMenu)
+                || (key == Key::Named(NamedKey::F10) && self.modifiers.shift_key()))
+        {
+            prepare(app, window, self.active);
+            let (x, y) = app.painter.center(id);
+            dispatch_pointer(
+                app,
+                id,
+                "context_menu",
+                Position::new(x, y),
+                window.scale_factor(),
+            )?;
+            return Ok(());
+        }
+        if is_input {
+            if key == Key::Named(NamedKey::Enter)
+                && Mode::from(node.attrs.mode.as_str()) != Mode::Multiline
+            {
+                if !event.repeat {
+                    activate(app, id, "submit", "")?;
+                }
+            } else {
+                self.editor_key(app, window, id, event)?;
+            }
+        } else if focused.is_some()
+            && !event.repeat
+            && focus::can_activate(node)
+            && (key == Key::Named(NamedKey::Enter) || key == Key::Character(" "))
+            && !self.modifiers.control_key()
+            && !self.modifiers.alt_key()
+            && !self.modifiers.meta_key()
+        {
+            prepare(app, window, self.active);
+            let (x, y) = app.painter.center(id);
+            let data = pointer_data(app, id, Position::new(x, y), window.scale_factor());
+            activate(app, id, "click", &data)?;
+        } else {
+            let line = 40.0 * window.scale_factor();
+            let page = f64::from(window.surface_size().height) * 0.9;
+            let (dx, dy) = match key {
+                Key::Named(NamedKey::ArrowUp) => (0.0, -line),
+                Key::Named(NamedKey::ArrowDown) => (0.0, line),
+                Key::Named(NamedKey::ArrowLeft) => (-line, 0.0),
+                Key::Named(NamedKey::ArrowRight) => (line, 0.0),
+                Key::Named(NamedKey::PageUp) => (0.0, -page),
+                Key::Named(NamedKey::PageDown) => (0.0, page),
+                _ => return Ok(()),
+            };
+            prepare(app, window, self.active);
+            let Some(visible) = app.painter.visible_rect(id) else {
+                return Ok(());
+            };
+            let center = visible.center();
+            if app.painter.scroll_xy_at(center.x, center.y, dx, dy) {
+                self.reveal = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn editor_key(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        id: NodeId,
+        event: &KeyEvent,
+    ) -> Result<()> {
+        let modifiers = self.modifiers;
+        let extend = modifiers.shift_key();
+        let alt_graph = modifiers.control_key() && modifiers.alt_key() && !modifiers.meta_key();
+        let primary = if cfg!(target_os = "macos") {
+            modifiers.meta_key()
+        } else {
+            modifiers.control_key() && !alt_graph
+        };
+        let word = if cfg!(target_os = "macos") {
+            modifiers.alt_key()
+        } else {
+            primary
+        };
+        let key = event.logical_key.as_ref();
+        if primary {
+            match event.key_without_modifiers.as_ref() {
+                Key::Character("a" | "A") => {
+                    return self
+                        .edit(app, id, |editor, _| {
+                            editor.select_all();
+                            false
+                        })
+                        .map(|_| ());
+                }
+                Key::Character("c" | "C" | "x" | "X") => {
+                    let cut = matches!(
+                        event.key_without_modifiers.as_ref(),
+                        Key::Character("x" | "X")
+                    );
+                    let selected = editor(&mut self.editors, app, id)
+                        .filter(|(editor, mode)| {
+                            *mode != Mode::Password && !editor.selected_text().is_empty()
+                        })
+                        .map(|(editor, _)| editor.selected_text().to_owned());
+                    if let Some(selected) = selected
+                        && self
+                            .clipboard()
+                            .is_some_and(|clipboard| clipboard.set_text(selected).is_ok())
+                        && cut
+                    {
+                        self.edit(app, id, Editor::cut_selection)?;
+                    }
+                    return Ok(());
+                }
+                Key::Character("v" | "V") => {
+                    if let Some(text) = self
+                        .clipboard()
+                        .and_then(|clipboard| clipboard.get_text().ok())
+                    {
+                        self.edit(app, id, |editor, mode| {
+                            editor.insert(&text, mode, Edit::Separate)
+                        })?;
+                    }
+                    return Ok(());
+                }
+                Key::Character("z" | "Z" | "y" | "Y") => {
+                    let redo = extend
+                        || matches!(
+                            event.key_without_modifiers.as_ref(),
+                            Key::Character("y" | "Y")
+                        );
+                    self.edit(app, id, |editor, _| editor.history(redo))?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        let movement = match key {
+            Key::Named(NamedKey::ArrowLeft) if primary && cfg!(target_os = "macos") => {
+                Some(Move::Start)
+            }
+            Key::Named(NamedKey::ArrowRight) if primary && cfg!(target_os = "macos") => {
+                Some(Move::End)
+            }
+            Key::Named(NamedKey::ArrowLeft) => Some(if word {
+                Move::PreviousWord
+            } else {
+                Move::Previous
+            }),
+            Key::Named(NamedKey::ArrowRight) => {
+                Some(if word { Move::NextWord } else { Move::Next })
+            }
+            Key::Named(NamedKey::ArrowUp) if primary && cfg!(target_os = "macos") => {
+                Some(Move::DocumentStart)
+            }
+            Key::Named(NamedKey::ArrowDown) if primary && cfg!(target_os = "macos") => {
+                Some(Move::DocumentEnd)
+            }
+            Key::Named(NamedKey::ArrowUp) => Some(Move::Line(-1)),
+            Key::Named(NamedKey::ArrowDown) => Some(Move::Line(1)),
+            Key::Named(NamedKey::Home) => Some(if primary {
+                Move::DocumentStart
+            } else {
+                Move::Start
+            }),
+            Key::Named(NamedKey::End) => Some(if primary {
+                Move::DocumentEnd
+            } else {
+                Move::End
+            }),
+            _ => None,
+        };
+        if let Some(movement) = movement {
+            let visual = match movement {
+                Move::DocumentStart | Move::DocumentEnd => None,
+                _ => {
+                    prepare(app, window, self.active);
+                    self.editors.get(&id).and_then(|editor| {
+                        let (direction, word) = match movement {
+                            Move::Line(lines) => {
+                                let (from, distance) = editor.vertical_target(lines);
+                                return app.painter.vertical_text_position(id, from, distance);
+                            }
+                            Move::Previous => (-1, false),
+                            Move::Next => (1, false),
+                            Move::PreviousWord => (-1, true),
+                            Move::NextWord => (1, true),
+                            Move::Start => (-2, false),
+                            Move::End => (2, false),
+                            Move::DocumentStart | Move::DocumentEnd => unreachable!(),
+                        };
+                        let (anchor, caret) = editor.selection();
+                        app.painter
+                            .horizontal_text_position(id, anchor, caret, direction, word, extend)
+                    })
+                }
+            };
+            self.reveal = true;
+            self.edit(app, id, |editor, _| {
+                editor.move_caret(movement, extend, visual);
+                false
+            })?;
+        } else if key == Key::Named(NamedKey::Backspace) || key == Key::Named(NamedKey::Delete) {
+            self.edit(app, id, |editor, mode| {
+                editor.delete(key == Key::Named(NamedKey::Backspace), word, mode)
+            })?;
+        } else if !primary && !modifiers.meta_key() && (!modifiers.control_key() || alt_graph) {
+            if key == Key::Named(NamedKey::Enter) {
+                self.edit(app, id, |editor, mode| {
+                    editor.insert("\n", mode, Edit::Typing)
+                })?;
+            } else if let Some(text) = event.text.as_deref() {
+                self.edit(app, id, |editor, mode| {
+                    editor.insert(text, mode, Edit::Typing)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            match arboard::Clipboard::new() {
+                Ok(clipboard) => self.clipboard = Some(clipboard),
+                Err(error) => eprintln!("Clipboard unavailable: {error}"),
+            }
+        }
+        self.clipboard.as_mut()
+    }
+
+    fn edit(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        update: impl FnOnce(&mut Editor, Mode) -> bool,
+    ) -> Result<bool> {
+        if app.scene.blocked(id) {
+            return Ok(false);
+        }
+        let Some((editor, mode)) = editor(&mut self.editors, app, id) else {
+            return Ok(false);
+        };
+        let changed = update(editor, mode);
+        let (anchor, caret) = editor.selection();
+        app.painter.set_selection(id, anchor, caret);
+        if changed {
+            self.reveal = true;
+            app.input(id, editor.text().to_owned())?;
+            self.sync_editor(app, id);
+        }
+        Ok(changed)
+    }
+
+    fn sync_editor(&mut self, app: &mut App, id: NodeId) {
+        if let Some((editor, _)) = editor(&mut self.editors, app, id) {
+            let (anchor, caret) = editor.selection();
+            app.painter.set_selection(id, anchor, caret);
+        }
+    }
+
+    fn ime_event(&mut self, app: &mut App, event: Ime) -> Result<bool> {
+        match event {
+            Ime::Enabled => {
+                self.ime.ready = self.ime.field.is_some();
+                return Ok(false);
+            }
+            Ime::Disabled => {
+                self.ime.ready = false;
+                return Ok(app.painter.clear_preedit());
+            }
+            _ => {}
+        }
+        let Some(id) = self
+            .ime
+            .field
+            .filter(|id| self.ime.ready && app.focused == Some(*id))
+        else {
+            return Ok(false);
+        };
+        match event {
+            Ime::Preedit(text, cursor) => {
+                if app.dispatch(id, "ime_preedit", &text)? {
+                    app.painter.clear_preedit();
+                } else {
+                    self.sync_editor(app, id);
+                    app.painter
+                        .set_preedit(id, text, cursor.map(|(_, end)| end));
+                    self.reveal = true;
+                }
+            }
+            Ime::Commit(text) => {
+                app.painter.clear_preedit();
+                if !app.dispatch(id, "ime_commit", &text)? {
+                    self.edit(app, id, |editor, mode| {
+                        editor.insert(&text, mode, Edit::Separate)
+                    })?;
+                }
+            }
+            Ime::DeleteSurrounding {
+                before_bytes,
+                after_bytes,
+            } => {
+                self.edit(app, id, |editor, mode| {
+                    editor.delete_surrounding(before_bytes, after_bytes, mode)
+                })?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+fn editor<'a>(
+    editors: &'a mut HashMap<NodeId, Editor>,
+    app: &App,
+    id: NodeId,
+) -> Option<(&'a mut Editor, Mode)> {
+    let node = app.scene.node(id)?;
+    node.input.as_ref()?;
+    let editor = editors.entry(id).or_insert_with(|| Editor::new(&node.text));
+    editor.sync(&node.text);
+    Some((editor, Mode::from(node.attrs.mode.as_str())))
+}
+
+fn has_handler(scene: &Scene, id: NodeId, name: &str) -> bool {
+    focus::ancestors(scene, id).any(|node| {
+        node.attrs
+            .handlers
+            .iter()
+            .any(|handler| handler.name == name)
+    })
+}
+
+fn local(app: &App, id: NodeId, point: Position, scale: f64) -> (f64, f64) {
+    app.painter
+        .local_position(id, point.x, point.y)
+        .unwrap_or((point.x / scale, point.y / scale))
+}
+
+fn pointer_data(app: &App, id: NodeId, point: Position, scale: f64) -> String {
+    let (x, y) = local(app, id, point, scale);
+    format!("{x},{y}")
+}
+
+fn dispatch_pointer(
+    app: &mut App,
+    id: NodeId,
+    name: &str,
+    point: Position,
+    scale: f64,
+) -> Result<bool> {
+    if !has_handler(&app.scene, id, name) {
+        return Ok(false);
+    }
+    app.dispatch(id, name, &pointer_data(app, id, point, scale))
+}
+
+fn activate(app: &mut App, id: NodeId, name: &str, data: &str) -> Result<()> {
+    if !app.dispatch(id, name, data)?
+        && !app.scene.blocked(id)
+        && app.scene.node(id).is_some_and(|node| {
+            node.click.is_some() && (node.kind != Kind::Input || name == "submit")
+        })
+    {
+        app.activate(id)?;
+    }
+    Ok(())
+}
+
+fn key_target(scene: &Scene) -> Option<NodeId> {
+    scene
+        .modal
+        .or_else(|| (!scene.nodes.is_empty()).then_some(0))
+        .map(|index| scene.nodes[index].id)
+}
+
+fn chord(key: Key<&str>, modifiers: ModifiersState) -> String {
+    let mut data = String::new();
+    let named = if let Key::Named(named) = key {
+        Some(named)
+    } else {
+        None
+    };
+    if modifiers.control_key() && named != Some(NamedKey::Control) {
+        data.push_str("Ctrl+");
+    }
+    if modifiers.alt_key() && !matches!(named, Some(NamedKey::Alt | NamedKey::AltGraph)) {
+        data.push_str("Alt+");
+    }
+    if modifiers.shift_key() && named != Some(NamedKey::Shift) {
+        data.push_str("Shift+");
+    }
+    if modifiers.meta_key() && named != Some(NamedKey::Meta) {
+        data.push_str("Meta+");
+    }
+    match key {
+        Key::Character(" ") => data.push_str("Space"),
+        Key::Character(value) => data.push_str(value),
+        Key::Named(key) => {
+            use std::fmt::Write as _;
+            let _ = write!(&mut data, "{key:?}");
+        }
+        Key::Dead(_) => data.push_str("Dead"),
+        Key::Unidentified(_) => data.push_str("Unidentified"),
+    }
+    data
+}
+
+fn prepare(app: &mut App, window: &dyn Window, active: bool) {
+    let size = window.surface_size();
+    app.painter.set_hover(app.hovered);
+    app.painter.set_focus(app.focused.filter(|_| active));
+    app.painter
+        .prepare(&app.scene, (size.width, size.height), window.scale_factor());
+}
+
+#[derive(Default)]
+struct ImeState {
+    field: Option<NodeId>,
+    mode: Option<Mode>,
+    area: Option<Rect>,
+    context: Option<(u64, usize, usize)>,
+    ready: bool,
+}
+
+impl ImeState {
+    fn reset(&mut self, app: &mut App, window: &dyn Window) {
+        app.painter.clear_preedit();
+        if self.field.take().is_some() {
+            let _ = window.request_ime_update(ImeRequest::Disable);
+        }
+        self.mode = None;
+        self.area = None;
+        self.context = None;
+        self.ready = false;
+    }
+
+    fn sync(&mut self, app: &mut App, window: &dyn Window, field: Option<(NodeId, Mode, &Editor)>) {
+        let Some((id, mode, editor)) = field else {
+            if self.field.is_some() {
+                self.reset(app, window);
+            }
+            return;
+        };
+        let area = app
+            .painter
+            .caret_rect(id)
+            .or_else(|| app.painter.visible_rect(id));
+        let (anchor, caret) = editor.selection();
+        let context = (mode != Mode::Password).then(|| (editor.revision(), anchor, caret));
+        if self.field != Some(id) || self.mode != Some(mode) {
+            self.reset(app, window);
+            let (hint, purpose) = match mode {
+                Mode::Text => (ImeHint::NONE, ImePurpose::Normal),
+                Mode::Multiline => (ImeHint::MULTILINE, ImePurpose::Normal),
+                Mode::Password => (
+                    ImeHint::HIDDEN_TEXT | ImeHint::SENSITIVE_DATA,
+                    ImePurpose::Password,
+                ),
+                Mode::Number => (ImeHint::NONE, ImePurpose::Number),
+            };
+            let mut capabilities = ImeCapabilities::new()
+                .with_cursor_area()
+                .with_hint_and_purpose();
+            let mut request =
+                ime_area(area.unwrap_or(Rect::ZERO)).with_hint_and_purpose(hint, purpose);
+            if context.is_some() {
+                capabilities = capabilities.with_surrounding_text();
+                request = request.with_surrounding_text(ime_context(editor.text(), anchor, caret));
+            }
+            let request =
+                ImeEnableRequest::new(capabilities, request).expect("complete IME request");
+            // On backends without IME, keyboard text and dead keys still work.
+            let _ = window.request_ime_update(ImeRequest::Enable(request));
+        } else {
+            let area_changed = self.area != area;
+            let context_changed = self.context != context;
+            if area_changed || context_changed {
+                let mut request = if area_changed {
+                    ime_area(area.unwrap_or(Rect::ZERO))
+                } else {
+                    ImeRequestData::default()
+                };
+                if context_changed && context.is_some() {
+                    request =
+                        request.with_surrounding_text(ime_context(editor.text(), anchor, caret));
+                }
+                let _ = window.request_ime_update(ImeRequest::Update(request));
+            }
+        }
+        self.field = Some(id);
+        self.mode = Some(mode);
+        self.area = area;
+        self.context = context;
+    }
+}
+
+fn ime_context(text: &str, anchor: usize, caret: usize) -> ImeSurroundingText {
+    // winit's constructor rejects the exact limit as well.
+    let limit = ImeSurroundingText::MAX_TEXT_BYTES - 1;
+    let selection = caret.abs_diff(anchor);
+    if selection > limit {
+        return ImeSurroundingText::new(String::new(), 0, 0).expect("empty IME context");
+    }
+    let start = text.ceil_char_boundary(anchor.min(caret).saturating_sub((limit - selection) / 2));
+    let end = text.floor_char_boundary(start.saturating_add(limit));
+    ImeSurroundingText::new(text[start..end].to_owned(), caret - start, anchor - start)
+        .expect("bounded IME context on UTF-8 boundaries")
+}
+
+fn ime_area(rect: Rect) -> ImeRequestData {
+    ImeRequestData::default().with_cursor_area(
+        PhysicalPosition::new(rect.x0.round() as i32, rect.y0.round() as i32).into(),
+        PhysicalSize::new(
+            rect.width().ceil().max(1.0) as u32,
+            rect.height().ceil().max(1.0) as u32,
+        )
+        .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ime_context_keeps_multibyte_reversed_selection_in_a_bounded_excerpt() {
+        let world = "文".repeat(1700);
+        let text = format!("{world}你好{world}");
+        let ime = ime_context(&text, world.len() + "你好".len(), world.len());
+        assert_eq!(&ime.text()[ime.cursor()..ime.anchor()], "你好");
+        assert!(ime.text().len() < ImeSurroundingText::MAX_TEXT_BYTES);
+        assert!(ime.text().starts_with('文') && ime.text().ends_with('文'));
+    }
+}

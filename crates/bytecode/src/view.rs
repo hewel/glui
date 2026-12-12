@@ -44,20 +44,6 @@ pub enum Kind {
     Input,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Style {
-    pub bg: Option<u32>,
-    pub hover_bg: Option<u32>,
-    pub color: Option<u32>,
-    pub size: Option<u16>,
-    pub padding: u16,
-    pub gap: u16,
-    pub radius: u16,
-    pub width: Option<u16>,
-    pub height: Option<u16>,
-    pub start: bool,
-}
-
 // Gleam erases constructor names. Check this ABI at link time before relying
 // on the numeric tags in values returned by a component.
 macro_rules! tags {
@@ -83,7 +69,9 @@ tags!(ViewTag {
     OnClick: 2,
     Styled: 2,
     Input: 4,
-    Keyed: 1
+    Keyed: 1,
+    Decorated: 2,
+    Handle: 4
 });
 tags!(Utility {
     Padding: 1,
@@ -95,32 +83,345 @@ tags!(Utility {
     TextColor: 1,
     Background: 1,
     Hover: 1,
-    Start: 0
+    Start: 0,
+    Property: 5,
+    Token: 2,
+    ColorToken: 2,
+    Rule: 3
 });
 
-impl Style {
-    /// Both the static folder and dynamic component evaluator use logical pixels.
-    pub fn apply(&mut self, utility: Utility, value: i64, hover: bool) -> Result<(), &'static str> {
-        let bounded = |max| {
-            if (0..=max).contains(&value) {
-                Ok(value as u32)
-            } else {
-                Err("Native style value is out of range.")
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StyleRule {
+    pub states: u8,
+    pub min_width: u16,
+    pub max_width: Option<u16>,
+}
+
+impl StyleRule {
+    pub const HOVER: u8 = 1;
+    pub const FOCUS: u8 = 2;
+    pub const ACTIVE: u8 = 4;
+    pub const DISABLED: u8 = 8;
+    pub const SELECTED: u8 = 16;
+    pub const CHECKED: u8 = 32;
+    pub const INVALID: u8 = 64;
+    pub const FOCUS_VISIBLE: u8 = 128;
+
+    pub fn and(mut self, name: &str, value: i64) -> Result<Self, &'static str> {
+        self.states |= match name {
+            "hover" => Self::HOVER,
+            "focus" => Self::FOCUS,
+            "focus_visible" => Self::FOCUS_VISIBLE,
+            "active" => Self::ACTIVE,
+            "disabled" => Self::DISABLED,
+            "selected" => Self::SELECTED,
+            "checked" => Self::CHECKED,
+            "invalid" => Self::INVALID,
+            "min_width" => {
+                self.min_width = self.min_width.max(u16::try_from(value).map_err(|_| RANGE)?);
+                0
             }
+            "max_width" => {
+                let value = u16::try_from(value).map_err(|_| RANGE)?;
+                self.max_width = Some(self.max_width.map_or(value, |previous| previous.min(value)));
+                0
+            }
+            _ => return Err("Unknown style rule."),
         };
-        match (hover, utility) {
-            (true, Utility::Background) => self.hover_bg = Some(bounded(0xffffff)?),
-            (false, Utility::Background) => self.bg = Some(bounded(0xffffff)?),
-            (false, Utility::TextColor) => self.color = Some(bounded(0xffffff)?),
-            (false, Utility::Padding) => self.padding = bounded(4096)? as u16,
-            (false, Utility::Gap) => self.gap = bounded(4096)? as u16,
-            (false, Utility::Width) => self.width = Some(bounded(4096)? as u16),
-            (false, Utility::Height) => self.height = Some(bounded(4096)? as u16),
-            (false, Utility::Radius) => self.radius = bounded(4096)? as u16,
-            (false, Utility::TextSize) => self.size = Some(bounded(512)? as u16),
-            (false, Utility::Start) => self.start = true,
-            _ => return Err("Only bg is supported in hover."),
+        Ok(self)
+    }
+
+    pub fn matches(self, states: u8, width: f64) -> bool {
+        states & self.states == self.states
+            && f64::from(self.min_width) <= width
+            && self.max_width.is_none_or(|max| width <= f64::from(max))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum StyleField {
+    Background,
+    TextColor,
+    TextSize,
+    Weight,
+    TextAlign,
+    TextWrap,
+    Tracking,
+    LineHeight,
+    Width,
+    Height,
+    MinWidth,
+    MinHeight,
+    MaxWidth,
+    MaxHeight,
+    Aspect,
+    PaddingTop,
+    PaddingRight,
+    PaddingBottom,
+    PaddingLeft,
+    MarginTop,
+    MarginRight,
+    MarginBottom,
+    MarginLeft,
+    GapX,
+    GapY,
+    Radius,
+    Main,
+    Cross,
+    Grow,
+    Shrink,
+    Wrap,
+    Direction,
+    Basis,
+    Layout,
+    Span,
+    Position,
+    InsetTop,
+    InsetRight,
+    InsetBottom,
+    InsetLeft,
+    Overflow,
+    Opacity,
+    Border,
+    Shadow,
+    Gradient,
+    Translate,
+    Rotate,
+    Scale,
+    Theme,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StyleValue {
+    Number(StyleField, [i32; 4]),
+    ColorToken(StyleField, String),
+    Token(String, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Declaration {
+    pub rule: StyleRule,
+    pub value: StyleValue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Style {
+    pub declarations: Vec<Declaration>,
+}
+
+const RANGE: &str = "Native style value is out of range.";
+const RGB: i64 = 0xff_ffff;
+
+impl StyleValue {
+    fn cmp_key(&self, other: &Self) -> std::cmp::Ordering {
+        use StyleValue::*;
+        use std::cmp::Ordering;
+        match (self, other) {
+            (Token(a, _), Token(b, _)) => a.cmp(b),
+            (Token(..), _) => Ordering::Less,
+            (_, Token(..)) => Ordering::Greater,
+            (Number(a, _) | ColorToken(a, _), Number(b, _) | ColorToken(b, _)) => a.cmp(b),
         }
+    }
+}
+
+impl Style {
+    fn push(&mut self, rule: StyleRule, value: StyleValue) {
+        // Independent fields commute. Within one field the last matching rule
+        // wins, with conditional rules layered on top of the base declaration.
+        let declarations = &mut self.declarations;
+        let lo = declarations.partition_point(|d| d.value.cmp_key(&value).is_lt());
+        let hi = declarations.partition_point(|d| !d.value.cmp_key(&value).is_gt());
+        if let Some(old) = (lo..hi).find(|&i| declarations[i].rule == rule) {
+            if rule == StyleRule::default() || old + 1 == hi {
+                declarations[old].value = value;
+                return;
+            }
+            declarations.remove(old);
+            declarations.insert(hi - 1, Declaration { rule, value });
+        } else {
+            let index = if rule == StyleRule::default() { lo } else { hi };
+            declarations.insert(index, Declaration { rule, value });
+        }
+    }
+
+    pub fn legacy(
+        &mut self,
+        utility: Utility,
+        value: i64,
+        rule: StyleRule,
+    ) -> Result<(), &'static str> {
+        let name = match utility {
+            Utility::Padding => "padding",
+            Utility::Gap => "gap",
+            Utility::Width => "width",
+            Utility::Height => "height",
+            Utility::Radius => "radius",
+            Utility::TextSize => "text_size",
+            Utility::TextColor => "text_color",
+            Utility::Background => "background",
+            Utility::Start => "start",
+            _ => return Err("Expected a simple style utility."),
+        };
+        self.property(rule, name, [value, 0, 0, 0])
+    }
+
+    pub fn token(&mut self, rule: StyleRule, name: &str, rgb: i64) -> Result<(), &'static str> {
+        if !(0..=RGB).contains(&rgb) {
+            return Err(RANGE);
+        }
+        self.push(rule, StyleValue::Token(name.to_owned(), rgb as u32));
+        Ok(())
+    }
+
+    pub fn color_token(
+        &mut self,
+        rule: StyleRule,
+        role: &str,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        let field = match role {
+            "background" => StyleField::Background,
+            "text_color" => StyleField::TextColor,
+            _ => return Err("Unknown palette color role."),
+        };
+        self.push(rule, StyleValue::ColorToken(field, name.to_owned()));
+        Ok(())
+    }
+
+    pub fn property(
+        &mut self,
+        rule: StyleRule,
+        name: &str,
+        args: [i64; 4],
+    ) -> Result<(), &'static str> {
+        use StyleField::*;
+        let [a, b, c, d] = args;
+        let within = |value: i64, min, max| (min..=max).contains(&value);
+        let px = |value| within(value, 0, 32767);
+        let offset = |value| within(value, -32767, 32767);
+        let rgb = |value| within(value, 0, RGB);
+        let mut insert = |field, args| self.push(rule, StyleValue::Number(field, args));
+        let one = [a as i32, 0, 0, 0];
+        let field = match name {
+            "padding" | "padding_x" | "padding_y" | "padding_sides" | "margin" | "margin_x"
+            | "margin_y" | "margin_sides" | "inset" => {
+                let edges: &[(StyleField, i64)] = match name {
+                    "padding" => &[
+                        (PaddingTop, a),
+                        (PaddingRight, a),
+                        (PaddingBottom, a),
+                        (PaddingLeft, a),
+                    ],
+                    "padding_x" => &[(PaddingRight, a), (PaddingLeft, a)],
+                    "padding_y" => &[(PaddingTop, a), (PaddingBottom, a)],
+                    "padding_sides" => &[
+                        (PaddingTop, a),
+                        (PaddingRight, b),
+                        (PaddingBottom, c),
+                        (PaddingLeft, d),
+                    ],
+                    "margin" => &[
+                        (MarginTop, a),
+                        (MarginRight, a),
+                        (MarginBottom, a),
+                        (MarginLeft, a),
+                    ],
+                    "margin_x" => &[(MarginRight, a), (MarginLeft, a)],
+                    "margin_y" => &[(MarginTop, a), (MarginBottom, a)],
+                    "margin_sides" => &[
+                        (MarginTop, a),
+                        (MarginRight, b),
+                        (MarginBottom, c),
+                        (MarginLeft, d),
+                    ],
+                    _ => &[
+                        (InsetTop, a),
+                        (InsetRight, b),
+                        (InsetBottom, c),
+                        (InsetLeft, d),
+                    ],
+                };
+                let valid = if name.starts_with("padding") {
+                    &px as &dyn Fn(i64) -> bool
+                } else {
+                    &offset
+                };
+                if edges.iter().any(|&(_, n)| !valid(n)) {
+                    return Err(RANGE);
+                }
+                for &(edge, n) in edges {
+                    insert(edge, [n as i32, 0, 0, 0]);
+                }
+                return Ok(());
+            }
+            "gap" if px(a) => {
+                insert(GapX, one);
+                insert(GapY, one);
+                return Ok(());
+            }
+            "start" => {
+                for field in [Main, TextAlign] {
+                    insert(field, [1, 0, 0, 0]);
+                }
+                return Ok(());
+            }
+            "background" if rgb(a) => Background,
+            "text_color" if rgb(a) => TextColor,
+            "text_size" if within(a, 1, 512) => TextSize,
+            "weight" if within(a, 1, 1000) => Weight,
+            "text_align" if within(a, 1, 3) => TextAlign,
+            "text_wrap" if within(a, 0, 2) => TextWrap,
+            "tracking" if within(a, -1000, 1000) => Tracking,
+            "line_height" if within(a, 1, 500) => LineHeight,
+            "width" | "height" | "min_width" | "max_width" | "min_height" | "max_height"
+                if px(a) && within(b, 0, 1) =>
+            {
+                match name {
+                    "width" => Width,
+                    "height" => Height,
+                    "min_width" => MinWidth,
+                    "min_height" => MinHeight,
+                    "max_width" => MaxWidth,
+                    _ => MaxHeight,
+                }
+            }
+            "aspect" if within(a, 1, 32767) && within(b, 1, 32767) => Aspect,
+            "gap_x" if px(a) => GapX,
+            "gap_y" if px(a) => GapY,
+            "radius" if px(a) => Radius,
+            "main" if within(a, 1, 5) => Main,
+            "cross" if within(a, 1, 5) => Cross,
+            "grow" if within(a, 0, 100) => Grow,
+            "shrink" if within(a, 0, 100) => Shrink,
+            "wrap" if within(a, 0, 2) => Wrap,
+            "direction" if within(a, 1, 4) => Direction,
+            "basis" if px(a) && within(b, 0, 1) => Basis,
+            "layout" if within(a, 0, 65) => Layout,
+            "span" if within(a, 1, 64) => Span,
+            "position" if within(a, 0, 1) => Position,
+            "top" if offset(a) => InsetTop,
+            "right" if offset(a) => InsetRight,
+            "bottom" if offset(a) => InsetBottom,
+            "left" if offset(a) => InsetLeft,
+            "overflow" if within(a, 0, 2) => Overflow,
+            "opacity" if within(a, 0, 100) => Opacity,
+            "border" if px(a) && rgb(b) => Border,
+            "shadow" if offset(a) && offset(b) && px(c) && rgb(d) => Shadow,
+            "gradient" if rgb(a) && rgb(b) => Gradient,
+            "translate" if offset(a) && offset(b) => Translate,
+            "rotate" if offset(a) => Rotate,
+            "scale" if within(a, 1, 1000) => Scale,
+            "theme" if within(a, 0, 2) => Theme,
+            _ => return Err("Unknown style property or invalid style value."),
+        };
+        let args = match field {
+            Width | Height | MinWidth | MinHeight | MaxWidth | MaxHeight | Basis | Aspect
+            | Border | Gradient | Translate => [a as i32, b as i32, 0, 0],
+            Shadow => args.map(|n| n as i32),
+            _ => one,
+        };
+        insert(field, args);
         Ok(())
     }
 }

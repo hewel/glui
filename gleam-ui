@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(realpath "$0")")
+usage() {
+    echo 'usage: gleam-ui new DIR
+       gleam-ui {dev|run|check|test|build|package|dump} [--project DIR] [--entry MODULE] [--release]
+
+The default entry is main (todos in the examples). test runs all test/*.smoke
+scenarios unless --entry is given. package places the executable and its
+.gui file together in the native build directory under dist/.'
+}
+command=${1:-help}
+if [ "$#" -gt 0 ]; then shift; fi
+case "$command" in
+    help|-h|--help) usage; exit 0 ;;
+    new)
+        [ "$#" = 1 ] || { usage >&2; exit 2; }
+        name=$(basename -- "$1" | tr 'A-Z-' 'a-z_')
+        case "$name" in ''|[!a-z]*|*[!a-z0-9_]*) echo 'Use a project name starting with a letter and containing letters, digits, - or _.' >&2; exit 2 ;; esac
+        mkdir -- "$1"
+        cd -- "$1"
+        mkdir src test
+        sdk=$(realpath --relative-to=. "$root/packages/ui")
+        cat > gleam.toml <<EOF
+name = "$name"
+version = "0.1.0"
+
+[dependencies]
+gleam_ui = { path = "$sdk" }
+gleam_stdlib = "1.3.1"
+EOF
+        cp "$root/app/src/counter.gleam" src/main.gleam
+        cp "$root/app/test/counter.smoke" test/main.smoke
+        printf '/build/\n' > .gitignore
+        echo "Created $name. Run: $root/gleam-ui dev --project $PWD"
+        exit 0 ;;
+    dev|run|check|test|build|package|dump) ;;
+    *) usage >&2; exit 2 ;;
+esac
+project="$root/app"
+if [ -f gleam.toml ]; then project=$PWD; fi
+entry=
+release=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --project) project=${2:?missing project directory}; shift ;;
+        --entry) entry=${2:?missing module}; shift ;;
+        --release) release=--release ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+project=$(cd "$project" && pwd)
+set -- --project "$project"
+if [ -n "$release" ]; then set -- "$@" "$release"; fi
+if [ -n "$entry" ]; then set -- "$@" --entry "$entry"; fi
+case "$command" in
+    build) exec "$root/build.sh" "$@" ;;
+    test)
+        if [ -z "$entry" ] && [ -d "$project/test" ] && [ -n "$(find "$project/test" -name '*.smoke' -print -quit)" ]; then
+            find "$project/test" -name '*.smoke' -type f | sort | while IFS= read -r file; do
+                module=${file#"$project/test/"}
+                "$root/build.sh" "$@" --entry "${module%.smoke}" --smoke || exit 1
+            done
+        else
+            exec "$root/build.sh" "$@" --smoke
+        fi ;;
+    *) exec "$root/build.sh" "$@" "--$command" ;;
+esac

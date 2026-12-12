@@ -16,16 +16,12 @@ impl<'a> Emitter<'_, 'a> {
             .iter()
             .map(|subject| self.expr(subject))
             .collect::<Result<Vec<_>>>()?;
-        let mut candidates = clauses
+        let candidates = clauses
             .iter()
-            .flat_map(|clause| clause.patterns().map(move |patterns| (clause, patterns)))
-            .peekable();
-        if candidates.peek().is_none() {
-            return Err((span, "Expected at least one native case clause."));
-        }
+            .flat_map(|clause| clause.patterns().map(move |patterns| (clause, patterns)));
         let mut exits = Vec::new();
         let mut failures = Some(Vec::new());
-        while let Some((clause, patterns)) = candidates.next() {
+        for (clause, patterns) in candidates {
             self.patch_failures(failures.as_deref().unwrap_or_default(), clause.location)?;
             if let Some(failures) = &mut failures {
                 failures.clear();
@@ -46,7 +42,8 @@ impl<'a> Emitter<'_, 'a> {
                 }
                 if let Some(dst) = dst {
                     let value = this.read(&clause.then)?;
-                    this.frame.code.push(Op::Move(dst, value));
+                    this.frame
+                        .push(clause.then.location(), Op::Move(dst, value));
                 } else {
                     this.return_expr(&clause.then)?;
                 }
@@ -56,18 +53,20 @@ impl<'a> Emitter<'_, 'a> {
                 // This pattern and guard always succeed; later clauses are unreachable.
                 break;
             }
-            if dst.is_some() && candidates.peek().is_some() {
+            if dst.is_some() {
                 exits.push(self.frame.code.len());
-                self.frame.code.push(Op::Jump(0));
+                self.frame.push(clause.location, Op::Jump(0));
             }
+        }
+        let failures = failures.unwrap_or_default();
+        if !failures.is_empty() || clauses.is_empty() {
+            self.patch_failures(&failures, span)?;
+            self.panic(None, span, "No case clause matched")?;
         }
         if !exits.is_empty() {
             let end = self.pc(span)?;
             for jump in exits {
-                let Some(place) = self.frame.code.get_mut(jump) else {
-                    return Err((span, "Invalid native bytecode case exit."));
-                };
-                *place = Op::Jump(end);
+                self.patch_jump(jump, end, span)?;
             }
         }
         Ok(())
@@ -81,8 +80,7 @@ impl<'a> Emitter<'_, 'a> {
         )?;
         let at = self.frame.code.len();
         self.frame
-            .code
-            .push(Op::SwitchTag(src, vec![(tag, success)], None));
+            .push(span, Op::SwitchTag(src, vec![(tag, success)], None));
         Ok(at)
     }
 
@@ -99,7 +97,7 @@ impl<'a> Emitter<'_, 'a> {
         Ok(())
     }
 
-    fn test(
+    pub(super) fn test(
         &mut self,
         src: Reg,
         tag: u16,
@@ -196,6 +194,43 @@ impl<'a> Emitter<'_, 'a> {
                 }
                 Ok(())
             }
+            Pattern::Float { float_value, .. } => {
+                if failures.is_some() {
+                    let expected = self.float(float_value.value(), span)?;
+                    self.literal_pattern(operand, expected, span, failures)?;
+                }
+                Ok(())
+            }
+            Pattern::StringPrefix {
+                left_side_string,
+                left_side_assignment,
+                right_side_assignment,
+                ..
+            } => {
+                let prefix = convert_string_escape_chars(left_side_string);
+                let name = right_side_assignment.assigned_name();
+                if failures.is_some() || name.is_some() {
+                    let subject = self.value(operand, span)?;
+                    let result = self.emit(span, |dst| {
+                        Op::StripPrefix(dst, subject, prefix.to_string())
+                    })?;
+                    self.test(result, 1, span, failures)?;
+                    if let Some(name) = name {
+                        let value = self.field(Operand::Register(result), 0, span)?;
+                        self.frame.locals.push((name, Operand::Register(value)));
+                    }
+                }
+                if let Some(alias) = left_side_assignment {
+                    let value = self.emit(span, |dst| Op::Text(dst, prefix.to_string()))?;
+                    self.frame
+                        .locals
+                        .push((alias.name.as_str(), Operand::Register(value)));
+                }
+                Ok(())
+            }
+            Pattern::BitArray { segments, .. } => {
+                self.bit_pattern(segments, operand, span, failures)
+            }
             _ => Err((span, "Unsupported pattern in native bytecode.")),
         }
     }
@@ -214,7 +249,7 @@ impl<'a> Emitter<'_, 'a> {
         Ok(())
     }
 
-    fn literal_pattern(
+    pub(super) fn literal_pattern(
         &mut self,
         operand: Operand,
         expected: Reg,

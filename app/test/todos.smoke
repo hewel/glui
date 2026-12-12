@@ -51,3 +51,24 @@ see 新的任务
 see 0 / 1 已完成
 click 删除
 see 还没有任务，添加第一条吧
+restart
+see 0 / 0 已完成
+see 最早在前
+input 处理 "A&B" 的反馈
+submit
+click 完成
+input 明天复查
+click 添加
+restart
+see 1 / 2 已完成
+before 处理 "A&B" 的反馈 | 明天复查
+click 已完成
+see 处理 "A&B" 的反馈
+absent 明天复查
+click 从网址导入
+click 导入
+see 请输入网址
+click 取消
+absent 请输入网址
+event key | Ctrl+n
+focused draft

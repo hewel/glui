@@ -1,5 +1,5 @@
 use super::{Execution, Registers, read, target};
-use crate::{Closure, Value};
+use crate::{Closure, Sequence, Value};
 use anyhow::Result;
 use std::rc::Rc;
 use ui_bytecode::{Builtin, Function, Program, Reg};
@@ -38,37 +38,29 @@ impl Execution {
             self.spend(trimmed.len())?;
             return Ok(Value::Text(Rc::new(trimmed.to_owned())));
         }
-        let items = first.list()?;
+        let items = first.sequence_ref()?;
         let result = match builtin {
             Builtin::Length => return Ok(Value::Int(i64::try_from(items.len())?)),
-            Builtin::IsEmpty => return Ok(Value::Bool(items.is_empty())),
+            Builtin::IsEmpty => return Ok(Value::Bool(items.len() == 0)),
             Builtin::Append => {
                 let second = get(1);
-                let tail = second.list()?;
-                if items.is_empty() {
+                let tail = second.sequence_ref()?;
+                if items.len() == 0 {
                     return Ok(second.clone());
                 }
-                if tail.is_empty() {
+                if tail.len() == 0 {
                     return Ok(first.clone());
                 }
                 self.spend(items.len())?;
-                self.spend(tail.len())?;
-                let mut values = Vec::with_capacity(items.len() + tail.len());
-                values.extend_from_slice(items);
-                values.extend_from_slice(tail);
-                values
+                let items = items.iter().cloned().collect();
+                return Ok(Value::List(Rc::new(Sequence::prepend(items, Some(tail))?)));
             }
-            Builtin::Reverse => {
-                if items.len() < 2 {
-                    return Ok(first.clone());
-                }
-                self.spend(items.len())?;
-                items.iter().rev().cloned().collect()
-            }
+            Builtin::Reverse => return self.reverse_list(first, None),
             Builtin::Fold => {
                 let (closure, function) = callback(program, get(2), 2)?;
+                let mut iter = items.iter();
                 let initial = get(1);
-                let Some((head, rest)) = items.split_first() else {
+                let Some(head) = iter.next() else {
                     return Ok(initial.clone());
                 };
                 self.spend(items.len())?;
@@ -79,7 +71,7 @@ impl Execution {
                     [initial, head].into_iter(),
                     depth + 1,
                 )?;
-                for item in rest {
+                for item in iter {
                     acc = self.call(
                         program,
                         function,
@@ -103,12 +95,12 @@ impl Execution {
                 };
                 match builtin {
                     Builtin::Map => {
-                        if items.is_empty() {
+                        if items.len() == 0 {
                             return Ok(first.clone());
                         }
                         self.spend(items.len())?;
                         let mut values = Vec::with_capacity(items.len());
-                        for item in items {
+                        for item in items.iter() {
                             values.push(apply(self, item)?);
                         }
                         values
@@ -122,7 +114,7 @@ impl Execution {
                                     values.push(item.clone());
                                 }
                             } else if values.is_none() {
-                                values = Some(items[..index].to_vec());
+                                values = Some(items.iter().take(index).cloned().collect());
                             }
                         }
                         match values {
@@ -132,7 +124,7 @@ impl Execution {
                     }
                     Builtin::Any | Builtin::All => {
                         let short_circuit = matches!(builtin, Builtin::Any);
-                        for item in items {
+                        for item in items.iter() {
                             self.spend(1)?;
                             if apply(self, item)?.bool()? == short_circuit {
                                 return Ok(Value::Bool(short_circuit));
@@ -146,6 +138,21 @@ impl Execution {
             Builtin::Trim => unreachable!(),
         };
         Value::sequence(result)
+    }
+
+    pub(super) fn reverse_list(&mut self, prefix: &Value, tail: Option<&Value>) -> Result<Value> {
+        let items = prefix.sequence_ref()?;
+        let tail_items = tail.map(Value::sequence_ref).transpose()?;
+        if items.len() == 0 {
+            return Ok(tail.unwrap_or(prefix).clone());
+        }
+        if items.len() == 1 && tail_items.is_none_or(|tail| tail.len() == 0) {
+            return Ok(prefix.clone());
+        }
+        self.spend(items.len())?;
+        let mut values: Vec<_> = items.iter().cloned().collect();
+        values.reverse();
+        Ok(Value::List(Rc::new(Sequence::prepend(values, tail_items)?)))
     }
 }
 

@@ -2,19 +2,25 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
     rc::Rc,
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
-use peniko::Color;
 use ui_bytecode::{Content, Kind, Package, Program, Template};
 use ui_vm::{Value, Vm};
 
+mod effects;
+mod events;
 mod fragment;
 mod paint;
 mod smoke;
+mod style;
 mod window;
 
+use effects::Effects;
+use events::Attributes;
 use fragment::{Fragment, Identity};
+use style::Style;
 type NodeId = u64;
 
 #[derive(Default)]
@@ -23,6 +29,7 @@ struct Scene {
     index: HashMap<NodeId, usize>,
     // Preorder offset of each compiled site, followed by a sentinel.
     offsets: Vec<usize>,
+    modal: Option<usize>,
 }
 
 struct Node {
@@ -36,41 +43,7 @@ struct Node {
     click: Option<Value>,
     input: Option<Value>,
     render: Option<Value>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Style {
-    bg: Option<Color>,
-    hover_bg: Option<Color>,
-    color: Option<Color>,
-    size: Option<f32>,
-    padding: f32,
-    gap: f32,
-    radius: f32,
-    width: Option<f32>,
-    height: Option<f32>,
-    start: bool,
-}
-
-impl From<ui_bytecode::Style> for Style {
-    fn from(s: ui_bytecode::Style) -> Self {
-        let rgb = |value: u32| {
-            let [_, r, g, b] = value.to_be_bytes();
-            Color::from_rgb8(r, g, b)
-        };
-        Self {
-            bg: s.bg.map(rgb),
-            hover_bg: s.hover_bg.map(rgb),
-            color: s.color.map(rgb),
-            size: s.size.map(f32::from),
-            padding: s.padding.into(),
-            gap: s.gap.into(),
-            radius: s.radius.into(),
-            width: s.width.map(f32::from),
-            height: s.height.map(f32::from),
-            start: s.start,
-        }
-    }
+    attrs: Attributes,
 }
 
 impl Scene {
@@ -80,6 +53,7 @@ impl Scene {
 
     fn reindex(&mut self) {
         self.index.clear();
+        self.modal = self.nodes.iter().rposition(|n| n.attrs.modal);
         self.index.extend(
             self.nodes
                 .iter()
@@ -154,6 +128,9 @@ struct App {
     size: (u32, u32),
     vm: Vm,
     model: Value,
+    effects: Effects,
+    dev: Option<crate::dev::Updates>,
+    reopened: bool,
     deps: Dependencies,
     targets: Vec<Target>,
     next_id: NodeId,
@@ -165,28 +142,53 @@ struct App {
     pressed: Option<NodeId>,
 }
 
-pub(super) fn run(package: Package) -> Result<()> {
-    window::run(App::new(package)?)
+pub(super) fn run(package: Package, dev: Option<crate::dev::Updates>) -> Result<()> {
+    let effects = Effects::new(&package.namespace)?;
+    let mut app = App::new(package, None, 1, effects)?;
+    app.dev = dev;
+    window::run(app)
 }
 
-pub(super) fn smoke(package: Package, scenario: Option<&Path>) -> Result<()> {
-    smoke::run(App::new(package)?, scenario)
+pub(super) fn smoke(package: Package, path: &Path, scenario: Option<&Path>) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let storage = std::env::var_os("GLEAM_UI_SMOKE_DIR").map(std::path::PathBuf::from);
+    let storage = storage.as_deref().unwrap_or(temp.path());
+    let effects = Effects::at(&package.namespace, storage)?;
+    smoke::run(
+        App::new(package, None, 1, effects)?,
+        path,
+        storage,
+        scenario,
+    )
 }
 
 impl App {
-    fn new(package: Package) -> Result<Self> {
+    fn new(
+        package: Package,
+        preserved: Option<Value>,
+        next_id: NodeId,
+        effects: Effects,
+    ) -> Result<Self> {
         let deps = Dependencies::new(&package.program);
         let mut vm = Vm::new(package.program)?;
         vm.begin();
-        let model = vm.call(vm.program().init, &[])?;
+        let (model, command) = if let Some(model) = preserved {
+            (model, None)
+        } else {
+            let initial = vm.call(vm.program().init, &[])?;
+            split_transition(&vm, initial)?
+        };
         let mut app = Self {
             title: package.window.title,
             size: (package.window.width.into(), package.window.height.into()),
             vm,
             model,
+            effects,
+            dev: None,
+            reopened: false,
             deps,
             targets: Vec::new(),
-            next_id: 1,
+            next_id,
             pending: Vec::new(),
             scene: Scene::default(),
             painter: paint::Painter::default(),
@@ -195,6 +197,7 @@ impl App {
             pressed: None,
         };
         app.mount(package.template)?;
+        app.schedule(command)?;
         Ok(app)
     }
 
@@ -260,7 +263,7 @@ impl App {
                     }
                     let click = click.map(|s| bind(s, Target::Click(site))).transpose()?;
                     let input = input.map(|s| bind(s, Target::Input(site))).transpose()?;
-                    let style = *template.styles.get(style).context("invalid style index")?;
+                    let style = template.styles.get(style).context("invalid style index")?;
                     self.scene.nodes.push(Node {
                         id: self.next_id,
                         identity: Identity::Root,
@@ -272,6 +275,7 @@ impl App {
                         click,
                         input,
                         render: None,
+                        attrs: Attributes::default(),
                     });
                     self.next_id += 1;
                 }
@@ -320,11 +324,12 @@ impl App {
     }
 
     fn update(&mut self, msg: Value) -> Result<()> {
-        let next = self
+        let transition = self
             .vm
             .call(self.vm.program().update, &[&self.model, &msg])?;
+        let (next, command) = split_transition(&self.vm, transition)?;
         self.deps.schedule(&mut self.vm, &self.model, &next)?;
-        // Finish all fallible work before publishing either the model or the scene.
+        // Plan and validate every binding before publishing the model and scene.
         self.pending.clear();
         let mut next_id = self.next_id;
         for &slot in &self.deps.dirty {
@@ -392,11 +397,129 @@ impl App {
             self.scene.reindex();
             self.painter.structure_changed();
             for state in [&mut self.hovered, &mut self.focused, &mut self.pressed] {
-                if state.is_some_and(|id| !self.scene.index.contains_key(&id)) {
+                if state.is_some_and(|id| self.scene.blocked(id)) {
                     *state = None;
                 }
             }
         }
+        self.schedule(command)
+    }
+
+    fn schedule(&mut self, command: Option<Value>) -> Result<()> {
+        if let Some(id) = self.vm.program().subscriptions {
+            let subscriptions = self.vm.call(id, &[&self.model])?;
+            self.effects.subscribe(&subscriptions)?;
+        }
+        if let Some(effect) = command {
+            self.effects.submit(&effect)?;
+        }
+        self.apply_focus();
         Ok(())
     }
+
+    fn apply_focus(&mut self) -> bool {
+        if let Some(name) = self.effects.take_focus()
+            && let Some(node) = self.scene.nodes.iter().find(|n| n.attrs.id == name)
+            && !self.scene.blocked(node.id)
+        {
+            self.focused = Some(node.id);
+            return true;
+        }
+        false
+    }
+
+    fn event(&mut self, name: &str, data: &str) -> Result<()> {
+        self.vm.begin();
+        for msg in self.effects.event(&mut self.vm, name, data)? {
+            self.update(msg)?;
+        }
+        Ok(())
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let effects = self.effects.deadline();
+        let dev = self.dev.as_ref().map(|dev| dev.deadline());
+        effects.into_iter().chain(dev).min()
+    }
+
+    fn poll_effects(&mut self) -> Result<bool> {
+        let mut changed = false;
+        // Bound each turn, including chains of immediate effect completions.
+        for _ in 0..32 {
+            self.vm.begin();
+            let Some(msg) = self.effects.poll(&mut self.vm)? else {
+                break;
+            };
+            self.update(msg)?;
+            changed = true;
+        }
+        Ok(self.apply_focus() || changed)
+    }
+
+    fn tick(&mut self) -> Result<bool> {
+        let mut changed = self.poll_effects()?;
+        // Let pending writes and their callbacks settle before replacing the VM.
+        if let Some(result) = self
+            .dev
+            .as_mut()
+            .and_then(|dev| dev.poll(self.effects.pending_io()))
+        {
+            let reload = result.and_then(|package| {
+                let schema = &self.vm.program().model_schema;
+                let compatible = !schema.is_empty()
+                    && schema == &package.program.model_schema
+                    && !self.model.contains_closure()
+                    && self.effects.is_idle();
+                ensure!(
+                    compatible || !self.scene.prevent_close(),
+                    "Save or discard changes before resetting the model."
+                );
+                let previous = compatible.then(|| self.model.clone());
+                let effects = self.effects.replacement(&package.namespace)?;
+                let mut next = Self::new(package, previous, self.next_id, effects)?;
+                next.dev = self.dev.take();
+                next.reopened = !compatible;
+                if compatible {
+                    next.effects.inherit_lifecycle(&self.effects);
+                }
+                if compatible && let Some(node) = self.focused.and_then(|id| self.scene.node(id)) {
+                    let name = &node.attrs.id;
+                    if !name.is_empty() {
+                        next.focused = next
+                            .scene
+                            .nodes
+                            .iter()
+                            .find(|n| &n.attrs.id == name)
+                            .map(|n| n.id);
+                    }
+                }
+                *self = next;
+                eprintln!(
+                    "Gleam UI: reloaded ({})",
+                    if compatible {
+                        "model preserved"
+                    } else {
+                        "new model"
+                    }
+                );
+                Ok(())
+            });
+            if let Err(error) = reload {
+                eprintln!("{error:#}");
+                self.painter.set_diagnostic(Some(format!("{error:#}")));
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+}
+
+fn split_transition(vm: &Vm, transition: Value) -> Result<(Value, Option<Value>)> {
+    if !vm.program().effects {
+        return Ok((transition, None));
+    }
+    Ok((
+        transition.field(0)?.clone(),
+        Some(transition.field(1)?.clone()),
+    ))
 }

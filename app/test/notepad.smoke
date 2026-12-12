@@ -1,0 +1,25 @@
+focused note
+input_at note | 明天检查接口
+see 尚未保存
+see 1 行 · 6 个字符
+event key | Ctrl+s
+await_idle
+see 无未保存的更改
+restart
+see 明天检查接口
+click_id dark
+input_at note | 项目笔记
+click_id save
+restart
+see 项目笔记
+absent 明天检查接口
+input_at note | 初稿
+click_id save
+input_at note | 第二稿
+click_id save
+input_at note | 初稿
+await_idle
+see 尚未保存
+restart
+see 初稿
+absent 第二稿

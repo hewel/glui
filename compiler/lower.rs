@@ -2,15 +2,16 @@ use super::Result;
 use crate::{
     ast::{TypedArg, TypedExpr as Expr, TypedFunction, TypedStatement},
     build::Module,
-    type_::{Type, collapse_links},
 };
 use src_span::SrcSpan;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use ui_bytecode::{Builtin, Function, Id, Op, Program, Reg, Slot};
+use ui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
 
+mod contract;
 mod emit;
 mod scope;
 
+use contract::Contract;
 use emit::Emitter;
 
 pub(super) fn program<'a>(
@@ -21,82 +22,14 @@ pub(super) fn program<'a>(
     error_module: &mut &'a Module,
 ) -> Result<Program> {
     *error_module = entry;
-    let [view_model] = view.arguments.as_slice() else {
-        return Err((view.location, "Expected one model argument on view."));
-    };
-    if !view.publicity.is_public() {
-        return Err((view.location, "Export a public view(model) function."));
-    }
     let mut work = Worklist::new(modules);
-    let (init_fn, _) = Worklist::entry::<0>(
-        entry,
-        "init",
-        view.location,
-        "Export a public init() function.",
-    )?;
-    let (update_fn, [update_model, update_message]) = Worklist::entry::<2>(
-        entry,
-        "update",
-        view.location,
-        "Export a public update(model, message) function.",
-    )?;
-    let models = [
-        (&init_fn.return_type, init_fn.location),
-        (&update_model.type_, update_model.location),
-        (&update_fn.return_type, update_fn.location),
-        (&view_model.type_, view_model.location),
-    ];
-    for (index, (type_, location)) in models.iter().enumerate() {
-        if !models
-            .iter()
-            .take(index)
-            .all(|(previous, _)| type_.same_as(previous))
-        {
-            return Err((
-                *location,
-                "init, update, and view must use the same model type.",
-            ));
-        }
-    }
-    let invalid_view = (
-        view.location,
-        "Expected view(model) to return ui.Node(message).",
-    );
-    let (module, name, arguments) = view
-        .return_type
-        .named_type_information()
-        .ok_or(invalid_view)?;
-    let [view_message] = arguments.as_slice() else {
-        return Err(invalid_view);
-    };
-    if module != "ui" || name != "Node" {
-        return Err(invalid_view);
-    }
-    if !view_message.same_as(&update_message.type_) {
-        return Err((
-            update_message.location,
-            "The update message must match the message type in view's ui.Node.",
-        ));
-    }
-
-    // Only project fields out of captures if doing so cannot evaluate a variant-specific
-    // field before the matching branch gets to run.
-    let project_model = match collapse_links(view_model.type_.clone()).as_ref() {
-        Type::Tuple { .. } => true,
-        Type::Named { module, name, .. } => {
-            work.modules.get(module.as_str()).is_some_and(|module| {
-                module
-                    .ast
-                    .definitions
-                    .custom_types
-                    .iter()
-                    .any(|type_| type_.name == *name && type_.constructors.len() == 1)
-            })
-        }
-        _ => false,
-    };
-    let init = work.named(entry.name.as_str(), "init", init_fn.location)?;
-    let update = work.named(entry.name.as_str(), "update", update_fn.location)?;
+    let contract = Contract::check(&work, entry, view)?;
+    let init = work.named(entry.name.as_str(), "init", contract.init.location)?;
+    let update = work.named(entry.name.as_str(), "update", contract.update.location)?;
+    let subscriptions = contract
+        .subscriptions
+        .map(|function| work.named(entry.name.as_str(), "subscriptions", function.location))
+        .transpose()?;
     for &expr in slots {
         let _ = work.queue(Job::Slot(expr), expr.location())?;
     }
@@ -105,10 +38,10 @@ pub(super) fn program<'a>(
         let function = match job {
             Job::Named(module, name, function) => {
                 *error_module = module;
-                if function.external_erlang.is_some() || function.external_javascript.is_some() {
+                if function.body_start.is_none() {
                     return Err((
                         function.location,
-                        "Native bytecode cannot use external functions.",
+                        "Native functions need a Gleam body or a supported intrinsic.",
                     ));
                 }
                 let mut reads = None;
@@ -117,6 +50,7 @@ pub(super) fn program<'a>(
                     &mut reads,
                     false,
                     None,
+                    module,
                     &function.arguments,
                     function.location,
                 )?;
@@ -131,16 +65,27 @@ pub(super) fn program<'a>(
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
-                    project_model,
+                    contract.project_model,
                     None,
+                    entry,
                     &view.arguments,
                     view.location,
                 )?;
                 emitter.bind_model();
-                if slots.len() == 1
-                    && view.body.len() > 1
-                    && matches!(view.body.last(), Some(TypedStatement::Expression(root)) if std::ptr::eq(root, expr))
-                {
+                let replay_body = slots.len() == 1
+                    && match view.body.last() {
+                        Some(TypedStatement::Expression(root)) => {
+                            view.body.len() > 1 && std::ptr::eq(root, expr)
+                        }
+                        Some(TypedStatement::Use(use_)) => {
+                            view.body.len() > 1 && std::ptr::eq(use_.call.as_ref(), expr)
+                        }
+                        Some(TypedStatement::Assignment(assignment)) => {
+                            std::ptr::eq(&assignment.value, expr)
+                        }
+                        _ => false,
+                    };
+                if replay_body {
                     emitter.function_body(view.body.iter(), view.location)?;
                 } else {
                     emitter.return_expr(expr)?;
@@ -170,6 +115,9 @@ pub(super) fn program<'a>(
         init,
         update,
         slots: slot_entries,
+        subscriptions,
+        effects: contract.effects,
+        model_schema: contract.model_schema,
     })
 }
 
@@ -275,6 +223,15 @@ impl<'a> Worklist<'a> {
                 intrinsic.op(arity, (0..arity).collect(), span)?,
                 Op::Return(arity),
             ],
+            locations: self
+                .modules
+                .get(name.0)
+                .and_then(|module| {
+                    let span = find_function(module, name.1)?.location;
+                    Some((0, source_location(module, source_line(module, span))))
+                })
+                .into_iter()
+                .collect(),
         };
         let id = self.add(function, span)?;
         let _ = self.ids.insert(name, id);
@@ -296,26 +253,22 @@ enum Intrinsic {
     Variant(u16),
     Bool(bool),
     Builtin(Builtin),
+    Native(Native),
     IntToString,
 }
 
 impl Intrinsic {
     fn standard(module: &str, name: &str) -> Option<(Self, u16)> {
-        let (builtin, arity) = match (module, name) {
-            ("gleam/int", "to_string") => return Some((Self::IntToString, 1)),
-            ("gleam/string", "trim") => (Builtin::Trim, 1),
-            ("gleam/list", "map") => (Builtin::Map, 2),
-            ("gleam/list", "filter") => (Builtin::Filter, 2),
-            ("gleam/list", "reverse") => (Builtin::Reverse, 1),
-            ("gleam/list", "length") => (Builtin::Length, 1),
-            ("gleam/list", "fold") => (Builtin::Fold, 3),
-            ("gleam/list", "any") => (Builtin::Any, 2),
-            ("gleam/list", "all") => (Builtin::All, 2),
-            ("gleam/list", "append") => (Builtin::Append, 2),
-            ("gleam/list", "is_empty") => (Builtin::IsEmpty, 1),
+        if let Some(native) = Native::lookup(module, name) {
+            return Some((Self::Native(native), native.arity().try_into().ok()?));
+        }
+        Some(match (module, name) {
+            ("gleam/int", "to_string") => (Self::IntToString, 1),
+            ("gleam/list", "reverse") => (Self::Builtin(Builtin::Reverse), 1),
+            ("gleam/list", "length") => (Self::Builtin(Builtin::Length), 1),
+            ("gleam/list", "append") => (Self::Builtin(Builtin::Append), 2),
             _ => return None,
-        };
-        Some((Self::Builtin(builtin), arity))
+        })
     }
 
     fn record((module, name): Name<'_>, tag: u16) -> Self {
@@ -339,6 +292,7 @@ impl Intrinsic {
             Self::Variant(tag) => Op::MakeVariant(dst, tag, args),
             Self::Bool(value) => Op::Bool(dst, value),
             Self::Builtin(builtin) => Op::Builtin(dst, builtin, args),
+            Self::Native(native) => Op::Native(dst, native, args),
             Self::IntToString => {
                 let [src] = args.as_slice() else {
                     return Err((span, "Expected one integer argument."));
@@ -347,6 +301,15 @@ impl Intrinsic {
             }
         })
     }
+}
+
+fn source_line(module: &Module, span: SrcSpan) -> u32 {
+    module.ast.type_info.line_numbers.line_number(span.start)
+}
+
+fn source_location(module: &Module, line: u32) -> String {
+    // input_path can be in the compiler's ephemeral staged project.
+    format!("{}.gleam:{line}", module.name)
 }
 
 fn narrow(value: impl TryInto<u16>, span: SrcSpan, error: &'static str) -> Result<u16> {

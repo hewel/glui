@@ -59,6 +59,17 @@
  [[package]]
  name = "unic-langid"
  version = "0.9.6"
+--- a/compiler-core/src/build/module_loader.rs
++++ b/compiler-core/src/build/module_loader.rs
+@@ -77,7 +77,7 @@
+         // If the timestamp of the source is newer than the cache entry and
+         // the hash of the source differs from the one in the cache entry,
+         // then we need to recompile.
+-        if meta.mtime < source_mtime {
++        if meta.mtime < source_mtime || std::env::var_os("GLEAM_UI_DEV").is_some() {
+             let source_module = read_source(name.clone())?;
+             if meta.fingerprint != SourceFingerprint::new(&source_module.code) {
+                 tracing::debug!(?name, "cache_stale");
 --- a/compiler-core/src/build/project_compiler.rs
 +++ b/compiler-core/src/build/project_compiler.rs
 @@ -1,6 +1,8 @@
@@ -70,7 +81,7 @@
  use crate::{
      Error, Result,
      analyse::TargetSupport,
-@@ -206,13 +208,20 @@
+@@ -206,13 +208,19 @@
          self.write_prelude()?;
  
          // Dependencies are compiled first.
@@ -81,14 +92,14 @@
          // dependency has warnings, only if the root package does.
          self.warnings.reset_count();
  
-         let root_package = self.compile_root_package().into_result()?;
-+        if matches!(self.options.codegen, Codegen::None)
+-        let root_package = self.compile_root_package().into_result()?;
++        let root_package = if matches!(self.options.codegen, Codegen::None)
 +            && let Ok(entry) = std::env::var("GLEAM_VM_ENTRY")
 +        {
-+            native_ui::lower(
-+                &entry, &root_package.modules, &dependencies, self.paths.root(), &self.io,
-+            )?;
-+        }
++            native_ui::compile(&mut self, &entry, &dependencies)?
++        } else {
++            self.compile_root_package().into_result()?
++        };
  
          // TODO: test
          if self.options.warnings_as_errors && self.warnings.count() > 0 {

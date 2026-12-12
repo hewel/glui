@@ -5,14 +5,17 @@ use crate::{
         AssignmentKind, BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedArg, TypedClause,
         TypedConstant, TypedExpr as Expr, TypedPattern, TypedStatement,
     },
+    build::Module,
     strings::convert_string_escape_chars,
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
-use ui_bytecode::{Function, Op, Reg};
+use ui_bytecode::{Binary, Function, Op, Reg};
 
+#[path = "bits.rs"]
+mod bits;
 #[path = "matching.rs"]
 mod matching;
 
@@ -29,6 +32,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
         reads: &'w mut Reads,
         project_model: bool,
         parent: Option<&'w mut dyn CaptureSource<'a>>,
+        source: &'a Module,
         args: &'a [TypedArg],
         span: SrcSpan,
     ) -> Result<Self> {
@@ -36,7 +40,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
             work,
             reads,
             project_model,
-            frame: Frame::new(parent, args, span)?,
+            frame: Frame::new(parent, source, args, span)?,
         })
     }
 
@@ -53,7 +57,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
 
     fn emit(&mut self, span: SrcSpan, op: impl FnOnce(Reg) -> Op) -> Result<Reg> {
         let dst = self.frame.register(span)?;
-        self.frame.code.push(op(dst));
+        self.frame.push(span, op(dst));
         Ok(dst)
     }
 
@@ -110,20 +114,44 @@ impl<'w, 'a> Emitter<'w, 'a> {
             TypedStatement::Expression(expr) => self.expr(expr),
             TypedStatement::Use(use_) => self.expr(&use_.call),
             TypedStatement::Assignment(assignment) => {
-                if matches!(assignment.kind, AssignmentKind::Assert { .. }) {
-                    return Err((
-                        assignment.location,
-                        "Native bytecode does not support let assert.",
-                    ));
-                }
                 let value = self.expr(&assignment.value)?;
-                self.pattern(&assignment.pattern, value, &mut None)?;
+                if let AssignmentKind::Assert { message, .. } = &assignment.kind {
+                    let scope = self.frame.locals.len();
+                    let mut failures = Some(Vec::new());
+                    self.pattern(&assignment.pattern, value, &mut failures)?;
+                    let failures = failures.unwrap_or_default();
+                    if !failures.is_empty() {
+                        // The assertion message is typed outside of the pattern's scope.
+                        let bindings = if message.is_some() {
+                            self.frame.locals.split_off(scope)
+                        } else {
+                            Vec::new()
+                        };
+                        self.assertion_failure(
+                            &failures,
+                            message.as_ref(),
+                            assignment.location,
+                            "let assert pattern did not match",
+                        )?;
+                        self.frame.locals.extend(bindings);
+                    }
+                } else {
+                    self.pattern(&assignment.pattern, value, &mut None)?;
+                }
                 Ok(value)
             }
-            TypedStatement::Assert(_) => Err((
-                statement.location(),
-                "Native bytecode does not support assert.",
-            )),
+            TypedStatement::Assert(assert) => {
+                let value = self.read(&assert.value)?;
+                let test = self.check_tag(value, 1, assert.location)?;
+                self.assertion_failure(
+                    &[test],
+                    assert.message.as_ref(),
+                    assert.location,
+                    "assert expression evaluated to False",
+                )?;
+                self.emit(assert.location, |dst| Op::MakeVariant(dst, 0, Vec::new()))
+                    .map(Operand::Register)
+            }
         }
     }
 
@@ -146,20 +174,30 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 location,
                 ..
             } => {
-                if let Some((module, name)) = fun.module_function_name()
-                    && Intrinsic::standard(module, name).is_none()
-                {
-                    let id = self
-                        .work
-                        .named(module.as_str(), name.as_str(), fun.location())?;
+                if let Some((module, name)) = fun.module_function_name() {
+                    if Intrinsic::standard(module, name).is_none() {
+                        let id = self
+                            .work
+                            .named(module.as_str(), name.as_str(), fun.location())?;
+                        let args = self.arguments(arguments)?;
+                        self.frame.push(*location, Op::TailCall(id, args));
+                        return Ok(());
+                    }
+                } else if record_constructor(fun).is_none() {
+                    let callee = self.read(fun)?;
                     let args = self.arguments(arguments)?;
-                    self.frame.code.push(Op::TailCall(id, args));
-                    Ok(())
-                } else {
-                    let value = self.call(fun, arguments, *location)?;
-                    self.return_value(Operand::Register(value), *location)
+                    self.frame.push(*location, Op::TailApply(callee, args));
+                    return Ok(());
                 }
+                let value = self.call(fun, arguments, *location)?;
+                self.return_value(Operand::Register(value), *location)
             }
+            Expr::Panic {
+                message, location, ..
+            } => self.panic(message.as_deref(), *location, "panic"),
+            Expr::Todo {
+                message, location, ..
+            } => self.panic(message.as_deref(), *location, "todo"),
             _ => {
                 let value = self.expr(expr)?;
                 self.return_value(value, expr.location())
@@ -169,7 +207,41 @@ impl<'w, 'a> Emitter<'w, 'a> {
 
     fn return_value(&mut self, value: Operand, span: SrcSpan) -> Result<()> {
         let src = self.value(value, span)?;
-        self.frame.code.push(Op::Return(src));
+        self.frame.push(span, Op::Return(src));
+        Ok(())
+    }
+
+    fn panic(&mut self, message: Option<&'a Expr>, span: SrcSpan, default: &str) -> Result<()> {
+        let op = match message {
+            Some(message) => Op::PanicValue(self.read(message)?),
+            None => Op::Panic(default.to_owned()),
+        };
+        self.frame.push(span, op);
+        Ok(())
+    }
+
+    fn assertion_failure(
+        &mut self,
+        failures: &[usize],
+        message: Option<&'a Expr>,
+        span: SrcSpan,
+        default: &str,
+    ) -> Result<()> {
+        if failures.is_empty() {
+            return Ok(());
+        }
+        let success = self.frame.code.len();
+        self.frame.push(span, Op::Jump(0));
+        self.patch_failures(failures, span)?;
+        self.panic(message, span, default)?;
+        self.patch_jump(success, self.pc(span)?, span)
+    }
+
+    fn patch_jump(&mut self, index: usize, target: u16, span: SrcSpan) -> Result<()> {
+        let Some(Op::Jump(at)) = self.frame.code.get_mut(index) else {
+            return Err((span, "Expected a native bytecode jump."));
+        };
+        *at = target;
         Ok(())
     }
 
@@ -226,7 +298,9 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 ModuleValueConstructor::Constant { literal, .. } => self.constant(literal, span)?,
             },
             Expr::Int { int_value, .. } => self.integer(int_value.to_i64(), span)?,
+            Expr::Float { float_value, .. } => self.float(float_value.value(), span)?,
             Expr::String { value, .. } => self.text(value, span)?,
+            Expr::BitArray { segments, .. } => self.bit_array(segments, span, Self::read)?,
             Expr::Block { statements, .. } => {
                 return self.body(statements.iter(), span, Self::statement);
             }
@@ -295,16 +369,19 @@ impl<'w, 'a> Emitter<'w, 'a> {
             Expr::Fn {
                 arguments, body, ..
             } => {
+                let source = self.frame.source();
                 let mut child = Emitter::new(
                     self.work,
                     self.reads,
                     self.project_model,
                     Some(&mut self.frame),
+                    source,
                     arguments,
                     span,
                 )?;
                 child.function_body(body.iter(), span)?;
-                let (function, captures) = child.finish(format!("closure@{}", span.start), span)?;
+                let name = format!("{}.$lambda@{}", source.name, span.start);
+                let (function, captures) = child.finish(name, span)?;
                 let id = self.work.add(function, span)?;
                 self.emit(span, |dst| Op::Closure(dst, id, captures))?
             }
@@ -315,6 +392,12 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let dst = self.frame.register(span)?;
                 self.case(subjects, clauses, span, Some(dst))?;
                 dst
+            }
+            Expr::Panic { .. } | Expr::Todo { .. } => {
+                self.return_expr(expr)?;
+                // There is no value on this path. Reserve a register for
+                // structurally valid, unreachable instructions after the panic.
+                self.frame.register(span)?
             }
             _ => return Err((span, "Unsupported expression in native bytecode.")),
         };
@@ -351,6 +434,10 @@ impl<'w, 'a> Emitter<'w, 'a> {
     fn integer(&mut self, value: Option<i64>, span: SrcSpan) -> Result<Reg> {
         let value = value.ok_or((span, "Native integers must fit in i64."))?;
         self.emit(span, |dst| Op::Int(dst, value))
+    }
+
+    fn float(&mut self, value: f64, span: SrcSpan) -> Result<Reg> {
+        self.emit(span, |dst| Op::Float(dst, value))
     }
 
     fn text(&mut self, value: &EcoString, span: SrcSpan) -> Result<Reg> {
@@ -409,7 +496,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
         span: SrcSpan,
     ) -> Result<Reg> {
         let dst = self.frame.register(span)?;
-        self.frame.code.push(intrinsic.op(dst, args, span)?);
+        self.frame.push(span, intrinsic.op(dst, args, span)?);
         Ok(dst)
     }
 
@@ -509,7 +596,11 @@ impl<'w, 'a> Emitter<'w, 'a> {
     fn constant(&mut self, constant: &'a TypedConstant, span: SrcSpan) -> Result<Reg> {
         match constant {
             Constant::Int { int_value, .. } => self.integer(int_value.to_i64(), span),
+            Constant::Float { float_value, .. } => self.float(float_value.value(), span),
             Constant::String { value, .. } => self.text(value, span),
+            Constant::BitArray { segments, .. } => {
+                self.bit_array(segments, span, |this, literal| this.constant(literal, span))
+            }
             Constant::Tuple { elements, .. } => {
                 let fields = elements
                     .iter()
@@ -590,7 +681,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
             let dst = self.emit(span, |dst| Op::Move(dst, left))?;
             let test = self.check_tag(left, u16::from(operator == BinOp::And), span)?;
             let right = right(self)?;
-            self.frame.code.push(Op::Move(dst, right));
+            self.frame.push(span, Op::Move(dst, right));
             self.patch_failures(&[test], span)?;
             return Ok(dst);
         }
@@ -605,7 +696,33 @@ impl<'w, 'a> Emitter<'w, 'a> {
             BinOp::LtEqInt => (Op::Le, false, false),
             BinOp::GtInt => (Op::Lt, true, false),
             BinOp::GtEqInt => (Op::Le, true, false),
-            _ => return Err((span, "Unsupported binary operator in native bytecode.")),
+            BinOp::DivInt => (|dst, a, b| Op::Binary(dst, Binary::Div, a, b), false, false),
+            BinOp::RemainderInt => (|dst, a, b| Op::Binary(dst, Binary::Rem, a, b), false, false),
+            BinOp::AddFloat => (
+                |dst, a, b| Op::Binary(dst, Binary::FAdd, a, b),
+                false,
+                false,
+            ),
+            BinOp::SubFloat => (
+                |dst, a, b| Op::Binary(dst, Binary::FSub, a, b),
+                false,
+                false,
+            ),
+            BinOp::MultFloat => (
+                |dst, a, b| Op::Binary(dst, Binary::FMul, a, b),
+                false,
+                false,
+            ),
+            BinOp::DivFloat => (
+                |dst, a, b| Op::Binary(dst, Binary::FDiv, a, b),
+                false,
+                false,
+            ),
+            BinOp::LtFloat => (|dst, a, b| Op::Binary(dst, Binary::FLt, a, b), false, false),
+            BinOp::LtEqFloat => (|dst, a, b| Op::Binary(dst, Binary::FLe, a, b), false, false),
+            BinOp::GtFloat => (|dst, a, b| Op::Binary(dst, Binary::FLt, a, b), true, false),
+            BinOp::GtEqFloat => (|dst, a, b| Op::Binary(dst, Binary::FLe, a, b), true, false),
+            BinOp::And | BinOp::Or => unreachable!("logical operators already lowered"),
         };
         let right = right(self)?;
         let (left, right) = if swap { (right, left) } else { (left, right) };

@@ -1,0 +1,138 @@
+use std::time::{Duration, Instant};
+
+use winit::dpi::PhysicalPosition;
+use winit::event::MouseButton;
+
+use super::super::NodeId;
+
+pub(super) type Position = PhysicalPosition<f64>;
+
+const DRAG_DISTANCE: f64 = 4.0;
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Drag {
+    Pending,
+    Started,
+    Prevented,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Press {
+    physical_button: MouseButton,
+    pub(super) button: MouseButton,
+    pub(super) target: NodeId,
+    pub(super) drag_target: NodeId,
+    pub(super) start: Position,
+    pub(super) drag: Drag,
+    pub(super) default: bool,
+}
+
+impl Press {
+    pub(super) fn new(
+        button: MouseButton,
+        target: NodeId,
+        drag_target: NodeId,
+        start: Position,
+    ) -> Self {
+        Self {
+            physical_button: button,
+            button,
+            target,
+            drag_target,
+            start,
+            drag: Drag::Pending,
+            default: true,
+        }
+    }
+
+    pub(super) fn moved(self, position: Position, scale: f64) -> bool {
+        !near(self.start, position, scale)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pointer {
+    pub(super) position: Option<Position>,
+    pub(super) hover: Option<NodeId>,
+    pub(super) pressed: Vec<Press>,
+    last_click: Option<(NodeId, Position, Instant)>,
+}
+
+impl Pointer {
+    pub(super) fn press(&mut self, press: Press) {
+        self.release(press.physical_button);
+        self.pressed.push(press);
+    }
+
+    pub(super) fn release(&mut self, button: MouseButton) -> Option<Press> {
+        let index = self
+            .pressed
+            .iter()
+            .position(|press| press.physical_button == button)?;
+        Some(self.pressed.remove(index))
+    }
+
+    pub(super) fn double_click(
+        &mut self,
+        id: NodeId,
+        position: Position,
+        scale: f64,
+        now: Instant,
+    ) -> bool {
+        if self
+            .last_click
+            .take()
+            .is_some_and(|(previous, point, time)| {
+                previous == id
+                    && now.saturating_duration_since(time) <= DOUBLE_CLICK_TIME
+                    && near(point, position, scale)
+            })
+        {
+            true
+        } else {
+            self.last_click = Some((id, position, now));
+            false
+        }
+    }
+
+    pub(super) fn reset_click(&mut self) {
+        self.last_click = None;
+    }
+}
+
+fn near(a: Position, b: Position, scale: f64) -> bool {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    dx * dx + dy * dy <= (DRAG_DISTANCE * scale).powi(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_click_is_target_time_and_logical_distance_sensitive() {
+        let mut pointer = Pointer::default();
+        let first = Instant::now();
+        let p = Position::new(4.0, 0.0);
+        let nearby = Position::new(10.0, 0.0);
+        assert!(!pointer.double_click(1, p, 2.0, first));
+        assert!(pointer.double_click(1, nearby, 2.0, first + Duration::from_millis(250)));
+        assert!(!pointer.double_click(1, p, 2.0, first + Duration::from_millis(300)));
+        assert!(!pointer.double_click(2, p, 2.0, first + Duration::from_millis(310)));
+        assert!(!pointer.double_click(2, p, 2.0, first + Duration::from_millis(950)));
+    }
+
+    #[test]
+    fn releasing_secondary_button_does_not_end_primary_capture() {
+        let mut pointer = Pointer::default();
+        let origin = Position::new(0.0, 0.0);
+        pointer.press(Press::new(MouseButton::Left, 8, 8, origin));
+        pointer.press(Press::new(MouseButton::Right, 3, 3, origin));
+        assert_eq!(pointer.release(MouseButton::Right).unwrap().target, 3);
+        let primary = pointer.release(MouseButton::Left).unwrap();
+        assert_eq!(primary.target, 8);
+        assert!(primary.moved(Position::new(20.0, 20.0), 2.0));
+    }
+}

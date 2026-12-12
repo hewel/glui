@@ -1,10 +1,12 @@
+use std::collections::HashMap;
+
 use super::Result;
 use crate::{
     ast::{CallArg, ImplicitCallArgOrigin, TypedExpr as Expr},
     strings::convert_string_escape_chars,
 };
 use num_traits::ToPrimitive;
-use ui_bytecode::{Content, Kind, Site, Style, Template, Utility};
+use ui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
 
 /// Partial evaluation is an optimization, not a grammar for application code.
 /// Keep expressions with lexical scope (including a view with lets) intact.
@@ -85,7 +87,9 @@ impl<'a> View<'a> {
                     return Ok(self.fragment(expr, parent));
                 }
                 match (module, name) {
-                    ("lusx", "inline") if styles(&arg.value, &mut style, false)? => (),
+                    ("lusx", "inline") if styles(&arg.value, &mut style, StyleRule::default())? => {
+                        ()
+                    }
                     ("ui", "on_click") if click.is_none() => click = Some(&arg.value),
                     _ => return Ok(self.fragment(expr, parent)),
                 }
@@ -159,6 +163,7 @@ impl<'a> View<'a> {
 
     pub(super) fn emit(self) -> (Template, Vec<&'a Expr>) {
         let mut template = Template::default();
+        let mut styles = HashMap::new();
         let mut slots = Vec::new();
         let mut bind = |expr: &'a Expr| {
             let id = slots.len();
@@ -176,14 +181,8 @@ impl<'a> View<'a> {
                     click,
                     input,
                 } => {
-                    let style = template
-                        .styles
-                        .iter()
-                        .position(|s| *s == style)
-                        .unwrap_or_else(|| {
-                            template.styles.push(style);
-                            template.styles.len() - 1
-                        });
+                    let next = styles.len();
+                    let style = *styles.entry(style).or_insert(next);
                     let (text, binding) = match label {
                         Some(Expr::String { value, .. }) => {
                             (convert_string_escape_chars(value).to_string(), None)
@@ -204,51 +203,118 @@ impl<'a> View<'a> {
             };
             template.sites.push(Site { parent, content });
         }
+        template.styles.resize_with(styles.len(), Style::default);
+        for (style, id) in styles {
+            template.styles[id] = style;
+        }
         (template, slots)
     }
 }
 
-fn styles(expr: &Expr, style: &mut Style, hover: bool) -> Result<bool> {
+fn literal_int(expr: &Expr) -> Result<Option<i64>> {
+    let Expr::Int { int_value, .. } = expr else {
+        return Ok(None);
+    };
+    int_value
+        .to_i64()
+        .map(Some)
+        .ok_or((expr.location(), "Native style value is out of range."))
+}
+
+fn literal_string(expr: &Expr) -> Option<String> {
+    let Expr::String { value, .. } = expr else {
+        return None;
+    };
+    Some(convert_string_escape_chars(value).to_string())
+}
+
+fn styles(expr: &Expr, style: &mut Style, rule: StyleRule) -> Result<bool> {
     let Some(items) = list(expr) else {
         return Ok(false);
     };
     for item in items {
-        let Some(("lusx/style", name, args)) = call(item) else {
+        let Some((module, name, args)) = call(item) else {
             return Ok(false);
         };
-        let (utility, value) = match (name, args) {
-            ("start", []) => (Utility::Start, 0),
-            ("hover", [arg]) if !hover => {
-                if !styles(&arg.value, style, true)? {
+        let error = |reason| (item.location(), reason);
+        let result = match (module, name, args) {
+            ("lusx/style", "start", []) => style.legacy(Utility::Start, 0, rule),
+            (
+                "lusx/style",
+                name @ ("hover" | "focus" | "focus_visible" | "active" | "disabled" | "selected"
+                | "checked" | "invalid"),
+                [arg],
+            ) => {
+                if !styles(&arg.value, style, rule.and(name, 0).map_err(error)?)? {
                     return Ok(false);
                 }
                 continue;
             }
-            (_, [arg]) => {
-                let Expr::Int { int_value, .. } = &arg.value else {
+            ("lusx/style", name @ ("at_min_width" | "at_max_width"), [width, arg]) => {
+                let Some(width) = literal_int(&width.value)? else {
                     return Ok(false);
                 };
-                let n = int_value
-                    .to_u32()
-                    .ok_or((arg.location, "Native style value is out of range."))?
-                    as i64;
-                match name {
-                    "p" => (Utility::Padding, n * 4),
-                    "gap" => (Utility::Gap, n * 4),
-                    "w" => (Utility::Width, n * 4),
-                    "h" => (Utility::Height, n * 4),
-                    "bg" => (Utility::Background, n),
-                    "text_color" => (Utility::TextColor, n),
-                    "text_px" => (Utility::TextSize, n),
-                    "rounded_px" => (Utility::Radius, n),
-                    _ => return Ok(false),
+                if !styles(
+                    &arg.value,
+                    style,
+                    rule.and(&name[3..], width).map_err(error)?,
+                )? {
+                    return Ok(false);
                 }
+                continue;
+            }
+            ("lusx/theme", name @ ("system" | "light" | "dark"), []) => {
+                let mode = match name {
+                    "light" => 1,
+                    "dark" => 2,
+                    _ => 0,
+                };
+                style.property(rule, "theme", [mode, 0, 0, 0])
+            }
+            ("lusx/theme", "token", [name, rgb]) => {
+                let (Some(name), Some(rgb)) =
+                    (literal_string(&name.value), literal_int(&rgb.value)?)
+                else {
+                    return Ok(false);
+                };
+                style.token(rule, &name, rgb)
+            }
+            ("lusx/style", name @ ("bg_token" | "text_token"), [arg]) => {
+                let Some(token) = literal_string(&arg.value) else {
+                    return Ok(false);
+                };
+                let role = if name == "bg_token" {
+                    "background"
+                } else {
+                    "text_color"
+                };
+                style.color_token(rule, role, &token)
+            }
+            ("lusx/style", name, [arg]) => {
+                let (utility, units) = match name {
+                    "p" => (Utility::Padding, 4),
+                    "gap" => (Utility::Gap, 4),
+                    "w" => (Utility::Width, 4),
+                    "h" => (Utility::Height, 4),
+                    "w_px" => (Utility::Width, 1),
+                    "h_px" => (Utility::Height, 1),
+                    "bg" => (Utility::Background, 1),
+                    "text_color" => (Utility::TextColor, 1),
+                    "text_px" => (Utility::TextSize, 1),
+                    "rounded_px" => (Utility::Radius, 1),
+                    _ => return Ok(false),
+                };
+                let Some(n) = literal_int(&arg.value)? else {
+                    return Ok(false);
+                };
+                let n = n
+                    .checked_mul(units)
+                    .ok_or_else(|| error("Native style value is out of range."))?;
+                style.legacy(utility, n, rule)
             }
             _ => return Ok(false),
         };
-        style
-            .apply(utility, value, hover)
-            .map_err(|reason| (item.location(), reason))?;
+        result.map_err(error)?;
     }
     Ok(true)
 }

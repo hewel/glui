@@ -1,0 +1,304 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail, ensure};
+use ui_vm::{Value, Vm};
+
+use super::storage::{self, Stamp};
+use super::workers::{Outcome, Workers};
+use super::{Delivery, WORKER_POLL, saturating_add, variant};
+
+const FILE_POLL: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+pub(super) struct Subscriptions {
+    entries: Vec<Entry>,
+    poll_start: usize,
+    pub(super) background: bool,
+}
+
+struct Entry {
+    source: Source,
+    handler: Value,
+}
+
+enum Source {
+    Every(Duration, Instant),
+    File(Arc<str>, Watch),
+    Resize,
+    Focus,
+    Key(String),
+    Keys,
+    Background,
+    Open,
+    Close,
+    Theme,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum Key {
+    Every(Duration),
+    File(Arc<str>),
+}
+
+enum Progress {
+    Every(Instant),
+    File(Watch),
+}
+
+struct Watch {
+    next: Instant,
+    last: Option<Option<Stamp>>,
+    rx: Option<Receiver<Outcome<Option<Stamp>>>>,
+}
+
+impl Subscriptions {
+    pub(super) fn replace(
+        &mut self,
+        value: &Value,
+        workers: &mut Workers,
+        now: Instant,
+    ) -> Result<()> {
+        let mut entries = Vec::new();
+        flatten(value, now, &mut entries)?;
+        // Match repeating sources by identity and occurrence. Callbacks may capture a
+        // new model, but re-rendering must not keep resetting the timer or baseline.
+        let mut previous = HashMap::<Key, VecDeque<Progress>>::new();
+        for entry in self.entries.drain(..) {
+            let (key, progress) = match entry.source {
+                Source::Every(interval, next) => (Key::Every(interval), Progress::Every(next)),
+                Source::File(path, watch) => (Key::File(path), Progress::File(watch)),
+                _ => continue,
+            };
+            previous.entry(key).or_default().push_back(progress);
+        }
+        for entry in &mut entries {
+            match &mut entry.source {
+                Source::Every(interval, next) => {
+                    if let Some(Progress::Every(old)) = previous
+                        .get_mut(&Key::Every(*interval))
+                        .and_then(VecDeque::pop_front)
+                    {
+                        *next = old;
+                    }
+                }
+                Source::File(path, watch) => {
+                    if let Some(Progress::File(old)) = previous
+                        .get_mut(&Key::File(path.clone()))
+                        .and_then(VecDeque::pop_front)
+                    {
+                        *watch = old;
+                    } else {
+                        watch.start(workers, path, now);
+                    }
+                }
+                _ => (),
+            }
+        }
+        self.entries = entries;
+        if self.poll_start >= self.entries.len() {
+            self.poll_start = 0;
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self, workers: &mut Workers, now: Instant) -> Option<Delivery> {
+        let count = self.entries.len();
+        for index in (self.poll_start..count).chain(0..self.poll_start) {
+            let entry = &mut self.entries[index];
+            let data = match &mut entry.source {
+                Source::Every(interval, next) if now >= *next => {
+                    *next = saturating_add(now, *interval);
+                    let epoch_ms =
+                        |elapsed: Duration| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+                    let time = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or_else(|before| -epoch_ms(before.duration()), epoch_ms);
+                    Value::Int(time)
+                }
+                Source::File(path, watch) => {
+                    if !watch.poll(workers, path, now) {
+                        continue;
+                    }
+                    Value::string(path.as_ref())
+                }
+                _ => continue,
+            };
+            self.poll_start = (index + 1) % count;
+            return Some(Delivery::Invoke(entry.handler.clone(), data));
+        }
+        None
+    }
+
+    pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.source {
+                Source::Every(_, next) => Some(*next),
+                Source::File(_, watch) if watch.rx.is_some() => Some(now + WORKER_POLL),
+                Source::File(_, watch) => Some(watch.next),
+                _ => None,
+            })
+            .min()
+    }
+
+    pub(super) fn event(&mut self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {
+        let mut messages = Vec::new();
+        match name {
+            "open" => self.publish(vm, Event::Open, &mut messages)?,
+            "close" => self.publish(vm, Event::Close, &mut messages)?,
+            "theme" => self.publish(vm, Event::Theme(data), &mut messages)?,
+            "key" => self.publish(vm, Event::Key(data), &mut messages)?,
+            "resize" => {
+                let (width, height) = data
+                    .split_once(',')
+                    .context("expected resize width,height")?;
+                self.publish(
+                    vm,
+                    Event::Resize(width.parse()?, height.parse()?),
+                    &mut messages,
+                )?;
+            }
+            "focus" => {
+                let focused = data.parse()?;
+                self.publish(vm, Event::Focus(focused), &mut messages)?;
+                self.set_background(vm, !focused, &mut messages)?;
+            }
+            "background" => self.set_background(vm, data.parse()?, &mut messages)?,
+            _ => (),
+        }
+        Ok(messages)
+    }
+
+    fn set_background(
+        &mut self,
+        vm: &mut Vm,
+        background: bool,
+        messages: &mut Vec<Value>,
+    ) -> Result<()> {
+        if self.background != background {
+            self.background = background;
+            self.publish(vm, Event::Background(background), messages)?;
+        }
+        Ok(())
+    }
+
+    fn publish(&self, vm: &mut Vm, event: Event<'_>, messages: &mut Vec<Value>) -> Result<()> {
+        let mut text = None;
+        for Entry { source, handler } in &self.entries {
+            let message = match (source, event) {
+                (Source::Open, Event::Open) | (Source::Close, Event::Close) => handler.clone(),
+                (Source::Key(expected), Event::Key(key)) if expected == key => handler.clone(),
+                (Source::Resize, Event::Resize(w, h)) => {
+                    vm.apply(handler, &[&Value::Int(w), &Value::Int(h)])?
+                }
+                (Source::Focus, Event::Focus(f)) | (Source::Background, Event::Background(f)) => {
+                    vm.apply(handler, &[&Value::Bool(f)])?
+                }
+                (Source::Keys, Event::Key(data)) | (Source::Theme, Event::Theme(data)) => {
+                    vm.apply(handler, &[text.get_or_insert_with(|| Value::string(data))])?
+                }
+                _ => continue,
+            };
+            messages.push(message);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Event<'a> {
+    Resize(i64, i64),
+    Focus(bool),
+    Key(&'a str),
+    Background(bool),
+    Open,
+    Close,
+    Theme(&'a str),
+}
+
+impl Watch {
+    fn start(&mut self, workers: &mut Workers, path: &Arc<str>, now: Instant) {
+        self.rx = workers.watch(path.clone()).ok();
+        self.next = now + FILE_POLL;
+    }
+
+    fn poll(&mut self, workers: &mut Workers, path: &Arc<str>, now: Instant) -> bool {
+        if let Some(rx) = &self.rx {
+            let stamp = match rx.try_recv() {
+                Ok(Ok(stamp)) => Some(stamp),
+                Ok(Err(super::workers::Error::InvalidPath)) => Some(None),
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => return false,
+            };
+            self.rx = None;
+            self.next = now + FILE_POLL;
+            if let Some(stamp) = stamp {
+                let changed = self.last.as_ref().is_some_and(|last| *last != stamp);
+                self.last = Some(stamp);
+                return changed;
+            }
+        } else if now >= self.next {
+            self.start(workers, path, now);
+        }
+        false
+    }
+}
+
+fn flatten(value: &Value, now: Instant, entries: &mut Vec<Entry>) -> Result<()> {
+    let (tag, fields) = variant(value)?;
+    let callback = |v: &Value| {
+        ensure!(
+            matches!(v, Value::Closure(_)),
+            "expected a subscription callback"
+        );
+        Ok(v.clone())
+    };
+    let (source, handler) = match (tag, fields) {
+        (0, []) => return Ok(()),
+        (1, [children]) => {
+            for child in children.list()? {
+                flatten(child, now, entries)?;
+            }
+            return Ok(());
+        }
+        (2, [ms, then]) => {
+            let interval = Duration::from_millis(ms.int()?.max(1) as u64);
+            (
+                Source::Every(interval, saturating_add(now, interval)),
+                callback(then)?,
+            )
+        }
+        (3, [path, then]) => {
+            let path = path.text()?;
+            ensure!(
+                storage::file_path(path),
+                "expected a safe relative file watch path"
+            );
+            (
+                Source::File(
+                    path.into(),
+                    Watch {
+                        next: now,
+                        last: None,
+                        rx: None,
+                    },
+                ),
+                callback(then)?,
+            )
+        }
+        (4, [then]) => (Source::Resize, callback(then)?),
+        (5, [then]) => (Source::Focus, callback(then)?),
+        (6, [key, message]) => (Source::Key(key.text()?.to_owned()), message.clone()),
+        (7, [then]) => (Source::Keys, callback(then)?),
+        (8, [then]) => (Source::Background, callback(then)?),
+        (9, [message]) => (Source::Open, message.clone()),
+        (10, [message]) => (Source::Close, message.clone()),
+        (11, [then]) => (Source::Theme, callback(then)?),
+        _ => bail!("invalid Subscription constructor {tag}/{}", fields.len()),
+    };
+    entries.push(Entry { source, handler });
+    Ok(())
+}

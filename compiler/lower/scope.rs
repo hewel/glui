@@ -1,7 +1,7 @@
-use super::{Result, narrow};
-use crate::ast::TypedArg;
+use super::{Result, narrow, source_line, source_location};
+use crate::{ast::TypedArg, build::Module};
 use src_span::SrcSpan;
-use ui_bytecode::{Function, Op, Reg};
+use ui_bytecode::{BitSize, Function, Op, Reg};
 
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
@@ -34,6 +34,8 @@ pub(super) struct Frame<'p, 'a> {
     captures: Vec<Capture<'a>>,
     pub(super) locals: Vec<(&'a str, Operand)>,
     pub(super) code: Vec<Op>,
+    source: &'a Module,
+    locations: Vec<(u16, u32)>,
     arity: u16,
     registers: u16,
 }
@@ -41,6 +43,7 @@ pub(super) struct Frame<'p, 'a> {
 impl<'p, 'a> Frame<'p, 'a> {
     pub(super) fn new(
         parent: Option<&'p mut dyn CaptureSource<'a>>,
+        source: &'a Module,
         args: &'a [TypedArg],
         span: SrcSpan,
     ) -> Result<Self> {
@@ -57,9 +60,28 @@ impl<'p, 'a> Frame<'p, 'a> {
             captures: Vec::new(),
             locals,
             code: Vec::new(),
+            source,
+            locations: Vec::new(),
             arity,
             registers: arity,
         })
+    }
+
+    pub(super) fn source(&self) -> &'a Module {
+        self.source
+    }
+
+    pub(super) fn push(&mut self, span: SrcSpan, op: Op) {
+        let line = source_line(self.source, span);
+        if self
+            .locations
+            .last()
+            .is_none_or(|&(_, previous)| previous != line)
+            && let Ok(pc) = self.code.len().try_into()
+        {
+            self.locations.push((pc, line));
+        }
+        self.code.push(op);
     }
 
     pub(super) fn is_closure(&self) -> bool {
@@ -121,6 +143,11 @@ impl<'p, 'a> Frame<'p, 'a> {
             arity: self.arity + count,
             registers: self.registers + count,
             code: self.code,
+            locations: self
+                .locations
+                .into_iter()
+                .map(|(pc, line)| (pc, source_location(self.source, line)))
+                .collect(),
         };
         Ok((
             function,
@@ -175,7 +202,7 @@ impl<'a> CaptureSource<'a> for Frame<'_, 'a> {
             return self.add_capture(key, source, span);
         }
         let reg = self.register(span)?;
-        self.code.push(Op::Field(reg, 0, field));
+        self.push(span, Op::Field(reg, 0, field));
         Ok(reg)
     }
 }
@@ -189,14 +216,17 @@ fn remap(op: &mut Op, f: impl Fn(Reg) -> Reg) {
     let regs = |rs: &mut [Reg]| rs.iter_mut().for_each(reg);
     match op {
         Op::Int(dst, _)
+        | Op::Float(dst, _)
         | Op::Bool(dst, _)
         | Op::Text(dst, _)
         | Op::SwitchTag(dst, _, _)
-        | Op::Return(dst) => reg(dst),
+        | Op::Return(dst)
+        | Op::PanicValue(dst) => reg(dst),
         Op::Move(dst, src)
         | Op::Field(dst, src, _)
         | Op::Not(dst, src)
-        | Op::IntToString(dst, src) => {
+        | Op::IntToString(dst, src)
+        | Op::StripPrefix(dst, src, _) => {
             reg(dst);
             reg(src);
         }
@@ -206,13 +236,15 @@ fn remap(op: &mut Op, f: impl Fn(Reg) -> Reg) {
         | Op::Concat(dst, left, right)
         | Op::Eq(dst, left, right)
         | Op::Lt(dst, left, right)
-        | Op::Le(dst, left, right) => {
+        | Op::Le(dst, left, right)
+        | Op::Binary(dst, _, left, right) => {
             reg(dst);
             reg(left);
             reg(right);
         }
         Op::Call(dst, _, args)
         | Op::Builtin(dst, _, args)
+        | Op::Native(dst, _, args)
         | Op::MakeVariant(dst, _, args)
         | Op::Closure(dst, _, args) => {
             reg(dst);
@@ -231,6 +263,26 @@ fn remap(op: &mut Op, f: impl Fn(Reg) -> Reg) {
             regs(args);
         }
         Op::TailCall(_, args) => regs(args),
-        Op::Jump(_) => {}
+        Op::TailApply(callee, args) => {
+            reg(callee);
+            regs(args);
+        }
+        Op::BitArray(dst, segments) => {
+            reg(dst);
+            for segment in segments {
+                reg(&mut segment.value);
+                if let BitSize::Dynamic(size, _) = &mut segment.spec.size {
+                    reg(size);
+                }
+            }
+        }
+        Op::BitTake(dst, src, spec) => {
+            reg(dst);
+            reg(src);
+            if let BitSize::Dynamic(size, _) = &mut spec.size {
+                reg(size);
+            }
+        }
+        Op::Jump(_) | Op::Panic(_) => {}
     }
 }
