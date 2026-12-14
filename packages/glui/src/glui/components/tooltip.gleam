@@ -1,13 +1,15 @@
-import glui/style as s
 import glui
 import glui/components/primitives.{stack, text}
+import glui/style as s
 
-pub opaque type TooltipState {
-  TooltipState(hovered: Bool, focused: Bool, dismissed: Bool)
-}
+import glui/headless/disclosure
+import glui/overlay/anchor
+
+pub type TooltipState =
+  disclosure.TooltipState
 
 pub fn tooltip_state() -> TooltipState {
-  TooltipState(False, False, False)
+  disclosure.tooltip_state()
 }
 
 pub fn tooltip(
@@ -16,25 +18,27 @@ pub fn tooltip(
   state: TooltipState,
   change: fn(TooltipState) -> msg,
 ) -> glui.Node(msg) {
-  let visible = !state.dismissed && { state.hovered || state.focused }
+  tooltip_with_placement(trigger, value, state, change, anchor.parent)
+}
+
+pub fn tooltip_with_placement(
+  trigger: glui.Node(msg),
+  value: String,
+  state: TooltipState,
+  change: fn(TooltipState) -> msg,
+  place: fn(glui.Node(msg)) -> glui.Node(msg),
+) -> glui.Node(msg) {
+  let visible = disclosure.visible(state)
+  let send = fn(event) { change(disclosure.tooltip(state, event)) }
   let trigger =
     trigger
-    |> glui.on("pointer_enter", fn(_) {
-      change(TooltipState(..state, hovered: True, dismissed: False))
-    })
-    |> glui.on("pointer_leave", fn(_) {
-      change(TooltipState(..state, hovered: False))
-    })
-    |> glui.on("focus", fn(_) {
-      change(TooltipState(..state, focused: True, dismissed: False))
-    })
-    |> glui.on("blur", fn(_) { change(TooltipState(..state, focused: False)) })
+    |> glui.on("pointer_enter", fn(_) { send(disclosure.Hover(True)) })
+    |> glui.on("pointer_leave", fn(_) { send(disclosure.Hover(False)) })
+    |> glui.on("focus", fn(_) { send(disclosure.Focus(True)) })
+    |> glui.on("blur", fn(_) { send(disclosure.Focus(False)) })
     |> glui.listen("key_down", False, fn(key) {
       case key {
-        "Escape" if visible -> #(
-          change(TooltipState(..state, dismissed: True)),
-          True,
-        )
+        "Escape" if visible -> #(send(disclosure.Dismiss), True)
         _ -> #(change(state), False)
       }
     })
@@ -42,13 +46,11 @@ pub fn tooltip(
     True -> [
       trigger,
       text(value)
-        |> glui.attr("role", "tooltip")
+        |> place
+        |> glui.role(disclosure.role(disclosure.Tooltip))
         |> glui.label(value)
         |> glui.style([
-          s.absolute(),
-          s.left(0),
-          s.top(42),
-          s.nowrap(),
+          s.text_wrap(),
           s.text_token("text"),
           s.bg_token("elevated"),
           s.shadow_md(),

@@ -56,15 +56,6 @@ const ops_width = 80
 
 const toolbar_button_height = 32
 
-fn toolbar_anchor(x: Int, width: Int) -> o.Rect {
-  o.Rect(
-    x,
-    { toolbar_height - toolbar_button_height } / 2,
-    width,
-    toolbar_button_height,
-  )
-}
-
 /// Render the release studio and its top-level portal host.
 pub fn view(model: state.Model) -> glui.Node(state.Msg) {
   let content =
@@ -440,10 +431,10 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
   let dismiss = o.Dismiss(state.Dismiss, Some(state.Dismiss), state.Ignore)
   case panel {
     Help ->
-      o.popover_localized(
+      o.anchored_popover_localized(
         i18n.chinese(),
-        viewport,
-        toolbar_anchor(toolbar_left, help_width),
+        "studio-guide",
+        o.placement(o.Bottom),
         surface,
         dismiss,
         [
@@ -453,10 +444,10 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ],
       )
     Menu ->
-      o.dropdown_menu_localized(
+      o.anchored_dropdown_menu_localized(
         i18n.chinese(),
-        viewport,
-        toolbar_anchor(toolbar_left + help_width + toolbar_gap, ops_width),
+        "studio-ops",
+        o.placement(o.Bottom),
         surface,
         dismiss,
         state.menu_actions(model.draft),

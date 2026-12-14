@@ -195,6 +195,7 @@ pub(crate) struct Painter {
     order: Vec<NodeId>,
     // Preorder display list, shared by painting and reverse-order hit testing.
     visible: Vec<NodeId>,
+    modal: Option<usize>,
     anchors: layout::Anchors,
     constrained: Vec<NodeId>,
     #[cfg(test)]
@@ -230,6 +231,7 @@ impl Default for Painter {
             nodes: HashMap::new(),
             order: Vec::new(),
             visible: Vec::new(),
+            modal: None,
             anchors: layout::Anchors::default(),
             constrained: Vec::new(),
             #[cfg(test)]

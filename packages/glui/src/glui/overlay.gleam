@@ -7,7 +7,10 @@ import gleam/string
 import glui
 import glui/components as c
 import glui/forms
+import glui/headless/disclosure
+import glui/headless/menu as navigation
 import glui/i18n
+import glui/overlay/anchor as wire
 import glui/overlay/choices
 import glui/style as s
 
@@ -95,29 +98,27 @@ fn anchor(
     AlignCenter -> "center"
     End -> "end"
   }
-  let flag = fn(value) {
-    case value {
-      True -> "true"
-      False -> "false"
-    }
-  }
-  glui.attr(
-    node,
-    "anchor",
-    side
-      <> ","
-      <> align
-      <> ","
-      <> int.to_string(p.gap)
-      <> ","
-      <> int.to_string(p.padding)
-      <> ","
-      <> flag(p.flip)
-      <> ","
-      <> flag(p.shift)
-      <> ","
-      <> target,
-  )
+  wire.attach(node, target, side, align, p.gap, p.padding, p.flip, p.shift)
+}
+
+/// A tooltip with explicit runtime placement, using the same controlled state
+/// and events as `components.tooltip`.
+pub fn tooltip_with_placement(
+  trigger: glui.Node(msg),
+  value: String,
+  state: c.TooltipState,
+  change: fn(c.TooltipState) -> msg,
+  placement: Placement,
+) -> glui.Node(msg) {
+  c.tooltip_with_placement(trigger, value, state, change, anchor_parent(
+    _,
+    placement,
+  ))
+}
+
+type Location {
+  Fixed(Viewport, Position)
+  Anchored(String, Placement)
 }
 
 /// A surface's preferred size. It becomes scrollable when the viewport is smaller.
@@ -205,12 +206,9 @@ pub fn dialog_localized(
 ) -> glui.Node(msg) {
   floating(
     labels,
-    viewport,
-    Center,
+    Fixed(viewport, Center),
     surface,
-    "dialog",
-    True,
-    False,
+    disclosure.Modal,
     dismiss,
     body,
   )
@@ -236,12 +234,9 @@ pub fn drawer_localized(
 ) -> glui.Node(msg) {
   floating(
     labels,
-    viewport,
-    RightEdge,
+    Fixed(viewport, RightEdge),
     surface,
-    "dialog",
-    True,
-    False,
+    disclosure.Modal,
     dismiss,
     body,
   )
@@ -269,12 +264,45 @@ pub fn popover_localized(
 ) -> glui.Node(msg) {
   floating(
     labels,
-    viewport,
-    Below(anchor),
+    Fixed(viewport, Below(anchor)),
     surface,
-    "dialog",
-    False,
-    False,
+    disclosure.Popover,
+    dismiss,
+    body,
+  )
+}
+
+/// Follow the live bounds of a unique trigger in the same modal scope.
+pub fn anchored_popover(
+  anchor_id: String,
+  placement: Placement,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  body: List(glui.Node(msg)),
+) -> glui.Node(msg) {
+  anchored_popover_localized(
+    i18n.english(),
+    anchor_id,
+    placement,
+    surface,
+    dismiss,
+    body,
+  )
+}
+
+pub fn anchored_popover_localized(
+  labels: i18n.Labels,
+  anchor_id: String,
+  placement: Placement,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  body: List(glui.Node(msg)),
+) -> glui.Node(msg) {
+  floating(
+    labels,
+    Anchored(anchor_id, placement),
+    surface,
+    disclosure.Popover,
     dismiss,
     body,
   )
@@ -332,7 +360,58 @@ pub fn dropdown_menu_localized(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(labels, viewport, Below(anchor), surface, dismiss, items, focus, choose)
+  menu(
+    labels,
+    Fixed(viewport, Below(anchor)),
+    surface,
+    dismiss,
+    items,
+    focus,
+    choose,
+  )
+}
+
+/// Like `dropdown_menu`, but the host measures and tracks the trigger.
+pub fn anchored_dropdown_menu(
+  anchor_id: String,
+  placement: Placement,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  items: List(c.Choice(value)),
+  focus: fn(String) -> msg,
+  choose: fn(value) -> msg,
+) -> glui.Node(msg) {
+  anchored_dropdown_menu_localized(
+    i18n.english(),
+    anchor_id,
+    placement,
+    surface,
+    dismiss,
+    items,
+    focus,
+    choose,
+  )
+}
+
+pub fn anchored_dropdown_menu_localized(
+  labels: i18n.Labels,
+  anchor_id: String,
+  placement: Placement,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  items: List(c.Choice(value)),
+  focus: fn(String) -> msg,
+  choose: fn(value) -> msg,
+) -> glui.Node(msg) {
+  menu(
+    labels,
+    Anchored(anchor_id, placement),
+    surface,
+    dismiss,
+    items,
+    focus,
+    choose,
+  )
 }
 
 /// A context menu at the point received by `context_trigger`.
@@ -370,7 +449,15 @@ pub fn context_menu_localized(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(labels, viewport, At(x, y), surface, dismiss, items, focus, choose)
+  menu(
+    labels,
+    Fixed(viewport, At(x, y)),
+    surface,
+    dismiss,
+    items,
+    focus,
+    choose,
+  )
 }
 
 /// Focus the first enabled item, the menu itself if all are disabled, or
@@ -398,8 +485,7 @@ fn menu_item_id(surface: Surface, id: String) -> String {
 
 fn menu(
   labels: i18n.Labels,
-  viewport: Viewport,
-  position: Position,
+  location: Location,
   surface: Surface,
   dismiss: Dismiss(msg),
   items: List(c.Choice(value)),
@@ -418,27 +504,15 @@ fn menu(
       |> glui.role("menuitem")
       |> glui.style([s.align_left(), s.truncate()])
       |> glui.listen("key_down", False, fn(key) {
-        case key {
-          "ArrowUp" | "ArrowDown" | "Home" | "End" ->
-            case choices.step(items, Some(item.id), key) {
-              Some(id) -> #(focus(menu_item_id(surface, id)), True)
-              None -> #(dismiss.ignore, True)
-            }
-          _ -> #(dismiss.ignore, False)
+        case navigation.key(items, Some(item.id), key) {
+          navigation.Focus(id) -> #(focus(menu_item_id(surface, id)), True)
+          navigation.Activate(value) -> #(choose(value), True)
+          navigation.Dismiss -> #(dismiss.escape, True)
+          navigation.Ignore -> #(dismiss.ignore, False)
         }
       })
     })
-  floating(
-    labels,
-    viewport,
-    position,
-    surface,
-    "menu",
-    False,
-    True,
-    dismiss,
-    actions,
-  )
+  floating(labels, location, surface, disclosure.Menu, dismiss, actions)
 }
 
 /// A searchable modal action picker. Use `palette_input_id` for initial focus.
@@ -489,7 +563,7 @@ pub fn command_palette_localized(
       lookup_actions,
       invalid: False,
     )
-  floating(labels, viewport, Center, surface, "dialog", True, False, dismiss, [
+  floating(labels, Fixed(viewport, Center), surface, disclosure.Modal, dismiss, [
     input,
   ])
 }
@@ -501,24 +575,20 @@ pub fn palette_input_id(surface: Surface) -> String {
 
 fn floating(
   labels: i18n.Labels,
-  viewport: Viewport,
-  position: Position,
+  location: Location,
   surface: Surface,
-  role: String,
-  modal: Bool,
-  tab_dismiss: Bool,
+  kind: disclosure.Surface,
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
-  let menu = role == "menu"
+  let menu = kind == disclosure.Menu
+  let modal = kind == disclosure.Modal
   let height = case menu && body != [] {
     True -> int.min(surface.height, 6 + 36 * list.length(body))
     False -> surface.height
   }
-  let rect = place(viewport, position, surface.width, height)
   let backdrop =
     c.box([])
-    |> glui.style([s.absolute(), s.inset(0, 0, 0, 0)])
     |> glui.id(surface.id <> "-outside")
     |> glui.attr("cursor", "default")
   let backdrop = case dismiss.outside {
@@ -555,8 +625,8 @@ fn floating(
       [header, ..body]
     }
   }
-  let chrome = case position {
-    RightEdge -> [
+  let chrome = case location {
+    Fixed(_, RightEdge) -> [
       s.rounded_left(14),
       s.border_left_token(1, "border_subtle"),
       s.shadow_lg(),
@@ -564,7 +634,7 @@ fn floating(
       s.p(5),
       s.gap(3),
     ]
-    Center -> [
+    Fixed(_, Center) -> [
       s.rounded_px(14),
       s.border_px_token(1, "border_subtle"),
       s.shadow_lg(),
@@ -586,28 +656,53 @@ fn floating(
   let panel =
     c.column(children)
     |> glui.id(surface.id)
-    |> glui.role(role)
+    |> glui.role(disclosure.role(kind))
     |> glui.label(surface.title)
     |> glui.scope(surface.id)
     |> glui.tab_index(-1)
-    |> glui.listen("key_down", True, fn(key) {
-      case key {
-        "Escape" -> #(dismiss.escape, True)
-        "Tab" | "Shift+Tab" if tab_dismiss -> #(dismiss.escape, True)
-        _ -> #(dismiss.ignore, False)
+    |> glui.listen("key_down", False, fn(key) {
+      case disclosure.transition(kind, True, disclosure.Key(key)) {
+        False -> #(dismiss.escape, True)
+        True -> #(dismiss.ignore, False)
       }
     })
-    |> glui.style([
-      s.absolute(),
-      s.left(rect.x),
-      s.top(rect.y),
-      s.w_px(rect.width),
-      s.h_px(rect.height),
-      s.scroll(),
-      s.bg_token("elevated"),
-      ..chrome
-    ])
-  c.stack([backdrop, panel])
-  |> glui.modal(modal)
-  |> glui.style([s.absolute(), s.inset(0, 0, 0, 0)])
+    |> glui.style([s.scroll(), s.bg_token("elevated"), ..chrome])
+  case location {
+    Fixed(viewport, position) -> {
+      let rect = place(viewport, position, surface.width, height)
+      let fill = [s.absolute(), s.inset(0, 0, 0, 0)]
+      c.stack([
+        glui.style(backdrop, fill),
+        glui.style(panel, [
+          s.absolute(),
+          s.left(rect.x),
+          s.top(rect.y),
+          s.w_px(rect.width),
+          s.h_px(rect.height),
+        ]),
+      ])
+      |> glui.modal(modal)
+      |> glui.style(fill)
+    }
+    Anchored(id, placement) -> {
+      let panel =
+        panel
+        |> glui.style([
+          s.w_px(int.max(0, surface.width)),
+          s.h_px(int.max(0, height)),
+        ])
+        |> anchor_to(id, placement)
+      case dismiss.outside {
+        None -> panel
+        Some(_) ->
+          c.stack([
+            backdrop
+              |> glui.attr("anchor_backdrop", "true")
+              |> anchor_to(id, placement),
+            panel,
+          ])
+          |> glui.style([s.absolute(), s.w_px(0), s.h_px(0)])
+      }
+    }
+  }
 }

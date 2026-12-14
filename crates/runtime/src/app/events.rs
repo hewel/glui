@@ -114,6 +114,7 @@ impl Anchor {
 pub(super) struct Attributes {
     pub id: String,
     pub anchor: Option<(Anchor, Placement)>,
+    pub anchor_backdrop: bool,
     pub role: String,
     pub cursor: Option<CursorIcon>,
     pub label: String,
@@ -157,6 +158,7 @@ impl Default for Attributes {
         Self {
             id: String::new(),
             anchor: None,
+            anchor_backdrop: false,
             role: String::new(),
             cursor: None,
             label: String::new(),
@@ -221,6 +223,7 @@ impl Attributes {
                 let previous = self.anchor.as_ref().map_or(0, |(target, _)| target.bytes());
                 self.anchor = Some(Anchor::parse(value, previous, budget)?);
             }
+            "anchor_backdrop" => self.anchor_backdrop = value.parse()?,
             "role" => replace(&mut self.role, "")?,
             "cursor" => self.cursor = Some(value.parse().context("invalid cursor")?),
             "label" => replace(&mut self.label, "")?,

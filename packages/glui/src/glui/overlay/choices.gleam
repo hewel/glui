@@ -2,6 +2,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui/components.{type Choice}
+import glui/headless/select
 
 /// Filter by case-insensitive label substring, preserving the original order.
 pub fn matching(
@@ -25,30 +26,45 @@ pub fn step(
   current: Option(String),
   key: String,
 ) -> Option(String) {
-  let enabled = list.filter(options, fn(item) { !item.disabled })
-  let ordered = case key {
-    "ArrowUp" | "End" -> list.reverse(enabled)
-    _ -> enabled
-  }
-  case ordered {
-    [] -> None
-    [first, ..] ->
-      case key {
-        "Home" | "End" -> Some(first.id)
-        _ -> Some(next(ordered, current, first.id))
-      }
+  let enabled =
+    select.enabled(options, fn(item) { item.disabled }, fn(item) { item.id })
+  select.step(enabled, current, key)
+}
+
+pub type Lookup {
+  Lookup(text: String, open: Bool, active: Option(String))
+}
+
+pub fn lookup(text: String, open: Bool) -> Lookup {
+  Lookup(text, open, None)
+}
+
+pub fn close(state: Lookup) -> Lookup {
+  case state.open {
+    True -> lookup(state.text, False)
+    False -> state
   }
 }
 
-fn next(
+/// Editable controls leave Space and closed Home/End to the text editor.
+pub fn lookup_key(
+  state: Lookup,
   options: List(Choice(value)),
-  current: Option(String),
-  fallback: String,
-) -> String {
-  case options, current {
-    [], _ -> fallback
-    [first, second, ..], Some(id) if id == first.id -> second.id
-    [_, ..rest], _ -> next(rest, current, fallback)
+  matches: List(Choice(value)),
+  key: String,
+) -> Option(#(Lookup, Bool)) {
+  case key {
+    "Home" | "End" if !state.open -> None
+    "ArrowDown" | "ArrowUp" | "Home" | "End" -> {
+      let next = case state.open {
+        True -> matches
+        False -> matching(options, state.text)
+      }
+      Some(#(Lookup(state.text, True, step(next, state.active, key)), True))
+    }
+    "Escape" if state.open -> Some(#(close(state), True))
+    "Tab" | "Shift+Tab" if state.open -> Some(#(close(state), False))
+    _ -> None
   }
 }
 

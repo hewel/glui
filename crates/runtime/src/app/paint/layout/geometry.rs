@@ -100,6 +100,16 @@ impl Painter {
             }
         }
         self.collect_visible(0..self.order.len(), Affine::IDENTITY, scale);
+        // Outside anchors are blocked by resolve_anchors. Collect the active
+        // modal after all base content, including legacy absolute popups.
+        if let Some(start) = self.modal.filter(|&i| i != 0) {
+            let modal = &self.nodes[&self.order[start]];
+            if !modal.anchored {
+                let parent = &self.nodes[&modal.parent.unwrap()];
+                let base = self.world_transform(parent) * Affine::translate(-parent.scroll);
+                self.collect_visible(start..modal.subtree_end, base, scale);
+            }
+        }
         self.position_overlays(scale);
         self.assets.start_pending();
     }
@@ -117,11 +127,13 @@ impl Painter {
         while index < range.end {
             let id = self.order[index];
             let current = &self.nodes[&id];
-            if current.anchored && (index != range.start || index == 0) {
+            if (current.anchored && (index != range.start || index == 0))
+                || (Some(index) == self.modal && index != range.start)
+            {
                 index = current.subtree_end;
                 continue;
             }
-            let (base, clip, clip_parent) = if current.anchored {
+            let (base, clip, clip_parent) = if index == range.start {
                 (base, self.bounds, None)
             } else {
                 current

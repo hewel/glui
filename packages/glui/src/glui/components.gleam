@@ -1,11 +1,15 @@
 import gleam/list
+import gleam/option.{None, Some}
 import glui
 import glui/components/inputs
 import glui/components/primitives.{control, focus_ring, selection_style}
 import glui/components/slider
 import glui/components/toggles
 import glui/components/tooltip
+import glui/headless/disclosure
+import glui/headless/select as selection
 import glui/i18n
+import glui/overlay/anchor
 import glui/style as s
 
 pub type Emphasis {
@@ -260,12 +264,11 @@ pub fn switch(
   toggles.switch(id, title, checked, disabled, change)
 }
 
-pub opaque type SelectState(value) {
-  SelectState(value: value, cursor: value, open: Bool)
-}
+pub type SelectState(value) =
+  selection.State(value)
 
 pub fn select_state(value: value) -> SelectState(value) {
-  SelectState(value, value, False)
+  selection.init(value)
 }
 
 pub fn select_value(state: SelectState(value)) -> value {
@@ -292,7 +295,8 @@ pub fn select_localized(
   disabled: Bool,
   change: fn(SelectState(value)) -> msg,
 ) -> glui.Node(msg) {
-  let enabled = list.filter(options, fn(item) { !item.disabled })
+  let enabled = enabled_values(options)
+  let open = state.open && !disabled && enabled != []
   let display = case
     list.find(options, fn(item) { item.value == state.value })
   {
@@ -317,15 +321,12 @@ pub fn select_localized(
       i18n.format(labels.control_value, [#("title", title), #("value", display)]),
       disabled || enabled == [],
     )
-    |> glui.attr("a11y_expanded", case state.open {
-      True -> "true"
-      False -> "false"
-    })
-    |> glui.on("click", fn(_) { change(toggle_select(state)) })
-    |> glui.on("expand", fn(_) { change(SelectState(..state, open: True)) })
+    |> glui.attr("a11y_expanded", disclosure.expanded(open))
+    |> glui.on("click", fn(_) { change(selection.toggle(state, enabled)) })
+    |> glui.on("expand", fn(_) { change(selection.open(state, enabled)) })
     |> glui.on("collapse", fn(_) { change(select_state(state.value)) })
     |> glui.listen("key_down", False, fn(key) {
-      let #(next, handled) = select_key(state, enabled, key)
+      let #(next, handled) = selection.key(state, enabled, key)
       #(change(next), handled)
     })
     |> glui.on("blur", fn(_) { change(select_state(state.value)) })
@@ -335,7 +336,7 @@ pub fn select_localized(
       s.w_percent(100),
       s.border_token("border_input"),
     ])
-  let children = case state.open && !disabled {
+  let children = case open {
     False -> [trigger]
     True -> [
       trigger,
@@ -354,15 +355,14 @@ pub fn select_localized(
           |> glui.style([s.w_percent(100), s.align_left(), selection_style()])
         }),
       )
+        |> anchor.parent
         |> glui.attr("role", "listbox")
+        |> glui.tab_index(-1)
         |> glui.label(title)
         |> glui.style([
           s.gap(1),
           s.p(1),
-          s.absolute(),
-          s.left(0),
-          // 38px trigger, 2px ring offset, 2px ring and 4px clear space.
-          s.top(46),
+          s.scroll(),
           s.w_percent(100),
           s.border_px_token(1, "border_subtle"),
           s.bg_token("elevated"),
@@ -376,64 +376,8 @@ pub fn select_localized(
   |> glui.style([s.h_px(38), s.w_percent(100), s.overflow_visible()])
 }
 
-fn toggle_select(state: SelectState(value)) -> SelectState(value) {
-  SelectState(state.value, state.value, !state.open)
-}
-
-fn select_key(
-  state: SelectState(value),
-  options: List(Choice(value)),
-  key: String,
-) -> #(SelectState(value), Bool) {
-  case key {
-    "Enter" | "Space" ->
-      case state.open {
-        True -> #(select_state(state.cursor), True)
-        False -> #(toggle_select(state), True)
-      }
-    "Escape" if state.open -> #(select_state(state.value), True)
-    "Tab" | "Shift+Tab" if state.open -> #(select_state(state.value), False)
-    "ArrowDown" | "ArrowUp" | "Home" | "End" -> #(
-      SelectState(
-        ..state,
-        cursor: choice_step(options, state.cursor, key),
-        open: True,
-      ),
-      True,
-    )
-    _ -> #(state, False)
-  }
-}
-
-fn choice_step(
-  options: List(Choice(value)),
-  current: value,
-  key: String,
-) -> value {
-  let ordered = case key {
-    "ArrowLeft" | "ArrowUp" | "End" -> list.reverse(options)
-    _ -> options
-  }
-  case ordered {
-    [] -> current
-    [first, ..] ->
-      case key {
-        "Home" | "End" -> first.value
-        _ -> next_choice(ordered, current, first.value)
-      }
-  }
-}
-
-fn next_choice(
-  options: List(Choice(value)),
-  current: value,
-  fallback: value,
-) -> value {
-  case options {
-    [] -> fallback
-    [first, second, ..] if first.value == current -> second.value
-    [_, ..remaining] -> next_choice(remaining, current, fallback)
-  }
+fn enabled_values(options: List(Choice(value))) -> List(value) {
+  selection.enabled(options, fn(item) { item.disabled }, fn(item) { item.value })
 }
 
 /// The pointer surface has a fixed logical width so local pointer coordinates
@@ -554,7 +498,7 @@ pub fn tabs(
   selected: value,
   change: fn(value, String) -> msg,
 ) -> glui.Node(msg) {
-  let enabled = list.filter(options, fn(item) { !item.disabled })
+  let enabled = enabled_values(options)
   row(
     list.map(options, fn(item) {
       let tab_id = id <> "-" <> item.id
@@ -575,10 +519,15 @@ pub fn tabs(
       |> glui.listen("key_down", False, fn(key) {
         case key {
           "ArrowLeft" | "ArrowRight" | "Home" | "End" -> {
-            let next = choice_step(enabled, item.value, key)
-            case list.find(enabled, fn(choice) { choice.value == next }) {
-              Ok(choice) -> #(change(next, id <> "-" <> choice.id), True)
-              Error(_) -> #(change(selected, ""), False)
+            case selection.step(enabled, Some(item.value), key) {
+              Some(next) -> {
+                let assert Ok(choice) =
+                  list.find(options, fn(choice) {
+                    !choice.disabled && choice.value == next
+                  })
+                #(change(next, id <> "-" <> choice.id), True)
+              }
+              None -> #(change(selected, ""), False)
             }
           }
           _ -> #(change(selected, ""), False)
@@ -689,6 +638,17 @@ pub fn tooltip(
   change: fn(TooltipState) -> msg,
 ) -> glui.Node(msg) {
   tooltip.tooltip(trigger, value, state, change)
+}
+
+/// Pass `overlay.anchor_parent(_, placement)` to customize placement.
+pub fn tooltip_with_placement(
+  trigger: glui.Node(msg),
+  value: String,
+  state: TooltipState,
+  change: fn(TooltipState) -> msg,
+  place: fn(glui.Node(msg)) -> glui.Node(msg),
+) -> glui.Node(msg) {
+  tooltip.tooltip_with_placement(trigger, value, state, change, place)
 }
 
 pub fn toast(

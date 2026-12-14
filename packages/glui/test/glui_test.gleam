@@ -7,8 +7,12 @@ import glui/components as c
 import glui/data
 import glui/effect
 import glui/forms
+import glui/headless/disclosure
+import glui/headless/menu
+import glui/headless/select
 import glui/i18n
 import glui/overlay
+import glui/overlay/choices
 
 fn anchors() {
   let node = glui.text("hint")
@@ -31,9 +35,116 @@ fn anchors() {
     == glui.attr(node, "anchor", "top,start,8,8,true,true,id:top")
 }
 
+fn overlay_controls() {
+  let items = [
+    c.Choice("x", 0, "Unavailable", True),
+    c.Choice("a", 1, "Alpha", False),
+    c.Choice("b", 2, "Beta", True),
+    c.Choice("c", 3, "Gamma", False),
+    c.Choice("y", 4, "Unavailable", True),
+  ]
+  let enabled =
+    select.enabled(items, fn(item) { item.disabled }, fn(item) { item.value })
+  let closed = c.select_state(1)
+  let open = select.toggle(closed, enabled)
+  assert select.toggle(open, enabled) == closed
+  assert select.key(closed, enabled, "Space") == #(open, True)
+  let assert #(last, True) = select.key(open, enabled, "ArrowDown")
+  assert last.cursor == 3
+  assert select.key(open, enabled, "End") == #(last, True)
+  assert select.key(last, enabled, "Home") == #(open, True)
+  assert select.key(last, enabled, "ArrowUp") == #(open, True)
+  assert select.key(last, enabled, "Escape") == #(closed, True)
+  assert select.key(last, enabled, "Tab") == #(closed, False)
+  assert select.key(last, [1], "Enter") == #(closed, True)
+  assert select.open(closed, []) == closed
+  list.each(["Enter", "Space"], fn(key) {
+    assert select.key(last, enabled, key) == #(select.init(3), True)
+    assert menu.key(items, Some("a"), key) == menu.Activate(1)
+    assert menu.key(items, Some("b"), key) == menu.Ignore
+  })
+  assert menu.key(items, Some("a"), "ArrowDown") == menu.Focus("c")
+  assert menu.key(items, Some("c"), "ArrowUp") == menu.Focus("a")
+  assert menu.key(items, Some("c"), "ArrowDown") == menu.Focus("a")
+  assert menu.key(items, None, "End") == menu.Focus("c")
+  assert menu.key(items, None, "Home") == menu.Focus("a")
+  list.each(["Escape", "Tab", "Shift+Tab"], fn(key) {
+    assert menu.key(items, None, key) == menu.Dismiss
+  })
+  let lookup = choices.lookup("  MMa ", False)
+  let assert Some(#(active, True)) =
+    choices.lookup_key(lookup, items, [], "ArrowDown")
+  assert active.active == Some("c")
+  assert choices.lookup_key(
+      active,
+      items,
+      choices.matching(items, active.text),
+      "Escape",
+    )
+    == Some(#(lookup, True))
+
+  let focused = disclosure.tooltip(c.tooltip_state(), disclosure.Focus(True))
+  let hovered = disclosure.tooltip(focused, disclosure.Hover(True))
+  assert disclosure.visible(disclosure.tooltip(hovered, disclosure.Focus(False)))
+  let dismissed = disclosure.tooltip(hovered, disclosure.Dismiss)
+  assert !disclosure.visible(disclosure.tooltip(
+    dismissed,
+    disclosure.Hover(False),
+  ))
+  assert disclosure.visible(disclosure.tooltip(
+    dismissed,
+    disclosure.Focus(True),
+  ))
+  let pop = disclosure.Popover
+  assert disclosure.transition(pop, False, disclosure.Open)
+  assert disclosure.transition(pop, True, disclosure.Key("Tab"))
+  assert !disclosure.transition(pop, True, disclosure.Key("Escape"))
+  assert !disclosure.transition(pop, True, disclosure.Close)
+
+  let trigger = glui.button("Help")
+  let default = "bottom,start,8,8,true,true,parent"
+  let hint = copy(c.tooltip(trigger, "Hint", focused, ignore))
+  expect_copy(hint, "anchor", [default])
+  expect_copy(hint, "role", ["tooltip"])
+  assert !list.contains(copy(c.tooltip(trigger, "Hint", dismissed, ignore)), #(
+    "role",
+    "tooltip",
+  ))
+  let p = overlay.Placement(overlay.Top, overlay.AlignCenter, 6, 8, True, True)
+  expect_copy(
+    copy(overlay.tooltip_with_placement(trigger, "Hint", focused, ignore, p)),
+    "anchor",
+    ["top,center,6,8,true,true,parent"],
+  )
+  let picker = copy(c.select("pick", "Pick", items, open, False, ignore))
+  expect_copy(picker, "anchor", [default])
+  expect_copy(picker, "role", ["combobox", "listbox", "option"])
+  expect_copy(picker, "a11y_expanded", ["true"])
+  let surface = overlay.Surface("panel", "Tools", 200, 120)
+  let dismiss = overlay.Dismiss(Nil, Some(Nil), Nil)
+  let dialog = copy(overlay.anchored_popover("help", p, surface, dismiss, []))
+  expect_copy(dialog, "role", ["dialog"])
+  expect_copy(dialog, "anchor", ["top,center,6,8,true,true,id:help"])
+  let actions =
+    copy(overlay.anchored_dropdown_menu(
+      "tools",
+      p,
+      surface,
+      dismiss,
+      items,
+      ignore,
+      ignore,
+    ))
+  expect_copy(actions, "role", ["menu", "menuitem"])
+  expect_copy(actions, "anchor", ["top,center,6,8,true,true,id:tools"])
+  assert overlay.place(overlay.Viewport(100, 80), overlay.At(99, 79), 200, 120)
+    == overlay.Rect(8, 8, 84, 64)
+}
+
 pub fn main() {
   localization()
   anchors()
+  overlay_controls()
   let scroll = effect.scroll_to("list", x: -10, y: 120)
   let reveal = effect.scroll_into_view("row")
   assert effect.map(scroll, fn(_: Int) { "mapped" })
@@ -241,12 +352,11 @@ fn copy(node: glui.Node(msg)) -> List(#(String, String)) {
     glui.Text(value) -> [#("text", value)]
     glui.Button(value) -> [#("button", value)]
     glui.Input(_, _, _, _) -> []
-    glui.Decorated(child, glui.Attribute("label", value)) -> [
-      #("label", value),
+    glui.Decorated(child, glui.Attribute(key, value)) -> [
+      #(key, value),
       ..copy(child)
     ]
-    glui.Decorated(child, _)
-    | glui.Styled(child, _)
+    glui.Styled(child, _)
     | glui.OnClick(child, _)
     | glui.Handle(child, _, _, _) -> copy(child)
     glui.Column(children) | glui.Row(children) -> list.flat_map(children, copy)

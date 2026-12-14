@@ -211,8 +211,9 @@ impl Painter {
             refresh_sources: structure_changed || refresh_all || !self.invalidated.is_empty(),
             resolve_all,
             layout_changed: tree_changed || viewport_changed,
-            geometry_changed: false,
+            geometry_changed: self.modal != scene.modal,
         };
+        self.modal = scene.modal;
         if refresh_all {
             for node in &scene.nodes {
                 self.refresh_node(node, &mut pass, true);
@@ -271,19 +272,23 @@ impl Painter {
             let item = self.nodes.get_mut(&node.id).unwrap();
             let layout = self.tree.layout(item.taffy).unwrap();
             item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
-            let rect = Rect::new(
-                0.0,
-                0.0,
-                f64::from(layout.size.width),
-                f64::from(layout.size.height),
-            );
+            // A dismissal shield follows its anchor's visibility, not its
+            // dimensions. Keep it out of the trigger's scrollable overflow.
+            let rect = if item.anchored && node.attrs.anchor_backdrop {
+                self.bounds
+            } else {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    f64::from(layout.size.width),
+                    f64::from(layout.size.height),
+                )
+            };
             if item.rect != rect {
                 item.rect = rect;
                 *item.fragment.get_mut() = None;
             }
             item.clips = node.id == root || item.style.overflow != Overflow::Visible;
-            item.popup =
-                item.style.absolute && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
             item.scroll_enabled = item.style.overflow == Overflow::Scroll
                 || (node.id == root && item.style.overflow != Overflow::Clip);
             let overflow = if item.scroll_enabled {
@@ -494,6 +499,11 @@ impl Painter {
             pass.layout_changed = true;
         }
         item.anchored = anchored;
+        let popup = !anchored
+            && style.absolute
+            && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
+        pass.geometry_changed |= item.popup != popup;
+        item.popup = popup;
         let needs_flex = parent_changed
             || pass.scroll_scale.is_some()
             || root_resized
@@ -510,7 +520,8 @@ impl Painter {
             || item.style.scale != style.scale;
         item.disabled = disabled;
         item.blocked = blocked;
-        item.interactive = focusable(node) && !blocked;
+        item.interactive =
+            !blocked && (focusable(node) || (anchored && node.attrs.role == "tooltip"));
         item.selectable = node.selectable();
         item.stacking = stacking;
         let mut asset_changed = false;

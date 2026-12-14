@@ -6,6 +6,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
 import glui/components as c
+import glui/headless/disclosure
 import glui/i18n
 import glui/overlay/choices
 import glui/style as s
@@ -127,13 +128,12 @@ pub fn repeat(
 }
 
 /// Current text, open state, and keyboard cursor of a controlled lookup editor.
-pub opaque type Lookup {
-  Lookup(text: String, open: Bool, active: Option(String))
-}
+pub type Lookup =
+  choices.Lookup
 
 /// Start a lookup with the given text. An initially open lookup shows its matches.
 pub fn lookup(text: String, open: Bool) -> Lookup {
-  Lookup(text, open, None)
+  choices.lookup(text, open)
 }
 
 /// Return the current text, which need not be an allowed option in a ComboBox.
@@ -143,10 +143,7 @@ pub fn lookup_text(state: Lookup) -> String {
 
 /// Hide results and clear their cursor without changing the text.
 pub fn close_lookup(state: Lookup) -> Lookup {
-  case state.open {
-    True -> lookup(state.text, False)
-    False -> state
-  }
+  choices.close(state)
 }
 
 /// Model transitions for a lookup. `pick` receives a committed enabled choice;
@@ -296,31 +293,12 @@ fn lookup_view(
       submit: submit,
     )
     |> glui.role("combobox")
+    |> glui.attr("a11y_expanded", disclosure.expanded(state.open))
     |> glui.on("blur", fn(_) { actions.change(close_lookup(state)) })
     |> glui.listen("key_down", False, fn(key) {
-      case key {
-        "ArrowDown" | "ArrowUp" -> {
-          let next = case state.open {
-            True -> matches
-            False -> choices.matching(options, state.text)
-          }
-          #(
-            actions.change(
-              Lookup(
-                ..state,
-                open: True,
-                active: choices.step(next, state.active, key),
-              ),
-            ),
-            True,
-          )
-        }
-        "Escape" if state.open -> #(actions.change(close_lookup(state)), True)
-        "Tab" | "Shift+Tab" if state.open -> #(
-          actions.change(close_lookup(state)),
-          False,
-        )
-        _ -> #(actions.ignore, False)
+      case choices.lookup_key(state, options, matches, key) {
+        Some(#(next, handled)) -> #(actions.change(next), handled)
+        None -> #(actions.ignore, False)
       }
     })
   let results = case state.open, matches {
@@ -432,7 +410,7 @@ fn lookup_page(
   actions: LookupActions(value, msg),
 ) -> msg {
   case options |> list.drop(int.max(0, start)) |> list.first {
-    Ok(item) -> actions.change(Lookup(..state, active: Some(item.id)))
+    Ok(item) -> actions.change(choices.Lookup(..state, active: Some(item.id)))
     Error(_) -> actions.ignore
   }
 }

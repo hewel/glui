@@ -19,10 +19,18 @@ pub(in crate::app) struct AnchorDiagnostic {
     pub failure: AnchorFailure,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayLayer {
+    Overlay,
+    Tooltip,
+}
+
 struct Overlay {
     id: NodeId,
     target: Result<NodeId, AnchorFailure>,
     placement: Placement,
+    layer: OverlayLayer,
+    backdrop: bool,
     parent: Option<usize>,
     hidden: bool,
 }
@@ -33,6 +41,7 @@ pub(in crate::app::paint) struct Anchors {
     // Nearest overlay (including self), indexed by scene preorder.
     owner: Vec<Option<usize>>,
     order: Vec<usize>,
+    tooltips: Vec<NodeId>,
     diagnostics: Vec<AnchorDiagnostic>,
 }
 
@@ -110,6 +119,12 @@ impl Painter {
                 id: node.id,
                 target,
                 placement: *placement,
+                layer: if node.attrs.role == "tooltip" {
+                    OverlayLayer::Tooltip
+                } else {
+                    OverlayLayer::Overlay
+                },
+                backdrop: node.attrs.anchor_backdrop,
                 parent,
                 hidden: true,
             });
@@ -166,6 +181,9 @@ impl Painter {
     pub(super) fn constrain_overlays(&mut self, scale: f64) -> bool {
         use taffy::prelude::length;
         for overlay in &self.anchors.overlays {
+            if overlay.backdrop {
+                continue;
+            }
             let item = &self.nodes[&overlay.id];
             let size = self.tree.layout(item.taffy).unwrap().size;
             let view = overlay.placement.viewport(self.bounds, scale);
@@ -204,6 +222,8 @@ impl Painter {
                 || !positive(anchor.visual_rect.intersect(anchor.clip));
             let id = overlay.id;
             let placement = overlay.placement;
+            let tooltip = overlay.layer == OverlayLayer::Tooltip;
+            let backdrop = overlay.backdrop;
             self.anchors.overlays[i].hidden = hidden;
             if hidden {
                 continue;
@@ -211,16 +231,30 @@ impl Painter {
             let item = &self.nodes[&id];
             let local = item.local_transform(scale);
             let bounds = local.transform_rect_bbox(item.rect);
-            let origin = placement.solve(
-                anchor.visual_rect,
-                bounds,
-                self.bounds,
-                scale,
-                item.style.rtl || anchor.style.rtl,
-            );
+            let origin = if backdrop {
+                Vec2::ZERO
+            } else {
+                placement.solve(
+                    anchor.visual_rect,
+                    bounds,
+                    self.bounds,
+                    scale,
+                    item.style.rtl || anchor.style.rtl,
+                )
+            };
             let base = Affine::translate(origin - bounds.origin().to_vec2());
-            self.collect_visible(item.index..item.subtree_end, base, scale);
+            let range = item.index..item.subtree_end;
+            // A named target may itself live in a tooltip. Resolve in dependency
+            // order, but defer the complete tooltip runs until after all overlays.
+            if tooltip {
+                std::mem::swap(&mut self.visible, &mut self.anchors.tooltips);
+            }
+            self.collect_visible(range, base, scale);
+            if tooltip {
+                std::mem::swap(&mut self.visible, &mut self.anchors.tooltips);
+            }
         }
+        self.visible.append(&mut self.anchors.tooltips);
     }
 }
 

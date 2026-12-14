@@ -83,6 +83,7 @@ impl Painter {
             // A raised popup may follow a deeper sibling's open paint layers.
             while layers.last().is_some_and(|(depth, ancestor)| {
                 item.anchored
+                    || Some(item.index) == self.modal
                     || *depth >= item.depth
                     || (item.popup && self.nodes[ancestor].index > item.index)
             }) {
