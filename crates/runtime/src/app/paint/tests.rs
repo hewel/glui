@@ -353,12 +353,39 @@ fn nested_scroll_moves_only_its_pane_and_clamps_after_unmount() {
     assert_eq!(painter.hit(60.0, 12.0), Some(7));
     assert_eq!(painter.visible_rect(3), None);
 
+    // Moving the pane preserves its offset, replacing it does not.
+    scene.nodes[1..].rotate_left(4);
+    for i in 0..2 {
+        let pane = 1 + i * 4;
+        for child in &mut scene.nodes[pane + 1..pane + 4] {
+            child.parent = Some(pane);
+        }
+    }
+    scene.reindex();
+    painter.structure_changed(&scene);
+    painter.prepare(&scene, (80, 48), 1.0);
+    assert_eq!(painter.hit(60.0, 36.0), Some(5));
+    scene.nodes[5].id = 10;
+    scene.nodes[1..].rotate_right(4);
+    for child in &mut scene.nodes[2..5] {
+        child.parent = Some(1);
+    }
+    for child in &mut scene.nodes[6..] {
+        child.parent = Some(5);
+    }
+    scene.reindex();
+    painter.structure_changed(&scene);
+    painter.prepare(&scene, (80, 48), 1.0);
+    assert!(painter.access_scroll(2).is_none());
+    assert_eq!(painter.access_scroll(10).unwrap().0.y, 0.);
+    assert!(painter.scroll_at(20.0, 36.0, 100.0));
+
     scene.nodes.remove(4);
     for node in &mut scene.nodes[5..] {
         node.parent = Some(4);
     }
     scene.reindex();
-    painter.structure_changed();
+    painter.structure_changed(&scene);
     painter.prepare(&scene, (80, 48), 1.0);
     assert_eq!(painter.hit(20.0, 12.0), Some(3));
     assert!(!painter.scroll_at(20.0, 36.0, 100.0));
@@ -438,7 +465,7 @@ fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
     scene.nodes.swap(2, 3);
     scene.nodes[3].parent = Some(2);
     scene.reindex();
-    painter.structure_changed();
+    painter.structure_changed(&scene);
     painter.prepare(&scene, (256, 108), 1.0);
 
     assert!(painter.rect(3).unwrap().height() > before);

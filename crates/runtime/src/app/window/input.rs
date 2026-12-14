@@ -221,18 +221,22 @@ impl Input {
             return Ok(false);
         }
         self.restore_playback(app, window);
-        let cancelled = self.reconcile_pointer(app, window.scale_factor())?;
         let changed = self.settle_focus(app, Some(window))?;
-        let previous_press = app.pressed;
-        self.update_pressed(app);
         self.sync_ime(app, window);
-        Ok(cancelled || changed || previous_press != app.pressed)
+        Ok(changed)
     }
 
     fn settle_focus(&mut self, app: &mut App, window: Option<&dyn Window>) -> Result<bool> {
         let previous = self.announced_focus;
         let mut visited = Vec::new();
+        let mut cancelled = false;
+        let scale = window.map_or(1.0, |w| w.scale_factor());
         loop {
+            // Focus and cancellation handlers can themselves unmount controls.
+            if self.reconcile_pointer(app, scale)? {
+                cancelled = true;
+                continue;
+            }
             let next = self.focus.reconcile(&app.scene, app.focused);
             app.focused = next;
             let next = next.filter(|_| self.active);
@@ -245,6 +249,9 @@ impl Input {
                 }
                 if let Some(window) = window {
                     self.ime.reset(app, window);
+                } else {
+                    self.ime = ImeState::default();
+                    app.painter.clear_preedit();
                 }
                 app.dispatch(old, "blur", "")?;
             } else if let Some(id) = next {
@@ -262,7 +269,9 @@ impl Input {
         if let Some(id) = app.focused {
             self.sync_editor(app, id);
         }
-        Ok(previous != self.announced_focus)
+        let previous_press = app.pressed;
+        self.update_pressed(app);
+        Ok(cancelled || previous != self.announced_focus || previous_press != app.pressed)
     }
 
     pub(in crate::app) fn headless() -> Self {

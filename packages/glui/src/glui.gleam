@@ -14,7 +14,7 @@ pub type Node(msg) {
   OnClick(Node(msg), msg)
   Styled(Node(msg), List(Style))
   Input(String, String, fn(String) -> msg, msg)
-  Keyed(List(#(Int, fn() -> Node(msg))))
+  Keyed(List(#(String, fn() -> Node(msg))))
   Decorated(Node(msg), Attribute)
   Handle(Node(msg), String, Bool, fn(String) -> #(msg, Bool))
 }
@@ -56,6 +56,15 @@ pub fn input(
 pub fn keyed_list(
   items items: List(item),
   key key: fn(item) -> Int,
+  render render: fn(item) -> Node(msg),
+) -> Node(msg) {
+  keyed_list_by(items, fn(item) { int.to_string(key(item)) }, render)
+}
+
+/// Like `keyed_list`, but uses exact string keys without hashing or parsing.
+pub fn keyed_list_by(
+  items items: List(item),
+  key key: fn(item) -> String,
   render render: fn(item) -> Node(msg),
 ) -> Node(msg) {
   Keyed(list.map(items, fn(item) { #(key(item), fn() { render(item) }) }))

@@ -618,7 +618,7 @@ impl App {
         }
         if structural {
             self.scene.reindex();
-            self.painter.structure_changed();
+            self.painter.structure_changed(&self.scene);
             for state in [&mut self.hovered, &mut self.focused, &mut self.pressed] {
                 if state.is_some_and(|id| self.scene.blocked(id)) {
                     *state = None;

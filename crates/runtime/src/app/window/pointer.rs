@@ -77,6 +77,13 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
+    pub(super) fn prune(&mut self, scene: &Scene) {
+        let live = |id: &NodeId| scene.index.contains_key(id);
+        self.hit = self.hit.filter(live);
+        self.hover = self.hover.filter(live);
+        self.last_click = self.last_click.filter(|(id, ..)| live(id));
+    }
+
     pub(super) fn cursor(&self, scene: &Scene) -> CursorIcon {
         let capture = self
             .pressed

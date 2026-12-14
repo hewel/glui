@@ -1,14 +1,15 @@
 //// Data views built from ordinary UI nodes. Keep records, sort order and
 //// selection in the caller's model; virtual views ask for visible indexes only.
 
+import gleam/dict.{type Dict}
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui/style as s
 import glui
 import glui/components as c
+import glui/style as s
 
 /// A fixed-height viewport over a zero-based index space.
 pub opaque type Viewport {
@@ -149,8 +150,8 @@ pub fn on_browse(
   })
 }
 
-/// Render only the rows intersecting a viewport. The callback is called once
-/// per visible index on each render. Assign stable IDs to interactive items.
+/// Render intersecting rows keyed by absolute index. Use `keyed_virtual_list`
+/// if records can move between indexes.
 pub fn virtual_list(
   id: String,
   window: Viewport,
@@ -158,11 +159,168 @@ pub fn virtual_list(
   on_wheel: fn(Int) -> msg,
 ) -> glui.Node(msg) {
   let #(first, last) = visible(window)
-  let children =
-    generate(first, last, fn(index) {
-      render(index) |> fixed_row(window.row_height)
+  let rows =
+    glui.keyed_list(
+      items: generate(first, last, fn(i) { i }),
+      key: fn(i) { i },
+      render: fn(i) { fixed_row(render(i), window.row_height) },
+    )
+  fixed_window(id, window, first, rows, on_wheel) |> glui.role("list")
+}
+
+/// Use a unique, stable record key so a visible row can move without remounting.
+pub fn keyed_virtual_list(
+  id: String,
+  window: Viewport,
+  key: fn(Int) -> String,
+  render: fn(Int) -> glui.Node(msg),
+  on_wheel: fn(Int) -> msg,
+) -> glui.Node(msg) {
+  let #(first, last) = visible(window)
+  let rows =
+    glui.keyed_list_by(
+      items: generate(first, last, fn(i) { i }),
+      key: key,
+      render: fn(i) { fixed_row(render(i), window.row_height) },
+    )
+  fixed_window(id, window, first, rows, on_wheel) |> glui.role("list")
+}
+
+/// A reusable prefix index. Rebuild only when keys or heights change.
+pub opaque type VariableViewport {
+  VariableViewport(
+    rows: Dict(Int, Span),
+    starts: Dict(String, Int),
+    content: Int,
+    offset: Int,
+    height: Int,
+  )
+}
+
+type Span {
+  Span(key: String, start: Int, height: Int)
+}
+
+/// Supply unique keys and measured or estimated logical pixel heights in display
+/// order. Every item occupies at least one pixel.
+pub fn variable_viewport(
+  items: List(#(String, Int)),
+  offset: Int,
+  height: Int,
+) -> VariableViewport {
+  let #(rows, starts, content) =
+    list.fold(items, #(dict.new(), dict.new(), 0), fn(acc, item) {
+      let #(rows, starts, start) = acc
+      let #(key, pixels) = item
+      let pixels = int.max(1, pixels)
+      #(
+        dict.insert(rows, dict.size(rows), Span(key, start, pixels)),
+        dict.insert(starts, key, start),
+        start + pixels,
+      )
     })
-  clipped_window(id, window, first, children, on_wheel) |> glui.role("list")
+  VariableViewport(rows, starts, content, 0, int.max(0, height))
+  |> variable_scroll(offset)
+}
+
+/// Return the clamped scroll offset in logical pixels.
+pub fn variable_offset(window: VariableViewport) -> Int {
+  window.offset
+}
+
+/// Move without rebuilding the prefix index.
+pub fn variable_scroll(
+  window: VariableViewport,
+  delta: Int,
+) -> VariableViewport {
+  let limit = int.max(0, window.content - window.height)
+  VariableViewport(..window, offset: int.clamp(window.offset + delta, 0, limit))
+}
+
+// Find the first row whose exclusive end exceeds the pixel, or the sentinel.
+fn row_at(rows: Dict(Int, Span), pixel: Int, low: Int, high: Int) -> Int {
+  case low >= high {
+    True -> low
+    False -> {
+      let mid = low + { high - low } / 2
+      let assert Ok(span) = dict.get(rows, mid)
+      case span.start + span.height <= pixel {
+        True -> row_at(rows, pixel, mid + 1, high)
+        False -> row_at(rows, pixel, low, mid)
+      }
+    }
+  }
+}
+
+/// Binary search the half-open visible range in O(log N), including partial rows.
+pub fn variable_visible(window: VariableViewport) -> #(Int, Int) {
+  let total = dict.size(window.rows)
+  let first = row_at(window.rows, window.offset, 0, total)
+  case window.height {
+    0 -> #(first, first)
+    _ -> {
+      let end = window.offset + window.height
+      let last = case end >= window.content {
+        True -> total
+        False -> row_at(window.rows, end - 1, first, total) + 1
+      }
+      #(first, last)
+    }
+  }
+}
+
+/// Keep the first visible key at its former screen position, subject to scroll
+/// bounds. If it disappeared, keep the previous absolute offset instead.
+pub fn anchor_scroll(
+  previous: VariableViewport,
+  next: VariableViewport,
+) -> VariableViewport {
+  let first =
+    row_at(previous.rows, previous.offset, 0, dict.size(previous.rows))
+  let shift = case dict.get(previous.rows, first) {
+    Ok(span) ->
+      case dict.get(next.starts, span.key) {
+        Ok(start) -> start - span.start
+        Error(_) -> 0
+      }
+    Error(_) -> 0
+  }
+  variable_scroll(next, previous.offset + shift - next.offset)
+}
+
+/// Mount only intersecting rows. The renderer receives current display indexes.
+pub fn variable_virtual_list(
+  id: String,
+  window: VariableViewport,
+  render: fn(Int) -> glui.Node(msg),
+  on_wheel: fn(Int) -> msg,
+) -> glui.Node(msg) {
+  let #(first, last) = variable_visible(window)
+  let items =
+    generate(first, last, fn(i) {
+      let assert Ok(span) = dict.get(window.rows, i)
+      #(i, span)
+    })
+  let start = case items {
+    [] -> 0
+    [#(_, span), ..] -> span.start
+  }
+  let rows =
+    glui.keyed_list_by(
+      items: items,
+      key: fn(item) { item.1.key },
+      render: fn(item) { fixed_row(render(item.0), item.1.height) },
+    )
+  clipped_window(
+    id,
+    window.height,
+    window.offset,
+    window.content,
+    start,
+    rows,
+    on_wheel,
+  )
+  |> glui.role("list")
 }
 
 /// Return the number of visual rows needed for `total` cards.
@@ -189,44 +347,64 @@ pub fn virtual_grid(
       window.height,
       window.row_height,
     )
-  let #(first, last) = visible(window)
-  let children =
-    generate(first, last, fn(line) {
+  virtual_list(
+    id,
+    window,
+    fn(line) {
       let start = line * columns
       let end = int.min(total, start + columns)
-      glui.row(generate(start, end, render))
-      |> fixed_row(window.row_height)
-      |> glui.style([s.grid(columns)])
-    })
-  clipped_window(id, window, first, children, on_wheel) |> glui.role("list")
+      glui.row(generate(start, end, render)) |> glui.style([s.grid(columns)])
+    },
+    on_wheel,
+  )
 }
 
 fn fixed_row(node: glui.Node(msg), height: Int) -> glui.Node(msg) {
   node |> glui.style([s.h_px(height), s.w_percent(100)])
 }
 
-fn clipped_window(
+fn fixed_window(
   id: String,
   window: Viewport,
   first: Int,
-  rows: List(glui.Node(msg)),
+  rows: glui.Node(msg),
   on_wheel: fn(Int) -> msg,
 ) -> glui.Node(msg) {
-  let content = window.total * window.row_height
-  let scrollbar = case content > window.height && window.height > 1 {
+  clipped_window(
+    id,
+    window.height,
+    window.offset,
+    window.total * window.row_height,
+    first * window.row_height,
+    rows,
+    on_wheel,
+  )
+}
+
+fn clipped_window(
+  id: String,
+  view_height: Int,
+  offset: Int,
+  content: Int,
+  start: Int,
+  rows: glui.Node(msg),
+  on_wheel: fn(Int) -> msg,
+) -> glui.Node(msg) {
+  let scrollbar = case content > view_height && view_height > 1 {
     False -> []
     True -> {
       let height =
         int.min(
-          window.height - 1,
-          int.max(28, window.height * window.height / content),
+          view_height - 1,
+          int.max(28, view_height * view_height / content),
         )
-      let travel = window.height - height
-      let limit = content - window.height
-      let y = { window.offset * travel + limit / 2 } / limit
+      let travel = view_height - height
+      let limit = content - view_height
+      let y = { offset * travel + limit / 2 } / limit
       let move = fn(start) {
-        let target = { int.clamp(start, 0, travel) * limit + travel / 2 } / travel
-        on_wheel(target - window.offset)
+        let target =
+          { int.clamp(start, 0, travel) * limit + travel / 2 } / travel
+        on_wheel(target - offset)
       }
       let jump = fn(raw) {
         case string.split(raw, ",") {
@@ -242,55 +420,57 @@ fn clipped_window(
       }
       [
         glui.row([])
-        |> glui.id(id <> "-track")
-        |> glui.attr("cursor", "default")
-        |> glui.on("pointer_down", jump)
-        |> glui.listen("drag", False, fn(raw) { #(jump(raw), True) })
-        |> glui.style([
-          s.absolute(),
-          s.top(0),
-          s.bottom(0),
-          s.right(0),
-          s.w_px(12),
-        ]),
+          |> glui.id(id <> "-track")
+          |> glui.attr("cursor", "default")
+          |> glui.on("pointer_down", jump)
+          |> glui.listen("drag", False, fn(raw) { #(jump(raw), True) })
+          |> glui.style([
+            s.absolute(),
+            s.top(0),
+            s.bottom(0),
+            s.right(0),
+            s.w_px(12),
+          ]),
         glui.row([])
-        |> glui.id(id <> "-thumb")
-        |> glui.attr("cursor", "default")
-        |> glui.listen("drag", False, fn(raw) {
-          // Both coordinates are local to the thumb, which moves between events.
-          case string.split(raw, ",") {
-            [_, point, _, _, _, origin] ->
-              #(move(y + parse_int(point) - parse_int(origin)), True)
-            _ -> #(on_wheel(0), False)
-          }
-        })
-        |> glui.style([
-          s.absolute(),
-          s.right(3),
-          s.top(y),
-          s.w_px(6),
-          s.h_px(height),
-          s.rounded_px(3),
-          s.bg_token_alpha("muted", 58),
-          s.hover([s.bg_token_alpha("muted", 84)]),
-          s.active([s.bg_token_alpha("text", 68)]),
-        ]),
+          |> glui.id(id <> "-thumb")
+          |> glui.attr("cursor", "default")
+          |> glui.listen("drag", False, fn(raw) {
+            // Both coordinates are local to the thumb, which moves between events.
+            case string.split(raw, ",") {
+              [_, point, _, _, _, origin] -> #(
+                move(y + parse_int(point) - parse_int(origin)),
+                True,
+              )
+              _ -> #(on_wheel(0), False)
+            }
+          })
+          |> glui.style([
+            s.absolute(),
+            s.right(3),
+            s.top(y),
+            s.w_px(6),
+            s.h_px(height),
+            s.rounded_px(3),
+            s.bg_token_alpha("muted", 58),
+            s.hover([s.bg_token_alpha("muted", 84)]),
+            s.active([s.bg_token_alpha("text", 68)]),
+          ]),
       ]
     }
   }
   c.stack([
-    glui.column(rows)
+    rows
       |> glui.style([
         s.w_percent(100),
         s.start(),
         s.stretch(),
-        s.translate(0, first * window.row_height - window.offset),
+        s.translate(0, start - offset),
       ]),
     ..scrollbar
   ])
   |> glui.id(id)
   |> glui.style([
-    s.h_px(window.height),
+    s.h_px(view_height),
     s.w_percent(100),
     s.start(),
     s.stretch(),
@@ -301,7 +481,8 @@ fn clipped_window(
       Ok(#(_, dy)) -> parse_int(dy)
       Error(_) -> 0
     }
-    #(on_wheel(delta), offset(scroll(window, delta)) != window.offset)
+    let limit = int.max(0, content - view_height)
+    #(on_wheel(delta), int.clamp(offset + delta, 0, limit) != offset)
   })
 }
 
@@ -429,11 +610,16 @@ pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
     ])
   let #(first, last) = visible(grid.window)
   let rows = case grid.window.total {
-    0 -> [empty_rows("没有记录")]
-    _ -> generate(first, last, fn(index) { grid_row(grid, index) })
+    0 -> glui.column([empty_rows("没有记录")])
+    _ ->
+      glui.keyed_list_by(
+        items: generate(first, last, fn(i) { #(i, grid.load(i)) }),
+        key: fn(item) { item.1.row.id },
+        render: fn(item) { grid_row(grid, item.0, item.1) },
+      )
   }
   let body =
-    clipped_window(grid.id <> "-rows", grid.window, first, rows, fn(delta) {
+    fixed_window(grid.id <> "-rows", grid.window, first, rows, fn(delta) {
       send(Scroll(delta))
     })
     |> glui.role("group")
@@ -447,7 +633,10 @@ pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
   |> table_layout()
 }
 
-fn grid_header(grid: Grid(row, msg), column: Column(row, msg)) -> glui.Node(msg) {
+fn grid_header(
+  grid: Grid(row, msg),
+  column: Column(row, msg),
+) -> glui.Node(msg) {
   let send = grid.on_action
   let key = column.id
   let #(sort_label, indicator) = case grid.sort {
@@ -546,8 +735,12 @@ fn resize_handle(
   ])
 }
 
-fn grid_row(grid: Grid(row, msg), index: Int) -> glui.Node(msg) {
-  let GridRow(row, selected) = grid.load(index)
+fn grid_row(
+  grid: Grid(row, msg),
+  index: Int,
+  item: GridRow(row),
+) -> glui.Node(msg) {
+  let GridRow(row, selected) = item
   let send = grid.on_action
   let toggle =
     glui.row(case selected {
@@ -588,7 +781,10 @@ fn gutter_style(node: glui.Node(msg)) -> glui.Node(msg) {
 }
 
 fn selection_gutter() -> glui.Node(msg) {
-  glui.row([]) |> glui.role("columnheader") |> glui.label("选择") |> gutter_style()
+  glui.row([])
+  |> glui.role("columnheader")
+  |> glui.label("选择")
+  |> gutter_style()
 }
 
 fn table_layout(node: glui.Node(msg)) -> glui.Node(msg) {

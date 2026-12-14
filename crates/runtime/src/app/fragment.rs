@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    rc::Rc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,11 +16,12 @@ use super::{
     style::apply_styles,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Identity {
     Root,
     Position(usize),
     Key(i64),
+    StringKey(Rc<String>),
 }
 
 // Keyed rows are contiguous in preorder. The whole range is immutable until
@@ -66,6 +68,7 @@ struct Reconciler<'a> {
     nodes: &'a [Node],
     old: Range<usize>,
     children: HashMap<(usize, Identity), usize>,
+    named: HashMap<usize, HashMap<&'a str, usize>>,
     plan: Fragment,
 }
 
@@ -87,6 +90,7 @@ impl Fragment {
             nodes,
             old,
             children: HashMap::new(),
+            named: HashMap::new(),
             plan: Fragment::default(),
         };
         builder.index_children(builder.old.clone());
@@ -168,10 +172,15 @@ impl Reconciler<'_> {
         let mut i = range.start + 1;
         while i < range.end {
             let node = &self.nodes[i];
-            self.children.insert(
-                (node.parent.expect("fragment descendant"), node.identity),
-                i,
-            );
+            let parent = node.parent.expect("fragment descendant");
+            if matches!(node.identity, Identity::Position(_)) && !node.attrs.id.is_empty() {
+                self.named
+                    .entry(parent)
+                    .or_default()
+                    .insert(&node.attrs.id, i);
+            } else {
+                self.children.insert((parent, node.identity.clone()), i);
+            }
             i += node.render.as_ref().map_or(1, |row| row.len);
         }
     }
@@ -271,7 +280,19 @@ impl Reconciler<'_> {
             (None, "")
         };
         self.budget.charge_bytes(text.len() + placeholder.len())?;
-        let previous = previous.filter(|&i| self.nodes[i].kind == kind);
+        // For ordinary children `previous` is the old parent. Resolve the
+        // sibling only after unwrapping decorations, consuming each match once.
+        let previous = match identity {
+            Identity::Position(_) => previous.and_then(|p| {
+                if attrs.id.is_empty() {
+                    self.children.remove(&(p, identity.clone()))
+                } else {
+                    self.named.get_mut(&p)?.remove(attrs.id.as_str())
+                }
+            }),
+            _ => previous,
+        }
+        .filter(|&i| self.nodes[i].kind == kind && self.nodes[i].attrs.id == attrs.id);
         let id = if let Some(i) = previous {
             self.nodes[i].id
         } else {
@@ -301,18 +322,23 @@ impl Reconciler<'_> {
 
         let mut keys = HashSet::new();
         for (position, item) in args[0].list_iter()?.enumerate() {
-            let key = if tag == ViewTag::Keyed {
-                let key = item.field(0)?.int()?;
-                ensure!(keys.insert(key), "duplicate sibling key {key}");
-                Identity::Key(key)
-            } else {
-                Identity::Position(position)
-            };
-            let before = previous.and_then(|p| self.children.get(&(p, key)).copied());
             if tag != ViewTag::Keyed {
-                self.visit(item, key, Some(index), before, depth + 1)?;
+                self.visit(
+                    item,
+                    Identity::Position(position),
+                    Some(index),
+                    previous,
+                    depth + 1,
+                )?;
                 continue;
             }
+            let (key, key_bytes) = match item.field(0)? {
+                Value::Text(text) => (Identity::StringKey(text.clone()), text.len()),
+                Value::Int(n) => (Identity::Key(*n), 0),
+                _ => bail!("expected a string or integer sibling key"),
+            };
+            ensure!(keys.insert(key.clone()), "duplicate sibling key {key:?}");
+            let before = previous.and_then(|p| self.children.remove(&(p, key.clone())));
             let renderer = item.field(1)?;
             if let Some(i) = before
                 && let Some(row) = &self.nodes[i].render
@@ -336,6 +362,7 @@ impl Reconciler<'_> {
             let root = self.plan.placed.len();
             let start = self.plan.len;
             let bytes = self.budget.bytes();
+            self.budget.charge_bytes(key_bytes)?;
             self.visit(&row, key, Some(index), before, depth + 1)?;
             self.plan.placed[root].render = Some(Row {
                 renderer: renderer.clone(),

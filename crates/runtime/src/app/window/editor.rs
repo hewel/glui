@@ -88,7 +88,8 @@ impl Editor {
         if self.current.text != value {
             self.current.text.clear();
             self.current.text.push_str(value);
-            self.undo.clear();
+            // An updated controlled value still belongs to this logical field.
+            // Only the redo branch diverged; unmount drops the whole editor.
             self.redo.clear();
             self.end_group();
             self.revision += 1;

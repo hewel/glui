@@ -251,7 +251,18 @@ impl Painter {
         }
     }
 
-    pub(crate) fn structure_changed(&mut self) {
+    pub(super) fn structure_changed(&mut self, scene: &Scene) {
+        // sync_tree drops unmounted PaintedNodes (including scroll offsets)
+        // on the next layout. Input can consult composition before that pass.
+        let live = |id: &NodeId| scene.index.contains_key(id);
+        self.selection = self.selection.filter(|(id, ..)| live(id));
+        self.scrollbar_highlight = self.scrollbar_highlight.filter(|(id, _)| live(id));
+        self.interaction.focused = self.interaction.focused.filter(live);
+        self.interaction.hovered = self.interaction.hovered.filter(live);
+        self.interaction.active = self.interaction.active.filter(live);
+        if self.preedit.as_ref().is_some_and(|p| !live(&p.id)) {
+            self.clear_preedit();
+        }
         self.structure_dirty = true;
         self.refresh_all = true;
     }

@@ -491,6 +491,10 @@ impl Input {
 
     pub(super) fn reconcile_pointer(&mut self, app: &mut App, scale: f64) -> Result<bool> {
         let mut changed = false;
+        self.pointer.prune(&app.scene);
+        self.scrollbar_hover = self
+            .scrollbar_hover
+            .filter(|(id, _)| app.scene.index.contains_key(id));
         if self
             .scrollbar_drag
             .is_some_and(|d| app.scene.blocked(d.hit.node))

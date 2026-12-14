@@ -50,7 +50,7 @@ impl Input {
         };
         match event {
             Ime::Preedit(text, cursor) => {
-                if app.dispatch(id, "ime_preedit", &text)? {
+                if app.dispatch(id, "ime_preedit", &text)? || app.focused != Some(id) {
                     app.painter.clear_preedit();
                 } else {
                     self.sync_editor(app, id);

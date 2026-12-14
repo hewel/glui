@@ -70,6 +70,160 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
     Ok(app)
 }
 
+// Echo input edits through the model. A separate update changes the visible
+// rows, like a wheel event, without changing the text shared by A and B.
+fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<App> {
+    use glui_bytecode::{Content, Function, Op, Slot, ViewTag};
+
+    let mut package = super::super::tests::editor_package();
+    package.template.sites[0].content = Content::Fragment(0);
+    package.program.slots.push(Slot {
+        function: 4,
+        reads: None,
+    });
+    let mut code = vec![
+        Op::Text(1, "move".into()),
+        Op::Eq(1, 0, 1),
+        Op::SwitchTag(1, vec![], Some(3)),
+    ];
+    for (moving, names) in [(false, &["A", "B"][..]), (true, moved)] {
+        if moving {
+            code[2] = Op::SwitchTag(1, vec![(1, code.len() as u16)], Some(3));
+        }
+        let mut rows = Vec::new();
+        for &name in names {
+            let dst = 7 + rows.len() as u16;
+            code.extend([
+                Op::Text(1, name.into()),
+                Op::Text(2, if name == "A" { "updated" } else { "same" }.into()),
+                Op::Text(3, String::new()),
+                Op::Closure(4, 3, vec![]),
+            ]);
+            let text = if name == "A" && !moving { 0 } else { 2 };
+            code.push(Op::MakeVariant(
+                5,
+                ViewTag::Input as u16,
+                vec![text, 3, 4, 3],
+            ));
+            if keyed {
+                // A new closure captures the changed subtree, not just the key.
+                code.extend([
+                    Op::List(5, vec![5], None),
+                    Op::MakeVariant(5, ViewTag::Row as u16, vec![5]),
+                    Op::Closure(6, 3, vec![5]),
+                    Op::MakeVariant(dst, 0, vec![1, 6]),
+                ]);
+            } else {
+                code.extend([
+                    Op::Text(6, "id".into()),
+                    Op::MakeVariant(6, 0, vec![6, 1]),
+                    Op::MakeVariant(dst, ViewTag::Decorated as u16, vec![5, 6]),
+                ]);
+            }
+            rows.push(dst);
+        }
+        let tag = if keyed {
+            ViewTag::Keyed
+        } else {
+            ViewTag::Column
+        };
+        code.extend([
+            Op::List(0, rows, None),
+            Op::MakeVariant(0, tag as u16, vec![0]),
+            Op::Return(0),
+        ]);
+    }
+    package.program.functions.push(Function {
+        name: "rows".into(),
+        arity: 1,
+        registers: 10,
+        code,
+        locations: vec![],
+    });
+    let effects = crate::app::Effects::at(&package.namespace, storage)?;
+    App::new(package, None, 1, effects, "test")
+}
+
+#[test]
+fn scrolling_one_row_or_shifting_named_inputs_never_transfers_undo() -> Result<()> {
+    use super::super::pointer::Press;
+    for keyed in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut app = list_app(dir.path(), keyed, &["B", "C"])?;
+        let mut input = Input::headless();
+        let stride = if keyed { 2 } else { 1 };
+        let a = app.scene.nodes[stride].id;
+        let b = app.scene.nodes[2 * stride].id;
+        input.focus_headless(&mut app, Some(a))?;
+        input.fill(&mut app, a, "same")?;
+        assert_eq!(
+            app.scene.node(a).unwrap().text,
+            app.scene.node(b).unwrap().text
+        );
+        input.pointer.hover = Some(a);
+        input.pointer.hit = Some(a);
+        input.pointer.press(Press::new(
+            MouseButton::Left,
+            None,
+            a,
+            a,
+            Position::default(),
+            (0., 0.),
+        ));
+        app.hovered = Some(a);
+        app.pressed = Some(a);
+        app.painter.set_preedit(a, "文".into(), None);
+        input.ime.field = Some(a);
+
+        app.update(glui_vm::Value::string("move"))?;
+        assert_eq!((app.hovered, app.focused, app.pressed), (None, None, None));
+        input.settle_headless(&mut app)?;
+        assert_eq!(app.scene.nodes[stride].id, b);
+        assert!(app.scene.node(a).is_none());
+        assert!(!input.editors.contains_key(&a));
+        assert!(input.pointer.pressed.is_empty());
+        assert_eq!(
+            (input.pointer.hit, input.pointer.hover, input.ime.field),
+            (None, None, None)
+        );
+        assert!(!app.painter.is_composing());
+        input.focus_headless(&mut app, Some(b))?;
+        input.press(&mut app, "Ctrl+Z")?;
+        assert_eq!(app.scene.node(b).unwrap().text, "same");
+        assert_eq!(app.model.text()?, "move");
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_keyed_subtree_keeps_focus_selection_and_undo_after_prepend_and_reorder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = list_app(dir.path(), true, &["C", "B", "A"])?;
+    let mut input = Input::headless();
+    let row = app.scene.nodes[1].id;
+    let a = app.scene.nodes[2].id;
+    input.focus_headless(&mut app, Some(a))?;
+    input.fill(&mut app, a, "same")?;
+    input.press(&mut app, "Shift+ArrowLeft")?;
+    assert_eq!(input.selection(&app, a), Some((4, 3)));
+    app.painter.set_preedit(a, "文".into(), None);
+    input.ime.field = Some(a);
+
+    app.update(glui_vm::Value::string("move"))?;
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.scene.nodes[5].id, row);
+    assert_eq!(app.scene.nodes[6].id, a);
+    assert_eq!(app.scene.nodes[6].text, "updated");
+    assert_eq!(app.focused, Some(a));
+    assert_eq!(input.selection(&app, a), Some((4, 3)));
+    assert_eq!(input.ime.field, Some(a));
+    assert!(app.painter.is_composing());
+    app.painter.clear_preedit();
+    input.press(&mut app, "Ctrl+Z")?;
+    assert_eq!(app.scene.node(a).unwrap().text, "unsaved");
+    Ok(())
+}
+
 #[test]
 fn stopped_keys_skip_defaults_but_release_still_bubbles() -> Result<()> {
     use crate::app::events::Handler;
