@@ -8,7 +8,9 @@ use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 
 use super::window::input::{Input, activate};
-use super::{App, Headless, Kind, NodeId, Scene, access};
+use super::{
+    App, FrameProfile, Headless, Kind, NodeId, Scene, Stage, access, profile::StageCounters,
+};
 
 mod fixture;
 
@@ -26,15 +28,18 @@ fn step_frame(app: &mut App, elapsed: &mut Duration) -> Result<()> {
 
 fn paint(app: &mut App, renderer: &mut VelloCpuImageRenderer, pixels: &mut Vec<u8>) {
     let start = Instant::now();
+    let present = app.painter.profile().enter(Stage::CpuPresent);
     renderer.reset();
     renderer.render_to_vec(
         |target| {
+            let _encode = app.painter.profile().enter(Stage::SceneEncode);
             app.painter
                 .paint(&app.scene, target, app.size, 1.0, app.hovered, None, None);
             app.overlay(target, 1.0);
         },
         pixels,
     );
+    drop(present);
     app.frame_elapsed(start.elapsed());
 }
 
@@ -244,6 +249,9 @@ pub(super) fn run(
         Headless::Snapshot(path) => return snapshot(&app, &pixels, path),
         Headless::Bench => {
             let mut times = [0_u64; 15];
+            let mut stages = [StageCounters::default(); 15];
+            let profile = FrameProfile::enabled();
+            app.painter.set_profile(profile.clone());
             let control = app
                 .scene
                 .nodes
@@ -258,20 +266,36 @@ pub(super) fn run(
                 .map(|n| n.id);
             for (i, sample) in times.iter_mut().enumerate() {
                 let start = Instant::now();
+                let update = profile.enter(Stage::Update);
                 app.hovered = control.filter(|_| i % 2 == 0);
                 if let Some(id) = scroll {
                     app.dispatch(id, "wheel", if i % 2 == 0 { "0,120" } else { "0,-120" })?;
                 }
                 step_frame(&mut app, &mut elapsed)?;
+                drop(update);
                 paint(&mut app, &mut renderer, &mut pixels);
                 *sample = start.elapsed().as_micros() as u64;
+                stages[i] = profile.take();
             }
             times.sort_unstable();
+            let median = |get: fn(&StageCounters) -> u64| {
+                let mut values = stages.each_ref().map(get);
+                values.sort_unstable();
+                values[values.len() / 2]
+            };
             println!(
                 "{}",
                 serde_json::json!({"application":app.namespace, "nodes":app.scene.nodes.len(),
                 "backend":"Vello CPU RGBA", "operation": if scroll.is_some() { "wheel" } else { "hover" },
-                "size":app.size,"frames":times.len(),"median_us":times[times.len()/2],"max_us":times.last()})
+                "size":app.size,"frames":times.len(),"median_us":times[times.len()/2],"max_us":times.last(),
+                "p95_us":times[(times.len()*95).div_ceil(100)-1],
+                "update_us":median(|c| c.us(Stage::Update)),
+                "layout_us":median(|c| c.us(Stage::Layout)),
+                "scene_encode_us":median(|c| c.us(Stage::SceneEncode)),
+                "present_us":median(|c| c.us(Stage::CpuPresent)),
+                "nodes_styled":median(|c| c.nodes_styled),
+                "nodes_style_changed":median(|c| c.nodes_style_changed),
+                "text_shaped":median(|c| c.text_shaped)})
             );
             return Ok(());
         }

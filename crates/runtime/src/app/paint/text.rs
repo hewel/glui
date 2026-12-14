@@ -94,6 +94,7 @@ fn decode_spans(
 
 #[derive(Default)]
 pub(super) struct Shaper {
+    pub(super) profile: crate::app::FrameProfile,
     fonts: FontContext,
     #[cfg(target_os = "linux")]
     latin_fallback_cached: bool,
@@ -238,6 +239,7 @@ impl Shaper {
             }
         }
         builder.build_into(layout, value);
+        self.profile.count(|c| c.text_shaped += 1);
         layout.set_alignment(
             match style.align {
                 TextAlign::Left => Alignment::Left,

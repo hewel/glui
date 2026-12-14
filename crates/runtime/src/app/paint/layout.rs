@@ -8,6 +8,7 @@ use taffy::{
 };
 
 use super::{Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText, focusable};
+use crate::app::Stage;
 use crate::app::style::{Overflow, Resolved, TextWrap};
 
 mod geometry;
@@ -167,6 +168,7 @@ impl Painter {
             self.visible.clear();
             return;
         };
+        let style_pass = self.profile().enter(Stage::Style);
         let mut pass = LayoutPass {
             root,
             viewport,
@@ -192,6 +194,7 @@ impl Painter {
         } else {
             self.apply_changes(scene, &mut pass, previous);
         }
+        drop(style_pass);
         if pass.refresh_sources {
             self.assets.trim();
         }
@@ -204,6 +207,7 @@ impl Painter {
         }
         self.editor_dirty = true;
         let nodes = &mut self.nodes;
+        let measure = self.shaper.profile.enter(Stage::Taffy);
         self.tree
             .compute_layout_with_measure(
                 nodes[&root].taffy,
@@ -249,6 +253,8 @@ impl Painter {
             )
             .unwrap();
 
+        drop(measure);
+        let _geometry = self.profile().enter(Stage::Geometry);
         for node in &scene.nodes {
             let item = self.nodes.get_mut(&node.id).unwrap();
             let layout = self.tree.layout(item.taffy).unwrap();
@@ -384,6 +390,12 @@ impl Painter {
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
         let style_changed = resolved.as_ref().is_some_and(|style| *style != item.style);
+        if resolve {
+            self.shaper.profile.count(|c| {
+                c.nodes_styled += 1;
+                c.nodes_style_changed += u64::from(style_changed);
+            });
+        }
         // Stacking also changes the placement of direct children, even when
         // the inherited text and palette are unchanged.
         item.inherited_changed = disabled != item.disabled
@@ -432,6 +444,7 @@ impl Painter {
             || (!node.attrs.spans.is_empty() && !item.style.inherits_like(style))
             || item.kind != Some(node.kind);
         if needs_rebuild {
+            let _measure = self.shaper.profile.enter(Stage::Taffy);
             let wrap = wraps(node, style);
             // Without wrapping the measured size is independent of the parent
             // constraints. Equal metrics leave all of Taffy's cached answers valid.
@@ -515,6 +528,7 @@ impl Painter {
         }
         let propagate = item.inherited_changed;
         if geometry_changed && !pass.layout_changed {
+            let _geometry = self.profile().enter(Stage::Geometry);
             pass.geometry_changed = true;
             let mut next = Some(node.id);
             while let Some(id) = next {

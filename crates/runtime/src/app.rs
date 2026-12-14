@@ -16,6 +16,7 @@ pub(crate) mod effects;
 mod events;
 mod fragment;
 mod paint;
+mod profile;
 mod renderer;
 mod smoke;
 mod style;
@@ -28,6 +29,7 @@ mod window;
 use effects::Effects;
 use events::Attributes;
 use fragment::{Fragment, Identity};
+use profile::{FrameProfile, Stage};
 use style::Style;
 type NodeId = u64;
 
@@ -534,6 +536,7 @@ impl App {
     }
 
     fn update(&mut self, msg: Value) -> Result<()> {
+        let _update = self.painter.profile().enter(Stage::Update);
         let start = self.tools.enabled().then(Instant::now);
         let transition = self
             .vm
@@ -573,6 +576,7 @@ impl App {
             }
         }
         let mut budget = budget::Budget::new(count, bytes)?;
+        budget.profile = self.painter.profile().clone();
         for &slot in &self.deps.dirty {
             let function = self.vm.program().slots[slot].function;
             let value = self
@@ -587,6 +591,7 @@ impl App {
                 Target::Click(site) => Change::Click(site, value),
                 Target::Input(site) => Change::Input(site, value),
                 Target::Fragment(site) => {
+                    let _fragment = budget.profile.enter(Stage::Fragment);
                     let range = self.scene.range(site);
                     let parent = self.scene.nodes[range.start].parent;
                     let fragment = Fragment::plan(
@@ -608,6 +613,7 @@ impl App {
     }
 
     fn publish(&mut self, next: Value) {
+        let _commit = self.painter.profile().enter(Stage::SceneCommit);
         self.model = next;
         self.scene.bytes = self.pending_bytes;
         // A later fragment may use offsets from the old tree. Commit right-to-left.
@@ -809,6 +815,7 @@ impl App {
                 let effects = self.effects.replacement(&package.namespace)?;
                 let mut next = Self::new(package, previous, self.next_id, effects, "main")?;
                 next.windows = Rc::clone(&self.windows);
+                next.painter.set_profile(self.painter.profile().clone());
                 next.enable_tools();
                 next.tools.inherit(&self.tools);
                 next.dev = self.dev.take();

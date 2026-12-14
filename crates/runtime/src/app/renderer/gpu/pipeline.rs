@@ -12,7 +12,8 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"GPU1";
 
 pub(super) fn renderer(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Option<vello::Renderer> {
-    let start = Instant::now();
+    let perf = env::var("GLUI_PERF").ok();
+    let start = matches!(perf.as_deref(), Some("1" | "json")).then(Instant::now);
     let path = cache_path(device, info);
     let data = path.as_deref().and_then(load);
     let cache = path.as_ref().map(|_| {
@@ -44,17 +45,28 @@ pub(super) fn renderer(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Optio
     {
         let _ = store(path, &updated);
     }
-    if env::var("GLUI_PERF").as_deref() == Ok("1") {
-        eprintln!(
-            "Glui perf: pipeline_cache={} loaded_bytes={} pipeline_ms={:.2}",
-            if path.is_some() {
-                "enabled"
-            } else {
-                "unavailable"
-            },
-            data.as_ref().map_or(0, Vec::len),
-            start.elapsed().as_secs_f64() * 1000.0
-        );
+    if let Some(start) = start {
+        if perf.as_deref() == Some("json") {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "type": "pipeline", "pipeline_cache": path.is_some(),
+                    "loaded_bytes": data.as_ref().map_or(0, Vec::len),
+                    "pipeline_us": start.elapsed().as_micros()
+                })
+            );
+        } else {
+            eprintln!(
+                "Glui perf: pipeline_cache={} loaded_bytes={} pipeline_ms={:.2}",
+                if path.is_some() {
+                    "enabled"
+                } else {
+                    "unavailable"
+                },
+                data.as_ref().map_or(0, Vec::len),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
     }
     Some(renderer)
 }

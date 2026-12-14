@@ -124,6 +124,18 @@ impl Fragment {
         // A fragment replaces its site, not the ancestors in the template.
         let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
         builder.visit(value, Identity::Root, parent, previous, depth)?;
+        // Matched keys were consumed. Unmatched rows are disjoint because
+        // index_children skips their descendants, including nested lists.
+        builder.budget.profile.count(|counts| {
+            for &i in builder.children.values() {
+                if let Some(row) = &nodes[i].render {
+                    counts.rows_removed += nodes[i..i + row.len]
+                        .iter()
+                        .filter(|node| node.render.is_some())
+                        .count() as u64;
+                }
+            }
+        });
         Ok(builder.plan)
     }
 
@@ -407,11 +419,16 @@ impl Reconciler<'_> {
                         parent: index,
                     });
                     self.plan.len += row.len;
+                    self.budget.profile.count(|c| c.rows_reused += 1);
                     continue;
                 }
                 self.index_children(old);
             }
-            let row = self.vm.render_row(renderer)?;
+            let row = {
+                let _eval = self.budget.profile.enter(super::Stage::RowEval);
+                self.vm.render_row(renderer)?
+            };
+            self.budget.profile.count(|c| c.rows_created += 1);
             let root = self.plan.placed.len();
             let start = self.plan.len;
             let bytes = self.budget.bytes();

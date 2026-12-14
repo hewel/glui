@@ -240,6 +240,14 @@ impl Default for Painter {
 }
 
 impl Painter {
+    pub(super) fn profile(&self) -> &super::FrameProfile {
+        &self.shaper.profile
+    }
+
+    pub(super) fn set_profile(&mut self, profile: super::FrameProfile) {
+        self.shaper.profile = profile;
+    }
+
     pub(crate) fn invalidate(&mut self, id: NodeId) {
         self.mark_changed(id, true);
     }
@@ -405,6 +413,7 @@ impl Painter {
     }
 
     pub(super) fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
+        let _layout = self.profile().enter(super::Stage::Layout);
         let generation = crate::resources::generation();
         if self.resource_generation != Some(generation) {
             self.resource_generation = Some(generation);

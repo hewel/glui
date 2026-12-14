@@ -246,6 +246,7 @@ impl App {
         self.vm.begin();
         if self.tools.live.is_none() {
             // Keep the entire live tree, scroll positions and cached layout.
+            let profile = self.painter.profile().clone();
             // Resume must not depend on a fresh successful VM evaluation.
             self.tools.live = Some(Box::new(Live {
                 model: std::mem::replace(&mut self.model, next),
@@ -255,6 +256,7 @@ impl App {
                 focused: self.focused.take(),
                 pressed: self.pressed.take(),
             }));
+            self.painter.set_profile(profile);
             if let Err(error) = self.mount(&self.template.clone()) {
                 self.resume_live();
                 return Err(error);

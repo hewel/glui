@@ -90,6 +90,7 @@ impl Painter {
     }
 
     pub(in crate::app::paint) fn update_visible(&mut self) {
+        let _geometry = self.profile().enter(crate::app::Stage::Geometry);
         let scale = self.viewport.unwrap().1;
         for id in self.visible.drain(..) {
             if let Some(item) = self.nodes.get_mut(&id) {

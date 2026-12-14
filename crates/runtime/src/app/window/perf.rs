@@ -4,28 +4,86 @@ use std::time::{Duration, Instant};
 
 use winit::{event::WindowEvent, window::WindowId};
 
+use crate::app::{FrameProfile, Stage::*, profile::StageCounters};
+use serde_json::{Value, json};
+
+const LONG: usize = 2048;
+
+#[derive(Clone, Copy)]
+struct Sample {
+    frame: Duration,
+    input: Option<Duration>,
+    stages: StageCounters,
+}
+
+#[derive(Default)]
+struct Reliability {
+    skipped_frames: u64,
+    skipped_duration: Duration,
+    device_losses: u64,
+    cpu_fallbacks: u64,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct Stats {
+    samples: usize,
+    p50: u64,
+    p95: u64,
+    p99: u64,
+    max: u64,
+}
+
+fn stats(values: &mut [u64]) -> Option<Stats> {
+    values.sort_unstable();
+    let max = *values.last()?;
+    let samples = values.len();
+    let rank = |p: usize| values[(samples * p).div_ceil(100) - 1];
+    Some(Stats {
+        samples,
+        p50: rank(50),
+        p95: rank(95),
+        p99: rank(99),
+        max,
+    })
+}
+
 const BATCH: usize = 120;
 
 pub(super) struct Metrics {
     window: WindowId,
     backend: Option<&'static str>,
     pending: Option<Instant>,
-    frames: Vec<Duration>,
-    inputs: Vec<Duration>,
+    pub(super) profile: FrameProfile,
+    json: bool,
+    batch: Vec<Sample>,
+    steady: Vec<Sample>,
+    cursor: usize,
+    cold: Option<Duration>,
+    reliability: Reliability,
 }
 
 impl Metrics {
     pub(super) fn from_env(window: WindowId) -> Option<Self> {
-        (std::env::var("GLUI_PERF").as_deref() == Ok("1")).then(|| Self::new(window))
+        let json = match std::env::var("GLUI_PERF").as_deref() {
+            Ok("1") => false,
+            Ok("json") => true,
+            _ => return None,
+        };
+        Some(Self::new(window, json))
     }
 
-    fn new(window: WindowId) -> Self {
+    fn new(window: WindowId, json: bool) -> Self {
         Self {
             window,
             backend: None,
             pending: None,
-            frames: Vec::with_capacity(BATCH),
-            inputs: Vec::with_capacity(BATCH),
+            profile: FrameProfile::enabled(),
+            json,
+            batch: Vec::with_capacity(BATCH),
+            steady: Vec::with_capacity(LONG),
+            cursor: 0,
+            cold: None,
+            reliability: Reliability::default(),
         }
     }
 
@@ -49,57 +107,189 @@ impl Metrics {
         self.pending.get_or_insert(received);
     }
 
-    pub(super) fn presented(&mut self, gpu: bool, started: Instant, finished: Instant) {
+    pub(super) fn backend(&mut self, gpu: bool) {
         let backend = if gpu { "gpu" } else { "cpu" };
         if self.backend != Some(backend) {
-            self.report();
+            self.flush();
             self.backend = Some(backend);
-            eprintln!("Glui perf: {:?} renderer={backend}", self.window);
-        }
-        self.frames.push(finished - started);
-        if let Some(received) = self.pending.take() {
-            self.inputs.push(finished - received);
-        }
-        if self.frames.len() == BATCH {
-            self.report();
+            if !self.json {
+                eprintln!("Glui perf: {:?} renderer={backend}", self.window);
+            }
         }
     }
 
-    fn report(&mut self) {
-        if self.frames.is_empty() {
+    #[cfg(feature = "gpu")]
+    pub(super) fn skipped(&mut self, elapsed: Duration) {
+        self.reliability.skipped_frames += 1;
+        self.reliability.skipped_duration += elapsed;
+        self.profile.take();
+    }
+
+    pub(super) fn presented(&mut self, gpu: bool, started: Instant, finished: Instant) {
+        self.backend(gpu);
+        let sample = Sample {
+            frame: finished - started,
+            input: self.pending.take().map(|received| finished - received),
+            stages: self.profile.take(),
+        };
+        if self.cold.is_none() {
+            self.cold = Some(sample.frame);
+        } else if self.steady.len() < LONG {
+            self.steady.push(sample);
+        } else {
+            self.steady[self.cursor] = sample;
+            self.cursor = (self.cursor + 1) % LONG;
+        }
+        self.batch.push(sample);
+        if self.batch.len() == BATCH {
+            self.report_batch();
+        }
+    }
+
+    fn report_batch(&mut self) {
+        if self.batch.is_empty() {
             return;
         }
-        let (median, p95) = percentiles(&mut self.frames);
         let backend = self.backend.unwrap();
-        eprint!(
-            "Glui perf: {:?} renderer={backend} frames={} frame_ms p50={median:.2} p95={p95:.2}",
-            self.window,
-            self.frames.len(),
+        let mut values: Vec<_> = self
+            .batch
+            .iter()
+            .map(|s| s.frame.as_micros() as u64)
+            .collect();
+        let frame = stats(&mut values).unwrap();
+        values.clear();
+        values.extend(
+            self.batch
+                .iter()
+                .filter_map(|s| s.input.map(|d| d.as_micros() as u64)),
         );
-        if self.inputs.is_empty() {
-            eprintln!(" input_frames=0");
-        } else {
-            let (median, p95) = percentiles(&mut self.inputs);
+        let input = stats(&mut values);
+        if self.json {
             eprintln!(
-                " input_frames={} input_ms p50={median:.2} p95={p95:.2}",
-                self.inputs.len(),
+                "{}",
+                json!({"type":"batch", "window":format!("{:?}",self.window),
+                "backend":backend,"frame_us":frame,"input_us":input})
             );
+        } else {
+            let ms = |us: u64| us as f64 / 1000.;
+            eprint!(
+                "Glui perf: {:?} renderer={backend} frames={} frame_ms p50={:.2} p95={:.2}",
+                self.window,
+                frame.samples,
+                ms(frame.p50),
+                ms(frame.p95)
+            );
+            if let Some(input) = input {
+                eprintln!(
+                    " input_frames={} input_ms p50={:.2} p95={:.2}",
+                    input.samples,
+                    ms(input.p50),
+                    ms(input.p95)
+                );
+            } else {
+                eprintln!(" input_frames=0");
+            }
         }
-        self.frames.clear();
-        self.inputs.clear();
+        self.batch.clear();
+    }
+
+    fn summary(&self, backend: &str) -> Value {
+        let mut values: Vec<_> = self
+            .steady
+            .iter()
+            .map(|s| s.frame.as_micros() as u64)
+            .collect();
+        let frame = stats(&mut values);
+        values.clear();
+        values.extend(
+            self.steady
+                .iter()
+                .filter_map(|s| s.input.map(|d| d.as_micros() as u64)),
+        );
+        let input = stats(&mut values);
+        let mut metric = |get: fn(&StageCounters) -> u64| {
+            values.clear();
+            values.extend(self.steady.iter().map(|s| get(&s.stages)));
+            stats(&mut values).map(|s| json!({"p50":s.p50,"p95":s.p95}))
+        };
+        let r = &self.reliability;
+        json!({
+            "type":"steady", "window":format!("{:?}", self.window), "backend":backend,
+            "cold_frame_us":self.cold.map(|d| d.as_micros()), "samples":self.steady.len(),
+            "frame_us":frame, "input_us":input,
+            "skipped_frames":r.skipped_frames, "skipped_duration_us":r.skipped_duration.as_micros(),
+            "device_losses":r.device_losses, "cpu_fallbacks":r.cpu_fallbacks,
+            "stages":{
+                "update_us":metric(|c| c.us(Update)),
+                "update_nested":{
+                    "row_eval_us":metric(|c| c.us(RowEval)),
+                    "fragment_us":metric(|c| c.us(Fragment)),
+                    "scene_commit_us":metric(|c| c.us(SceneCommit))
+                },
+                "layout_us":metric(|c| c.us(Layout)),
+                "layout_nested":{
+                    "style_us":metric(|c| c.us(Style)),
+                    "taffy_us":metric(|c| c.us(Taffy)),
+                    "geometry_us":metric(|c| c.us(Geometry))
+                },
+                "scene_encode_us":metric(|c| c.us(SceneEncode)),
+                "acquire_us":metric(|c| c.us(Acquire)),
+                "render_submit_us":metric(|c| c.us(RenderSubmit)),
+                "present_return_us":metric(|c| c.us(PresentReturn)),
+                "cpu_present_us":metric(|c| c.us(CpuPresent))
+            },
+            "work":{
+                "rows_created":metric(|c| c.rows_created),
+                "rows_reused":metric(|c| c.rows_reused),
+                "rows_removed":metric(|c| c.rows_removed),
+                "nodes_styled":metric(|c| c.nodes_styled),
+                "nodes_style_changed":metric(|c| c.nodes_style_changed),
+                "text_shaped":metric(|c| c.text_shaped)
+            }
+        })
+    }
+
+    // Faults belong to the backend that failed, not the successful repaint.
+    fn flush(&mut self) {
+        let Some(backend) = self.backend else { return };
+        let (losses, fallbacks) = self.profile.take_faults();
+        self.reliability.device_losses += losses;
+        self.reliability.cpu_fallbacks += fallbacks;
+        self.report_batch();
+        let summary = self.summary(backend);
+        if self.json {
+            eprintln!("{summary}");
+        } else {
+            eprintln!(
+                "Glui perf: {:?} renderer={backend} steady samples={} cold_frame_us={} frame_us={} input_us={} skipped_frames={} skipped_duration_us={} device_losses={} cpu_fallbacks={}",
+                self.window,
+                self.steady.len(),
+                summary["cold_frame_us"],
+                summary["frame_us"],
+                summary["input_us"],
+                summary["skipped_frames"],
+                summary["skipped_duration_us"],
+                summary["device_losses"],
+                summary["cpu_fallbacks"]
+            );
+            if !self.steady.is_empty() {
+                eprintln!(
+                    "Glui perf: stages={} work={}",
+                    summary["stages"], summary["work"]
+                );
+            }
+        }
+        self.steady.clear();
+        self.cursor = 0;
+        self.cold = None;
+        self.reliability = Reliability::default();
     }
 }
 
 impl Drop for Metrics {
     fn drop(&mut self) {
-        self.report();
+        self.flush();
     }
-}
-
-fn percentiles(samples: &mut [Duration]) -> (f64, f64) {
-    samples.sort_unstable();
-    let ms = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.0;
-    (ms(50), ms(95))
 }
 
 #[cfg(test)]
@@ -108,21 +298,21 @@ mod tests {
 
     #[test]
     fn coalesced_input_counts_once_and_includes_queue_time_but_not_idle_frames() {
-        let mut m = Metrics::new(WindowId::from_raw(1));
+        let mut m = Metrics::new(WindowId::from_raw(1), false);
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         m.queue_input(start);
         m.queue_input(at(5));
         m.presented(true, at(9), at(12));
         m.presented(true, at(100), at(102));
-        assert_eq!(m.inputs, [Duration::from_millis(12)]);
-        assert_eq!(
-            m.frames,
-            [Duration::from_millis(3), Duration::from_millis(2)]
-        );
+        assert_eq!(m.batch[0].input, Some(Duration::from_millis(12)));
+        assert_eq!(m.batch[1].input, None);
+        assert_eq!(m.batch[0].frame, Duration::from_millis(3));
+        assert_eq!(m.batch[1].frame, Duration::from_millis(2));
         m.queue_input(at(103));
         m.presented(false, at(104), at(108));
-        assert_eq!(m.inputs, [Duration::from_millis(5)]);
+        assert_eq!(m.batch[0].input, Some(Duration::from_millis(5)));
+        assert!(m.steady.is_empty());
     }
 
     #[cfg(feature = "gpu")]
@@ -130,7 +320,7 @@ mod tests {
     fn skipped_frames_back_off_and_keep_the_oldest_input_until_presented() {
         use super::super::{PresentStatus::*, Presentation};
 
-        let mut metrics = Metrics::new(WindowId::from_raw(1));
+        let mut metrics = Metrics::new(WindowId::from_raw(1), false);
         let mut state = Presentation::default();
         let input = Instant::now();
         metrics.queue_input(input);
@@ -149,10 +339,12 @@ mod tests {
             now = due;
             metrics.queue_input(now);
         }
-        assert!(metrics.frames.is_empty() && metrics.inputs.is_empty());
+        assert!(metrics.batch.is_empty());
+        assert_eq!(metrics.reliability.skipped_frames, 20);
+        assert_eq!(metrics.reliability.skipped_duration, frame * 20);
         assert!(state.finish(Presented, Some(&mut metrics), true, now, now + frame));
-        assert_eq!(metrics.frames, [frame]);
-        assert_eq!(metrics.inputs, [now + frame - input]);
+        assert_eq!(metrics.batch[0].frame, frame);
+        assert_eq!(metrics.batch[0].input, Some(now + frame - input));
         assert!(state.deadline.is_none());
         assert!(!state.finish(SkippedRetry, None, true, now, now + frame));
         assert!(state.deadline.unwrap() < now + frame + delay);
@@ -168,7 +360,7 @@ mod tests {
             (1, DeviceLost, false),
             (0, DeviceLost, true),
         ] {
-            let mut metrics = Metrics::new(WindowId::from_raw(1));
+            let mut metrics = Metrics::new(WindowId::from_raw(1), false);
             let mut state = Presentation::default();
             let start = Instant::now();
             let mut now = start;
@@ -177,14 +369,16 @@ mod tests {
                 metrics.queue_input(now);
                 let end = now + Duration::from_millis(2);
                 let status = if i == skips { last } else { SkippedRetry };
-                let result = status.or_cpu(|| {
+                metrics.backend(true);
+                let result = status.or_cpu(&metrics.profile, || {
                     repaints += 1;
                     anyhow::ensure!(!fail, "CPU surface unavailable");
                     Ok(())
                 });
                 if status == DeviceLost && fail {
                     assert_eq!(result.unwrap_err().to_string(), "CPU surface unavailable");
-                    assert!(metrics.frames.is_empty() && metrics.inputs.is_empty());
+                    assert!(metrics.batch.is_empty());
+                    assert_eq!(metrics.profile.take_faults(), (1, 0));
                     assert_eq!(metrics.pending, Some(start));
                     break;
                 }
@@ -192,8 +386,8 @@ mod tests {
                     state.finish(result.unwrap(), Some(&mut metrics), repaints == 0, now, end);
                 assert_eq!(presented, i == skips);
                 if presented {
-                    assert_eq!(metrics.inputs, [end - start]);
-                    assert_eq!(metrics.frames, [end - now]);
+                    assert_eq!(metrics.batch[0].input, Some(end - start));
+                    assert_eq!(metrics.batch[0].frame, end - now);
                     assert!(state.deadline.is_none());
                 } else {
                     now = end + Duration::from_millis(16 << i.min(5));
@@ -207,9 +401,56 @@ mod tests {
     }
 
     #[test]
-    fn nearest_rank_p95_excludes_the_slowest_of_twenty_frames() {
-        let mut frames: Vec<_> = (1..=20).rev().map(Duration::from_millis).collect();
-        assert_eq!(percentiles(&mut frames), (10.0, 19.0));
-        assert_eq!(percentiles(&mut frames[..1]), (1.0, 1.0));
+    fn disabled_environment_creates_no_metrics() {
+        // Avoid mutating process-wide environment while other tests run.
+        if std::env::var_os("GLUI_PERF").is_some() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env_remove("GLUI_PERF")
+                .arg("disabled_environment_creates_no_metrics")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        } else {
+            assert!(Metrics::from_env(WindowId::from_raw(1)).is_none());
+        }
+    }
+
+    #[test]
+    fn nearest_rank_and_wrapped_steady_window_exclude_cold_frame() {
+        let mut batch: Vec<_> = (1..=BATCH as u64).rev().collect();
+        assert_eq!(
+            stats(&mut batch).unwrap(),
+            Stats {
+                samples: 120,
+                p50: 60,
+                p95: 114,
+                p99: 119,
+                max: 120
+            }
+        );
+        let mut m = Metrics::new(WindowId::from_raw(1), true);
+        let start = Instant::now();
+        m.presented(true, start, start + Duration::from_secs(1));
+        for us in 1..=2050 {
+            m.profile.count(|c| c.rows_reused = us);
+            m.presented(true, start, start + Duration::from_micros(us));
+            if us == 2048 {
+                let summary = m.summary("gpu");
+                assert_eq!(summary["cold_frame_us"], 1_000_000);
+                assert_eq!(
+                    summary["frame_us"],
+                    json!({"samples":2048,"p50":1024,"p95":1946,"p99":2028,"max":2048})
+                );
+            }
+        }
+        let summary = m.summary("gpu");
+        assert_eq!(
+            summary["frame_us"],
+            json!({"samples":2048,"p50":1026,"p95":1948,"p99":2030,"max":2050})
+        );
+        assert_eq!(
+            summary["work"]["rows_reused"],
+            json!({"p50":1026,"p95":1948})
+        );
     }
 }

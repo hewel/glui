@@ -13,7 +13,7 @@ use wgpu_context::{
     WGPUContext,
 };
 
-use super::{Handle, PresentStatus};
+use super::{FrameProfile, Handle, PresentStatus, Stage};
 
 mod pipeline;
 
@@ -104,12 +104,14 @@ impl Gpu {
         &mut self,
         width: u32,
         height: u32,
+        profile: &FrameProfile,
         draw: impl FnOnce(&mut VelloScenePainter<'_, '_>),
         notify: impl FnOnce(),
     ) -> PresentStatus {
         if self.lost.load(Ordering::Acquire) {
             return PresentStatus::DeviceLost;
         }
+        let acquire = profile.enter(Stage::Acquire);
         let surface = &mut self.surface;
         if (surface.config.width, surface.config.height) != (width, height) {
             surface.resize(width, height);
@@ -123,8 +125,13 @@ impl Gpu {
             surface.clear_surface_texture();
             return self.finish(PresentStatus::SkippedRetry);
         };
-        self.scene.reset();
-        draw(&mut VelloScenePainter::new(&mut self.scene));
+        drop(acquire);
+        {
+            let _encode = profile.enter(Stage::SceneEncode);
+            self.scene.reset();
+            draw(&mut VelloScenePainter::new(&mut self.scene));
+        }
+        let submit = profile.enter(Stage::RenderSubmit);
         if self
             .renderer
             .render_to_texture(
@@ -143,6 +150,8 @@ impl Gpu {
         {
             return PresentStatus::DeviceLost;
         }
+        drop(submit);
+        let _present = profile.enter(Stage::PresentReturn);
         notify();
         if surface.maybe_blit_and_present().is_err() {
             return self.finish(PresentStatus::SkippedRetry);

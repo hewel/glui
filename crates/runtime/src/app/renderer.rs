@@ -5,6 +5,8 @@ use anyrender::{ImageRenderer, PaintScene, Scene, WindowHandle, recording::Rende
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Rect, Shape};
 
+use super::{FrameProfile, Stage};
+
 #[cfg(feature = "gpu")]
 mod gpu;
 
@@ -19,9 +21,18 @@ pub(super) enum PresentStatus {
 
 #[cfg(feature = "gpu")]
 impl PresentStatus {
-    pub(super) fn or_cpu(self, fallback: impl FnOnce() -> Result<()>) -> Result<Self> {
+    pub(super) fn or_cpu(
+        self,
+        profile: &FrameProfile,
+        fallback: impl FnOnce() -> Result<()>,
+    ) -> Result<Self> {
         match self {
-            Self::DeviceLost => fallback().map(|()| Self::Presented),
+            Self::DeviceLost => {
+                profile.device_lost();
+                fallback()?;
+                profile.cpu_fallback();
+                Ok(Self::Presented)
+            }
             Self::Presented | Self::SkippedRetry => Ok(self),
         }
     }
@@ -71,8 +82,11 @@ impl Renderer {
         window: Arc<dyn WindowHandle>,
         width: u32,
         height: u32,
+        profile: &FrameProfile,
         prepare: impl FnOnce(),
     ) -> Result<()> {
+        #[cfg(not(feature = "gpu"))]
+        let _ = profile;
         self.suspend();
         self.size = (width, height);
         #[cfg(feature = "gpu")]
@@ -105,6 +119,7 @@ impl Renderer {
                 return Ok(());
             }
             eprintln!("Glui: hardware GPU unavailable, using CPU rendering");
+            profile.cpu_fallback();
             self.prefer_gpu = false;
         } else {
             prepare();
@@ -146,16 +161,18 @@ impl Renderer {
         #[cfg(feature = "gpu")]
         if let Some(Backend::Gpu(gpu)) = &mut self.backend {
             let (width, height) = self.size;
+            let profile = app.painter.profile().clone();
             let status = gpu_call(|| {
                 gpu.render(
                     width,
                     height,
+                    &profile,
                     |target| paint(app, target, self.size, scale, active),
                     &notify,
                 )
             })
             .unwrap_or(PresentStatus::DeviceLost);
-            return status.or_cpu(|| {
+            return status.or_cpu(&profile, || {
                 // Only repeat painting, never input processing or Gleam updates.
                 eprintln!("Glui: GPU rendering failed, switching to CPU rendering");
                 self.prefer_gpu = false;
@@ -181,8 +198,12 @@ impl Renderer {
         let Some(Backend::Cpu(cpu)) = &mut self.backend else {
             return Err(anyhow!("renderer has no active window surface"));
         };
-        self.frame.reset();
-        paint(app, &mut self.frame, self.size, scale, active);
+        {
+            let _encode = app.painter.profile().enter(Stage::SceneEncode);
+            self.frame.reset();
+            paint(app, &mut self.frame, self.size, scale, active);
+        }
+        let _present = app.painter.profile().enter(Stage::CpuPresent);
         notify();
         cpu.present(&mut self.frame, width, height, app.show_damage())
     }
@@ -626,16 +647,25 @@ mod tests {
     #[test]
     fn only_device_loss_repaints_and_cpu_errors_are_not_presentations() -> Result<()> {
         use PresentStatus::*;
+        let profile = FrameProfile::enabled();
         for status in [SkippedRetry, Presented] {
-            assert_eq!(status.or_cpu(|| panic!("unexpected fallback"))?, status);
+            assert_eq!(
+                status.or_cpu(&profile, || panic!("unexpected fallback"))?,
+                status
+            );
         }
         let mut paints = 0;
-        let status = DeviceLost.or_cpu(|| {
+        let status = DeviceLost.or_cpu(&profile, || {
             paints += 1;
             Ok(())
         })?;
         assert_eq!((paints, status), (1, Presented));
-        assert!(DeviceLost.or_cpu(|| Err(anyhow!("CPU failed"))).is_err());
+        assert!(
+            DeviceLost
+                .or_cpu(&profile, || Err(anyhow!("CPU failed")))
+                .is_err()
+        );
+        assert_eq!(profile.take_faults(), (2, 1));
         Ok(())
     }
 

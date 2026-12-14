@@ -7,6 +7,7 @@ const MAX_STYLE_WORK: usize = 1_000_000;
 
 /// Shared by every binding that contributes to a candidate scene.
 pub(super) struct Budget {
+    pub(super) profile: super::FrameProfile,
     nodes: usize,
     bytes: usize,
     attribute_work: usize,
@@ -16,6 +17,7 @@ pub(super) struct Budget {
 impl Budget {
     pub(super) fn new(unchanged_nodes: usize, unchanged_bytes: usize) -> Result<Self> {
         let mut budget = Self {
+            profile: Default::default(),
             nodes: 0,
             bytes: 0,
             attribute_work: MAX_BYTES,

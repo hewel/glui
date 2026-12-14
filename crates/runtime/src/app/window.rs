@@ -15,7 +15,7 @@ use winit::{
 };
 
 use super::{
-    App, access,
+    App, Stage, access,
     renderer::{PresentStatus, Renderer},
 };
 pub(super) use desktop::valid_key;
@@ -126,6 +126,9 @@ impl Presentation {
             }
             #[cfg(feature = "gpu")]
             PresentStatus::SkippedRetry => {
+                if let Some(perf) = perf {
+                    perf.skipped(finished - started);
+                }
                 // Keep the last update pending even through prolonged occlusion.
                 self.deadline = Some(finished + Duration::from_millis(16 << self.skips));
                 self.skips = (self.skips + 1).min(5);
@@ -421,6 +424,10 @@ impl Driver {
         app.effects.set_wakeup(move || proxy.wake_up());
         let mut input = input::Input::default();
         window.set_visible(true);
+        let perf = perf::Metrics::from_env(window.id());
+        if let Some(metrics) = &perf {
+            app.painter.set_profile(metrics.profile.clone());
+        }
         let opened = input.open(&mut app, window);
         access.focused(input.active);
         let mut surface = Surface {
@@ -428,7 +435,7 @@ impl Driver {
             app,
             access,
             renderer: Renderer::new(chrome.transparent),
-            perf: perf::Metrics::from_env(window.id()),
+            perf,
             presentation: Presentation::default(),
             frame_origin: Instant::now(),
             handle,
@@ -627,6 +634,7 @@ impl Surface {
 
     fn event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) -> Result<()> {
         let received = self.perf.as_ref().and_then(|perf| perf.received(&event));
+        let _input = self.app.painter.profile().enter(Stage::Update);
         let drop = self.drop.handle(
             event_loop,
             &event,
@@ -776,14 +784,21 @@ impl Surface {
         {
             self.app.handle_error(error);
         }
+        let profile = self.app.painter.profile().clone();
         let mut prepare = || {
+            let _prepare = profile.enter(Stage::Update);
             if let Err(error) = self.input.prepare_frame(&mut self.app, window) {
                 self.app.handle_error(error);
             }
         };
         if self.surface_size.is_none() {
-            self.renderer
-                .resume(self.handle.clone(), size.width, size.height, prepare)?;
+            self.renderer.resume(
+                self.handle.clone(),
+                size.width,
+                size.height,
+                &profile,
+                prepare,
+            )?;
         } else {
             if self.surface_size != Some(size) {
                 self.renderer.set_size(size.width, size.height);
@@ -791,6 +806,9 @@ impl Surface {
             prepare();
         }
         self.surface_size = Some(size);
+        if let Some(perf) = &mut self.perf {
+            perf.backend(self.renderer.is_gpu());
+        }
         let app = &mut self.app;
         let status = self
             .renderer

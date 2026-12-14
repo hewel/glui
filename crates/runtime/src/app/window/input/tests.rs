@@ -145,6 +145,59 @@ fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<Ap
 }
 
 #[test]
+fn profile_counts_keyed_work_and_only_shapes_invalidated_text() -> Result<()> {
+    use crate::app::{FrameProfile, Stage::*};
+
+    let dir = tempfile::tempdir()?;
+    let mut app = list_app(dir.path(), true, &["B", "C"])?;
+    let profile = FrameProfile::enabled();
+    app.painter.set_profile(profile.clone());
+    app.painter.prepare(&app.scene, app.size, 1.);
+    let initial = profile.take();
+    assert_eq!((initial.nodes_styled, initial.text_shaped), (5, 2));
+
+    let start = std::time::Instant::now();
+    app.update(glui_vm::Value::string("move"))?;
+    app.painter.prepare(&app.scene, app.size, 1.);
+    let work = profile.take();
+    assert_eq!(
+        (work.rows_created, work.rows_reused, work.rows_removed),
+        (1, 1, 1)
+    );
+    assert_eq!(work.text_shaped, 1);
+    assert!(work.us(Update) >= work.us(RowEval) + work.us(Fragment) + work.us(SceneCommit));
+    assert!(work.us(Layout) >= work.us(Style) + work.us(Taffy) + work.us(Geometry));
+    assert!(work.us(Update) + work.us(Layout) <= start.elapsed().as_micros() as u64);
+
+    // A viewport width change resolves all styles but changes no values.
+    let resized = (app.size.0 + 1, app.size.1);
+    app.painter.prepare(&app.scene, resized, 1.);
+    let resize = profile.take();
+    assert_eq!(
+        (
+            resize.nodes_styled,
+            resize.nodes_style_changed,
+            resize.text_shaped
+        ),
+        (5, 0, 0)
+    );
+    let node = &mut app.scene.nodes[4];
+    node.attrs.direction = "rtl".into();
+    app.painter.invalidate(node.id);
+    app.painter.prepare(&app.scene, resized, 1.);
+    let change = profile.take();
+    assert_eq!(
+        (
+            change.nodes_styled,
+            change.nodes_style_changed,
+            change.text_shaped
+        ),
+        (1, 1, 1)
+    );
+    Ok(())
+}
+
+#[test]
 fn scrolling_one_row_or_shifting_named_inputs_never_transfers_undo() -> Result<()> {
     use super::super::pointer::Press;
     for keyed in [true, false] {
