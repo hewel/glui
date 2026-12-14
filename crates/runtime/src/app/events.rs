@@ -18,9 +18,102 @@ impl PartialEq for Handler {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Align {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Placement {
+    pub side: Side,
+    pub align: Align,
+    pub gap: u16,
+    pub padding: u16,
+    pub flip: bool,
+    pub shift: bool,
+}
+
+#[derive(PartialEq)]
+pub(super) enum Anchor {
+    Parent,
+    Id(String),
+}
+
+impl Anchor {
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::Parent => 0,
+            Self::Id(id) => id.capacity(),
+        }
+    }
+
+    fn parse(value: &str, previous: usize, budget: &mut Budget) -> Result<(Self, Placement)> {
+        ensure!(value.len() <= 320, "anchor metadata limit exceeded");
+        // Keep the target last: IDs may themselves contain commas.
+        let mut fields = value.splitn(7, ',');
+        let mut next = || fields.next().context("incomplete anchor");
+        let side = match next()? {
+            "top" => Side::Top,
+            "right" => Side::Right,
+            "bottom" => Side::Bottom,
+            "left" => Side::Left,
+            _ => bail!("invalid anchor side"),
+        };
+        let align = match next()? {
+            "start" => Align::Start,
+            "center" => Align::Center,
+            "end" => Align::End,
+            _ => bail!("invalid anchor alignment"),
+        };
+        let length = |s: &str| -> Result<u16> {
+            ensure!(
+                s.bytes().all(|b| b.is_ascii_digit()),
+                "invalid anchor length"
+            );
+            let px = s.parse::<u16>().context("invalid anchor length")?;
+            ensure!(px <= 16384, "anchor length limit exceeded");
+            Ok(px)
+        };
+        let placement = Placement {
+            side,
+            align,
+            gap: length(next()?)?,
+            padding: length(next()?)?,
+            flip: next()?.parse().context("invalid anchor flip")?,
+            shift: next()?.parse().context("invalid anchor shift")?,
+        };
+        let target = match next()? {
+            "parent" => {
+                budget.replace_bytes(previous, 0)?;
+                Self::Parent
+            }
+            target => {
+                let id = target
+                    .strip_prefix("id:")
+                    .context("invalid anchor target")?;
+                ensure!((1..=256).contains(&id.len()), "invalid anchor ID length");
+                budget.replace_bytes(previous, id.len())?;
+                Self::Id(id.to_owned())
+            }
+        };
+        Ok((target, placement))
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) struct Attributes {
     pub id: String,
+    pub anchor: Option<(Anchor, Placement)>,
     pub role: String,
     pub cursor: Option<CursorIcon>,
     pub label: String,
@@ -63,6 +156,7 @@ impl Default for Attributes {
     fn default() -> Self {
         Self {
             id: String::new(),
+            anchor: None,
             role: String::new(),
             cursor: None,
             label: String::new(),
@@ -123,6 +217,10 @@ impl Attributes {
         };
         match key {
             "id" => replace(&mut self.id, "")?,
+            "anchor" => {
+                let previous = self.anchor.as_ref().map_or(0, |(target, _)| target.bytes());
+                self.anchor = Some(Anchor::parse(value, previous, budget)?);
+            }
             "role" => replace(&mut self.role, "")?,
             "cursor" => self.cursor = Some(value.parse().context("invalid cursor")?),
             "label" => replace(&mut self.label, "")?,

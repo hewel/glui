@@ -47,6 +47,7 @@ struct Scene {
     // Preorder offset of each compiled site, followed by a sentinel.
     offsets: Vec<usize>,
     modal: Option<usize>,
+    has_anchors: bool,
 }
 
 struct Node {
@@ -110,8 +111,10 @@ impl Scene {
         self.index.clear();
         self.index.reserve(self.nodes.len());
         self.modal = None;
+        self.has_anchors = false;
         for (index, node) in self.nodes.iter().enumerate() {
             self.index.insert(node.id, index);
+            self.has_anchors |= node.attrs.anchor.is_some();
             if node.attrs.modal {
                 self.modal = Some(index);
             }
@@ -791,6 +794,7 @@ impl App {
         if let Some(name) = self.effects.take_focus()
             && let Some(node) = self.scene.nodes.iter().find(|n| n.attrs.id == name)
             && !self.scene.blocked(node.id)
+            && !self.painter.is_overlay_hidden(node.id)
         {
             self.focused = Some(node.id);
             return true;

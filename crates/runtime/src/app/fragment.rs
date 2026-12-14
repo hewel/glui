@@ -173,7 +173,8 @@ impl Fragment {
         for node in &self.placed {
             if let Some(old) = scene.node(node.id) {
                 interaction_changed |= old.attrs.modal != node.attrs.modal
-                    || old.attrs.disabled != node.attrs.disabled;
+                    || old.attrs.disabled != node.attrs.disabled
+                    || old.attrs.anchor.is_some() != node.attrs.anchor.is_some();
                 let content_changed = old.text != node.text
                     || old.placeholder != node.placeholder
                     || old.attrs != node.attrs;

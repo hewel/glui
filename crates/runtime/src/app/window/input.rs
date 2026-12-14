@@ -64,7 +64,7 @@ impl Input {
         self.announced_focus = None;
         self.silent_hover = matches!(reason, crate::app::Remount::Preserve);
         if self.silent_hover {
-            app.focused = self.focus.reconcile(&app.scene, app.focused);
+            app.focused = self.focus.reconcile(&app.scene, &app.painter, app.focused);
             self.announced_focus = app.focused.filter(|_| self.active);
             self.reveal = app.focused.is_some();
             if let Some(theme) = window.theme() {
@@ -210,6 +210,9 @@ impl Input {
             // Hover/focus handlers may have scrolled again. Refresh the hit
             // without recursively dispatching another round of handlers.
             self.hit_hover(app, self.pointer.position);
+            if app.scene.has_anchors {
+                self.settle_focus(app, Some(window))?;
+            }
         }
         self.sync_cursor(app, window);
         self.sync_ime(app, window);
@@ -243,11 +246,20 @@ impl Input {
         let scale = window.map_or(1.0, |w| w.scale_factor());
         loop {
             // Focus and cancellation handlers can themselves unmount controls.
+            if app.scene.has_anchors {
+                prepare_pointer(app, window, self.active);
+                if app
+                    .hovered
+                    .is_some_and(|id| app.painter.is_overlay_hidden(id))
+                {
+                    self.hit_hover(app, self.pointer.position);
+                }
+            }
             if self.reconcile_pointer(app, scale)? {
                 cancelled = true;
                 continue;
             }
-            let next = self.focus.reconcile(&app.scene, app.focused);
+            let next = self.focus.reconcile(&app.scene, &app.painter, app.focused);
             app.focused = next;
             let next = next.filter(|_| self.active);
             if next == self.announced_focus {
@@ -302,6 +314,9 @@ impl Input {
                 prepare_pointer(app, None, true);
                 if self.post_layout(app) {
                     self.hit_hover(app, self.pointer.position);
+                    if app.scene.has_anchors {
+                        self.settle_focus(app, None)?;
+                    }
                 }
             }
         }
@@ -313,8 +328,11 @@ impl Input {
         app: &mut App,
         target: Option<NodeId>,
     ) -> Result<()> {
+        if app.scene.has_anchors {
+            prepare_pointer(app, None, self.active);
+        }
         if let Some(id) = target
-            && !focus::can_focus(&app.scene, id)
+            && !focus::can_focus(&app.scene, &app.painter, id)
         {
             bail!("focus target is not available");
         }
@@ -346,7 +364,7 @@ impl Input {
     }
 
     fn request_focus(&mut self, app: &mut App, target: Option<NodeId>) {
-        self.focus.set(&app.scene, target);
+        self.focus.set(&app.scene, &app.painter, target);
         app.focused = self.focus.current;
     }
 
@@ -356,7 +374,7 @@ impl Input {
         id: NodeId,
         window: &dyn Window,
     ) -> Result<bool> {
-        if app.tools.paused() || !focus::can_focus(&app.scene, id) {
+        if app.tools.paused() || !focus::can_focus(&app.scene, &app.painter, id) {
             return Ok(false);
         }
         app.painter.set_focus_visible(true);

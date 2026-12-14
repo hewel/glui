@@ -55,7 +55,9 @@ impl Painter {
             let mut child = item.index + 1;
             while child < item.subtree_end {
                 let next = &self.nodes[&self.order[child]];
-                bounds = bounds.union(next.subtree_bounds);
+                if !next.anchored {
+                    bounds = bounds.union(next.subtree_bounds);
+                }
                 child = next.subtree_end;
             }
         }
@@ -97,12 +99,31 @@ impl Painter {
                 item.clip = Rect::ZERO;
             }
         }
+        self.collect_visible(0..self.order.len(), Affine::IDENTITY, scale);
+        self.position_overlays(scale);
+        self.assets.start_pending();
+    }
+
+    // Each overlay starts a fresh viewport clip. Skip nested overlays here;
+    // the dependency plan visits them once their targets have world geometry.
+    pub(super) fn collect_visible(
+        &mut self,
+        range: std::ops::Range<usize>,
+        base: Affine,
+        scale: f64,
+    ) {
         let mut popups = Vec::new();
-        let mut index = 0;
-        while index < self.order.len() {
+        let mut index = range.start;
+        while index < range.end {
             let id = self.order[index];
             let current = &self.nodes[&id];
-            let (base, clip, clip_parent) =
+            if current.anchored && (index != range.start || index == 0) {
+                index = current.subtree_end;
+                continue;
+            }
+            let (base, clip, clip_parent) = if current.anchored {
+                (base, self.bounds, None)
+            } else {
                 current
                     .parent
                     .map_or((Affine::IDENTITY, self.bounds, None), |parent| {
@@ -121,7 +142,8 @@ impl Painter {
                                 parent.clip_parent
                             },
                         )
-                    });
+                    })
+            };
             if !positive(clip)
                 || !positive(
                     base.transform_rect_bbox(current.subtree_bounds)
@@ -132,7 +154,7 @@ impl Painter {
                 continue;
             }
             index += 1;
-            if current.popup {
+            if current.popup && !current.anchored {
                 popups.push(self.visible.len());
             }
             self.visible.push(id);
@@ -155,7 +177,8 @@ impl Painter {
             let mut scope = popup;
             while let Some(parent) = scope.parent {
                 scope = &self.nodes[&parent];
-                if scope.clips || scope.style.opacity.is_some() || scope.stacking {
+                if scope.anchored || scope.clips || scope.style.opacity.is_some() || scope.stacking
+                {
                     break;
                 }
             }
@@ -171,7 +194,6 @@ impl Painter {
                     .count();
             tail[..end].rotate_left(len);
         }
-        self.assets.start_pending();
     }
 }
 
@@ -206,7 +228,7 @@ impl PaintedNode {
         }
     }
 
-    fn local_transform(&self, scale: f64) -> Affine {
+    pub(super) fn local_transform(&self, scale: f64) -> Affine {
         let style = &self.style;
         let translation = Vec2::new(
             f64::from(style.translate.0) * scale,

@@ -82,7 +82,9 @@ impl Painter {
             let node = &scene.nodes[item.index];
             // A raised popup may follow a deeper sibling's open paint layers.
             while layers.last().is_some_and(|(depth, ancestor)| {
-                *depth >= item.depth || (item.popup && self.nodes[ancestor].index > item.index)
+                item.anchored
+                    || *depth >= item.depth
+                    || (item.popup && self.nodes[ancestor].index > item.index)
             }) {
                 self.finish_node(layers.pop().unwrap().1, target, scale);
             }

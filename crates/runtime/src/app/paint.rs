@@ -14,9 +14,11 @@ mod assets;
 mod decorations;
 mod hit;
 mod layout;
+#[cfg(test)]
+pub(super) use layout::{AnchorDiagnostic, AnchorFailure};
 mod render;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod text;
 
 use assets::{Asset, AssetCache, AssetSlot};
@@ -55,6 +57,7 @@ struct PaintedNode {
     style: Resolved,
     stacking: bool,
     popup: bool,
+    anchored: bool,
     states: u8,
     state_mask: u8,
     inherited_changed: bool,
@@ -101,6 +104,7 @@ impl PaintedNode {
             style: Resolved::default(),
             stacking: false,
             popup: false,
+            anchored: false,
             states: 0,
             state_mask: 0,
             inherited_changed: false,
@@ -191,6 +195,10 @@ pub(crate) struct Painter {
     order: Vec<NodeId>,
     // Preorder display list, shared by painting and reverse-order hit testing.
     visible: Vec<NodeId>,
+    anchors: layout::Anchors,
+    constrained: Vec<NodeId>,
+    #[cfg(test)]
+    pub(super) layout_runs: usize,
     layers: Vec<(usize, NodeId)>,
     assets: AssetCache,
     resource_generation: Option<u64>,
@@ -222,6 +230,10 @@ impl Default for Painter {
             nodes: HashMap::new(),
             order: Vec::new(),
             visible: Vec::new(),
+            anchors: layout::Anchors::default(),
+            constrained: Vec::new(),
+            #[cfg(test)]
+            layout_runs: 0,
             layers: Vec::new(),
             assets: AssetCache::default(),
             resource_generation: None,
@@ -348,6 +360,7 @@ impl Painter {
                 .node(id)
                 .is_some_and(|node| self.press_affects_paint(node))
                 && !scene.blocked(id)
+                && !self.is_overlay_hidden(id)
         });
         self.interaction.active
     }

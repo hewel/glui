@@ -399,7 +399,7 @@ impl Input {
                 }
                 if !press_blocked(app, &press) {
                     if press.default && button == MouseButton::Left {
-                        if let Some(id) = focus::pointer_focus(&app.scene, target) {
+                        if let Some(id) = focus::pointer_focus(&app.scene, &app.painter, target) {
                             if let Some(window) = window
                                 && self.ime.field == Some(id)
                                 && app.painter.is_composing()
@@ -505,10 +505,9 @@ impl Input {
         self.scrollbar_hover = self
             .scrollbar_hover
             .filter(|(id, _)| app.scene.index.contains_key(id));
-        if self
-            .scrollbar_drag
-            .is_some_and(|d| app.scene.blocked(d.hit.node))
-        {
+        if self.scrollbar_drag.is_some_and(|d| {
+            app.scene.blocked(d.hit.node) || app.painter.is_overlay_hidden(d.hit.node)
+        }) {
             self.clear_scrollbar(app);
             changed = true;
         }
@@ -730,6 +729,7 @@ pub(super) fn context_menu(app: &mut App, id: NodeId, point: Position, scale: f6
 
 fn press_blocked(app: &App, press: &Press) -> bool {
     app.scene.blocked(press.target)
+        || app.painter.is_overlay_hidden(press.target)
         || (press.drag_target != press.target && app.scene.blocked(press.drag_target))
 }
 

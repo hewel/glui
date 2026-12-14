@@ -5,6 +5,8 @@ use kurbo::Point;
 use super::*;
 use crate::app::Identity;
 
+mod popper;
+
 impl Painter {
     fn rect(&self, id: NodeId) -> Option<Rect> {
         let item = self.nodes.get(&id)?;
@@ -12,7 +14,12 @@ impl Painter {
     }
 }
 
-fn node(id: NodeId, kind: Kind, parent: Option<usize>, properties: &[(&str, i64)]) -> Node {
+pub(in crate::app) fn node(
+    id: NodeId,
+    kind: Kind,
+    parent: Option<usize>,
+    properties: &[(&str, i64)],
+) -> Node {
     let mut style = glui_bytecode::Style::default();
     for &(field, value) in properties {
         style

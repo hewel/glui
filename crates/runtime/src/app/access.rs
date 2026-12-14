@@ -271,7 +271,7 @@ fn build(
     for (index, view) in scene.nodes.iter().enumerate() {
         let mut context = view.parent.map_or(base, |i| ancestry[i]);
         let attrs = &view.attrs;
-        context.hidden |= context.password || omitted(view);
+        context.hidden |= context.password || omitted(view) || painter.is_overlay_hidden(view.id);
         context.password = is_password(view);
         context.disabled |= attrs.disabled;
         let entering_modal = scene.modal == Some(index);
@@ -321,7 +321,7 @@ fn build(
                 if context.disabled {
                     semantic.set_disabled();
                 } else {
-                    actions(&mut semantic, scene, view, focused);
+                    actions(&mut semantic, scene, painter, view, focused);
                     if focused == Some(view.id) {
                         focus = id;
                     }
@@ -559,8 +559,14 @@ fn properties(view: &Node, role: Role) -> Semantic {
     node
 }
 
-fn actions(node: &mut Semantic, scene: &Scene, view: &Node, focus: Option<NodeId>) {
-    if can_focus(scene, view.id) {
+fn actions(
+    node: &mut Semantic,
+    scene: &Scene,
+    painter: &super::paint::Painter,
+    view: &Node,
+    focus: Option<NodeId>,
+) {
+    if can_focus(scene, painter, view.id) {
         node.add_action(Action::Focus);
         if focus == Some(view.id) {
             node.add_action(Action::Blur);
@@ -646,6 +652,26 @@ fn handles(node: &Node, event: &str) -> bool {
 
 /// Revalidate requests against current app state; queued actions must not
 /// activate a removed control, escape a new modal, or reveal a private value.
+pub(super) fn action_target(app: &App, id: NodeId, action: Action) -> Option<&Node> {
+    let view = app.scene.node(id)?;
+    if app.scene.blocked(id)
+        || app.painter.is_overlay_hidden(id)
+        || omitted(view)
+        || ancestry(&app.scene, id)
+            .skip(1)
+            .any(|node| omitted(node) || is_password(node))
+    {
+        return None;
+    }
+    let scroll = app.painter.access_scroll(id);
+    let mut supported = Semantic::new(role(view, scroll.is_some()));
+    actions(&mut supported, &app.scene, &app.painter, view, app.focused);
+    if let Some((offset, end)) = scroll {
+        set_scroll(&mut supported, offset, end, true);
+    }
+    supported.supports_action(action).then_some(view)
+}
+
 pub(super) fn apply(
     app: &mut App,
     input: &mut Input,
@@ -653,27 +679,12 @@ pub(super) fn apply(
     PendingAction { request, selection }: PendingAction,
 ) -> Result<bool> {
     let id = request.target_node.0;
-    let Some(view) = app.scene.node(id) else {
+    if request.target_tree != TreeId::ROOT {
+        return Ok(false);
+    }
+    let Some(view) = action_target(app, id, request.action) else {
         return Ok(false);
     };
-    if request.target_tree != TreeId::ROOT
-        || app.scene.blocked(id)
-        || omitted(view)
-        || ancestry(&app.scene, id)
-            .skip(1)
-            .any(|node| omitted(node) || is_password(node))
-    {
-        return Ok(false);
-    }
-    let scroll = app.painter.access_scroll(id);
-    let mut supported = Semantic::new(role(view, scroll.is_some()));
-    actions(&mut supported, &app.scene, view, app.focused);
-    if let Some((offset, end)) = scroll {
-        set_scroll(&mut supported, offset, end, true);
-    }
-    if !supported.supports_action(request.action) {
-        return Ok(false);
-    }
     match request.action {
         Action::Click => input::activate(app, id, "click", "")?,
         Action::Focus => {
@@ -732,7 +743,7 @@ pub(super) fn apply(
         Action::ScrollIntoView => app.painter.reveal(id),
         Action::SetScrollOffset => {
             let (Some((offset, _)), Some(ActionData::SetScrollOffset(point))) =
-                (scroll, request.data)
+                (app.painter.access_scroll(id), request.data)
             else {
                 return Ok(false);
             };
@@ -858,7 +869,13 @@ mod tests {
             ..Scene::default()
         };
         scene.reindex();
-        actions(&mut node, &scene, &scene.nodes[0], Some(1));
+        actions(
+            &mut node,
+            &scene,
+            &Default::default(),
+            &scene.nodes[0],
+            Some(1),
+        );
         assert_eq!(role, Role::PasswordInput);
         assert_eq!(node.value(), None);
         assert_eq!(node.numeric_value(), None);

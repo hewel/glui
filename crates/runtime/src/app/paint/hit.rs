@@ -90,10 +90,17 @@ impl Painter {
     }
 
     pub(in crate::app) fn reveal(&mut self, id: NodeId) {
-        let mut parent = self.nodes.get(&id).and_then(|item| item.parent);
+        if self.is_overlay_hidden(id) {
+            return;
+        }
+        let mut parent = self
+            .nodes
+            .get(&id)
+            .filter(|item| !item.anchored)
+            .and_then(|item| item.parent);
         while let Some(ancestor) = parent {
             let item = &self.nodes[&ancestor];
-            parent = item.parent;
+            parent = item.parent.filter(|_| !item.anchored);
             if !item.scroll_enabled {
                 continue;
             }

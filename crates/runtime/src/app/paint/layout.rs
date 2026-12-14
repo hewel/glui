@@ -11,6 +11,10 @@ use super::{Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText
 use crate::app::Stage;
 use crate::app::style::{Overflow, Resolved, TextWrap};
 
+mod anchor;
+pub(super) use anchor::Anchors;
+#[cfg(test)]
+pub(in crate::app) use anchor::{AnchorDiagnostic, AnchorFailure};
 mod geometry;
 mod style;
 
@@ -189,6 +193,8 @@ impl Painter {
         }
         let Some(&root) = self.order.first() else {
             self.visible.clear();
+            self.anchors = Anchors::default();
+            self.constrained.clear();
             return;
         };
         let style_pass = self.profile().enter(Stage::Style);
@@ -227,6 +233,10 @@ impl Painter {
         drop(style_pass);
         if pass.refresh_sources {
             self.assets.trim();
+            if scene.has_anchors || !self.anchors.is_empty() {
+                self.resolve_anchors(scene);
+                pass.geometry_changed = true;
+            }
         }
         if !pass.layout_changed {
             if pass.geometry_changed {
@@ -236,8 +246,70 @@ impl Painter {
             return;
         }
         self.editor_dirty = true;
-        let nodes = &mut self.nodes;
         let measure = self.shaper.profile.enter(Stage::Taffy);
+        // Only full layout measures natural sizes. Never carry the previous
+        // viewport's cap into a new measurement, including after reparenting.
+        for id in self.constrained.drain(..) {
+            if let Some(item) = self.nodes.get(&id) {
+                let flex = flex_style(
+                    &scene.nodes[item.index],
+                    &item.style,
+                    zoom,
+                    (id == root).then_some(viewport),
+                    item.stacking,
+                );
+                self.tree.set_style(item.taffy, flex).unwrap();
+            }
+        }
+        self.measure_tree(root, viewport, zoom);
+        if self.constrain_overlays(scale) {
+            self.measure_tree(root, viewport, zoom);
+        }
+        drop(measure);
+        let _geometry = self.profile().enter(Stage::Geometry);
+        for node in &scene.nodes {
+            let item = self.nodes.get_mut(&node.id).unwrap();
+            let layout = self.tree.layout(item.taffy).unwrap();
+            item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
+            let rect = Rect::new(
+                0.0,
+                0.0,
+                f64::from(layout.size.width),
+                f64::from(layout.size.height),
+            );
+            if item.rect != rect {
+                item.rect = rect;
+                *item.fragment.get_mut() = None;
+            }
+            item.clips = node.id == root || item.style.overflow != Overflow::Visible;
+            item.popup =
+                item.style.absolute && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
+            item.scroll_enabled = item.style.overflow == Overflow::Scroll
+                || (node.id == root && item.style.overflow != Overflow::Clip);
+            let overflow = if item.scroll_enabled {
+                let reversed = layout.scrollable_overflow_rect.is_reversed();
+                Vec2::new(
+                    f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
+                    f64::from(layout.scroll_height().max(0.0))
+                        * if reversed.y { -1.0 } else { 1.0 },
+                )
+            } else {
+                Vec2::ZERO
+            };
+            item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
+            item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
+            item.clamp_scroll();
+            item.fit_label(node, &mut self.shaper, scale);
+        }
+        self.update_geometry();
+    }
+
+    fn measure_tree(&mut self, root: NodeId, viewport: Size<f32>, zoom: f32) {
+        #[cfg(test)]
+        {
+            self.layout_runs += 1;
+        }
+        let nodes = &mut self.nodes;
         self.tree
             .compute_layout_with_measure(
                 nodes[&root].taffy,
@@ -282,44 +354,6 @@ impl Painter {
                 },
             )
             .unwrap();
-
-        drop(measure);
-        let _geometry = self.profile().enter(Stage::Geometry);
-        for node in &scene.nodes {
-            let item = self.nodes.get_mut(&node.id).unwrap();
-            let layout = self.tree.layout(item.taffy).unwrap();
-            item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
-            let rect = Rect::new(
-                0.0,
-                0.0,
-                f64::from(layout.size.width),
-                f64::from(layout.size.height),
-            );
-            if item.rect != rect {
-                item.rect = rect;
-                *item.fragment.get_mut() = None;
-            }
-            item.clips = node.id == root || item.style.overflow != Overflow::Visible;
-            item.popup =
-                item.style.absolute && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
-            item.scroll_enabled = item.style.overflow == Overflow::Scroll
-                || (node.id == root && item.style.overflow != Overflow::Clip);
-            let overflow = if item.scroll_enabled {
-                let reversed = layout.scrollable_overflow_rect.is_reversed();
-                Vec2::new(
-                    f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
-                    f64::from(layout.scroll_height().max(0.0))
-                        * if reversed.y { -1.0 } else { 1.0 },
-                )
-            } else {
-                Vec2::ZERO
-            };
-            item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
-            item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
-            item.clamp_scroll();
-            item.fit_label(node, &mut self.shaper, scale);
-        }
-        self.update_geometry();
     }
 
     fn apply_changes(&mut self, scene: &Scene, pass: &mut LayoutPass, previous: Interaction) {
@@ -433,6 +467,10 @@ impl Painter {
                 node.style
                     .resolve(parent_style, states, pass.logical_width, self.system_dark);
             tune_style(&mut style, node, parent_style.is_none(), &mut self.shaper);
+            if node.attrs.anchor.is_some() {
+                style.absolute = true;
+                style.inset = [None; 4];
+            }
             style
         });
         let item = self.nodes.get_mut(&node.id).unwrap();
@@ -451,6 +489,11 @@ impl Painter {
             disabled != item.disabled || (style_changed && !item.style.inherits_like(style));
         item.states = states;
         item.state_mask = state_mask;
+        let anchored = node.attrs.anchor.is_some();
+        if item.anchored != anchored || (anchored && item.dirty) {
+            pass.layout_changed = true;
+        }
+        item.anchored = anchored;
         let needs_flex = parent_changed
             || pass.scroll_scale.is_some()
             || root_resized

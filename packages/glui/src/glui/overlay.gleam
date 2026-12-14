@@ -29,6 +29,97 @@ pub type Position {
   At(x: Int, y: Int)
 }
 
+pub type Side {
+  Top
+  Right
+  Bottom
+  Left
+}
+
+/// `Center` already names a legacy Position. Start and End follow the
+/// horizontal reading direction above and below the anchor.
+pub type Align {
+  Start
+  AlignCenter
+  End
+}
+
+/// Gap and viewport padding are logical pixels, each from 0 through 16384.
+pub type Placement {
+  Placement(
+    side: Side,
+    align: Align,
+    gap: Int,
+    padding: Int,
+    flip: Bool,
+    shift: Bool,
+  )
+}
+
+pub fn placement(side: Side) -> Placement {
+  Placement(side, Start, 8, 8, True, True)
+}
+
+/// Float outside normal layout, relative to the immediate parent.
+pub fn anchor_parent(
+  node: glui.Node(msg),
+  placement: Placement,
+) -> glui.Node(msg) {
+  anchor(node, "parent", placement)
+}
+
+/// Float relative to a unique, enabled `glui.id` in the active modal scope.
+/// The ID must be nonempty and at most 256 UTF-8 bytes. The surface hides
+/// while its anchor is unavailable or completely clipped.
+pub fn anchor_to(
+  node: glui.Node(msg),
+  id: String,
+  placement: Placement,
+) -> glui.Node(msg) {
+  anchor(node, "id:" <> id, placement)
+}
+
+fn anchor(
+  node: glui.Node(msg),
+  target: String,
+  p: Placement,
+) -> glui.Node(msg) {
+  let side = case p.side {
+    Top -> "top"
+    Right -> "right"
+    Bottom -> "bottom"
+    Left -> "left"
+  }
+  let align = case p.align {
+    Start -> "start"
+    AlignCenter -> "center"
+    End -> "end"
+  }
+  let flag = fn(value) {
+    case value {
+      True -> "true"
+      False -> "false"
+    }
+  }
+  glui.attr(
+    node,
+    "anchor",
+    side
+      <> ","
+      <> align
+      <> ","
+      <> int.to_string(p.gap)
+      <> ","
+      <> int.to_string(p.padding)
+      <> ","
+      <> flag(p.flip)
+      <> ","
+      <> flag(p.shift)
+      <> ","
+      <> target,
+  )
+}
+
 /// A surface's preferred size. It becomes scrollable when the viewport is smaller.
 pub type Surface {
   Surface(id: String, title: String, width: Int, height: Int)

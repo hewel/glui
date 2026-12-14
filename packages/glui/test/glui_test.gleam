@@ -10,8 +10,30 @@ import glui/forms
 import glui/i18n
 import glui/overlay
 
+fn anchors() {
+  let node = glui.text("hint")
+  let p = overlay.placement(overlay.Bottom)
+  assert p == overlay.Placement(overlay.Bottom, overlay.Start, 8, 8, True, True)
+  assert overlay.anchor_parent(node, p)
+    == glui.attr(node, "anchor", "bottom,start,8,8,true,true,parent")
+  assert overlay.anchor_to(
+      node,
+      "row,1",
+      overlay.Placement(overlay.Left, overlay.AlignCenter, 0, 5, False, True),
+    )
+    == glui.attr(node, "anchor", "left,center,0,5,false,true,id:row,1")
+  assert overlay.anchor_parent(
+      node,
+      overlay.Placement(overlay.Right, overlay.End, 3, 4, True, False),
+    )
+    == glui.attr(node, "anchor", "right,end,3,4,true,false,parent")
+  assert overlay.anchor_to(node, "top", overlay.placement(overlay.Top))
+    == glui.attr(node, "anchor", "top,start,8,8,true,true,id:top")
+}
+
 pub fn main() {
   localization()
+  anchors()
   let scroll = effect.scroll_to("list", x: -10, y: 120)
   let reveal = effect.scroll_into_view("row")
   assert effect.map(scroll, fn(_: Int) { "mapped" })
@@ -132,7 +154,8 @@ fn localization() {
     )
   list.each(defaults, fn(item) {
     let text = string.replace(item.1, "–", "-")
-    assert bit_array.byte_size(bit_array.from_string(text)) == string.length(text)
+    assert bit_array.byte_size(bit_array.from_string(text))
+      == string.length(text)
   })
   expect_copy(defaults, "label", [
     "Select",

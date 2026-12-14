@@ -95,6 +95,10 @@ fn attribute_bytes(attrs: &Attributes) -> usize {
     .into_iter()
     .map(String::capacity)
     .sum::<usize>()
+        + attrs
+            .anchor
+            .as_ref()
+            .map_or(0, |(target, _)| target.bytes())
         + attrs.handlers.capacity() * size_of::<super::events::Handler>()
         + attrs
             .handlers

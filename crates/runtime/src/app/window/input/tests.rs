@@ -5,6 +5,7 @@ use super::super::pointer::Position;
 use super::ime::ime_context;
 use super::*;
 
+mod popper;
 mod scroll;
 
 fn editor_app(storage: &std::path::Path) -> Result<App> {

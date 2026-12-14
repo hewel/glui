@@ -177,7 +177,12 @@ impl Input {
             && !self.modifiers.alt_key()
             && !self.modifiers.meta_key()
         {
-            let next = focus::tab(&app.scene, app.focused, self.modifiers.shift_key());
+            let next = focus::tab(
+                &app.scene,
+                &app.painter,
+                app.focused,
+                self.modifiers.shift_key(),
+            );
             self.request_focus(app, next);
             return Ok(());
         }

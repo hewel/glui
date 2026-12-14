@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::super::{Kind, Node, NodeId, Scene};
+use super::super::{Kind, Node, NodeId, Scene, paint::Painter};
 
 pub(in crate::app) fn can_activate(node: &Node) -> bool {
     node.click.is_some() && node.kind != Kind::Input
@@ -29,16 +29,17 @@ pub(super) fn ancestors(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node
     })
 }
 
-pub(in crate::app) fn can_focus(scene: &Scene, id: NodeId) -> bool {
-    scene.node(id).is_some_and(focusable) && !scene.blocked(id)
+pub(in crate::app) fn can_focus(scene: &Scene, painter: &Painter, id: NodeId) -> bool {
+    scene.node(id).is_some_and(focusable) && !scene.blocked(id) && !painter.is_overlay_hidden(id)
 }
 
-pub(super) fn pointer_focus(scene: &Scene, id: NodeId) -> Option<NodeId> {
+pub(super) fn pointer_focus(scene: &Scene, painter: &Painter, id: NodeId) -> Option<NodeId> {
     ancestors(scene, id)
         .find(|node| focusable(node))
         .filter(|node| {
             (node.attrs.tab_index >= 0 || node.attrs.tab_index == i32::MIN)
                 && !scene.blocked(node.id)
+                && !painter.is_overlay_hidden(node.id)
         })
         .map(|node| node.id)
 }
@@ -60,6 +61,7 @@ fn rank(node: &Node, index: usize) -> Rank {
 
 fn candidates<'a>(
     scene: &'a Scene,
+    painter: &'a Painter,
     scoped: Option<&'a str>,
 ) -> impl Iterator<Item = (Rank, NodeId)> + 'a {
     scene
@@ -70,6 +72,7 @@ fn candidates<'a>(
             (focusable(node)
                 && (node.attrs.tab_index >= 0 || node.attrs.tab_index == i32::MIN)
                 && !scene.blocked(node.id)
+                && !painter.is_overlay_hidden(node.id)
                 && scoped.is_none_or(|name| {
                     scope(scene, node.id).is_some_and(|root| root.attrs.scope == name)
                 }))
@@ -77,13 +80,18 @@ fn candidates<'a>(
         })
 }
 
-pub(super) fn tab(scene: &Scene, current: Option<NodeId>, reverse: bool) -> Option<NodeId> {
+pub(super) fn tab(
+    scene: &Scene,
+    painter: &Painter,
+    current: Option<NodeId>,
+    reverse: bool,
+) -> Option<NodeId> {
     let from = current.and_then(|id| scene.index.get(&id).map(|&i| rank(&scene.nodes[i], i)));
     let scoped = current
         .and_then(|id| scope(scene, id))
         .map(|root| root.attrs.scope.as_str());
-    adjacent(candidates(scene, scoped), from, reverse)
-        .or_else(|| adjacent(candidates(scene, None), from, reverse))
+    adjacent(candidates(scene, painter, scoped), from, reverse)
+        .or_else(|| adjacent(candidates(scene, painter, None), from, reverse))
 }
 
 fn adjacent(
@@ -131,8 +139,8 @@ pub(super) struct Focus {
 }
 
 impl Focus {
-    pub(super) fn set(&mut self, scene: &Scene, id: Option<NodeId>) {
-        self.current = id.filter(|&id| can_focus(scene, id));
+    pub(super) fn set(&mut self, scene: &Scene, painter: &Painter, id: Option<NodeId>) {
+        self.current = id.filter(|&id| can_focus(scene, painter, id));
         self.location = self.current.map(|id| {
             let index = scene.index[&id];
             (
@@ -142,7 +150,12 @@ impl Focus {
         });
     }
 
-    pub(super) fn reconcile(&mut self, scene: &Scene, requested: Option<NodeId>) -> Option<NodeId> {
+    pub(super) fn reconcile(
+        &mut self,
+        scene: &Scene,
+        painter: &Painter,
+        requested: Option<NodeId>,
+    ) -> Option<NodeId> {
         let modal = scene.modal.map(|index| scene.nodes[index].id);
         let mut restore = None;
         let mut entered = false;
@@ -168,11 +181,11 @@ impl Focus {
             .retain(|&id| scene.node(id).is_some_and(|node| node.attrs.focus));
         let mut declarative = None;
         for node in scene.nodes.iter().filter(|node| node.attrs.focus) {
-            if can_focus(scene, node.id) && self.autofocus.insert(node.id) {
+            if can_focus(scene, painter, node.id) && self.autofocus.insert(node.id) {
                 declarative = Some(node.id);
             }
         }
-        let valid = |id: &NodeId| can_focus(scene, *id);
+        let valid = |id: &NodeId| can_focus(scene, painter, *id);
         let explicit = requested
             .filter(|_| requested != self.current)
             .filter(valid);
@@ -199,7 +212,7 @@ impl Focus {
                 let recover = |name| {
                     let mut before = None;
                     let mut after = None;
-                    for (rank, id) in candidates(scene, name) {
+                    for (rank, id) in candidates(scene, painter, name) {
                         if entered || at.is_none_or(|at| rank >= at) {
                             if after.is_none_or(|(best, _)| rank < best) {
                                 after = Some((rank, id));
@@ -212,7 +225,7 @@ impl Focus {
                 };
                 recover(scoped).or_else(|| scoped.and_then(|_| recover(None)))
             });
-        self.set(scene, next);
+        self.set(scene, painter, next);
         self.current
     }
 }
@@ -328,6 +341,7 @@ mod tests {
 
     #[test]
     fn tab_orders_positive_stops_and_wraps_only_inside_current_scope() {
+        let painter = Painter::default();
         let scene = scene(vec![
             node(1, None, stop(1)),
             node(
@@ -350,18 +364,19 @@ mod tests {
             ),
             node(6, Some(1), stop(-1)),
         ]);
-        assert_eq!(tab(&scene, None, false), Some(1));
-        assert_eq!(tab(&scene, Some(4), false), Some(3));
-        assert_eq!(tab(&scene, Some(3), false), Some(4));
-        assert_eq!(tab(&scene, Some(4), true), Some(3));
-        assert_eq!(pointer_focus(&scene, 6), None);
+        assert_eq!(tab(&scene, &painter, None, false), Some(1));
+        assert_eq!(tab(&scene, &painter, Some(4), false), Some(3));
+        assert_eq!(tab(&scene, &painter, Some(3), false), Some(4));
+        assert_eq!(tab(&scene, &painter, Some(4), true), Some(3));
+        assert_eq!(pointer_focus(&scene, &painter, 6), None);
     }
 
     #[test]
     fn modal_traps_focus_and_restores_the_opener_after_closing() {
         let mut scene = scene(vec![node(1, None, stop(0)), node(2, None, stop(0))]);
+        let painter = Painter::default();
         let mut focus = Focus::default();
-        assert_eq!(focus.reconcile(&scene, Some(2)), Some(2));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(2));
         scene.nodes.extend([
             node(
                 3,
@@ -375,12 +390,12 @@ mod tests {
             node(5, Some(2), stop(0)),
         ]);
         scene.reindex();
-        assert_eq!(focus.reconcile(&scene, Some(2)), Some(4));
-        assert_eq!(tab(&scene, Some(5), false), Some(4));
-        assert_eq!(focus.reconcile(&scene, Some(5)), Some(5));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(4));
+        assert_eq!(tab(&scene, &painter, Some(5), false), Some(4));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(5)), Some(5));
         scene.nodes.truncate(2);
         scene.reindex();
-        assert_eq!(focus.reconcile(&scene, None), Some(2));
+        assert_eq!(focus.reconcile(&scene, &painter, None), Some(2));
     }
 
     #[test]
@@ -391,8 +406,9 @@ mod tests {
             node(3, None, stop(0)),
             node(4, None, stop(0)),
         ]);
+        let painter = Painter::default();
         let mut focus = Focus::default();
-        focus.reconcile(&scene, Some(2));
+        focus.reconcile(&scene, &painter, Some(2));
         scene.nodes.push(node(
             5,
             None,
@@ -402,11 +418,11 @@ mod tests {
             },
         ));
         scene.reindex();
-        assert_eq!(focus.reconcile(&scene, Some(2)), Some(5));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(5));
         scene.nodes.pop();
         scene.nodes.remove(1);
         scene.reindex();
-        assert_eq!(focus.reconcile(&scene, None), Some(3));
+        assert_eq!(focus.reconcile(&scene, &painter, None), Some(3));
     }
 
     #[test]
@@ -422,14 +438,19 @@ mod tests {
             ),
             node(2, None, stop(0)),
         ]);
+        let painter = Painter::default();
         let mut focus = Focus::default();
-        assert_eq!(focus.reconcile(&scene, None), Some(1));
-        focus.set(&scene, tab(&scene, focus.current, false));
-        assert_eq!(focus.reconcile(&scene, Some(2)), Some(2));
+        assert_eq!(focus.reconcile(&scene, &painter, None), Some(1));
+        focus.set(
+            &scene,
+            &painter,
+            tab(&scene, &painter, focus.current, false),
+        );
+        assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(2));
         scene.nodes[0].attrs.focus = false;
-        assert_eq!(focus.reconcile(&scene, Some(2)), Some(2));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(2));
         scene.nodes[0].attrs.focus = true;
-        assert_eq!(focus.reconcile(&scene, Some(2)), Some(1));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(1));
     }
 
     #[test]
@@ -439,12 +460,13 @@ mod tests {
             node(2, None, stop(0)),
             node(3, None, stop(0)),
         ]);
+        let painter = Painter::default();
         let mut focus = Focus::default();
-        focus.reconcile(&scene, Some(2));
+        focus.reconcile(&scene, &painter, Some(2));
         scene.nodes.remove(1);
         scene.reindex();
-        assert_eq!(focus.reconcile(&scene, None), Some(3));
+        assert_eq!(focus.reconcile(&scene, &painter, None), Some(3));
         scene.nodes[1].attrs.disabled = true;
-        assert_eq!(focus.reconcile(&scene, Some(3)), Some(1));
+        assert_eq!(focus.reconcile(&scene, &painter, Some(3)), Some(1));
     }
 }
