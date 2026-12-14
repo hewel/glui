@@ -30,7 +30,10 @@ impl Runs {
 
     pub(super) fn prune(&mut self, scene: &Scene) {
         self.ids.retain(|id, _| {
-            scene.node(*id).is_some_and(super::editable) && !super::is_private(scene, *id)
+            scene
+                .node(*id)
+                .is_some_and(|node| node.supports_selection())
+                && !super::is_private(scene, *id)
         });
     }
 

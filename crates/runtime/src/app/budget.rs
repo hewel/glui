@@ -80,6 +80,7 @@ fn attribute_bytes(attrs: &Attributes) -> usize {
         &attrs.role,
         &attrs.label,
         &attrs.mode,
+        &attrs.spans,
         &attrs.scope,
         &attrs.image,
         &attrs.canvas,

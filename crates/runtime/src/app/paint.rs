@@ -22,6 +22,7 @@ mod text;
 use assets::{Asset, AssetCache, AssetSlot};
 pub(super) use hit::ScrollbarHit;
 use layout::{content_rect, content_rect_parts, positive};
+pub(super) use text::validate_spans;
 use text::{Shaper, TextBlock, caret_rect, frame};
 
 const AA: AntiAliasing = AntiAliasing::Enabled;
@@ -60,6 +61,7 @@ struct PaintedNode {
     disabled: bool,
     blocked: bool,
     interactive: bool,
+    selectable: bool,
     label: Option<Box<TextBlock>>,
     wrap: bool,
     multiline: bool,
@@ -105,6 +107,7 @@ impl PaintedNode {
             disabled: false,
             blocked: false,
             interactive: false,
+            selectable: false,
             label: None,
             wrap: false,
             multiline: false,
@@ -150,7 +153,7 @@ struct Preedit {
     id: NodeId,
     text: String,
     cursor: Option<usize>,
-    label: Layout<()>,
+    label: Layout<Option<Color>>,
     combined: String,
     offset: Vec2,
     caret: Option<Rect>,
@@ -158,7 +161,7 @@ struct Preedit {
 
 struct Diagnostic {
     text: String,
-    layout: Layout<()>,
+    layout: Layout<Option<Color>>,
     viewport: Option<((u32, u32), f64)>,
 }
 
@@ -295,14 +298,16 @@ impl Painter {
             {
                 let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
                 let content = content_rect_parts(item.rect, &item.style, scale);
-                label.offset = frame(
-                    label.visible(),
-                    content,
-                    item.style.text,
-                    item.wrap,
-                    item.multiline,
-                    None,
-                );
+                if !item.multiline {
+                    label.offset = frame(
+                        label.visible(),
+                        content,
+                        item.style.text,
+                        item.wrap,
+                        false,
+                        None,
+                    );
+                }
                 label.caret = None;
             }
             self.interaction.focused = id;
@@ -459,8 +464,11 @@ impl Painter {
             style,
             item.wrap,
             multiline,
-            Some(caret_rect),
+            (!multiline).then_some(caret_rect),
         );
+        if multiline {
+            label.position_multiline(content, caret, caret_rect);
+        }
         label.caret = Some(caret_rect + label.offset);
 
         if let Some(preedit) = self.preedit.as_mut().filter(|preedit| preedit.id == id) {
@@ -503,6 +511,7 @@ impl Painter {
                 style,
                 scale as f32,
                 Some(underline),
+                &[],
             );
             preedit
                 .label
@@ -549,9 +558,7 @@ fn clamp_byte(text: &str, index: usize) -> usize {
 
 pub(super) fn focusable(node: &Node) -> bool {
     !node.attrs.disabled
-        && (node.click.is_some()
-            || (node.kind == Kind::Input && node.input.is_some())
-            || !node.attrs.handlers.is_empty())
+        && (node.click.is_some() || node.supports_selection() || !node.attrs.handlers.is_empty())
 }
 
 struct ValueForText<'a> {

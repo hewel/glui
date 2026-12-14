@@ -28,12 +28,26 @@ impl Painter {
         let Some(mut id) = self.hit_node(x, y) else {
             return false;
         };
+        let mut delta = delta;
+        let mut moved = false;
         loop {
+            let item = self.nodes.get_mut(&id).unwrap();
+            if item.kind == Some(Kind::Input) && item.multiline && delta.y != 0.0 {
+                let content = content_rect(item, self.viewport.unwrap().1);
+                if let Some(label) = &mut item.label {
+                    let consumed = label.scroll_by(content, delta.y);
+                    moved |= consumed != 0.0;
+                    delta.y -= consumed;
+                }
+            }
+            if delta == Vec2::ZERO {
+                return moved;
+            }
             if self.access_scroll_by(id, delta) {
                 return true;
             }
             let Some(parent) = self.nodes[&id].parent else {
-                return false;
+                return moved;
             };
             id = parent;
         }
@@ -121,7 +135,7 @@ impl Painter {
         let item = self
             .nodes
             .get(&id)
-            .filter(|item| item.kind == Some(Kind::Input))?;
+            .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
         Some(
             item.label
                 .as_ref()?
@@ -138,7 +152,7 @@ impl Painter {
         let item = self
             .nodes
             .get(&id)
-            .filter(|item| item.kind == Some(Kind::Input))?;
+            .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
         Some(item.label.as_ref()?.move_lines(byte, lines))
     }
 
@@ -154,7 +168,7 @@ impl Painter {
         let item = self
             .nodes
             .get(&id)
-            .filter(|item| item.kind == Some(Kind::Input))?;
+            .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
         item.label
             .as_ref()?
             .move_horizontal(anchor, caret, direction, word, extend)

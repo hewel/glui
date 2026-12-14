@@ -408,6 +408,7 @@ impl Painter {
         item.disabled = disabled;
         item.blocked = blocked;
         item.interactive = focusable(node) && !blocked;
+        item.selectable = node.selectable();
         item.stacking = stacking;
         let mut asset_changed = false;
         if pass.refresh_sources {
@@ -428,6 +429,7 @@ impl Painter {
             || asset_changed
             || pass.scroll_scale.is_some()
             || item.style.text != style.text
+            || (!node.attrs.spans.is_empty() && !item.style.inherits_like(style))
             || item.kind != Some(node.kind);
         if needs_rebuild {
             let wrap = wraps(node, style);
@@ -461,7 +463,9 @@ impl Painter {
                 .as_ref()
                 .is_some_and(|slot| slot.ready().is_some());
             if let Some(value) = ValueForText::new(node, is_asset) {
-                item.label.get_or_insert_with(Box::default).rebuild(
+                let label = item.label.get_or_insert_with(Box::default);
+                label.set_spans(&node.attrs.spans, style, value.value);
+                label.rebuild(
                     &mut self.shaper,
                     value,
                     style.text,

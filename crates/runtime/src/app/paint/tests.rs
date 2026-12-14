@@ -232,13 +232,8 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
         255,
     )
     .unwrap();
-    raw.shadow_layer(
-        base,
-        glui_bytecode::Utility::Outset,
-        [-2, 0, 3, -2],
-        255,
-    )
-    .unwrap();
+    raw.shadow_layer(base, glui_bytecode::Utility::Outset, [-2, 0, 3, -2], 255)
+        .unwrap();
     let focus = base.and("focus", 0).unwrap();
     raw.property(focus, "ring", [3, 18, 255, 0]).unwrap();
     raw.shadow_layer(
@@ -699,6 +694,52 @@ fn interaction_layout_updates_stacked_child_hits() {
     painter.prepare(&scene, (72, 60), 1.0);
     let (x, y) = painter.center(2);
     assert_eq!(painter.hit(x, y), Some(2));
+}
+
+#[test]
+fn textarea_scroll_survives_focus_and_bubbles_remaining_delta() {
+    let mut input = node(2, Kind::Input, Some(0), &[("width", 100), ("height", 48)]);
+    input.attrs.mode = "multiline".into();
+    input.text = "line\n".repeat(20);
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[("start", 0), ("overflow", 2)]),
+            input,
+            node(3, Kind::Button, Some(0), &[("height", 96)]),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.set_focus(Some(2));
+    painter.set_selection(2, 0, 0);
+    let prepare = |p: &mut Painter, scene: &Scene| p.prepare(scene, (110, 60), 1.);
+    prepare(&mut painter, &scene);
+    let y = |p: &Painter| p.nodes[&2].label.as_ref().unwrap().offset.y;
+    let top = y(&painter);
+    let max = f64::from(painter.nodes[&2].label.as_ref().unwrap().layout.height())
+        - content_rect(&painter.nodes[&2], 1.).height();
+    assert!(max > 20.);
+    assert!(painter.scroll_at(10., 10., 20.));
+    for focus in [None, Some(2)] {
+        painter.set_focus(focus);
+        prepare(&mut painter, &scene);
+        assert_eq!(y(&painter), top - 20.);
+    }
+    assert!(painter.scroll_at(10., 10., max - 15.));
+    assert_eq!(y(&painter), top - max);
+    assert_eq!(painter.nodes[&1].scroll.y, 5.);
+    assert!(painter.scroll_at(10., 10., 5.));
+    assert_eq!(painter.nodes[&1].scroll.y, 10.);
+    assert!(painter.scroll_at(10., 10., -max));
+    assert_eq!(y(&painter), top);
+    assert!(painter.scroll_at(10., 10., -10.));
+    assert_eq!(painter.nodes[&1].scroll.y, 0.);
+    painter.scroll_at(10., 10., 20.);
+    scene.nodes[1].text = "short".into();
+    painter.invalidate(2);
+    prepare(&mut painter, &scene);
+    assert_eq!(y(&painter), top);
 }
 
 #[test]

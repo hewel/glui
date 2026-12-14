@@ -274,6 +274,13 @@ impl Reconciler<'_> {
             Kind::Text | Kind::Button | Kind::Input => args[0].text()?,
             _ => "",
         };
+        if !attrs.spans.is_empty() {
+            ensure!(
+                kind == Kind::Text && attrs.image.is_empty(),
+                "spans require a text node"
+            );
+            super::paint::validate_spans(text, &attrs.spans)?;
+        }
         let (input, placeholder) = if kind == Kind::Input {
             ensure!(
                 matches!(args[2], Value::Closure(_)),

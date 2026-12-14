@@ -103,7 +103,7 @@ impl Pointer {
                     icon
                 };
             }
-            if node.kind == Kind::Input {
+            if node.kind == Kind::Input || node.selectable() {
                 return CursorIcon::Text;
             }
             if node.click.is_some() || node.pointer_control() {

@@ -13,7 +13,7 @@ pub(in crate::app) fn can_activate(node: &Node) -> bool {
 }
 
 fn focusable(node: &Node) -> bool {
-    node.input.is_some()
+    node.supports_selection()
         || can_activate(node)
         || node.attrs.tab_index != i32::MIN
         || node.attrs.focus

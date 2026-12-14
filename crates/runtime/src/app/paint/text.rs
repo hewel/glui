@@ -11,8 +11,86 @@ use peniko::{Blob, Color, Fill};
 use taffy::prelude::{AvailableSpace, Size};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{AA, ValueForText};
+use super::{AA, Resolved, ValueForText, contrast};
 use crate::app::style::{TextAlign, TextStyle, TextWrap};
+use anyhow::{Result, bail, ensure};
+
+#[derive(Default)]
+pub(super) struct Span {
+    range: Range<usize>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    code: bool,
+    color: Option<Color>,
+}
+
+pub(in crate::app) fn validate_spans(text: &str, encoded: &str) -> Result<()> {
+    ensure!(
+        text.len() <= 65536 && encoded.len() <= 32768,
+        "rich text byte limit exceeded"
+    );
+    decode_spans(text, encoded, None, |_| {})
+}
+
+fn decode_spans(
+    text: &str,
+    encoded: &str,
+    style: Option<&Resolved>,
+    mut emit: impl FnMut(Span),
+) -> Result<()> {
+    let mut records = encoded.split(';');
+    ensure!(records.next() == Some("v1"), "invalid span version");
+    let mut start = 0;
+    for (index, record) in records.enumerate() {
+        ensure!(index < 256, "span count limit exceeded");
+        let mut fields = record.split(',');
+        let len = fields.next().unwrap().parse::<u32>()? as usize;
+        ensure!(
+            len <= text.len() - start && text.is_char_boundary(start + len),
+            "invalid span boundary"
+        );
+        let mut span = Span {
+            range: start..start + len,
+            ..Default::default()
+        };
+        let mut colored = false;
+        for field in fields {
+            match field {
+                "b" => span.bold = true,
+                "i" => span.italic = true,
+                "u" => span.underline = true,
+                "s" => span.strike = true,
+                "m" => span.code = true,
+                _ if !colored && field.starts_with('#') => {
+                    span.color = Some(crate::app::style::rgba(field[1..].parse()?));
+                    colored = true;
+                }
+                _ if !colored && field.starts_with('@') && field.len() > 1 => {
+                    span.color = style.and_then(|s| s.palette.color(&field[1..]));
+                    colored = true;
+                }
+                _ => bail!("invalid inline style"),
+            }
+        }
+        if let Some(s) = style
+            && s.high_contrast
+        {
+            span.color = span.color.filter(|&c| {
+                let readable =
+                    |surface| contrast(crate::app::style::composite(c, surface), surface) >= 7.0;
+                readable(s.surface()) && s.gradient_end_surface.is_none_or(readable)
+            });
+        }
+        if len != 0 {
+            emit(span);
+        }
+        start += len;
+    }
+    ensure!(start == text.len(), "span lengths must cover text");
+    Ok(())
+}
 
 #[derive(Default)]
 pub(super) struct Shaper {
@@ -21,7 +99,7 @@ pub(super) struct Shaper {
     latin_fallback_cached: bool,
     faces: HashMap<String, Option<usize>>,
     families: Vec<String>,
-    context: LayoutContext<()>,
+    context: LayoutContext<Option<Color>>,
     scratch: String,
     boundaries: Vec<usize>,
     labels: HashMap<Box<str>, ShapedLabel>,
@@ -30,7 +108,7 @@ pub(super) struct Shaper {
 struct ShapedLabel {
     style: TextStyle,
     scale: f32,
-    layout: Layout<()>,
+    layout: Layout<Option<Color>>,
 }
 
 impl Shaper {
@@ -83,11 +161,12 @@ impl Shaper {
 
     pub fn shape(
         &mut self,
-        layout: &mut Layout<()>,
+        layout: &mut Layout<Option<Color>>,
         value: &str,
         style: TextStyle,
         scale: f32,
         underline: Option<Range<usize>>,
+        spans: &[Span],
     ) {
         #[cfg(target_os = "linux")]
         if style.locale.is_some() && !self.latin_fallback_cached {
@@ -133,6 +212,31 @@ impl Shaper {
         if let Some(range) = underline {
             builder.push(StyleProperty::Underline(true), range);
         }
+        for span in spans {
+            // Ellipsis probes only include spans starting inside the prefix.
+            let range = span.range.start..value.ceil_char_boundary(span.range.end.min(value.len()));
+            if span.bold {
+                builder.push(StyleProperty::FontWeight(FontWeight::BOLD), range.clone());
+            }
+            if span.italic {
+                builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+            }
+            if span.code {
+                builder.push(
+                    StyleProperty::FontFamily(FontFamily::from("monospace")),
+                    range.clone(),
+                );
+            }
+            if span.underline {
+                builder.push(StyleProperty::Underline(true), range.clone());
+            }
+            if span.strike {
+                builder.push(StyleProperty::Strikethrough(true), range.clone());
+            }
+            if let Some(color) = span.color {
+                builder.push(StyleProperty::Brush(Some(color)), range);
+            }
+        }
         builder.build_into(layout, value);
         layout.set_alignment(
             match style.align {
@@ -146,12 +250,13 @@ impl Shaper {
 
     fn ellipsize(
         &mut self,
-        label: &mut Layout<()>,
+        label: &mut Layout<Option<Color>>,
         value: &str,
         style: TextStyle,
         scale: f32,
         width: f32,
-    ) {
+        spans: &[Span],
+    ) -> usize {
         let value = value.split(['\n', '\r']).next().unwrap_or_default();
         let mut boundaries = std::mem::take(&mut self.boundaries);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -165,7 +270,8 @@ impl Shaper {
             scratch.clear();
             scratch.push_str(&value[..boundaries[at]]);
             scratch.push('…');
-            self.shape(label, &scratch, style, scale, None);
+            let visible = &spans[..spans.partition_point(|s| s.range.start < boundaries[at])];
+            self.shape(label, &scratch, style, scale, None, visible);
             label.break_all_lines(None);
             if label.full_width() <= width {
                 lo = at + 1;
@@ -174,20 +280,27 @@ impl Shaper {
             }
         }
         scratch.clear();
-        scratch.push_str(&value[..boundaries[lo.saturating_sub(1)]]);
+        let prefix = boundaries[lo.saturating_sub(1)];
+        scratch.push_str(&value[..prefix]);
         scratch.push('…');
-        self.shape(label, &scratch, style, scale, None);
+        let visible = &spans[..spans.partition_point(|s| s.range.start < prefix)];
+        self.shape(label, &scratch, style, scale, None, visible);
         label.break_all_lines(None);
         self.boundaries = boundaries;
         self.scratch = scratch;
+        prefix
     }
 }
 
 #[derive(Default)]
 pub(super) struct TextBlock {
-    pub layout: Layout<()>,
-    ellipsis: Option<Layout<()>>,
+    pub layout: Layout<Option<Color>>,
+    ellipsis: Option<Layout<Option<Color>>>,
     use_ellipsis: bool,
+    prefix: usize,
+    spans: Vec<Span>,
+    scroll_y: f64,
+    last_caret: Option<usize>,
     frame_at: Option<Rect>,
     line_width: Option<f32>,
     broken: bool,
@@ -203,6 +316,46 @@ pub(super) struct TextBlock {
 }
 
 impl TextBlock {
+    pub fn set_spans(&mut self, encoded: &str, style: &Resolved, text: &str) {
+        self.spans.clear();
+        if !encoded.is_empty() {
+            decode_spans(text, encoded, Some(style), |span| self.spans.push(span))
+                .expect("validated rich text");
+        }
+    }
+
+    fn max_scroll(&self, content: Rect) -> f64 {
+        (f64::from(self.layout.height()) - content.height()).max(0.0)
+    }
+
+    pub fn restore_scroll(&mut self, content: Rect) {
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll(content));
+        self.offset.y = content.y0 - self.scroll_y;
+    }
+
+    pub fn scroll_by(&mut self, content: Rect, dy: f64) -> f64 {
+        let old = self.scroll_y;
+        self.scroll_y += dy;
+        self.restore_scroll(content);
+        let consumed = self.scroll_y - old;
+        if let Some(rect) = &mut self.caret {
+            *rect = *rect - Vec2::new(0., consumed);
+        }
+        consumed
+    }
+
+    pub fn position_multiline(&mut self, content: Rect, caret: usize, rect: Rect) {
+        if self.last_caret != Some(caret) {
+            // A wheel gesture may intentionally leave the caret offscreen.
+            // Focus and reflow alone must not undo that gesture.
+            if self.last_caret.is_some() || self.scroll_y == 0.0 {
+                self.scroll_y = self.scroll_y.min(rect.y0).max(rect.y1 - content.height());
+            }
+            self.last_caret = Some(caret);
+        }
+        self.restore_scroll(content);
+    }
+
     pub fn rebuild(
         &mut self,
         shaper: &mut Shaper,
@@ -228,9 +381,9 @@ impl TextBlock {
                 display.push('•');
             }
             self.boundary_map.push(value.len());
-            shaper.shape(&mut self.layout, &display, style, scale, None);
+            shaper.shape(&mut self.layout, &display, style, scale, None, &[]);
             shaper.scratch = display;
-        } else if cacheable && value.len() <= 128 {
+        } else if cacheable && value.len() <= 128 && self.spans.is_empty() {
             // A virtualized row may have a different identity but the same
             // caption. Share shaping, not width-dependent line breaking.
             if let Some(hit) = shaper.labels.get(value)
@@ -239,7 +392,7 @@ impl TextBlock {
             {
                 self.layout.clone_from(&hit.layout);
             } else {
-                shaper.shape(&mut self.layout, value, style, scale, None);
+                shaper.shape(&mut self.layout, value, style, scale, None, &self.spans);
                 if shaper.labels.len() == 256 {
                     shaper.labels.clear();
                 }
@@ -253,7 +406,7 @@ impl TextBlock {
                 );
             }
         } else {
-            shaper.shape(&mut self.layout, value, style, scale, None);
+            shaper.shape(&mut self.layout, value, style, scale, None, &self.spans);
         }
         let widths = self.layout.calculate_content_widths();
         self.min = widths.min;
@@ -287,8 +440,19 @@ impl TextBlock {
 
     pub fn at_point(&self, point: Point) -> usize {
         let point = point - self.offset;
-        let cursor = Cursor::from_point(&self.layout, point.x as f32, point.y as f32);
+        let cursor = Cursor::from_point(self.visible(), point.x as f32, point.y as f32);
+        if self.use_ellipsis && cursor.index() > self.prefix {
+            return self.original_len;
+        }
         self.from_shaped(cursor.index())
+    }
+
+    pub fn to_visible(&self, byte: usize) -> usize {
+        if self.use_ellipsis && byte > self.prefix {
+            self.prefix + '…'.len_utf8()
+        } else {
+            self.to_shaped(byte)
+        }
     }
 
     pub fn move_lines(&self, byte: usize, lines: i32) -> usize {
@@ -408,12 +572,13 @@ impl TextBlock {
         if changed && style.wrap == TextWrap::Truncate {
             self.use_ellipsis = self.max > width || self.layout.len() > 1;
             if self.use_ellipsis {
-                shaper.ellipsize(
+                self.prefix = shaper.ellipsize(
                     self.ellipsis.get_or_insert_with(Layout::default),
                     value,
                     style,
                     scale,
                     width,
+                    &self.spans,
                 );
             }
         }
@@ -438,7 +603,7 @@ impl TextBlock {
         }
     }
 
-    pub fn visible(&self) -> &Layout<()> {
+    pub fn visible(&self) -> &Layout<Option<Color>> {
         if self.use_ellipsis {
             self.ellipsis.as_ref().unwrap()
         } else {
@@ -448,7 +613,7 @@ impl TextBlock {
 }
 
 pub(super) fn frame(
-    layout: &Layout<()>,
+    layout: &Layout<Option<Color>>,
     content: Rect,
     style: TextStyle,
     wrap: bool,
@@ -491,7 +656,7 @@ pub(super) fn frame(
 }
 
 pub(super) fn caret_rect(
-    layout: &Layout<()>,
+    layout: &Layout<Option<Color>>,
     index: usize,
     scale: f64,
     size: f32,
@@ -512,7 +677,7 @@ pub(super) fn caret_rect(
 
 pub(super) fn draw_selection(
     target: &mut impl PaintScene,
-    label: &Layout<()>,
+    label: &Layout<Option<Color>>,
     transform: Affine,
     (anchor, caret): (usize, usize),
     color: Color,
@@ -533,7 +698,7 @@ pub(super) fn draw_selection(
 
 pub(super) fn draw_label(
     target: &mut impl PaintScene,
-    label: &Layout<()>,
+    label: &Layout<Option<Color>>,
     origin: Affine,
     ink: Color,
 ) {
@@ -541,6 +706,7 @@ pub(super) fn draw_label(
         for entry in line.items() {
             if let PositionedLayoutItem::GlyphRun(glyphs) = entry {
                 let run = glyphs.run();
+                let ink = glyphs.style().brush.unwrap_or(ink);
                 target.draw_glyphs(
                     run.font(),
                     run.font_size(),
@@ -561,9 +727,15 @@ pub(super) fn draw_label(
                     }),
                     AA,
                 );
-                if glyphs.style().underline.is_some() {
+                for (enabled, offset) in [
+                    (glyphs.style().underline.is_some(), 0.1),
+                    (glyphs.style().strikethrough.is_some(), -0.3),
+                ] {
+                    if !enabled {
+                        continue;
+                    }
                     let x0 = f64::from(glyphs.offset());
-                    let y = f64::from(glyphs.baseline() + run.font_size() * 0.1);
+                    let y = f64::from(glyphs.baseline() + run.font_size() * offset);
                     let underline = Line::new((x0, y), (x0 + f64::from(glyphs.advance()), y));
                     target.stroke(
                         &Stroke::new(f64::from(run.font_size() * 0.06).max(1.0)),
@@ -582,6 +754,77 @@ pub(super) fn draw_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_ranges_validate_utf8_coverage_count_and_bytes() {
+        assert!(validate_spans("界", "v1;1,b;2").is_err());
+        assert!(validate_spans("hi", "v1;1").is_err());
+        assert!(validate_spans("hi", "v1;2,#4294967296").is_err());
+        assert!(validate_spans("hi", "v1;2,@accent,#0").is_err());
+        assert!(validate_spans("", &format!("v1{}", ";0".repeat(256))).is_ok());
+        assert!(validate_spans("", &format!("v1{}", ";0".repeat(257))).is_err());
+        assert!(validate_spans("a", &format!("v1;1,@{}", "x".repeat(32768))).is_err());
+        assert!(validate_spans(&"a".repeat(65536), "v1;65536").is_ok());
+        assert!(validate_spans(&"a".repeat(65537), "v1;65537").is_err());
+    }
+
+    #[test]
+    fn rich_paragraph_preserves_ranges_across_wrap_and_truncation() {
+        let mut shaper = Shaper::default();
+        let mut label = TextBlock::default();
+        let mut style = Resolved::default();
+        style.text.wrap = TextWrap::Wrap;
+        let value = "Bold italic שלום code";
+        let encoded = "v1;5,b,u,@accent;7,i,s,#4278190335;9;4,m";
+        label.set_spans(encoded, &style, value);
+        label.rebuild(
+            &mut shaper,
+            ValueForText {
+                value,
+                password: false,
+                placeholder: false,
+            },
+            style.text,
+            1.,
+            true,
+        );
+        let box_rect = Rect::new(0., 0., 68., 200.);
+        label.fit(&mut shaper, value, style.text, 1., box_rect, true);
+        assert!(label.visible().len() > 1);
+        let mut underline = false;
+        let mut strike = false;
+        let mut rtl = false;
+        for line in label.visible().lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(glyphs) = item {
+                    let run = glyphs.style();
+                    underline |=
+                        run.underline.is_some() && run.brush == style.palette.color("accent");
+                    strike |= run.strikethrough.is_some()
+                        && run.brush == Some(Color::from_rgb8(255, 0, 0));
+                    rtl |= glyphs.run().is_rtl();
+                }
+            }
+        }
+        assert!(underline && strike && rtl);
+        let mut fragment = Scene::new();
+        label.draw(&mut fragment, Affine::IDENTITY, Color::BLACK);
+        style.text.wrap = TextWrap::Truncate;
+        label.fit(
+            &mut shaper,
+            value,
+            style.text,
+            1.,
+            Rect::new(0., 0., 58., 30.),
+            false,
+        );
+        assert!(label.use_ellipsis && value.is_char_boundary(label.prefix));
+        assert_eq!(label.to_visible(value.len()), label.prefix + '…'.len_utf8());
+        assert_eq!(label.at_point(Point::new(500., 1.)), value.len());
+        style.high_contrast = true;
+        label.set_spans(encoded, &style, value);
+        assert!(label.spans[1].color.is_none());
+    }
 
     #[test]
     fn repeated_intrinsic_measurement_preserves_wrapped_paint_layout() {
@@ -621,7 +864,10 @@ mod tests {
 
     #[test]
     fn explicitly_selected_bundled_font_supplies_the_glyphs() {
-        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/glui-grid.ttf"));
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/priv/assets/glui-grid.ttf"
+        ));
         crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
         let mut shaper = Shaper::default();
         let style = TextStyle {
@@ -630,7 +876,7 @@ mod tests {
             ..Default::default()
         };
         let mut layout = Layout::default();
-        shaper.shape(&mut layout, "COAST / 046", style, 1.0, None);
+        shaper.shape(&mut layout, "COAST / 046", style, 1.0, None, &[]);
         layout.break_all_lines(None);
         let run = layout.lines().flat_map(|line| line.runs()).next().unwrap();
         assert_eq!(run.font().data.data(), bytes);

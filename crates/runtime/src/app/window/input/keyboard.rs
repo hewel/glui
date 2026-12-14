@@ -189,7 +189,7 @@ impl Input {
             return Ok(());
         };
         let node = app.scene.node(id).unwrap();
-        let is_input = focused.is_some() && node.input.is_some();
+        let has_selection = focused.is_some() && node.supports_selection();
         if !event.repeat
             && (key == Key::Named(NamedKey::ContextMenu)
                 || (key == Key::Named(NamedKey::F10) && self.modifiers.shift_key()))
@@ -199,8 +199,9 @@ impl Input {
             context_menu(app, id, Position::new(x, y), scale())?;
             return Ok(());
         }
-        if is_input {
-            if key == Key::Named(NamedKey::Enter)
+        if has_selection {
+            if node.input.is_some()
+                && key == Key::Named(NamedKey::Enter)
                 && Mode::from(node.attrs.mode.as_str()) != Mode::Multiline
             {
                 if !event.repeat {
@@ -262,6 +263,7 @@ impl Input {
             modifiers.control_key() && !alt_graph
         };
         let word = if mac { modifiers.alt_key() } else { primary };
+        let read_only = app.scene.node(id).unwrap().selectable();
         let key = event.logical_key.as_ref();
         if primary {
             match event.key_without_modifiers.as_ref() {
@@ -278,6 +280,9 @@ impl Input {
                         event.key_without_modifiers.as_ref(),
                         Key::Character("x" | "X")
                     );
+                    if cut && read_only {
+                        return Ok(());
+                    }
                     let selected = editor(&mut self.editors, app, id)
                         .filter(|(editor, mode)| {
                             *mode != Mode::Password && !editor.selected_text().is_empty()
@@ -291,7 +296,7 @@ impl Input {
                     }
                     return Ok(());
                 }
-                Key::Character("v" | "V") => {
+                Key::Character("v" | "V") if !read_only => {
                     if let Some(text) = self.clipboard.read() {
                         self.edit(app, id, |editor, mode| {
                             editor.insert(&text, mode, Edit::Separate)
@@ -299,7 +304,7 @@ impl Input {
                     }
                     return Ok(());
                 }
-                Key::Character("z" | "Z" | "y" | "Y") => {
+                Key::Character("z" | "Z" | "y" | "Y") if !read_only => {
                     let redo = extend
                         || matches!(
                             event.key_without_modifiers.as_ref(),
@@ -368,6 +373,8 @@ impl Input {
                 editor.move_caret(movement, extend, visual);
                 false
             })?;
+        } else if read_only {
+            return Ok(());
         } else if key == Key::Named(NamedKey::Backspace) || key == Key::Named(NamedKey::Delete) {
             self.edit(app, id, |editor, mode| {
                 editor.delete(key == Key::Named(NamedKey::Backspace), word, mode)
@@ -375,7 +382,7 @@ impl Input {
         } else if !primary && !modifiers.meta_key() && (!modifiers.control_key() || alt_graph) {
             if key == Key::Named(NamedKey::Enter) {
                 self.edit(app, id, |editor, mode| {
-                    editor.insert("\n", mode, Edit::Typing)
+                    editor.insert("\n", mode, Edit::Separate)
                 })?;
             } else if let Some(text) = event.text.as_deref() {
                 self.edit(app, id, |editor, mode| {
@@ -403,7 +410,7 @@ impl Input {
         app.painter.set_selection(id, anchor, caret);
         if changed {
             self.reveal = true;
-            app.input(id, editor.text().to_owned())?;
+            app.input(id, editor.emitted())?;
             self.sync_editor(app, id);
         }
         Ok(changed)
@@ -419,13 +426,17 @@ impl Input {
 
 pub(super) fn editor<'a>(
     editors: &'a mut HashMap<NodeId, Editor>,
-    app: &App,
+    app: &mut App,
     id: NodeId,
 ) -> Option<(&'a mut Editor, Mode)> {
-    let node = app.scene.node(id)?;
-    node.input.as_ref()?;
+    let node = app
+        .scene
+        .node(id)
+        .filter(|node| node.supports_selection())?;
     let editor = editors.entry(id).or_insert_with(|| Editor::new(&node.text));
-    editor.sync(&node.text);
+    if editor.sync_from_scene(&node.text) && app.focused == Some(id) {
+        app.painter.clear_preedit();
+    }
     Some((editor, Mode::from(node.attrs.mode.as_str())))
 }
 

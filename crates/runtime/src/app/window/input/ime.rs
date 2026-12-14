@@ -23,6 +23,7 @@ impl Input {
     pub(super) fn sync_ime(&mut self, app: &mut App, window: &dyn Window) {
         let field = app.focused.filter(|_| self.active).and_then(|id| {
             let node = app.scene.node(id)?;
+            node.input.as_ref()?;
             let editor = self.editors.get(&id)?;
             Some((id, Mode::from(node.attrs.mode.as_str()), editor))
         });
@@ -41,16 +42,21 @@ impl Input {
             }
             _ => {}
         }
-        let Some(id) = self
-            .ime
-            .field
-            .filter(|id| self.ime.ready && app.focused == Some(*id))
-        else {
+        let Some(id) = self.ime.field.filter(|id| {
+            self.ime.ready
+                && app.focused == Some(*id)
+                && app.scene.node(*id).is_some_and(|node| node.input.is_some())
+        }) else {
             return Ok(false);
         };
         match event {
             Ime::Preedit(text, cursor) => {
-                if app.dispatch(id, "ime_preedit", &text)? || app.focused != Some(id) {
+                if app.dispatch(id, "ime_preedit", &text)?
+                    || app.focused != Some(id)
+                    || app.scene.node(id).is_none_or(|node| {
+                        self.editors.get(&id).is_none_or(|e| e.text() != node.text)
+                    })
+                {
                     app.painter.clear_preedit();
                 } else {
                     self.sync_editor(app, id);

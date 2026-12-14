@@ -217,8 +217,7 @@ fn changed_keyed_subtree_keeps_focus_selection_and_undo_after_prepend_and_reorde
     assert_eq!(app.focused, Some(a));
     assert_eq!(input.selection(&app, a), Some((4, 3)));
     assert_eq!(input.ime.field, Some(a));
-    assert!(app.painter.is_composing());
-    app.painter.clear_preedit();
+    assert!(!app.painter.is_composing());
     input.press(&mut app, "Ctrl+Z")?;
     assert_eq!(app.scene.node(a).unwrap().text, "unsaved");
     Ok(())
@@ -248,7 +247,7 @@ fn stopped_keys_skip_defaults_but_release_still_bubbles() -> Result<()> {
 
     app.scene.nodes[0].attrs.handlers = vec![handler("click")];
     for key in ["Enter", "Space"] {
-        app.input(app.scene.nodes[2].id, "unchanged".into())?;
+        app.input(app.scene.nodes[2].id, std::rc::Rc::new("unchanged".into()))?;
         let child = &mut app.scene.nodes[1];
         child.kind = Kind::Column;
         child.input = None;
@@ -267,6 +266,79 @@ fn stopped_keys_skip_defaults_but_release_still_bubbles() -> Result<()> {
         assert_ne!(app.model.text()?, "unchanged");
         assert_ne!(app.model.text()?, "default");
     }
+    Ok(())
+}
+
+#[test]
+fn normalized_revision_clears_preedit_and_clamps_the_caret() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let id = app.scene.nodes[1].id;
+    input.focus_headless(&mut app, Some(id))?;
+    app.painter.set_preedit(id, "文".into(), None);
+    let editor = input.editors.get_mut(&id).unwrap();
+    editor.fill(" e\u{301} ", Mode::Text);
+    app.scene.nodes[1].text = "É".into();
+    input.sync_editor(&mut app, id);
+    assert_eq!(input.selection(&app, id), Some((2, 2)));
+    assert!(!app.painter.is_composing());
+    Ok(())
+}
+
+#[test]
+fn selectable_rich_text_copies_without_editing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let view = &mut app.scene.nodes[1];
+    view.kind = Kind::Text;
+    view.input = None;
+    view.click = None;
+    view.attrs.selectable = true;
+    view.text = "hello world".into();
+    view.attrs.spans = "v1;2,b;4,i;5,u,@accent".into();
+    let id = view.id;
+    app.painter.invalidate(id);
+    prepare_pointer(&mut app, None, true);
+    let rect = app.painter.bounds_for(id).unwrap();
+    let point = |byte| {
+        let x = (rect.x0 as i32..rect.x1 as i32)
+            .find(|&x| app.painter.text_position(id, x as f64, rect.center().y) == Some(byte))
+            .unwrap();
+        Position::new(x as f64, rect.center().y)
+    };
+    let (start, end, inside) = (point(0), point(5), point(2));
+    let button = |input: &mut Input, app: &mut App, point, state| {
+        input.pointer_button(app, None, MouseButton::Left, point, state, None)
+    };
+    button(&mut input, &mut app, start, ElementState::Pressed)?;
+    input.pointer_move(&mut app, end, 1., None)?;
+    button(&mut input, &mut app, end, ElementState::Released)?;
+    assert_eq!(input.selection(&app, id), Some((0, 5)));
+    input.press(&mut app, "Ctrl+C")?;
+    assert!(matches!(&input.clipboard, keyboard::Clipboard::Memory(Some(s)) if s == "hello"));
+    for _ in 0..2 {
+        button(&mut input, &mut app, inside, ElementState::Pressed)?;
+        button(&mut input, &mut app, inside, ElementState::Released)?;
+    }
+    assert_eq!(input.selection(&app, id), Some((0, 5)));
+    input.press(&mut app, "Ctrl+A")?;
+    for key in [
+        "x",
+        "Backspace",
+        "Delete",
+        "Ctrl+X",
+        "Ctrl+V",
+        "Ctrl+Z",
+        "Enter",
+    ] {
+        input.press(&mut app, key)?;
+        assert_eq!(input.selection(&app, id), Some((0, 11)));
+    }
+    assert!(!input.access_replace(&mut app, id, "changed")?);
+    assert_eq!(app.scene.node(id).unwrap().text, "hello world");
+    assert!(matches!(&input.clipboard, keyboard::Clipboard::Memory(Some(s)) if s == "hello"));
     Ok(())
 }
 

@@ -29,6 +29,7 @@ impl Painter {
             },
             scale as f32,
             None,
+            &[],
         );
         layout.break_all_lines(Some(rect.width() as f32));
         target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
@@ -246,7 +247,7 @@ impl Painter {
                         target,
                         layout,
                         origin,
-                        (label.to_shaped(anchor), label.to_shaped(caret)),
+                        (label.to_visible(anchor), label.to_visible(caret)),
                         highlight,
                     );
                 }
@@ -298,6 +299,7 @@ impl Painter {
                 style,
                 scale as f32,
                 None,
+                &[],
             );
             diagnostic
                 .layout

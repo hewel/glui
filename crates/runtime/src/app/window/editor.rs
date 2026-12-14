@@ -1,4 +1,9 @@
-use std::{borrow::Cow, ops::Range};
+use std::{
+    borrow::Cow,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
@@ -42,8 +47,9 @@ pub(super) enum Move {
     Line(i32),
 }
 
+#[derive(Clone)]
 struct Snapshot {
-    text: String,
+    text: Rc<String>,
     anchor: usize,
     caret: usize,
 }
@@ -56,11 +62,42 @@ impl Snapshot {
 
 const HISTORY_LIMIT: usize = 100;
 
+enum Change {
+    Replace { new_group: bool },
+    History { redo: bool },
+}
+
+// The VM publishes synchronously. Don't discard redo or evict a bounded
+// history entry until we know the model accepted the edit.
+struct Pending {
+    before: Snapshot,
+    change: Change,
+    revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Class {
+    Word,
+    Space,
+    Punctuation,
+}
+
+fn class(c: char) -> Class {
+    if c.is_whitespace() {
+        Class::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Punctuation
+    }
+}
+
 pub(super) struct Editor {
     current: Snapshot,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    group: Option<Edit>,
+    group: Option<(Edit, Option<Class>, Instant)>,
+    pending: Option<Pending>,
     column: Option<usize>,
     vertical: Option<(usize, i32)>,
     revision: u64,
@@ -70,31 +107,90 @@ impl Editor {
     pub(super) fn new(value: &str) -> Self {
         Self {
             current: Snapshot {
-                text: value.to_owned(),
+                text: Rc::new(value.to_owned()),
                 anchor: value.len(),
                 caret: value.len(),
             },
             undo: Vec::new(),
             redo: Vec::new(),
             group: None,
+            pending: None,
             column: None,
             vertical: None,
             revision: 0,
         }
     }
 
-    // A controlled field may normalize an edit or be replaced independently of the editor.
-    pub(super) fn sync(&mut self, value: &str) {
-        if self.current.text != value {
-            self.current.text.clear();
-            self.current.text.push_str(value);
-            // An updated controlled value still belongs to this logical field.
-            // Only the redo branch diverged; unmount drops the whole editor.
-            self.redo.clear();
-            self.end_group();
-            self.revision += 1;
-            self.set_selection(self.current.anchor, self.current.caret);
+    // current.text is also the immutable last-emitted buffer while pending.
+    pub(super) fn emitted(&self) -> Rc<String> {
+        debug_assert_eq!(
+            self.pending.as_ref().map(|p| p.revision),
+            Some(self.revision)
+        );
+        Rc::clone(&self.current.text)
+    }
+
+    fn accept(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        match pending.change {
+            Change::Replace { new_group } => {
+                self.redo.clear();
+                if new_group {
+                    push_history(&mut self.undo, pending.before);
+                }
+            }
+            Change::History { redo } => {
+                let (from, to) = if redo {
+                    (&mut self.redo, &mut self.undo)
+                } else {
+                    (&mut self.undo, &mut self.redo)
+                };
+                from.pop();
+                push_history(to, pending.before);
+            }
         }
+    }
+
+    /// True when the model invalidated the current composition.
+    pub(super) fn sync_from_scene(&mut self, value: &str) -> bool {
+        if self.text() == value {
+            self.accept();
+            return false;
+        }
+        self.end_group();
+        self.revision += 1;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.before.text.as_str() == value)
+        {
+            self.current = self.pending.take().unwrap().before;
+            return true;
+        }
+        let (anchor, caret) = self.selection();
+        let remap = |byte: usize| {
+            if self.pending.is_none() {
+                return boundary(value, byte);
+            }
+            // Count graphemes, not bytes: case conversion can change UTF-8 width.
+            let n = self.text()[..byte].graphemes(true).count();
+            value
+                .grapheme_indices(true)
+                .nth(n)
+                .map_or(value.len(), |(i, _)| i)
+        };
+        let (anchor, caret) = (remap(anchor), remap(caret));
+        self.accept();
+        // External replacements retain the field's undo history, not its redo branch.
+        self.redo.clear();
+        self.current = Snapshot {
+            text: Rc::new(value.to_owned()),
+            anchor,
+            caret,
+        };
+        true
     }
 
     pub(super) fn text(&self) -> &str {
@@ -203,12 +299,11 @@ impl Editor {
     }
 
     pub(super) fn fill(&mut self, value: &str, mode: Mode) -> bool {
-        self.select_all();
-        if value.is_empty() {
-            self.cut_selection(mode)
-        } else {
-            self.insert(value, mode, Edit::Separate)
+        let cleaned = clean(value, mode);
+        if !value.is_empty() && cleaned.is_empty() {
+            return false;
         }
+        self.replace(0..self.text().len(), &cleaned, mode, Edit::Separate)
     }
 
     pub(super) fn insert(&mut self, value: &str, mode: Mode, edit: Edit) -> bool {
@@ -262,7 +357,18 @@ impl Editor {
         true
     }
 
-    fn replace(&mut self, range: Range<usize>, value: &str, mode: Mode, mut edit: Edit) -> bool {
+    fn replace(&mut self, range: Range<usize>, value: &str, mode: Mode, edit: Edit) -> bool {
+        self.replace_at(range, value, mode, edit, Instant::now())
+    }
+
+    fn replace_at(
+        &mut self,
+        range: Range<usize>,
+        value: &str,
+        mode: Mode,
+        mut edit: Edit,
+        now: Instant,
+    ) -> bool {
         if self.text()[range.clone()] == *value {
             return false;
         }
@@ -280,23 +386,26 @@ impl Editor {
         {
             return false;
         }
-        let group = (edit != Edit::Separate).then_some(edit);
-        if group.is_none() || self.group != group {
-            push_history(
-                &mut self.undo,
-                Snapshot {
-                    text: self.current.text.clone(),
-                    anchor: self.current.anchor,
-                    caret: self.current.caret,
-                },
-            );
-        }
-        self.redo.clear();
-        self.group = group;
+        self.accept();
+        let first = value.chars().next().map(class);
+        let last = value.chars().next_back().map(class);
+        let separate = edit == Edit::Separate || value.contains('\n');
+        let new_group = separate
+            || self.group.is_none_or(|(previous, tail, time)| {
+                previous != edit
+                    || tail != first
+                    || now.duration_since(time) > Duration::from_millis(750)
+            });
+        self.pending = Some(Pending {
+            before: self.current.clone(),
+            change: Change::Replace { new_group },
+            revision: self.revision + 1,
+        });
+        self.group = (!separate).then_some((edit, last, now));
         self.column = None;
         self.vertical = None;
         let caret = range.start + value.len();
-        self.current.text.replace_range(range, value);
+        Rc::make_mut(&mut self.current.text).replace_range(range, value);
         self.revision += 1;
         // An insertion can join two graphemes (for example via a ZWJ).
         let caret = boundary_up(self.text(), caret);
@@ -306,16 +415,17 @@ impl Editor {
 
     pub(super) fn history(&mut self, redo: bool) -> bool {
         self.end_group();
-        let (from, to) = if redo {
-            (&mut self.redo, &mut self.undo)
-        } else {
-            (&mut self.undo, &mut self.redo)
-        };
-        let Some(snapshot) = from.pop() else {
+        self.accept();
+        let from = if redo { &self.redo } else { &self.undo };
+        let Some(snapshot) = from.last() else {
             return false;
         };
-        push_history(to, std::mem::replace(&mut self.current, snapshot));
         self.revision += 1;
+        self.pending = Some(Pending {
+            before: std::mem::replace(&mut self.current, snapshot.clone()),
+            change: Change::History { redo },
+            revision: self.revision,
+        });
         true
     }
 }
@@ -450,6 +560,51 @@ fn is_number(chars: impl Iterator<Item = char>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn echo_normalization_and_rejection_commit_only_accepted_history() {
+        let mut editor = Editor::new("界");
+        editor.place(0, false);
+        editor.insert("é", Mode::Text, Edit::Typing);
+        let revision = editor.revision();
+        let emitted = editor.emitted();
+        assert!(!editor.sync_from_scene(&emitted));
+        assert_eq!(editor.revision(), revision);
+        assert_eq!(editor.selection(), (2, 2));
+        editor.insert("x", Mode::Text, Edit::Typing);
+        assert!(editor.sync_from_scene("é界"));
+        assert_eq!(editor.selection(), (2, 2));
+        assert!(editor.history(false));
+        assert_eq!(editor.text(), "界");
+        editor.sync_from_scene("界");
+        editor.insert("!", Mode::Text, Edit::Typing);
+        editor.sync_from_scene("界");
+        assert!(editor.history(true));
+        assert_eq!(editor.text(), "é界");
+        editor.sync_from_scene("é界");
+        editor.insert("a", Mode::Text, Edit::Separate);
+        assert!(editor.sync_from_scene("E\u{301}A界"));
+        assert_eq!(editor.selection(), (4, 4));
+        assert!(editor.history(false));
+        assert_eq!(editor.text(), "é界");
+    }
+
+    #[test]
+    fn typing_groups_break_at_word_punctuation_and_pause_boundaries() {
+        let mut e = Editor::new("");
+        let mut now = Instant::now();
+        for part in ["one", " ", "tw", "o", "!", "!", "a", "b"] {
+            if part == "b" {
+                now += Duration::from_millis(751);
+            }
+            assert!(e.replace_at(e.current.range(), part, Mode::Text, Edit::Typing, now));
+        }
+        for expected in ["one two!!a", "one two!!", "one two", "one ", "one", ""] {
+            assert!(e.history(false));
+            assert_eq!(e.text(), expected);
+        }
+        assert!(!e.history(false));
+    }
 
     #[test]
     fn editing_and_undo_respect_whole_graphemes_and_selection_direction() {

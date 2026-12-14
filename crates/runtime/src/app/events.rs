@@ -25,6 +25,8 @@ pub(super) struct Attributes {
     pub cursor: Option<CursorIcon>,
     pub label: String,
     pub mode: String,
+    pub selectable: bool,
+    pub spans: String,
     pub scope: String,
     pub image: String,
     pub canvas: String,
@@ -65,6 +67,8 @@ impl Default for Attributes {
             cursor: None,
             label: String::new(),
             mode: String::new(),
+            selectable: false,
+            spans: String::new(),
             scope: String::new(),
             image: String::new(),
             canvas: String::new(),
@@ -123,6 +127,11 @@ impl Attributes {
             "cursor" => self.cursor = Some(value.parse().context("invalid cursor")?),
             "label" => replace(&mut self.label, "")?,
             "mode" => replace(&mut self.mode, "")?,
+            "selectable" => self.selectable = value.parse()?,
+            "spans" => {
+                ensure!(value.len() <= 32 * 1024, "span metadata limit exceeded");
+                replace(&mut self.spans, "")?;
+            }
             "scope" => replace(&mut self.scope, "")?,
             "image" => replace(&mut self.image, "")?,
             "canvas" => replace(&mut self.canvas, "")?,

@@ -1,5 +1,6 @@
 import gleam/int
 import gleam/list
+import gleam/string
 import glui/style.{type Style}
 
 pub type Attribute {
@@ -33,6 +34,56 @@ pub fn row(children: List(Node(msg))) -> Node(msg) {
 
 pub fn text(value: String) -> Node(msg) {
   Text(value)
+}
+
+/// Enable native selection and copy without making a text node editable.
+pub fn selectable(node: Node(msg), enabled: Bool) -> Node(msg) {
+  flag(node, "selectable", enabled)
+}
+
+pub type Inline {
+  Bold
+  Italic
+  Underline
+  Strikethrough
+  Code
+  Token(String)
+  Rgba(Int)
+}
+
+pub type Span {
+  Span(text: String, styles: List(Inline))
+}
+
+/// One wrapping, selectable paragraph. Use `Span("plain", [])` for plain text.
+/// Up to 256 spans, 64 KiB of UTF-8 text and 32 KiB of metadata.
+/// Use one color per span: a theme token or a packed `style.rgba` value.
+pub fn rich_text(spans: List(Span)) -> Node(msg) {
+  let content = spans |> list.map(fn(s) { s.text }) |> string.concat
+  let ranges = spans |> list.map(encode_span) |> string.concat
+  attr(Text(content), "spans", "v1" <> ranges)
+}
+
+fn encode_span(span: Span) -> String {
+  let styles =
+    list.map(span.styles, fn(style) {
+      case style {
+        Bold -> ",b"
+        Italic -> ",i"
+        Underline -> ",u"
+        Strikethrough -> ",s"
+        Code -> ",m"
+        Token(name) -> {
+          case string.contains(name, ";") || string.contains(name, ",") {
+            True -> ",@"
+            False -> ",@" <> name
+          }
+        }
+        Rgba(value) -> ",#" <> int.to_string(value)
+      }
+    })
+  // Native glui strings use UTF-8 code units.
+  ";" <> int.to_string(string.code_unit_size(span.text)) <> string.concat(styles)
 }
 
 pub fn button(label: String) -> Node(msg) {

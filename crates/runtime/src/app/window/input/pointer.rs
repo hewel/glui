@@ -171,7 +171,7 @@ impl Input {
         // Use the control's own origin, not the origin of that incidental child.
         focus::ancestors(scene, id)
             .find(|node| {
-                node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
+                node.click.is_some() || node.supports_selection() || !node.attrs.handlers.is_empty()
             })
             .map_or(id, |node| node.id)
     }
@@ -277,7 +277,7 @@ impl Input {
             }
             if last_target != Some(press.target) {
                 changed |= focus::ancestors(&app.scene, press.target).any(|node| {
-                    node.input.is_some()
+                    node.supports_selection()
                         || node.attrs.drag_source
                         || node.attrs.handlers.iter().any(|handler| {
                             matches!(
@@ -363,7 +363,7 @@ impl Input {
                     || app
                         .scene
                         .node(target)
-                        .is_some_and(|node| node.input.is_some());
+                        .is_some_and(|node| node.supports_selection());
                 let drag_target = focus::ancestors(&app.scene, target)
                     .find(|node| {
                         node.attrs.handlers.iter().any(|handler| {
@@ -426,7 +426,7 @@ impl Input {
         } else if let Some(mut press) = self.pointer.release(physical_button, finger) {
             let button = press.button;
             changed |= focus::ancestors(&app.scene, press.target).any(|node| {
-                node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
+                node.click.is_some() || node.supports_selection() || !node.attrs.handlers.is_empty()
             });
             let moved_since_event = press.point != position;
             press.point = position;

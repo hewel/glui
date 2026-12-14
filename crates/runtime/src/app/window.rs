@@ -717,7 +717,7 @@ impl Surface {
             .is_some_and(|id| {
                 for node in focus::ancestors(&self.app.scene, id) {
                     if node.click.is_some()
-                        || node.input.is_some()
+                        || node.supports_selection()
                         || !node.attrs.handlers.is_empty()
                     {
                         return false;

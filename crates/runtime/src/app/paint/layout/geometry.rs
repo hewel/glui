@@ -200,6 +200,9 @@ impl PaintedNode {
             self.multiline,
             None,
         );
+        if self.multiline {
+            label.restore_scroll(content);
+        }
     }
 
     fn local_transform(&self, scale: f64) -> Affine {

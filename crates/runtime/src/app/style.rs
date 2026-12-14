@@ -798,7 +798,7 @@ pub(super) fn composite(color: Color, surface: Color) -> Color {
     out
 }
 
-fn rgba(value: u32) -> Color {
+pub(super) fn rgba(value: u32) -> Color {
     let [r, g, b, a] = value.to_be_bytes();
     Color::from_rgba8(r, g, b, a)
 }

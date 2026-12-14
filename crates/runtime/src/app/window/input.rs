@@ -264,8 +264,11 @@ impl Input {
                 app.dispatch(id, "focus", "")?;
             }
         }
-        self.editors
-            .retain(|&id, _| app.scene.node(id).is_some_and(|node| node.input.is_some()));
+        self.editors.retain(|&id, _| {
+            app.scene
+                .node(id)
+                .is_some_and(|node| node.supports_selection())
+        });
         if let Some(id) = app.focused {
             self.sync_editor(app, id);
         }
@@ -309,7 +312,7 @@ impl Input {
 
     pub(in crate::app) fn selection(&self, app: &App, id: NodeId) -> Option<(usize, usize)> {
         let node = app.scene.node(id)?;
-        node.input.as_ref()?;
+        node.supports_selection().then_some(())?;
         if super::super::access::is_private(&app.scene, id) {
             return None;
         }
@@ -404,6 +407,9 @@ impl Input {
     }
 
     fn access_edit(&mut self, app: &mut App, id: NodeId, value: &str, all: bool) -> Result<bool> {
+        if !app.scene.node(id).is_some_and(|node| node.input.is_some()) {
+            return Ok(false);
+        }
         self.edit(app, id, |editor, mode| {
             if mode == Mode::Password {
                 return false;

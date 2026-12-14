@@ -291,6 +291,7 @@ fn build(
             let id = SemanticId(view.id);
             let parent = if entering_modal { 0 } else { context.parent };
             let duplicate_label = view.kind == Kind::Text
+                && !view.selectable()
                 && attrs.role.is_empty()
                 && nodes[parent].1.label().is_some()
                 && named_control(nodes[parent].1.role());
@@ -375,11 +376,12 @@ fn editable(node: &Node) -> bool {
 }
 
 fn text_editor(view: &Node, role: Role) -> bool {
-    editable(view)
-        && matches!(
-            role,
-            Role::TextInput | Role::MultilineTextInput | Role::SpinButton
-        )
+    (view.selectable() && !is_password(view))
+        || (editable(view)
+            && matches!(
+                role,
+                Role::TextInput | Role::MultilineTextInput | Role::SpinButton
+            ))
 }
 
 fn ancestry(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node> {
@@ -483,6 +485,10 @@ fn properties(view: &Node, role: Role) -> Semantic {
     if !attrs.id.is_empty() {
         node.set_author_id(attrs.id.as_str());
     }
+    if view.selectable() && role != Role::PasswordInput {
+        node.set_read_only();
+        node.set_value(view.text.as_str());
+    }
     if view.kind == Kind::Input {
         if !view.placeholder.is_empty() {
             node.set_placeholder(view.placeholder.as_str());
@@ -563,12 +569,17 @@ fn actions(node: &mut Semantic, scene: &Scene, view: &Node, focus: Option<NodeId
     if node.role() != Role::Slider && can_activate(view) && node.role() != Role::PasswordInput {
         node.add_action(Action::Click);
     }
-    if node.role() != Role::PasswordInput && (editable(view) || handles(view, "set_value")) {
+    if node.role() != Role::PasswordInput
+        && !view.selectable()
+        && (editable(view) || handles(view, "set_value"))
+    {
         node.add_action(Action::SetValue);
     }
     if text_editor(view, node.role()) {
         node.add_action(Action::SetTextSelection);
-        node.add_action(Action::ReplaceSelectedText);
+        if editable(view) {
+            node.add_action(Action::ReplaceSelectedText);
+        }
     }
     if matches!(node.role(), Role::Slider | Role::SpinButton) && handles(view, "key_down") {
         node.add_action(Action::Increment);
@@ -767,6 +778,58 @@ pub(super) fn apply(
 mod tests {
     use super::*;
     use crate::app::{Style, events::Attributes, fragment::Identity};
+
+    #[test]
+    fn selectable_label_exposes_plain_runs_without_mutation_actions() {
+        let view = Node {
+            id: 1,
+            identity: Identity::Root,
+            parent: None,
+            kind: Kind::Text,
+            style: Style::from(glui_bytecode::Style::default()),
+            text: "a界".into(),
+            placeholder: String::new(),
+            click: None,
+            input: None,
+            render: None,
+            attrs: Attributes {
+                selectable: true,
+                spans: "v1;1,b;3,i".into(),
+                ..Default::default()
+            },
+        };
+        let mut scene = Scene {
+            nodes: vec![view],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut painter = super::super::paint::Painter::default();
+        painter.set_selection(1, 1, 4);
+        let tree = build(
+            &scene,
+            &painter,
+            "Window",
+            Some(1),
+            Rect::new(0., 0., 100., 100.),
+            1.,
+            &mut text::Runs::default(),
+        );
+        let nodes: HashMap<_, _> = tree.nodes.into_iter().collect();
+        let label = &nodes[&SemanticId(1)];
+        assert_eq!(label.value(), Some("a界"));
+        assert!(label.supports_action(Action::SetTextSelection));
+        assert!(!label.supports_action(Action::ReplaceSelectedText));
+        assert!(!label.supports_action(Action::SetValue));
+        let selection = label.text_selection().unwrap();
+        assert_eq!(
+            (
+                selection.anchor.character_index,
+                selection.focus.character_index
+            ),
+            (1, 2)
+        );
+        assert_eq!(nodes[&selection.focus.node].value(), Some("a界"));
+    }
 
     #[test]
     fn password_mode_never_exports_value_even_with_an_editable_role() {

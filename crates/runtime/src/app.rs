@@ -57,6 +57,14 @@ struct Node {
 }
 
 impl Node {
+    fn selectable(&self) -> bool {
+        self.kind == Kind::Text && self.attrs.selectable
+    }
+
+    fn supports_selection(&self) -> bool {
+        self.input.is_some() || self.selectable()
+    }
+
     fn control_role(&self) -> bool {
         matches!(
             self.attrs.role.as_str(),
@@ -508,7 +516,7 @@ impl App {
         self.update(msg)
     }
 
-    fn input(&mut self, id: NodeId, text: String) -> Result<()> {
+    fn input(&mut self, id: NodeId, text: Rc<String>) -> Result<()> {
         if self.tools.paused() {
             return Ok(());
         }
@@ -518,7 +526,7 @@ impl App {
             .and_then(|node| node.input.as_ref())
             .context("stale input target")?;
         self.vm.begin();
-        let msg = self.vm.apply(change, &[&Value::Text(Rc::new(text))])?;
+        let msg = self.vm.apply(change, &[&Value::Text(text)])?;
         self.update(msg)
     }
 
