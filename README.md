@@ -2,6 +2,8 @@
 
 用 Gleam 写桌面应用，用 Lusx 设置样式。原生编译器从 Gleam 的类型检查结果生成 `.gui`，由 Rust 运行时负责事件、布局、文字、绘制和系统服务。应用无需浏览器、JS、Erlang 或 BEAM。`.gui` 是程序，不是安全的数据交换格式；只运行可信构建。
 
+[仓库架构与验证流程](docs/architecture.md)介绍 `crates/`、`compiler/` 和 `scripts/` 的分工。示例位于 [examples/](examples/)，默认入口是 `todos`。`new` 使用独立的 [templates/starter/](templates/starter/)，不会复制整个示例项目。
+
 ## 运行示例
 
 安装见[工具链与发布](docs/distribution.md)。从源码开发需 Rust、Cargo、系统原生构建环境，以及首次下载已锁定的 Gleam 源码和依赖所需的网络。Linux 还需要 `pkg-config`、XKB、D-Bus 和常用字体。使用仓库根目录的命令：
@@ -64,7 +66,7 @@ fn action(label: String, msg: Msg) -> ui.Node(Msg) {
 
 ### 从纯组件到原生任务
 
-参考[随手记](app/src/notepad.gleam)。需要 I/O 时，把 `init` 和 `update` 的返回值都改为 `#(Model, effect.Effect(Msg))`。`effect.none()` 不启动任务；`effect.read_file("notes.txt", Loaded)` 把 `Result(String, effect.Error)` 交给消息构造器 `Loaded`。处理完成消息时检查当前文档或版本，避免旧请求覆盖后来的修改。`effect.named` 可替换同名任务，`effect.cancel` 不会回滚已生效的写入，也不保证关闭系统对话框。`subscriptions(model)` 描述现在需要收到的计时器、文件和平台事件。
+参考[随手记](examples/src/notepad.gleam)。需要 I/O 时，把 `init` 和 `update` 的返回值都改为 `#(Model, effect.Effect(Msg))`。`effect.none()` 不启动任务；`effect.read_file("notes.txt", Loaded)` 把 `Result(String, effect.Error)` 交给消息构造器 `Loaded`。处理完成消息时检查当前文档或版本，避免旧请求覆盖后来的修改。`effect.named` 可替换同名任务，`effect.cancel` 不会回滚已生效的写入，也不保证关闭系统对话框。`subscriptions(model)` 描述现在需要收到的计时器、文件和平台事件。
 
 在入口显式声明 `pub const permissions = ["filesystem", "database"]`，或 `pub const permissions: List(String) = []` 拒绝所有可选能力。没有声明的旧应用默认具备 `filesystem`、`network`、`clipboard`。其他可选能力是 `database`、`notifications`、`file_picker`、`open_links`、`menu`、`tray`、`global-shortcut`、`file_drop`。这些声明用于限制运行时提供的接口，不能替代 OS 进程隔离或应用签名。文件和数据库按项目、入口分区；用户选择或拖入一个路径并不授予任意绝对路径读写权限。用 `GLEAM_UI_DATA_DIR` 指向独立目录可切换数据根目录。
 
@@ -76,7 +78,7 @@ fn action(label: String, msg: Msg) -> ui.Node(Msg) {
 
 用 `./gleam-ui inspect --entry gallery` 导出 JSON，运行 `./gleam-ui run --entry devtools` 后粘贴。要让调试器自动读取 F11 导出的快照，在两个终端设置相同的 `GLEAM_UI_DATA_DIR`，并在启动被调试应用前设置 `GLEAM_UI_TRACE_FILE="$GLEAM_UI_DATA_DIR/desktop_examples.devtools/files/trace.json"`。导出包含控件标识、样式、代码位置及模型摘要，不是完整模型序列化；避免把密钥或个人信息放在控件 ID 中。
 
-`gleam-ui test` 逐个执行 `test/<入口>.smoke`，每次使用隔离的数据目录；`restart` 在同一目录重新启动。示例见[计数器](app/test/counter.smoke)、[数据库](app/test/database.smoke)、[拖放](app/test/kanban.smoke)。`snapshot PATH` 写入 PNG，`matches FILE` 与场景目录下的基准图逐像素比较；文字截图要固定字体和平台。
+`gleam-ui test` 逐个执行 `test/<入口>.smoke`，每次使用隔离的数据目录；`restart` 在同一目录重新启动。示例见[计数器](examples/test/counter.smoke)、[数据库](examples/test/database.smoke)、[拖放](examples/test/kanban.smoke)。`snapshot PATH` 写入 PNG，`matches FILE` 与场景目录下的基准图逐像素比较；文字截图要固定字体和平台。
 
 用 `GLEAM_UI_PERF=1 ./gleam-ui run --entry grid` 打开真实窗口，滚动、点击或输入后正常关闭。终端显示实际使用的后端，每 120 帧、后端切换和关闭时按窗口输出本批 P50、P95。`frame_ms` 从准备绘制到渲染器返回；`input_ms` 从收到触发重绘的首个输入算到同一终点，每帧只采样一次，包含事件处理和等待重绘的时间。两者都不测屏幕实际亮起时间。`bench` 仅测预热后 15 帧的 CPU 离屏绘制。
 
@@ -84,4 +86,4 @@ fn action(label: String, msg: Msg) -> ui.Node(Msg) {
 
 透明窗口需要兼容的 GPU 和桌面合成器。托盘、原生菜单和全局快捷键依赖当前桌面服务。Wayland 窗口位置由合成器管理。
 
-SDK 0.2 使用 GGUI v4。编译器、运行时与 `gleam_ui` 保持同一发行版本；升级后重新编译所有 `.gui`，不要混装构造器 ABI。`compiler/gleam.lock` 固定上游版本和摘要。更换上游请先运行 `compiler/check.sh VERSION SHA256`，只有原生场景及 Erlang 参考输出一致时才会更新固定版本。正式发布前还需在目标系统验证安装器、签名和桌面功能，见[分发说明](docs/distribution.md)。
+SDK 0.2 使用 GGUI v4。编译器、运行时与 `gleam_ui` 保持同一发行版本；升级后重新编译所有 `.gui`，不要混装构造器 ABI。`compiler/gleam.lock` 固定上游版本和摘要。更换上游请先运行 `./scripts/check-compiler.sh VERSION SHA256`，只有原生场景及 Erlang 参考输出一致时才会更新固定版本。正式发布前还需在目标系统验证安装器、签名和桌面功能，见[分发说明](docs/distribution.md)。

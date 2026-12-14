@@ -31,7 +31,9 @@ Install another archive with `gleam-ui toolchain install DIRECTORY`. `toolchain 
 
 ## Build and inspect an app
 
-The default module is `main`; use `--entry module/name` for a different entry. In the source checkout the examples default to `todos`.
+The default module is `main`; use `--entry module/name` for a different entry. Both the checkout and the SDK create projects from `templates/starter/`.
+
+In a source checkout, `./gleam-ui` uses the project in the current directory or falls back to `examples/` (default entry `todos`). Run `./gleam-ui test --project examples` for all scenarios. Example bytecode goes to the checkout's `build/` instead of `build/native/`. `scripts/build.sh` builds the patched compiler and the `gleam-ui` binary from `crates/runtime/`; `./gleam-ui check --entry gallery` needs only the compiler.
 
 ```sh
 gleam-ui check --project counter-app
