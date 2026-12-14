@@ -12,6 +12,7 @@ use super::focus::{self, Focus};
 use super::pointer::Pointer;
 use crate::app::{App, Kind, NodeId, Scene};
 
+mod drag;
 mod ime;
 mod keyboard;
 mod playback;
@@ -22,12 +23,12 @@ mod tests;
 use ime::ImeState;
 use playback::PlaybackInput;
 use pointer::ScrollbarDrag;
-pub(crate) use pointer::drag;
 
 #[derive(Default)]
 pub(in crate::app) struct Input {
     pub(super) active: bool,
     pointer: Pointer,
+    drag_scroll: Option<drag::EdgeScroll>,
     scrollbar_hover: Option<(NodeId, bool)>,
     scrollbar_drag: Option<ScrollbarDrag>,
     cursor: CursorIcon,
@@ -56,6 +57,7 @@ impl Input {
         self.ime.reset(app, window);
         self.clear_scrollbar(app);
         self.pointer.pressed.clear();
+        self.clear_drag(app);
         self.pointer.wheel = None;
         self.pointer.reset_click();
         self.pointer.hover = None;
@@ -152,13 +154,17 @@ impl Input {
             return Ok(true);
         }
         self.restore_playback(app, window);
+        self.set_window_focus(app, active, window.scale_factor())
+    }
+
+    fn set_window_focus(&mut self, app: &mut App, active: bool, scale: f64) -> Result<bool> {
         if active == self.active {
             return Ok(false);
         }
         self.active = active;
         if !active {
-            self.cancel_pointer(app, window.scale_factor())?;
-            self.update_hover(app, None, window.scale_factor())?;
+            self.cancel_pointer(app, scale)?;
+            self.update_hover(app, None, scale)?;
             self.modifiers = ModifiersState::empty();
             self.intercepted.clear();
         }
@@ -189,6 +195,7 @@ impl Input {
     pub(super) fn prepare_frame(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
         if app.tools.paused() {
             self.playback_input();
+            self.clear_drag(app);
             prepare(app, window, self.active);
             return Ok(());
         }
@@ -214,6 +221,7 @@ impl Input {
                 self.settle_focus(app, Some(window))?;
             }
         }
+        self.sync_drag(app);
         self.sync_cursor(app, window);
         self.sync_ime(app, window);
         Ok(())

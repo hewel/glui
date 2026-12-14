@@ -5,6 +5,7 @@ use super::super::pointer::Position;
 use super::ime::ime_context;
 use super::*;
 
+mod drag;
 mod popper;
 mod scroll;
 

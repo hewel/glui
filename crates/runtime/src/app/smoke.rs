@@ -372,8 +372,20 @@ pub(super) fn run(
                 }
                 "drag" | "drag_cancel" => {
                     let (from, to) = arg.split_once(" | ").context("expected FROM | TO")?;
+                    let (to, frames) = match to.split_once(" | ") {
+                        Some((to, frames)) => (to, frames.parse::<u16>()?),
+                        None => (to, 0),
+                    };
                     let (from, to) = (named(&app, from)?, named(&app, to)?);
-                    super::window::input::drag(&mut app, from, to, action == "drag_cancel")?;
+                    input.drag_to(&mut app, from, to)?;
+                    input.settle_headless(&mut app)?;
+                    paint(&mut app, &mut renderer, &mut pixels);
+                    for _ in 0..frames {
+                        let Some(at) = input.deadline() else { break };
+                        input.tick(&mut app, None, at)?;
+                        input.settle_headless(&mut app)?;
+                    }
+                    input.end_drag(&mut app, action == "drag_cancel")?;
                 }
                 "dispatch" | "wheel" => {
                     let (target, rest) = arg

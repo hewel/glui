@@ -55,6 +55,8 @@ pub fn capture(
 /// Capture a gesture and make it eligible to drop on other nodes. Use a
 /// unique, nonempty `id`; the destination receives it independently of the
 /// application's preview state. On release outside a target, no drop occurs.
+/// A translucent copy follows the pointer. Hold near a scrollable edge to
+/// scroll while dragging. Use `without_drag_ghost` for a custom preview.
 pub fn drag_source(
   node: glui.Node(msg),
   id: String,
@@ -64,6 +66,11 @@ pub fn drag_source(
   |> glui.id(id)
   |> glui.attr("drag_source", "true")
   |> capture(change)
+}
+
+/// Hide the automatic preview without disabling drops or edge scrolling.
+pub fn without_drag_ghost(node: glui.Node(msg)) -> glui.Node(msg) {
+  glui.attr(node, "drag_ghost", "none")
 }
 
 /// Receive drops and previews on this surface. Enable or disable the node as

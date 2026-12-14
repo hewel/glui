@@ -92,6 +92,7 @@ impl Painter {
     }
 
     pub(in crate::app::paint) fn update_visible(&mut self) {
+        self.projection = self.projection.wrapping_add(1);
         let _geometry = self.profile().enter(crate::app::Stage::Geometry);
         let scale = self.viewport.unwrap().1;
         for id in self.visible.drain(..) {
@@ -240,7 +241,7 @@ impl PaintedNode {
         }
     }
 
-    pub(super) fn local_transform(&self, scale: f64) -> Affine {
+    pub(in crate::app::paint) fn local_transform(&self, scale: f64) -> Affine {
         let style = &self.style;
         let translation = Vec2::new(
             f64::from(style.translate.0) * scale,

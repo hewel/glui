@@ -982,7 +982,7 @@ impl Surface {
     }
 
     fn tick(&mut self, native: &mut Native, wayland: bool, until: Instant) -> Result<()> {
-        let changed = self.app.tick_until(until)?;
+        let mut changed = self.app.tick_until(until)?;
         let window = self.handle.as_ref().as_ref();
         let remount = self.app.remount.take();
         let reopened = matches!(remount, Some(super::Remount::Reopen));
@@ -999,6 +999,11 @@ impl Surface {
             self.drop = DropTransfer::default();
         }
         if !self.app.tools.paused() {
+            changed |= self.input.tick(
+                &mut self.app,
+                Some(self.handle.as_ref().as_ref()),
+                Instant::now(),
+            )?;
             self.sync_chrome(wayland);
         }
         if reopened || changed {
@@ -1061,6 +1066,7 @@ impl Surface {
         self.app
             .deadline()
             .into_iter()
+            .chain(self.input.deadline().filter(|_| !self.app.tools.paused()))
             .chain(self.placement.deadline())
             .chain(self.presentation.deadline)
             .min()

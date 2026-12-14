@@ -188,6 +188,13 @@ impl Default for Interaction {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DragGhost {
+    pub source: NodeId,
+    pub position: kurbo::Point,
+    pub origin: Vec2,
+}
+
 pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
@@ -195,6 +202,8 @@ pub(crate) struct Painter {
     order: Vec<NodeId>,
     // Preorder display list, shared by painting and reverse-order hit testing.
     visible: Vec<NodeId>,
+    pub(super) projection: u64,
+    pub(super) drag_ghost: Option<DragGhost>,
     modal: Option<usize>,
     anchors: layout::Anchors,
     constrained: Vec<NodeId>,
@@ -231,6 +240,8 @@ impl Default for Painter {
             nodes: HashMap::new(),
             order: Vec::new(),
             visible: Vec::new(),
+            projection: 0,
+            drag_ghost: None,
             modal: None,
             anchors: layout::Anchors::default(),
             constrained: Vec::new(),

@@ -61,39 +61,7 @@ impl Input {
                 position,
                 kind,
                 ..
-            } => {
-                let scale = window.scale_factor();
-                let mut changed = self.update_hover(app, None, scale)?;
-                if let PointerKind::Touch(finger) = kind {
-                    // Normal touch release is sent before PointerLeft. If the
-                    // capture remains, the backend cancelled this finger.
-                    if self
-                        .scrollbar_drag
-                        .is_some_and(|d| d.finger == Some(finger))
-                    {
-                        self.clear_scrollbar(app);
-                        changed = true;
-                    }
-                    if let Some(mut press) = self.pointer.release(MouseButton::Left, Some(finger)) {
-                        press.point = position.unwrap_or(press.point);
-                        cancel_press(app, press, scale)?;
-                        self.pointer.reset_click();
-                        changed = true;
-                    }
-                } else {
-                    // Mouse leaving does not end its native button grab.
-                    for press in self
-                        .pointer
-                        .pressed
-                        .iter_mut()
-                        .filter(|press| press.finger.is_none())
-                    {
-                        press.point = position.unwrap_or(press.point);
-                        changed |= set_drop_target(app, press, None, scale)?;
-                    }
-                }
-                changed
-            }
+            } => self.pointer_left(app, position, kind, window.scale_factor())?,
             WindowEvent::PointerButton {
                 primary: true,
                 button,
@@ -146,6 +114,44 @@ impl Input {
         self.finish_event(app, window, changed)
     }
 
+    pub(super) fn pointer_left(
+        &mut self,
+        app: &mut App,
+        position: Option<Position>,
+        kind: PointerKind,
+        scale: f64,
+    ) -> Result<bool> {
+        let mut changed = self.update_hover(app, None, scale)?;
+        if let PointerKind::Touch(finger) = kind {
+            // Normal touch release precedes PointerLeft. A remaining grab was cancelled.
+            if self
+                .scrollbar_drag
+                .is_some_and(|d| d.finger == Some(finger))
+            {
+                self.clear_scrollbar(app);
+                changed = true;
+            }
+            if let Some(mut press) = self.pointer.release(MouseButton::Left, Some(finger)) {
+                press.point = position.unwrap_or(press.point);
+                cancel_press(app, press, scale)?;
+                self.pointer.reset_click();
+                changed = true;
+            }
+        } else {
+            // Mouse leaving does not end its native button grab.
+            for press in self
+                .pointer
+                .pressed
+                .iter_mut()
+                .filter(|p| p.finger.is_none())
+            {
+                press.point = position.unwrap_or(press.point);
+                changed |= set_drop_target(app, press, None, scale)?;
+            }
+        }
+        Ok(self.sync_drag(app) || changed)
+    }
+
     pub(super) fn sync_cursor(&mut self, app: &App, window: &dyn Window) {
         let icon = if self.scrollbar_hover.is_some() || self.scrollbar_drag.is_some() {
             CursorIcon::Default
@@ -158,13 +164,13 @@ impl Input {
         }
     }
 
-    fn raw_target(app: &App, position: Position) -> Option<NodeId> {
+    pub(super) fn raw_target(app: &App, position: Position) -> Option<NodeId> {
         app.painter
             .hit_node(position.x, position.y)
             .filter(|&id| !app.scene.blocked(id))
     }
 
-    fn pointer_target(app: &App, position: Position) -> Option<NodeId> {
+    pub(super) fn pointer_target(app: &App, position: Position) -> Option<NodeId> {
         Self::raw_target(app, position).map(|id| Self::event_target(&app.scene, id))
     }
 
@@ -315,7 +321,7 @@ impl Input {
                 app.painter.set_selection(press.target, anchor, caret);
             }
         }
-        Ok(changed)
+        Ok(self.sync_drag(app) || changed)
     }
 
     pub(super) fn pointer_button(
@@ -376,12 +382,13 @@ impl Input {
                         .is_some_and(|node| node.supports_selection());
                 let drag_target = focus::ancestors(&app.scene, target)
                     .find(|node| {
-                        node.attrs.handlers.iter().any(|handler| {
-                            matches!(
-                                handler.name.as_str(),
-                                "drag_start" | "drag" | "drag_end" | "drag_cancel"
-                            )
-                        })
+                        node.attrs.drag_source
+                            || node.attrs.handlers.iter().any(|handler| {
+                                matches!(
+                                    handler.name.as_str(),
+                                    "drag_start" | "drag" | "drag_end" | "drag_cancel"
+                                )
+                            })
                     })
                     .map_or(target, |node| node.id);
                 let mut press = Press::new(
@@ -496,7 +503,7 @@ impl Input {
             }
         }
         self.update_pressed(app);
-        Ok(changed || previous != (app.pressed, app.focused))
+        Ok(self.sync_drag(app) || changed || previous != (app.pressed, app.focused))
     }
 
     pub(super) fn reconcile_pointer(&mut self, app: &mut App, scale: f64) -> Result<bool> {
@@ -526,10 +533,11 @@ impl Input {
                 index += 1;
             }
         }
-        Ok(changed)
+        Ok(self.sync_drag(app) || changed)
     }
 
     pub(super) fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
+        self.clear_drag(app);
         self.pointer.wheel = None;
         self.clear_scrollbar(app);
         let mut pressed = std::mem::take(&mut self.pointer.pressed);
@@ -624,60 +632,67 @@ impl Input {
     }
 }
 
-/// Drive the same captured path as a native drag without a window for smoke scenarios.
-pub(crate) fn drag(app: &mut App, from: NodeId, to: NodeId, cancelled: bool) -> Result<()> {
-    let mut input = Input {
-        active: true,
-        ..Input::default()
-    };
-    prepare_pointer(app, None, true);
-    let (x, y) = app.painter.center(from);
-    let start = Position::new(x, y);
-    let is_over = |app: &App, id, point| {
-        Input::raw_target(app, point)
-            .is_some_and(|hit| focus::ancestors(&app.scene, hit).any(|node| node.id == id))
-    };
-    ensure!(
-        is_over(app, from, start),
-        "drag source is not visible and hittable"
-    );
-    input.pointer_button(
-        app,
-        None,
-        MouseButton::Left,
-        start,
-        ElementState::Pressed,
-        None,
-    )?;
-    prepare_pointer(app, None, true);
-    let (x, y) = app.painter.center(to);
-    let end = Position::new(x, y);
-    ensure!(
-        is_over(app, to, end),
-        "drag destination is not visible and hittable"
-    );
-    input.pointer_move(app, end, 1.0, None)?;
-    ensure!(
-        input
-            .pointer
-            .pressed
-            .iter()
-            .any(|press| press.drag == Drag::Started),
-        "drag did not start (source and destination must be more than 4 px apart)"
-    );
-    if cancelled {
-        input.cancel_pointer(app, 1.0)?;
-    } else {
-        input.pointer_button(
+impl Input {
+    /// Keep the grab live between smoke frames, just as in a native window.
+    pub(in crate::app) fn drag_to(
+        &mut self,
+        app: &mut App,
+        from: NodeId,
+        to: NodeId,
+    ) -> Result<()> {
+        prepare_pointer(app, None, true);
+        let (x, y) = app.painter.center(from);
+        let start = Position::new(x, y);
+        let is_over = |app: &App, id, point| {
+            Input::raw_target(app, point)
+                .is_some_and(|hit| focus::ancestors(&app.scene, hit).any(|node| node.id == id))
+        };
+        ensure!(
+            is_over(app, from, start),
+            "drag source is not visible and hittable"
+        );
+        self.pointer_button(
             app,
             None,
             MouseButton::Left,
-            end,
-            ElementState::Released,
+            start,
+            ElementState::Pressed,
             None,
         )?;
+        self.settle_headless(app)?;
+        prepare_pointer(app, None, true);
+        let (x, y) = app.painter.center(to);
+        let end = Position::new(x, y);
+        ensure!(
+            is_over(app, to, end),
+            "drag destination is not visible and hittable"
+        );
+        self.pointer_move(app, end, 1.0, None)?;
+        ensure!(
+            self.pointer
+                .pressed
+                .iter()
+                .any(|press| press.drag == Drag::Started),
+            "drag did not start (source and destination must be more than 4 px apart)"
+        );
+        Ok(())
     }
-    Ok(())
+
+    pub(in crate::app) fn end_drag(&mut self, app: &mut App, cancelled: bool) -> Result<()> {
+        if cancelled {
+            self.cancel_pointer(app, 1.0)?;
+        } else if let Some(end) = self.pointer.position {
+            self.pointer_button(
+                app,
+                None,
+                MouseButton::Left,
+                end,
+                ElementState::Released,
+                None,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn local(app: &App, id: NodeId, point: Position, scale: f64) -> (f64, f64) {
@@ -727,7 +742,7 @@ pub(super) fn context_menu(app: &mut App, id: NodeId, point: Position, scale: f6
     Ok(())
 }
 
-fn press_blocked(app: &App, press: &Press) -> bool {
+pub(super) fn press_blocked(app: &App, press: &Press) -> bool {
     app.scene.blocked(press.target)
         || app.painter.is_overlay_hidden(press.target)
         || (press.drag_target != press.target && app.scene.blocked(press.drag_target))
@@ -764,7 +779,7 @@ fn dispatch_drag(
     app.dispatch(id, name, &data)
 }
 
-fn drop_target(app: &App, press: &Press) -> Option<NodeId> {
+pub(super) fn drop_target(app: &App, press: &Press) -> Option<NodeId> {
     if !app.scene.node(press.drag_target)?.attrs.drag_source {
         return None;
     }
@@ -787,7 +802,7 @@ fn drop_target(app: &App, press: &Press) -> Option<NodeId> {
     target.filter(|&id| !app.scene.blocked(id))
 }
 
-fn set_drop_target(
+pub(super) fn set_drop_target(
     app: &mut App,
     press: &mut Press,
     next: Option<NodeId>,

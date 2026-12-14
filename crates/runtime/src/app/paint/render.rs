@@ -106,7 +106,7 @@ impl Painter {
                 item.transform.transform_rect_bbox(item.paint_bounds)
             };
             if positive(item.clip.intersect(ink)) {
-                self.paint_layer(node, item, target, scale);
+                self.paint_layer(node, item, target, scale, item.transform);
             }
             let clip = item.needs_child_clip(scale);
             if clip {
@@ -137,7 +137,81 @@ impl Painter {
             self.finish_node(id, target, scale);
         }
         self.layers = layers;
+        if let Some(ghost) = self.drag_ghost
+            && let Some(source) = self.nodes.get(&ghost.source)
+        {
+            let origin = (ghost.position - ghost.origin * scale).round();
+            target.push_layer(
+                Fill::NonZero,
+                BlendMode::default(),
+                0.85,
+                Affine::IDENTITY,
+                &self.bounds,
+                None,
+                None,
+            );
+            self.paint_preview(
+                scene,
+                source,
+                target,
+                scale,
+                Affine::translate(origin.to_vec2()),
+            );
+            target.pop_layer();
+        }
         self.paint_diagnostic(target, scale);
+    }
+
+    // Culled rows have no current world transform. Walk local geometry instead,
+    // starting a fresh clip chain at the source and excluding detached popups.
+    fn paint_preview(
+        &self,
+        scene: &Scene,
+        item: &PaintedNode,
+        target: &mut impl PaintScene,
+        scale: f64,
+        transform: Affine,
+    ) {
+        let node = &scene.nodes[item.index];
+        if let Some(opacity) = item.style.opacity {
+            target.push_layer(
+                Fill::NonZero,
+                BlendMode::default(),
+                opacity,
+                Affine::IDENTITY,
+                &self.bounds,
+                None,
+                None,
+            );
+        }
+        self.paint_layer(node, item, target, scale, transform);
+        let clipped = item.clips && !item.children.is_empty();
+        if clipped {
+            let shape = item.rect.to_rounded_rect(item.style.radii(scale));
+            target.push_clip_layer(Fill::NonZero, transform, &shape);
+        }
+        let base = transform * Affine::translate(-item.scroll);
+        let mut index = item.index + 1;
+        while index < item.subtree_end {
+            let child = &self.nodes[&self.order[index]];
+            if !child.anchored
+                && Some(index) != self.modal
+                && positive(
+                    base.transform_rect_bbox(child.subtree_bounds)
+                        .intersect(self.bounds),
+                )
+            {
+                self.paint_preview(
+                    scene,
+                    child,
+                    target,
+                    scale,
+                    base * child.local_transform(scale),
+                );
+            }
+            index = child.subtree_end;
+        }
+        self.finish_layer(node.id, target, scale, transform, clipped);
     }
 
     fn paint_layer(
@@ -146,6 +220,7 @@ impl Painter {
         item: &PaintedNode,
         target: &mut impl PaintScene,
         scale: f64,
+        transform: Affine,
     ) {
         // TextBlock caches its own glyphs. Recording its rectangular content
         // clip as a path would force an isolated layer on CPU replay.
@@ -158,7 +233,7 @@ impl Painter {
                 || item.style.border != [0.0; 4]
                 || item.style.opacity.is_some());
         if !cached {
-            self.paint_node(node, item, target, scale, item.transform);
+            self.paint_node(node, item, target, scale, transform);
             return;
         }
         let active = self.interaction.active == Some(node.id);
@@ -173,7 +248,7 @@ impl Painter {
             fragment.reset();
             self.paint_node(node, item, fragment, scale, Affine::IDENTITY);
         }
-        fragment.replay(target, item.transform);
+        fragment.replay(target, transform);
     }
 
     fn paint_node(

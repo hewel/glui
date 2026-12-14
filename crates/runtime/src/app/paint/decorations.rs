@@ -311,6 +311,24 @@ impl Painter {
     // composited with the node, before popping its opacity layer.
     pub(super) fn finish_node(&self, id: NodeId, target: &mut impl PaintScene, scale: f64) {
         let item = &self.nodes[&id];
+        self.finish_layer(
+            id,
+            target,
+            scale,
+            item.transform,
+            item.needs_child_clip(scale),
+        );
+    }
+
+    pub(super) fn finish_layer(
+        &self,
+        id: NodeId,
+        target: &mut impl PaintScene,
+        scale: f64,
+        transform: Affine,
+        clipped: bool,
+    ) {
+        let item = &self.nodes[&id];
         let style = &item.style;
         if item.has_scrollbars() {
             let hover = self
@@ -334,7 +352,7 @@ impl Painter {
                 let rect = bar.thumb_rect;
                 target.fill(
                     Fill::NonZero,
-                    item.transform,
+                    transform,
                     ink.with_alpha(alpha),
                     None,
                     &rect.to_rounded_rect(rect.width().min(rect.height()) / 2.),
@@ -342,7 +360,7 @@ impl Painter {
                 );
             }
         }
-        if item.needs_child_clip(scale) {
+        if clipped {
             target.pop_layer();
         }
         let shape = item.rect.to_rounded_rect(style.radii(scale));
@@ -355,7 +373,7 @@ impl Painter {
             stroke_inset(
                 target,
                 shape,
-                item.transform,
+                transform,
                 ring.width * scale,
                 ring.color,
                 inset,
@@ -374,7 +392,7 @@ impl Painter {
                 contrast_ink(style.surface())
             };
             let width = if style.high_contrast { 3. } else { 2. };
-            stroke_inset(target, shape, item.transform, width * scale, color, scale);
+            stroke_inset(target, shape, transform, width * scale, color, scale);
         }
         if style.opacity.is_some() {
             target.pop_layer();

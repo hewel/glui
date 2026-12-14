@@ -122,6 +122,37 @@ impl Painter {
         }
     }
 
+    pub(in crate::app) fn drag_scroll_velocity(
+        &self,
+        id: NodeId,
+        point: Point,
+        wheel: bool,
+    ) -> Option<Vec2> {
+        let item = self.nodes.get(&id)?;
+        let virtualized = wheel && item.style.overflow == crate::app::style::Overflow::Clip;
+        if !virtualized && !(item.scroll_enabled && item.scroll_min != item.scroll_max) {
+            return None;
+        }
+        let rect = self.visible_rect(id)?;
+        let scale = self.viewport?.1;
+        let speed = |at: f64, lo: f64, hi: f64| {
+            let zone = (36. * scale).min((hi - lo) * 0.25);
+            let start = (1. - (at - lo) / zone).clamp(0., 1.);
+            let end = (1. - (hi - at) / zone).clamp(0., 1.);
+            540. * (end - start)
+        };
+        let mut velocity = Vec2::ZERO;
+        if rect.contains(point) {
+            if virtualized || item.scroll_min.x != item.scroll_max.x {
+                velocity.x = speed(point.x, rect.x0, rect.x1);
+            }
+            if virtualized || item.scroll_min.y != item.scroll_max.y {
+                velocity.y = speed(point.y, rect.y0, rect.y1);
+            }
+        }
+        Some(velocity)
+    }
+
     pub(in crate::app) fn visible_rect(&self, id: NodeId) -> Option<Rect> {
         let item = self.nodes.get(&id)?;
         let visible = item.visual_rect.intersect(item.clip);
