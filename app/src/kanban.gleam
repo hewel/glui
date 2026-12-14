@@ -399,6 +399,7 @@ fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
       _ -> #(Idle, False)
     }
   })
+  |> ui.attr("cursor", "grab")
   |> g.drag_source(card_id(card.id), fn(event) { Drag(card.id, event) })
   |> g.drop_target(fn(event) { Drop(target, event) })
   |> lusx.inline([

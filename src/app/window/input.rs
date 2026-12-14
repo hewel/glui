@@ -2,6 +2,7 @@ use std::{collections::HashMap, time::Instant};
 
 use anyhow::{Result, bail, ensure};
 use kurbo::Rect;
+use winit::cursor::CursorIcon;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{
     ButtonSource, ElementState, FingerId, Ime, KeyEvent, MouseButton, MouseScrollDelta,
@@ -22,6 +23,7 @@ use super::pointer::{Drag, Pointer, Position, Press};
 pub(in crate::app) struct Input {
     pub(super) active: bool,
     pointer: Pointer,
+    cursor: CursorIcon,
     modifiers: ModifiersState,
     intercepted: Vec<PhysicalKey>,
     focus: Focus,
@@ -61,6 +63,7 @@ impl Input {
         self.pointer.pressed.clear();
         self.pointer.reset_click();
         self.pointer.hover = None;
+        self.pointer.hit = None;
         self.editors.clear();
         self.announced_focus = None;
         self.silent_hover = matches!(reason, crate::app::Remount::Preserve);
@@ -137,6 +140,7 @@ impl Input {
                 // No handlers ran and no button capture needs reconciliation. In
                 // particular, don't sync the focused editor on every mouse sample.
                 if !changed && self.pointer.pressed.is_empty() {
+                    self.sync_cursor(app, window);
                     return Ok(false);
                 }
                 changed
@@ -226,7 +230,17 @@ impl Input {
             WindowEvent::Ime(event) => self.ime_event(app, event)?,
             _ => return Ok(false),
         };
-        Ok(self.settle(app, window)? || changed)
+        let changed = self.settle(app, window)? || changed;
+        self.sync_cursor(app, window);
+        Ok(changed)
+    }
+
+    fn sync_cursor(&mut self, app: &App, window: &dyn Window) {
+        let icon = self.pointer.cursor(&app.scene);
+        if icon != self.cursor {
+            window.set_cursor(icon.into());
+            self.cursor = icon;
+        }
     }
 
     pub(super) fn window_focus(
@@ -422,17 +436,14 @@ impl Input {
         prepare(app, window, self.active);
         self.reveal_focus(app);
         if self.silent_hover {
-            app.hovered = self
-                .pointer
-                .position
-                .and_then(|point| Self::pointer_target(app, point));
-            self.pointer.hover = app.hovered;
+            self.hit_hover(app, self.pointer.position);
         } else {
             self.update_hover(app, self.pointer.position, window.scale_factor())?;
         }
         self.settle(app, window)?;
         prepare(app, window, self.active);
         self.reveal_focus(app);
+        self.sync_cursor(app, window);
         self.sync_ime(app, window);
         Ok(())
     }
@@ -483,9 +494,10 @@ impl Input {
         if let Some(id) = app.focused {
             self.sync_editor(app, id);
         }
+        let previous_press = app.pressed;
         self.update_pressed(app);
         self.sync_ime(app, window);
-        Ok(cancelled || previous != self.announced_focus)
+        Ok(cancelled || previous != self.announced_focus || previous_press != app.pressed)
     }
 
     fn sync_ime(&mut self, app: &mut App, window: &dyn Window) {
@@ -593,15 +605,27 @@ impl Input {
     }
 
     fn pointer_target(app: &App, position: Position) -> Option<NodeId> {
-        let id = Self::raw_target(app, position)?;
+        Self::raw_target(app, position).map(|id| Self::event_target(&app.scene, id))
+    }
+
+    fn event_target(scene: &Scene, id: NodeId) -> NodeId {
         // A label or decoration within a control moves with the control's hit area.
         // Use the control's own origin, not the origin of that incidental child.
-        focus::ancestors(&app.scene, id)
+        focus::ancestors(scene, id)
             .find(|node| {
                 node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
             })
-            .map(|node| node.id)
-            .or(Some(id))
+            .map_or(id, |node| node.id)
+    }
+
+    fn hit_hover(&mut self, app: &mut App, position: Option<Position>) {
+        self.pointer.position = position;
+        self.pointer.hit = position.and_then(|point| Self::raw_target(app, point));
+        self.pointer.hover = self
+            .pointer
+            .hit
+            .map(|id| Self::event_target(&app.scene, id));
+        app.hovered = self.pointer.hover;
     }
 
     fn update_hover(
@@ -612,16 +636,13 @@ impl Input {
     ) -> Result<bool> {
         self.silent_hover = false;
         let last = self.pointer.position;
-        self.pointer.position = position;
-        let next = position.and_then(|point| Self::pointer_target(app, point));
         let old = self.pointer.hover;
-        self.pointer.hover = next;
-        app.hovered = next;
+        self.hit_hover(app, position);
+        let next = self.pointer.hover;
         if next == old {
             return Ok(false);
         }
-        let mut changed = !self.pointer.pressed.is_empty()
-            || app.tools.inspecting_hover()
+        let mut changed = app.tools.inspecting_hover()
             || app.painter.scrollbar_owner(old) != app.painter.scrollbar_owner(next)
             || old.is_some_and(|id| app.painter.hover_affects_paint(id))
             || next.is_some_and(|id| app.painter.hover_affects_paint(id));
@@ -672,6 +693,16 @@ impl Input {
                 continue;
             }
             if last_target != Some(press.target) {
+                changed |= focus::ancestors(&app.scene, press.target).any(|node| {
+                    node.input.is_some()
+                        || node.attrs.drag_source
+                        || node.attrs.handlers.iter().any(|handler| {
+                            matches!(
+                                handler.name.as_str(),
+                                "pointer_move" | "drag" | "drag_start"
+                            )
+                        })
+                });
                 prevented = dispatch_pointer(app, press.target, "pointer_move", position, scale)?;
                 last_target = Some(press.target);
             }
@@ -690,7 +721,6 @@ impl Input {
                 let (anchor, caret) = editor.selection();
                 app.painter.set_selection(press.target, anchor, caret);
             }
-            changed = true;
         }
         Ok(changed)
     }
@@ -715,13 +745,19 @@ impl Input {
         } else {
             button
         };
-        self.update_hover(app, Some(position), scale)?;
+        let mut changed = self.update_hover(app, Some(position), scale)?;
+        let previous = (app.pressed, app.focused);
         let hit = self.pointer.hover;
         if state == ElementState::Pressed {
             if button != MouseButton::Left {
                 self.pointer.reset_click();
             }
             if let Some(target) = hit {
+                changed |= has_handler(&app.scene, target, "pointer_down")
+                    || app
+                        .scene
+                        .node(target)
+                        .is_some_and(|node| node.input.is_some());
                 let drag_target = focus::ancestors(&app.scene, target)
                     .find(|node| {
                         node.attrs.handlers.iter().any(|handler| {
@@ -783,6 +819,9 @@ impl Input {
             }
         } else if let Some(mut press) = self.pointer.release(physical_button, finger) {
             let button = press.button;
+            changed |= focus::ancestors(&app.scene, press.target).any(|node| {
+                node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
+            });
             let moved_since_event = press.point != position;
             press.point = position;
             if !press_blocked(app, &press) {
@@ -841,7 +880,7 @@ impl Input {
             }
         }
         self.update_pressed(app);
-        Ok(true)
+        Ok(changed || previous != (app.pressed, app.focused))
     }
 
     fn reconcile_pointer(&mut self, app: &mut App, scale: f64) -> Result<bool> {
@@ -881,8 +920,11 @@ impl Input {
             .pressed
             .iter()
             .find(|press| press.button == MouseButton::Left && press.default);
-        app.pressed = press.map(|press| press.target);
-        app.painter.set_active(app.pressed);
+        // Capture drives gestures and dispatch even when there is no pressed style.
+        let target = press
+            .map(|press| press.target)
+            .filter(|id| Some(*id) == app.hovered);
+        app.pressed = app.painter.set_pressed(&app.scene, target);
     }
 
     fn wheel(&mut self, app: &mut App, delta: MouseScrollDelta, scale: f64) -> Result<bool> {

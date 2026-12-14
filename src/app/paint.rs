@@ -296,8 +296,22 @@ impl Painter {
         self.interaction.focus_visible = visible;
     }
 
-    pub(super) fn set_active(&mut self, id: Option<NodeId>) {
-        self.interaction.active = id;
+    fn press_affects_paint(&self, node: &Node) -> bool {
+        node.press_overlay()
+            || self
+                .nodes
+                .get(&node.id)
+                .is_some_and(|item| item.state_mask & ui_bytecode::StyleRule::ACTIVE != 0)
+    }
+
+    pub(super) fn set_pressed(&mut self, scene: &Scene, pressed: Option<NodeId>) -> Option<NodeId> {
+        self.interaction.active = pressed.filter(|&id| {
+            scene
+                .node(id)
+                .is_some_and(|node| self.press_affects_paint(node))
+                && !scene.blocked(id)
+        });
+        self.interaction.active
     }
 
     pub(super) fn set_system_dark(&mut self, dark: bool) {
@@ -747,7 +761,7 @@ impl Painter {
     ) {
         self.set_hover(hovered);
         self.set_focus(focused);
-        self.set_active(pressed);
+        self.interaction.active = pressed;
         self.prepare(scene, size, scale);
         let canvas = self
             .order
@@ -768,7 +782,8 @@ impl Painter {
             );
         }
         let mut layers = std::mem::take(&mut self.layers);
-        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &self.bounds);
+        // The render target already clips to the viewport, including damage
+        // patches, which only cover a subrectangle of it.
         for id in &self.visible {
             let item = &self.nodes[id];
             let node = &scene.nodes[item.index];
@@ -797,7 +812,7 @@ impl Painter {
             if positive(item.clip.intersect(ink)) {
                 self.paint_layer(node, item, target, scale);
             }
-            let clip = item.clips && !item.children.is_empty();
+            let clip = item.needs_child_clip(scale);
             if clip {
                 // A zero-radius RoundedRect still forces an isolated path layer
                 // in Vello CPU, including for the full-window root clip.
@@ -814,6 +829,7 @@ impl Painter {
                 }
             }
             if clip
+                || item.has_scrollbars()
                 || item.style.opacity.is_some()
                 || item.style.ring.is_some()
                 || (self.interaction.focus_visible && self.interaction.focused == Some(*id))
@@ -824,7 +840,6 @@ impl Painter {
         while let Some((_, id)) = layers.pop() {
             self.finish_node(id, target, scale);
         }
-        target.pop_layer();
         self.layers = layers;
         self.paint_diagnostic(target, scale);
     }
@@ -836,7 +851,10 @@ impl Painter {
         target: &mut impl PaintScene,
         scale: f64,
     ) {
+        // TextBlock caches its own glyphs. Recording its rectangular content
+        // clip as a path would force an isolated layer on CPU replay.
         let cached = node.kind != Kind::Input
+            && item.label.is_none()
             && (item.asset.is_some()
                 || !node.attrs.canvas.is_empty()
                 || !item.style.shadows.is_empty()
@@ -875,7 +893,11 @@ impl Painter {
         let shape = rect.to_rounded_rect(style.radii(scale));
         let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
         decorations::background(target, shape, style, transform, scale);
-        if self.interaction.active == Some(node.id) && !item.blocked && !style.active_rule {
+        if self.interaction.active == Some(node.id)
+            && !item.blocked
+            && !style.active_rule
+            && node.press_overlay()
+        {
             target.fill(
                 Fill::NonZero,
                 transform,
@@ -1136,6 +1158,79 @@ mod tests {
     }
 
     #[test]
+    fn press_feedback_only_tints_controls_without_an_active_style() {
+        use anyrender::ImageRenderer;
+        use anyrender_vello_cpu::VelloCpuImageRenderer;
+
+        let mut renderer = VelloCpuImageRenderer::new(40, 40);
+        let mut press = |mut target: Node, authored: bool| {
+            let mut style = ui_bytecode::Style::default();
+            let base = StyleRule::default();
+            style
+                .property(base, "background", [0xffffff, 0, 0, 0])
+                .unwrap();
+            if authored {
+                style
+                    .property(
+                        base.and("active", 0).unwrap(),
+                        "background",
+                        [0xff0000, 0, 0, 0],
+                    )
+                    .unwrap();
+            }
+            target.style = style.into();
+            let mut scene = Scene {
+                nodes: vec![target],
+                ..Scene::default()
+            };
+            scene.reindex();
+            let mut painter = Painter::default();
+            painter.prepare(&scene, (40, 40), 1.);
+            let hit = painter.hit_node(20., 20.);
+            let active = painter.set_pressed(&scene, hit);
+            let mut pixels = Vec::new();
+            renderer.reset();
+            renderer.render_to_vec(
+                |target| painter.paint(&scene, target, (40, 40), 1., hit, None, active),
+                &mut pixels,
+            );
+            let center = 4 * (20 * 40 + 20);
+            (
+                painter.interaction.active,
+                [pixels[center], pixels[center + 1], pixels[center + 2]],
+            )
+        };
+        let idle = (None, [255; 3]);
+        for kind in [Kind::Column, Kind::Row, Kind::Text] {
+            assert_eq!(press(node(1, kind, None, &[]), false), idle);
+        }
+        for name in ["wheel", "key_down", "click", "pointer_down"] {
+            let mut container = node(1, Kind::Column, None, &[]);
+            container.attrs.handlers.push(crate::app::events::Handler {
+                name: name.into(),
+                capture: false,
+                callback: Value::Int(0),
+            });
+            assert_eq!(press(container, false), idle);
+        }
+        let mut input = node(1, Kind::Input, None, &[]);
+        input.click = Some(Value::Int(0)); // Submit isn't a pointer activation.
+        assert_eq!(press(input, false), idle);
+        let mut disabled = node(1, Kind::Button, None, &[]);
+        disabled.attrs.disabled = true;
+        assert_eq!(press(disabled, true), idle);
+        let (active, rgb) = press(node(1, Kind::Button, None, &[]), false);
+        assert_eq!(active, Some(1));
+        assert!(rgb.iter().all(|v| (223..=225).contains(v)), "{rgb:?}");
+        for kind in [Kind::Button, Kind::Column] {
+            assert_eq!(
+                press(node(1, kind, None, &[]), true),
+                (Some(1), [255, 0, 0])
+            );
+        }
+    }
+
+    #[test]
     fn overlay_thumbs_paint_after_children_and_do_not_intercept_hits() {
         use anyrender::ImageRenderer;
         use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -1228,7 +1323,7 @@ mod tests {
         assert_eq!(painter.nodes[&2].paint_bounds.x0, -22.);
         assert_eq!(painter.hit(99., 20.), None);
         painter.set_focus(None);
-        painter.set_active(Some(2));
+        painter.set_pressed(&scene, Some(2));
         painter.prepare(&scene, (100, 60), 1.);
         assert_eq!(painter.nodes[&2].paint_bounds.x0, -27.);
         assert!(painter.visible.contains(&2));

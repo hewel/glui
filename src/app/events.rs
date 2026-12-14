@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use ui_vm::Value;
+use winit::cursor::CursorIcon;
 
 use super::{App, NodeId, Scene, budget::Budget};
 
@@ -21,6 +22,7 @@ impl PartialEq for Handler {
 pub(super) struct Attributes {
     pub id: String,
     pub role: String,
+    pub cursor: Option<CursorIcon>,
     pub label: String,
     pub mode: String,
     pub scope: String,
@@ -60,6 +62,7 @@ impl Default for Attributes {
         Self {
             id: String::new(),
             role: String::new(),
+            cursor: None,
             label: String::new(),
             mode: String::new(),
             scope: String::new(),
@@ -117,6 +120,7 @@ impl Attributes {
         match key {
             "id" => replace(&mut self.id, "")?,
             "role" => replace(&mut self.role, "")?,
+            "cursor" => self.cursor = Some(value.parse().context("invalid cursor")?),
             "label" => replace(&mut self.label, "")?,
             "mode" => replace(&mut self.mode, "")?,
             "scope" => replace(&mut self.scope, "")?,

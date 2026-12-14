@@ -1,9 +1,11 @@
 use std::time::{Duration, Instant};
 
+use winit::cursor::CursorIcon;
 use winit::dpi::PhysicalPosition;
 use winit::event::{FingerId, MouseButton};
 
-use super::super::NodeId;
+use super::super::{Kind, NodeId, Scene};
+use super::focus;
 
 pub(super) type Position = PhysicalPosition<f64>;
 
@@ -68,12 +70,45 @@ impl Press {
 #[derive(Default)]
 pub(super) struct Pointer {
     pub(super) position: Option<Position>,
+    pub(super) hit: Option<NodeId>,
     pub(super) hover: Option<NodeId>,
     pub(super) pressed: Vec<Press>,
     last_click: Option<(NodeId, Position, Instant)>,
 }
 
 impl Pointer {
+    pub(super) fn cursor(&self, scene: &Scene) -> CursorIcon {
+        let capture = self
+            .pressed
+            .iter()
+            .find(|press| press.finger.is_none() && press.button == MouseButton::Left);
+        let Some(id) = capture.map(|press| press.drag_target).or(self.hit) else {
+            return CursorIcon::Default;
+        };
+        if scene.blocked(id) {
+            return CursorIcon::Default;
+        }
+        for node in focus::ancestors(scene, id) {
+            if let Some(icon) = node.attrs.cursor {
+                return if icon == CursorIcon::Grab && capture.is_some() {
+                    CursorIcon::Grabbing
+                } else {
+                    icon
+                };
+            }
+            if node.kind == Kind::Input {
+                return CursorIcon::Text;
+            }
+            if node.click.is_some() || node.pointer_control() {
+                return CursorIcon::Pointer;
+            }
+            if node.attrs.modal {
+                break;
+            }
+        }
+        CursorIcon::Default
+    }
+
     pub(super) fn press(&mut self, press: Press) {
         self.release(press.physical_button, press.finger);
         self.pressed.push(press);

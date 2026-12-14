@@ -46,7 +46,7 @@ fn settings(model: Model) -> ui.Node(Msg) {
     True, Error(error) -> [c.alert(c.Warning, "请检查评审设置", error)]
     _, _ -> []
   }
-  c.card(list.append(
+  c.section(list.append(
     [
       c.column([c.heading("评审设置", 2), muted("修改设置时，右侧预览会同步更新。")])
         |> lusx.inline([s.gap(1)]),
@@ -87,7 +87,7 @@ fn preview(model: Model) -> ui.Node(Msg) {
     Running(_, phase) -> #("正在生成预览", { phase + 1 } * 11, phase)
     Done(_) -> #("预览已生成", 100, -1)
   }
-  c.card([
+  c.section([
     c.row([
       c.heading("实时预览", 2),
       c.spacer(),
@@ -147,6 +147,7 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
         s.gap(2),
         s.bg_token("accent"),
         s.shadow_md(),
+        s.shadow_md_contact(),
         s.rounded_px(10),
       ]),
     case draft.reminder {

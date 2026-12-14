@@ -290,7 +290,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         s.gap(0),
         s.rounded_px(14),
         s.border_px_token(1, "border_subtle"),
-        s.shadow_xs(),
+        s.shadow_sm(),
         s.bg_token("panel"),
       ]),
     hint(model.mode),
@@ -562,7 +562,6 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
         s.gap(1),
         s.rounded_px(8),
         s.border_px_token(1, "border_subtle"),
-        s.shadow_xs(),
       ])
     False ->
       c.row([

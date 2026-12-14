@@ -160,7 +160,7 @@ fn paint(
         scale,
         app.hovered,
         app.focused.filter(|_| active),
-        app.pressed.filter(|&id| app.hovered == Some(id)),
+        app.pressed,
     );
     app.overlay(target, scale);
 }

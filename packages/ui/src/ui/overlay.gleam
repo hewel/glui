@@ -292,6 +292,7 @@ fn floating(
     c.box([])
     |> lusx.inline([s.absolute(), s.inset(0, 0, 0, 0)])
     |> ui.id(surface.id <> "-outside")
+    |> ui.attr("cursor", "default")
   let backdrop = case dismiss.outside {
     Some(message) ->
       backdrop |> ui.tab_index(-1) |> ui.on("click", fn(_) { message })
@@ -331,6 +332,7 @@ fn floating(
       s.rounded_left(14),
       s.border_left_token(1, "border_subtle"),
       s.shadow_lg(),
+      s.shadow_lg_contact(),
       s.p(5),
       s.gap(3),
     ]
@@ -338,7 +340,7 @@ fn floating(
       s.rounded_px(14),
       s.border_px_token(1, "border_subtle"),
       s.shadow_lg(),
-      s.shadow_contact(0, 2, 6, -1, s.rgba(0, 0, 0, 24)),
+      s.shadow_lg_contact(),
       s.p(4),
       s.gap(2),
     ]
@@ -346,7 +348,7 @@ fn floating(
       s.rounded_px(10),
       s.border_px_token(1, "border_subtle"),
       s.shadow_md(),
-      s.shadow_contact(0, 1, 3, 0, s.rgba(0, 0, 0, 18)),
+      s.shadow_md_contact(),
       ..case menu {
         True -> [s.p(1), s.gap(1)]
         False -> [s.p(3), s.gap(2)]

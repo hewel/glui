@@ -54,6 +54,32 @@ struct Node {
     attrs: Attributes,
 }
 
+impl Node {
+    fn control_role(&self) -> bool {
+        matches!(
+            self.attrs.role.as_str(),
+            "button" | "link" | "tab" | "menuitem" | "option" | "checkbox" | "radio" | "switch"
+        )
+    }
+
+    fn pointer_control(&self) -> bool {
+        self.kind == Kind::Button
+            || self.control_role()
+            || matches!(self.attrs.role.as_str(), "combobox" | "slider")
+    }
+
+    fn press_overlay(&self) -> bool {
+        self.kind != Kind::Input
+            && (self.click.is_some()
+                || (self.pointer_control()
+                    && self
+                        .attrs
+                        .handlers
+                        .iter()
+                        .any(|handler| matches!(handler.name.as_str(), "click" | "pointer_down"))))
+    }
+}
+
 impl Scene {
     fn node(&self, id: NodeId) -> Option<&Node> {
         self.index.get(&id).map(|&i| &self.nodes[i])

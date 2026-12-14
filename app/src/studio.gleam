@@ -228,7 +228,7 @@ fn editor(model: state.Model) -> ui.Node(state.Msg) {
     ]
     False -> []
   }
-  c.card([
+  c.section([
     c.heading("发布设置", 2),
     title,
     c.grid(2, [owner, venue])
@@ -361,7 +361,7 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
     title -> title
   }
   let panel =
-    c.card([
+    c.section([
       c.row([c.heading("发布预览", 2), c.spacer(), menu_button])
         |> lusx.inline([s.wrap(), s.gap(2)]),
       c.panel([
@@ -375,7 +375,12 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
         c.heading(title, 2) |> lusx.inline([s.text_wrap()]),
         c.label(state.schedule(draft)) |> lusx.inline([s.tabular_nums()]),
       ])
-        |> lusx.inline([s.gap(2), s.bg_token("elevated"), s.shadow_sm()]),
+        |> lusx.inline([
+          s.gap(2),
+          s.bg_token("elevated"),
+          s.shadow_md(),
+          s.shadow_md_contact(),
+        ]),
       facts(draft),
       case draft.pinned {
         True -> c.badge("已固定摘要", c.Info) |> lusx.inline([s.start()])

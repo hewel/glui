@@ -4,10 +4,7 @@ use super::super::{Kind, Node, NodeId, Scene};
 
 pub(in crate::app) fn can_activate(node: &Node) -> bool {
     node.click.is_some() && node.kind != Kind::Input
-        || matches!(
-            node.attrs.role.as_str(),
-            "button" | "checkbox" | "radio" | "switch" | "menuitem" | "tab" | "link" | "option"
-        )
+        || node.control_role()
         || node
             .attrs
             .handlers
@@ -255,6 +252,78 @@ mod tests {
         };
         scene.reindex();
         scene
+    }
+
+    #[test]
+    fn cursor_follows_enabled_controls_and_capture_before_returning_to_hover() {
+        use super::super::pointer::{Pointer, Position, Press};
+        use crate::app::budget::Budget;
+        use winit::{cursor::CursorIcon, event::MouseButton};
+
+        let mut scene = scene(vec![
+            node(1, None, Attributes::default()),
+            node(2, Some(0), Attributes::default()),
+            node(3, Some(0), Attributes::default()),
+            node(4, Some(0), Attributes::default()),
+            node(5, Some(3), Attributes::default()),
+            node(6, Some(3), Attributes::default()),
+        ]);
+        scene.nodes[1].kind = Kind::Button;
+        scene.nodes[2].kind = Kind::Input;
+        scene.nodes[5].kind = Kind::Button;
+        let mut pointer = Pointer::default();
+        pointer.hit = Some(1);
+        assert_eq!(pointer.cursor(&scene), CursorIcon::Default);
+        pointer.hit = Some(2);
+        assert_eq!(pointer.cursor(&scene), CursorIcon::Pointer);
+        scene.nodes[1].attrs.disabled = true;
+        assert_eq!(pointer.cursor(&scene), CursorIcon::Default);
+        pointer.hit = Some(3);
+        assert_eq!(pointer.cursor(&scene), CursorIcon::Text);
+
+        let mut budget = Budget::new(0, 0).unwrap();
+        scene.nodes[3].click = Some(ui_vm::Value::Int(0));
+        for (name, icon) in [
+            ("default", CursorIcon::Default),
+            ("pointer", CursorIcon::Pointer),
+            ("text", CursorIcon::Text),
+            ("row-resize", CursorIcon::RowResize),
+            ("move", CursorIcon::Move),
+            ("not-allowed", CursorIcon::NotAllowed),
+            ("grabbing", CursorIcon::Grabbing),
+            ("grab", CursorIcon::Grab),
+            ("col-resize", CursorIcon::ColResize),
+        ] {
+            scene.nodes[3]
+                .attrs
+                .set("cursor", name, &mut budget)
+                .unwrap();
+            pointer.hit = Some(5);
+            assert_eq!(pointer.cursor(&scene), icon);
+            pointer.press(Press::new(
+                MouseButton::Left,
+                None,
+                4,
+                4,
+                Position::default(),
+                (0., 0.),
+            ));
+            pointer.hit = Some(3);
+            let captured = if icon == CursorIcon::Grab {
+                CursorIcon::Grabbing
+            } else {
+                icon
+            };
+            assert_eq!(pointer.cursor(&scene), captured);
+            pointer.release(MouseButton::Left, None);
+            assert_eq!(pointer.cursor(&scene), CursorIcon::Text);
+        }
+        scene.nodes[3]
+            .attrs
+            .set("cursor", "grab", &mut budget)
+            .unwrap();
+        pointer.hit = Some(6);
+        assert_eq!(pointer.cursor(&scene), CursorIcon::Pointer);
     }
 
     #[test]

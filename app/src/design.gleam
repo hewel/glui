@@ -351,7 +351,7 @@ fn artboard(model: Model) -> ui.Node(Msg) {
   let y = motion.value(y_track)
   let scale = motion.value(zoom_track)
   let portrait = motion.target(model.proportions) == 1.0
-  c.card([
+  c.section([
     c.row([c.heading("潮汐海报", 2), c.badge("矢量画板", c.Neutral)])
       |> lusx.inline([s.between(), s.wrap()]),
     c.row([
@@ -372,6 +372,7 @@ fn artboard(model: Model) -> ui.Node(Msg) {
         art.drawings(x, y, scale /. 100.0, model.proportions, model.guides),
       )
       |> ui.id("poster-canvas")
+      |> ui.attr("cursor", "grab")
       |> ui.role("region")
       |> ui.label("潮汐海报画板，方向键移动，+ 和 - 缩放，Home 重置")
       |> ui.tab_index(0)
@@ -428,7 +429,7 @@ fn analytics(plot: Plot) -> ui.Node(Msg) {
   let total = list.fold(counts, 0, fn(total, count) { total + count })
   let peak = list.fold(counts, 0, int.max)
   let marked = motion.target(plot.marker) == 1.0
-  c.card([
+  c.section([
     c.row([c.heading("修订趋势", 2), c.badge("示例数据", c.Neutral)])
       |> lusx.inline([s.between(), s.wrap()]),
     muted("逐日修订 · 纵轴范围为 0–100 次"),

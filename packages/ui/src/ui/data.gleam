@@ -466,6 +466,7 @@ fn resize_handle(
   ])
   |> ui.id(id)
   |> ui.label("调整" <> title <> "列宽；使用左右方向键")
+  |> ui.attr("cursor", "col-resize")
   |> ui.role("separator")
   |> ui.tab_index(0)
   |> ui.on("pointer_down", fn(_) { send(BeginResize(column)) })

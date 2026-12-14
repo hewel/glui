@@ -67,7 +67,8 @@ pub fn room(draft: Draft) -> ui.Node(Msg) {
       draft.room,
       False,
       ChooseRoom,
-    ),
+    )
+      |> lusx.inline([s.margin_sides(0, 0, 4, 0)]),
     None,
   )
 }

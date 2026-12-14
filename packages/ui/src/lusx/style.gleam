@@ -347,19 +347,27 @@ pub fn shadow_inset(
 }
 
 pub fn shadow_xs() -> Style {
-  Outset(0, 1, 0, 0, 0x0B191415)
+  Outset(0, 1, 2, 0, 0x0B19140E)
 }
 
 pub fn shadow_sm() -> Style {
-  Outset(0, 2, 5, -1, 0x0B191421)
+  Outset(0, 1, 3, 0, 0x0B191412)
 }
 
 pub fn shadow_md() -> Style {
-  Outset(0, 5, 14, -3, 0x0B19142E)
+  Outset(0, 4, 12, -2, 0x0B191418)
+}
+
+pub fn shadow_md_contact() -> Style {
+  Contact(0, 1, 3, 0, 0x0B19140D)
 }
 
 pub fn shadow_lg() -> Style {
-  Outset(0, 12, 32, -6, 0x0B19143D)
+  Outset(0, 12, 28, -6, 0x0B191424)
+}
+
+pub fn shadow_lg_contact() -> Style {
+  Contact(0, 4, 8, -2, 0x0B191412)
 }
 
 /// Packed RGBA stops. Zero degrees runs down, 45 down-right, 90 right.

@@ -53,7 +53,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           s.min_w(0),
           s.h_px(40),
           s.text_px(15),
-          s.shadow_xs(),
         ]),
       c.button("add", "添加", c.Primary, tasks.locked(model.storage), Add)
         |> lusx.inline([s.w(22), s.h_px(40), s.text_px(15)]),
@@ -180,7 +179,6 @@ fn task_row(task: Task) -> ui.Node(Msg) {
     s.items_center(),
     s.bg_token("panel"),
     s.border_px_token(1, "border_subtle"),
-    s.shadow_xs(),
     s.rounded_px(10),
   ])
 }

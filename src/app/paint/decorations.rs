@@ -33,13 +33,8 @@ pub(super) fn background(
                 crisp_shadow(target, transform, shape, layer, scale, kind);
                 continue;
             }
-            // Low-alpha UI shadows need only a few coverage levels. Sample
-            // the Gaussian edge with nested contours instead of blurring the
-            // entire (usually opaque) panel on every CPU frame.
-            if covered && layer.blur <= 16. && layer.color.components[3] <= 0.2 {
-                soft_edge(target, transform, shape, layer, scale);
-                continue;
-            }
+            // Cut out the interior even on opaque panels: otherwise the CPU
+            // evaluates the Gaussian across the entire hidden surface.
             PaintScene::draw_box_shadow(
                 target,
                 transform,
@@ -128,77 +123,6 @@ fn crisp_shadow(
         transform,
         layer.color,
     );
-}
-
-fn soft_edge(
-    target: &mut impl PaintScene,
-    transform: Affine,
-    shape: RoundedRect,
-    layer: &crate::app::style::ShadowLayer,
-    scale: f64,
-) {
-    let sigma = layer.blur * scale * 0.5;
-    let samples: &[(f64, f32)] = if sigma <= 1. {
-        &[(-0.8, 0.5), (0.8, 0.5)]
-    } else if sigma <= 3. {
-        &[(-1.25, 0.25), (0., 0.5), (1.25, 0.25)]
-    } else {
-        &[
-            (-1.8, 0.08),
-            (-0.9, 0.24),
-            (0., 0.36),
-            (0.9, 0.24),
-            (1.8, 0.08),
-        ]
-    };
-    if layer.inset {
-        target.push_clip_layer(Fill::NonZero, transform, &shape);
-    }
-    let radii = shape.radii();
-    for &(distance, weight) in samples {
-        let delta = layer.spread * scale + sigma * distance;
-        let d = if layer.inset { -delta } else { delta };
-        let rect = shape.rect().inflate(d, d) + layer.offset * scale;
-        let radius = |v: f64| (v + d).max(0.);
-        let contour = rect.to_rounded_rect(RoundedRectRadii::new(
-            radius(radii.top_left),
-            radius(radii.top_right),
-            radius(radii.bottom_right),
-            radius(radii.bottom_left),
-        ));
-        let ink = layer.color.with_alpha(layer.color.components[3] * weight);
-        if layer.inset {
-            let mut path = shape.rect().to_path(0.1);
-            if positive(rect) {
-                path.extend(contour.path_elements(0.1));
-            }
-            target.fill(Fill::EvenOdd, transform, ink, None, &path, AA);
-        } else if positive(rect) {
-            // Skip the interior hidden by the opaque background. Inset by
-            // the largest corner on each box to keep the hole wholly inside.
-            let core = |r: RoundedRect| {
-                let a = r.radii();
-                let pad = a
-                    .top_left
-                    .max(a.top_right)
-                    .max(a.bottom_left)
-                    .max(a.bottom_right)
-                    + 1.;
-                r.rect().inflate(-pad, -pad)
-            };
-            let hole = core(shape).intersect(core(contour));
-            if positive(hole) {
-                let mut path = contour.to_path(0.1);
-                path.extend(hole.path_elements(0.1));
-                target.fill(Fill::EvenOdd, transform, ink, None, &path, AA);
-            } else {
-                target.fill(Fill::NonZero, transform, ink, None, &contour, AA);
-            }
-        }
-    }
-    if layer.inset {
-        target.pop_layer();
-    }
 }
 
 fn stroke_inset(
@@ -354,7 +278,17 @@ pub(super) fn border(
 }
 
 impl PaintedNode {
-    fn has_scrollbars(&self) -> bool {
+    pub(super) fn needs_child_clip(&self, scale: f64) -> bool {
+        self.clips
+            && !self.children.is_empty()
+            && !(self.visual_rect.contains_rect(self.clip)
+                && self.visual_rect == self.visual_rect.round()
+                && self.transform.as_coeffs()[1] == 0.
+                && self.transform.as_coeffs()[2] == 0.
+                && self.style.radii(scale).as_single_radius() == Some(0.))
+    }
+
+    pub(super) fn has_scrollbars(&self) -> bool {
         self.style.overflow == Overflow::Scroll && self.scroll_min != self.scroll_max
     }
 }
@@ -378,15 +312,15 @@ impl Painter {
     pub(super) fn finish_node(&self, id: NodeId, target: &mut impl PaintScene, scale: f64) {
         let item = &self.nodes[&id];
         let style = &item.style;
-        if item.clips && !item.children.is_empty() {
-            if item.has_scrollbars() {
-                let hover = self
-                    .interaction
-                    .hovered
-                    .and_then(|id| self.nodes.get(&id))
-                    .is_some_and(|h| (item.index..item.subtree_end).contains(&h.index));
-                scrollbars(item, target, scale, hover);
-            }
+        if item.has_scrollbars() {
+            let hover = self
+                .interaction
+                .hovered
+                .and_then(|id| self.nodes.get(&id))
+                .is_some_and(|h| (item.index..item.subtree_end).contains(&h.index));
+            scrollbars(item, target, scale, hover);
+        }
+        if item.needs_child_clip(scale) {
             target.pop_layer();
         }
         let shape = item.rect.to_rounded_rect(style.radii(scale));

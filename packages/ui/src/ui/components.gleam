@@ -171,7 +171,6 @@ pub fn action_styles(emphasis: Emphasis) -> List(s.Style) {
     Primary -> [
       s.bg_token("accent"),
       s.text_token("on_accent"),
-      s.shadow_xs(),
       s.weight(600),
       s.hover([s.bg_token("accent_hover")]),
       s.active([s.bg_token("accent_pressed")]),
@@ -180,7 +179,6 @@ pub fn action_styles(emphasis: Emphasis) -> List(s.Style) {
       s.bg_token("panel"),
       s.text_token("text"),
       s.border_px_token(1, "border"),
-      s.shadow_xs(),
       s.hover([s.bg_token("hover")]),
       s.active([s.bg_token("control_pressed")]),
     ]
@@ -310,7 +308,6 @@ fn editor(
     s.bg_token("panel"),
     s.rounded_px(8),
     s.border_px_token(1, "border_input"),
-    s.shadow_inset(0, 1, 0, 0, s.rgba(0, 0, 0, 12)),
     s.hover([s.border_token("border_strong")]),
     s.focus_visible([
       s.border_token("focus_ring"),
@@ -543,11 +540,13 @@ pub fn select(
           s.p(1),
           s.absolute(),
           s.left(0),
-          s.top(42),
+          // 38px trigger, 2px ring offset, 2px ring and 4px clear space.
+          s.top(46),
           s.w_percent(100),
           s.border_px_token(1, "border_subtle"),
           s.bg_token("elevated"),
           s.shadow_md(),
+          s.shadow_md_contact(),
           s.rounded_px(10),
         ]),
     ]
@@ -823,15 +822,19 @@ pub fn divider() -> ui.Node(msg) {
   |> lusx.inline([s.w_percent(100), s.h_px(1), s.bg_token("border_subtle")])
 }
 
-pub fn card(children: List(ui.Node(msg))) -> ui.Node(msg) {
+/// A bordered section for fixed workspace columns on the same plane.
+pub fn section(children: List(ui.Node(msg))) -> ui.Node(msg) {
   column(children)
   |> lusx.inline([
     s.p(5),
     s.rounded_px(12),
     s.bg_token("panel"),
     s.border_px_token(1, "border_subtle"),
-    s.shadow_xs(),
   ])
+}
+
+pub fn card(children: List(ui.Node(msg))) -> ui.Node(msg) {
+  section(children) |> lusx.inline([s.shadow_sm()])
 }
 
 pub fn panel(children: List(ui.Node(msg))) -> ui.Node(msg) {
@@ -892,7 +895,6 @@ pub fn segment(node: ui.Node(msg), active: Bool) -> ui.Node(msg) {
       s.bg_token("panel"),
       s.text_token("text"),
       s.weight(600),
-      s.shadow_xs(),
     ]),
   ])
 }
@@ -1056,6 +1058,7 @@ pub fn tooltip(
           s.text_token("text"),
           s.bg_token("elevated"),
           s.shadow_md(),
+          s.shadow_md_contact(),
           s.border_px_token(1, "border_subtle"),
           s.text_px(13),
           s.px(3),
@@ -1093,5 +1096,6 @@ pub fn toast(
     s.bg_token(surface),
     s.border_px_token(1, "border_subtle"),
     s.shadow_md(),
+    s.shadow_md_contact(),
   ])
 }
