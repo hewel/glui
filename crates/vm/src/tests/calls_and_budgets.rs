@@ -304,6 +304,56 @@ fn ui_reuse_distinguishes_signed_zero_inside_a_captured_model() {
 }
 
 #[test]
+fn json_decoding_is_bounded_separately_from_user_work() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions[1].code = vec![Op::Native(0, Native::JsonParse, vec![0]), Op::Return(0)];
+    let mut vm = Vm::new(p).unwrap();
+    let parse = |vm: &mut Vm, input: String| {
+        vm.call(1, &[&Value::string(input), &Value::Int(0)])
+            .unwrap()
+    };
+    let ample_work = |vm: &mut Vm| {
+        let text = || Value::string("x".repeat(990_000));
+        assert!(vm.same(&text(), &text()).unwrap());
+    };
+    let row = format!(r#"{{"id":42,"body":"{}"}}"#, "x".repeat(1024));
+    let result = parse(&mut vm, format!("[{}]", vec![row.as_str(); 1024].join(",")));
+    assert_eq!(result.tag().unwrap(), 0);
+    let rows = result.field(0).unwrap().field(0).unwrap().list().unwrap();
+    assert_eq!(rows.len(), 1024);
+    assert_eq!(
+        rows[1023].field(0).unwrap().list().unwrap()[0]
+            .field(1)
+            .unwrap()
+            .field(0)
+            .unwrap()
+            .text()
+            .unwrap()
+            .len(),
+        1024
+    );
+    ample_work(&mut vm);
+
+    vm.begin();
+    let max = format!("\"{}\"", "x".repeat(crate::JSON_BYTE_LIMIT - 2));
+    assert_eq!(parse(&mut vm, max).tag().unwrap(), 0);
+    assert_eq!(parse(&mut vm, "0".into()).tag().unwrap(), 1);
+    ample_work(&mut vm);
+    for input in [
+        format!("{}0{}", "[".repeat(64), "]".repeat(64)),
+        format!("\"{}\"", "x".repeat(crate::JSON_BYTE_LIMIT - 1)),
+        format!("[{}0]", "0,".repeat(131_072)),
+        r#"{"a":1,}"#.into(),
+    ] {
+        vm.begin();
+        let result = parse(&mut vm, input);
+        assert_eq!(result.tag().unwrap(), 1);
+        assert!(!result.field(0).unwrap().text().unwrap().is_empty());
+        ample_work(&mut vm);
+    }
+}
+
+#[test]
 fn deferred_rows_share_a_finite_turn_without_spending_the_event_budget() {
     let mut p = program(function(
         "init",

@@ -43,6 +43,13 @@ pub(super) struct Stamp {
     identity: (u64, u64),
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct DatabaseStamp {
+    pub(super) size: u64,
+    modified: SystemTime,
+    identity: (u64, u64),
+}
+
 pub(super) fn component(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 255
@@ -86,8 +93,7 @@ impl Storage {
             })
             .or_else(|| {
                 #[cfg(target_os = "windows")]
-                return env::var_os("LOCALAPPDATA")
-                    .map(|path| PathBuf::from(path).join("glui"));
+                return env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("glui"));
                 #[cfg(target_os = "macos")]
                 return env::var_os("HOME")
                     .map(|home| PathBuf::from(home).join("Library/Application Support/glui"));
@@ -209,9 +215,16 @@ impl Storage {
         write_bytes(&dir, name, text.as_bytes(), exclusive)
     }
 
-    pub(super) fn read_database(&self, name: &str, limit: usize) -> Outcome<Vec<u8>> {
+    pub(super) fn open_database(&self, name: &str) -> Outcome<(cap_std::fs::File, DatabaseStamp)> {
         let dir = self.directory("database", false)?;
-        read_bytes(&dir, name, limit)
+        let (file, metadata) = open_regular(&dir, name)?;
+        validate_links(&dir, name, &metadata)?;
+        let stamp = DatabaseStamp {
+            size: metadata.len(),
+            modified: metadata.modified()?,
+            identity: (metadata.dev(), metadata.ino()),
+        };
+        Ok((file, stamp))
     }
 
     pub(super) fn write_database(&self, name: &str, bytes: &[u8]) -> Outcome<()> {

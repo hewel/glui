@@ -1,6 +1,5 @@
 use super::{Execution, Value, error, ok, pair};
-use anyhow::{Result, bail, ensure};
-use serde_json::value::RawValue;
+use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 
 // These tags follow the public declaration in glui/json.gleam.
@@ -75,95 +74,147 @@ impl Execution {
     }
 
     pub(super) fn json_parse(&mut self, text: &str) -> Result<Value> {
-        // Bad or unusually deep input must be a recoverable `Error`, leaving
-        // the application enough of this turn to display it.
-        let reserve = self.remaining / 2;
-        if text.len() > reserve {
-            return error(Value::string("JSON exceeds the decoding budget"));
+        match self.json.decode(text) {
+            Ok(result) => Ok(result),
+            Err(reason) => error(Value::string(reason.to_string())),
         }
-        self.spend(text.len())?;
-        match self.read_json(
-            text.trim_matches([' ', '\t', '\n', '\r']),
-            super::super::VALUE_DEPTH_LIMIT - 1,
-            reserve,
-        ) {
-            Ok(parsed) => ok(parsed),
-            Err(DecodeError::Invalid(reason)) => error(Value::string(reason)),
-            Err(DecodeError::Execution(reason)) => Err(reason),
+    }
+}
+
+const EXHAUSTED: &str = "JSON exceeds the decoding budget";
+
+pub(in crate::exec) struct JsonBudget {
+    bytes: usize,
+    nodes: usize,
+}
+
+impl Default for JsonBudget {
+    fn default() -> Self {
+        Self {
+            bytes: crate::JSON_BYTE_LIMIT,
+            nodes: 131_072,
+        }
+    }
+}
+
+impl JsonBudget {
+    fn decode(&mut self, text: &str) -> Result<Value> {
+        // Unescaping JSON never expands its UTF-8 source, so this also caps
+        // decoded key/string bytes. Charge even failed parses across the turn.
+        self.bytes = self.bytes.checked_sub(text.len()).context(EXHAUSTED)?;
+        let mut parser = Parser {
+            rest: text,
+            budget: self,
+        };
+        let value = parser.value(crate::VALUE_DEPTH_LIMIT - 1)?;
+        parser.whitespace();
+        ensure!(
+            parser.rest.is_empty(),
+            "trailing characters after JSON value"
+        );
+        ok(value)
+    }
+}
+
+// Consume container syntax once. Delegate strings and numeric lexemes to
+// serde_json without converting out-of-range integers into rounded floats.
+struct Parser<'a, 'b> {
+    rest: &'a str,
+    budget: &'b mut JsonBudget,
+}
+
+impl Parser<'_, '_> {
+    fn whitespace(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\n', '\r']);
+    }
+
+    fn take(&mut self, token: &str) -> bool {
+        self.whitespace();
+        if let Some(rest) = self.rest.strip_prefix(token) {
+            self.rest = rest;
+            true
+        } else {
+            false
         }
     }
 
-    fn read_json(
-        &mut self,
-        text: &str,
-        depth: usize,
-        reserve: usize,
-    ) -> Result<Value, DecodeError> {
-        // Use typed parsers with borrowed child spans. This preserves integer
-        // lexemes and ensures that no object key is reserved by the deserializer.
-        if self.remaining.saturating_sub(reserve) <= text.len() {
-            return Err(DecodeError::Invalid(
-                "JSON exceeds the decoding budget".into(),
-            ));
-        }
-        self.spend(1 + text.len())?;
-        let first = text.as_bytes().first();
-        let nesting = match first {
+    fn string(&mut self) -> Result<String> {
+        ensure!(self.rest.starts_with('"'), "expected JSON string");
+        let mut stream = serde_json::Deserializer::from_str(self.rest).into_iter::<String>();
+        let value = stream.next().context("expected JSON string")??;
+        self.rest = &self.rest[stream.byte_offset()..];
+        Ok(value)
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Value> {
+        self.budget.nodes = self.budget.nodes.checked_sub(1).context(EXHAUSTED)?;
+        self.whitespace();
+        // Arrays add a variant and list; objects also add a key/value pair.
+        let first = self.rest.as_bytes().first().copied();
+        let cost = match first {
             Some(b'[') => 2,
             Some(b'{') => 3,
             _ => 1,
         };
-        let remaining = depth
-            .checked_sub(nesting)
-            .ok_or_else(|| DecodeError::Invalid("JSON nesting limit exceeded".to_owned()))?;
+        let depth = depth
+            .checked_sub(cost)
+            .context("JSON nesting limit exceeded")?;
         let (tag, field) = match first {
-            Some(b'n') => {
-                serde_json::from_str::<()>(text)?;
-                return Ok(Value::variant(NULL, Vec::new())?);
-            }
-            Some(b't' | b'f') => (BOOL, Value::Bool(serde_json::from_str(text)?)),
-            Some(b'"') => (STRING, Value::string(serde_json::from_str::<String>(text)?)),
+            Some(b'n') if self.take("null") => return Value::variant(NULL, vec![]),
+            Some(b't') if self.take("true") => (BOOL, Value::Bool(true)),
+            Some(b'f') if self.take("false") => (BOOL, Value::Bool(false)),
+            Some(b'"') => (STRING, Value::string(self.string()?)),
             Some(b'[') => {
-                let children: Vec<&RawValue> = serde_json::from_str(text)?;
-                let items = children
-                    .into_iter()
-                    .map(|item| self.read_json(item.get(), remaining, reserve))
-                    .collect::<Result<_, _>>()?;
+                self.rest = &self.rest[1..];
+                let mut items = Vec::new();
+                if !self.take("]") {
+                    loop {
+                        items.push(self.value(depth)?);
+                        if self.take("]") {
+                            break;
+                        }
+                        ensure!(self.take(","), "expected ',' or ']' in JSON array");
+                    }
+                }
                 (ARRAY, Value::sequence(items)?)
             }
             Some(b'{') => {
-                let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text)?;
-                let mut values = Vec::with_capacity(fields.len());
-                for (key, item) in fields {
-                    values.push(pair(
-                        Value::string(key),
-                        self.read_json(item.get(), remaining, reserve)?,
-                    )?);
+                self.rest = &self.rest[1..];
+                let mut fields = BTreeMap::new();
+                if !self.take("}") {
+                    loop {
+                        self.whitespace();
+                        let key = self.string()?;
+                        ensure!(self.take(":"), "expected ':' after JSON key");
+                        fields.insert(key, self.value(depth)?);
+                        if self.take("}") {
+                            break;
+                        }
+                        ensure!(self.take(","), "expected ',' or '}}' in JSON object");
+                    }
                 }
+                let values = fields
+                    .into_iter()
+                    .map(|(key, value)| pair(Value::string(key), value))
+                    .collect::<Result<_>>()?;
                 (OBJECT, Value::sequence(values)?)
             }
-            _ if text.contains(['.', 'e', 'E']) => {
-                (FLOAT, Value::Float(serde_json::from_str(text)?))
+            Some(b'-' | b'0'..=b'9') => {
+                let end = self
+                    .rest
+                    .bytes()
+                    .position(|b| !matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+                    .unwrap_or(self.rest.len());
+                let (number, rest) = self.rest.split_at(end);
+                self.rest = rest;
+                if number.contains(['.', 'e', 'E']) {
+                    (FLOAT, Value::Float(serde_json::from_str(number)?))
+                } else {
+                    (INT, Value::Int(serde_json::from_str(number)?))
+                }
             }
-            _ => (INT, Value::Int(serde_json::from_str(text)?)),
+            _ => bail!("expected JSON value"),
         };
-        Ok(Value::variant(tag, vec![field])?)
-    }
-}
-
-enum DecodeError {
-    Invalid(String),
-    Execution(anyhow::Error),
-}
-
-impl From<anyhow::Error> for DecodeError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Execution(error)
-    }
-}
-
-impl From<serde_json::Error> for DecodeError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Invalid(error.to_string())
+        Value::variant(tag, vec![field])
     }
 }

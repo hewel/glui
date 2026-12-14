@@ -234,6 +234,8 @@ pub fn remove_directory(
 
 /// Commit a single SQL write statement to a named app database. `params` are
 /// bound positionally. Returns the SQLite count of directly affected rows.
+/// Use this for small local state. Each database is an embedded SQLite
+/// snapshot limited to 16 MiB. A successful write replaces the whole image.
 pub fn db_execute(
   database: String,
   sql: String,
@@ -244,6 +246,8 @@ pub fn db_execute(
 }
 
 /// Run a single read-only SQLite statement with positional parameters.
+/// The result must fit in 1024 rows and 2 MiB including cell overhead.
+/// Use `db_page` for larger results.
 pub fn db_query(
   database: String,
   sql: String,
@@ -254,6 +258,8 @@ pub fn db_query(
 }
 
 /// Page a single read-only SQLite statement. Use a stable ORDER BY for paging.
+/// Each page is limited to 1024 rows and 2 MiB including column names and
+/// cell overhead. Reduce `limit` if a page exceeds the byte budget.
 pub fn db_page(
   database: String,
   sql: String,

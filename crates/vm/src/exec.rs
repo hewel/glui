@@ -31,6 +31,7 @@ pub(super) struct Execution {
     tail_args: Vec<Value>,
     literals: Vec<Literals>,
     remaining: usize,
+    json: stdlib::JsonBudget,
 }
 
 enum Exit<'a> {
@@ -74,6 +75,7 @@ impl Execution {
             tail_args: Vec::new(),
             literals: Literals::prepare(program),
             remaining: WORK_LIMIT,
+            json: stdlib::JsonBudget::default(),
         }
     }
 
@@ -101,6 +103,7 @@ impl Execution {
 
     pub(super) fn begin(&mut self) {
         self.remaining = WORK_LIMIT;
+        self.json = stdlib::JsonBudget::default();
     }
 
     fn spend(&mut self, work: usize) -> Result<()> {

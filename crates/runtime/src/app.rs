@@ -29,6 +29,7 @@ use style::Style;
 type NodeId = u64;
 
 const MAX_NODES: usize = 32_768;
+const REUSE_WORK: usize = 64 * 1024;
 const TURN_BUDGET: Duration = Duration::from_millis(8);
 
 #[derive(Default)]
@@ -131,13 +132,14 @@ impl Dependencies {
     fn schedule(&mut self, vm: &mut Vm, previous: &Value, next: &Value) -> Result<()> {
         self.dirty.clear();
         if !self.whole.is_empty() {
-            if vm.same(previous, next)? {
+            if vm.same_bounded(previous, next, REUSE_WORK) == Some(true) {
                 return Ok(());
             }
             self.dirty.extend_from_slice(&self.whole);
         }
         for (&field, users) in &self.fields {
-            if !vm.same(previous.field(field)?, next.field(field)?)? {
+            if vm.same_bounded(previous.field(field)?, next.field(field)?, REUSE_WORK) != Some(true)
+            {
                 self.dirty.extend_from_slice(users);
             }
         }

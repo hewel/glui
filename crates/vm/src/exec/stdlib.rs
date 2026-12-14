@@ -10,6 +10,7 @@ mod number;
 mod text;
 
 pub use dict::Dict;
+pub(super) use json::JsonBudget;
 
 // The same declaration-order tags are used by the compiler when constructing
 // or matching Prelude Result/Nil and tuples in ordinary Gleam.

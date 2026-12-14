@@ -198,6 +198,60 @@ mod tests {
     }
 
     #[test]
+    fn expensive_equal_models_invalidate_slots_and_render_keyed_rows_without_user_work() {
+        use crate::app::{Dependencies, Scene, paint::Painter};
+
+        let (vm, _) = runtime();
+        let mut program = vm.program().clone();
+        program.functions[1].code = vec![Op::Closure(0, 2, vec![0, 1]), Op::Return(0)];
+        program.functions[2].arity = 2;
+        program.functions[2].registers = 2;
+        program.functions[2].code[0] = Op::Move(0, 1);
+        let mut vm = Vm::new(program).unwrap();
+        let model = || variant(0, vec![Value::string("x".repeat(1_100_000)), Value::Int(1)]);
+        let (old, new) = (model(), model());
+        let mut deps = Dependencies {
+            whole: vec![0],
+            fields: [(0, vec![1]), (1, vec![2])].into(),
+            ..Default::default()
+        };
+        deps.schedule(&mut vm, &old, &new).unwrap();
+        assert_eq!(deps.dirty, [0, 1]);
+
+        let mut scene = Scene::default();
+        let mut id = 1;
+        let mut painter = Painter::default();
+        for (model, label) in [(&old, "before"), (&new, "after")] {
+            let renderer = vm.call(1, &[model, &Value::string(label)]).unwrap();
+            let view = variant(
+                ViewTag::Keyed as u16,
+                vec![list(vec![variant(0, vec![Value::Int(1), renderer])])],
+            );
+            let plan = Fragment::plan(
+                &mut vm,
+                &mut id,
+                &scene.nodes,
+                0..scene.nodes.len(),
+                None,
+                &view,
+                &mut Budget::new(0, 0).unwrap(),
+            )
+            .unwrap();
+            if scene.nodes.is_empty() {
+                plan.mount(&mut scene.nodes);
+                scene.offsets = vec![0, scene.nodes.len()];
+                scene.reindex();
+                assert_eq!(scene.nodes[2].text, "before");
+            } else {
+                plan.commit(0, &mut scene, &mut painter);
+            }
+        }
+        assert_eq!(scene.nodes[2].text, "after");
+        let text = || Value::string("x".repeat(990_000));
+        assert!(vm.same(&text(), &text()).unwrap());
+    }
+
+    #[test]
     fn reused_keyed_subtrees_still_consume_scene_nodes_and_bytes() {
         let (mut vm, renderer) = runtime();
         let view = variant(

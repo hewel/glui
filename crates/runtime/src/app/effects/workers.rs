@@ -11,7 +11,7 @@ use super::storage::{FileEntry, Stamp, Storage};
 use super::{database, platform};
 
 pub(super) const MAX_CLIPBOARD: usize = 1024 * 1024;
-pub(super) const MAX_HTTP_BODY: usize = 10 * 1024 * 1024;
+pub(super) const MAX_HTTP_BODY: usize = glui_vm::JSON_BYTE_LIMIT;
 const QUEUE_SIZE: usize = 32;
 const HTTP_CONCURRENCY: usize = 4;
 static HTTP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -256,9 +256,23 @@ impl Drop for Pending {
 static CLIPBOARD: Mutex<Lane<Option<arboard::Clipboard>>> = Mutex::new(Lane { worker: None });
 static CPU: Mutex<Lane<()>> = Mutex::new(Lane { worker: None });
 
+struct Disk {
+    storage: Arc<Storage>,
+    database: database::Cache,
+}
+
+impl Disk {
+    fn new(storage: Arc<Storage>) -> Self {
+        Self {
+            storage,
+            database: None,
+        }
+    }
+}
+
 pub(super) struct Workers {
     pub(super) storage: Arc<Storage>,
-    disk: Arc<Mutex<Lane<Arc<Storage>>>>,
+    disk: Arc<Mutex<Lane<Disk>>>,
     disk_pending: Arc<()>,
 }
 
@@ -317,8 +331,8 @@ impl Workers {
         let ticket = self.disk_pending.clone();
         let rx = self.disk.lock().map_err(|_| disconnected())?.post(
             "glui-storage",
-            || storage,
-            move |storage| {
+            || Disk::new(storage),
+            move |Disk { storage, database }| {
                 let result = (!cancelled(scope.as_ref())).then(|| {
                     let _lease = storage.claim()?;
                     if cancelled(scope.as_ref()) {
@@ -343,7 +357,7 @@ impl Workers {
                             storage.remove_directory(&path).map(|()| Reply::Unit)
                         }
                         Task::Database(command) => {
-                            database::execute(storage, command, scope.as_ref())
+                            database::execute(storage, database, command, scope.as_ref())
                         }
                         _ => unreachable!("non-disk tasks use separate workers"),
                     }
@@ -369,8 +383,10 @@ impl Workers {
         let storage = self.storage.clone();
         self.disk.lock().map_err(|_| disconnected())?.post(
             "glui-storage",
-            || storage,
-            move |storage| Some(storage.claim().and_then(|_lease| storage.stamp(&path))),
+            || Disk::new(storage),
+            move |Disk { storage, .. }| {
+                Some(storage.claim().and_then(|_lease| storage.stamp(&path)))
+            },
         )
     }
 

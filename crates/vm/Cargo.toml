@@ -8,6 +8,6 @@ publish.workspace = true
 anyhow = "1"
 base64 = "0.22"
 getrandom = "0.3"
-serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 unicode-segmentation = "1"
 glui-bytecode = { path = "../bytecode" }

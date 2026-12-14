@@ -344,7 +344,11 @@ impl Reconciler<'_> {
                 && let Some(row) = &self.nodes[i].render
             {
                 let old = i..i + row.len;
-                if self.vm.same(&row.renderer, renderer)? {
+                if self
+                    .vm
+                    .same_bounded(&row.renderer, renderer, super::REUSE_WORK)
+                    == Some(true)
+                {
                     self.budget.charge_nodes(row.len)?;
                     self.budget.charge_bytes(row.bytes)?;
                     self.plan.moved |= i != self.old.start + self.plan.len;

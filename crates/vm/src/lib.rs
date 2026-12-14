@@ -40,6 +40,8 @@ struct Metadata {
 }
 
 const VALUE_DEPTH_LIMIT: usize = 64;
+/// Maximum total JSON source bytes decoded in a turn, including HTTP bodies.
+pub const JSON_BYTE_LIMIT: usize = 10 * 1024 * 1024;
 
 impl Metadata {
     fn include(&mut self, child: &Value) -> Result<()> {
@@ -229,11 +231,13 @@ pub struct Vm {
     program: Program,
     execution: exec::Execution,
     row_work: usize,
+    comparison_work: usize,
 }
 
 // Deferred row renderers share one finite pool, not a fresh turn per key.
 // A single renderer, event handler or slot still gets at most WORK_LIMIT.
 const ROW_WORK_LIMIT: usize = 4 * exec::WORK_LIMIT;
+const COMPARISON_WORK_LIMIT: usize = 4 * 1024 * 1024;
 
 impl Vm {
     /// Verifies the complete program, including functions not called by an entry point.
@@ -244,6 +248,7 @@ impl Vm {
             program,
             execution,
             row_work: ROW_WORK_LIMIT,
+            comparison_work: COMPARISON_WORK_LIMIT,
         })
     }
 
@@ -255,6 +260,7 @@ impl Vm {
     pub fn begin(&mut self) {
         self.execution.begin();
         self.row_work = ROW_WORK_LIMIT;
+        self.comparison_work = COMPARISON_WORK_LIMIT;
     }
 
     /// Evaluate a deferred keyed row. All rows across slots, including nested
@@ -291,6 +297,20 @@ impl Vm {
             args.iter().copied(),
             0,
         )
+    }
+
+    /// Compare representations without spending application or row work.
+    /// Only `Some(true)` permits reuse. Both this check and the sum of all
+    /// checks in the turn are bounded; exhaustion or excess depth yields None.
+    pub fn same_bounded(&mut self, a: &Value, b: &Value, budget: usize) -> Option<bool> {
+        let allowance = budget.min(self.comparison_work);
+        if allowance == 0 {
+            return None;
+        }
+        let saved = self.execution.swap_allowance(allowance);
+        let result = self.same(a, b);
+        self.comparison_work -= allowance - self.execution.swap_allowance(saved);
+        result.ok()
     }
 
     /// Compares values for retained UI reuse, distinguishing observable

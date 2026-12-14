@@ -87,8 +87,17 @@ fn parameter_text<'a>(value: &'a Value, budget: &mut usize) -> Outcome<&'a str> 
     Ok(text)
 }
 
+pub(super) struct Snapshot {
+    name: String,
+    stamp: storage::DatabaseStamp,
+    connection: Connection,
+}
+
+pub(super) type Cache = Option<Snapshot>;
+
 pub(super) fn execute(
     storage: &Storage,
+    cache: &mut Cache,
     command: Command,
     scope: Option<&Arc<Cancellation>>,
 ) -> Outcome<Reply> {
@@ -117,62 +126,42 @@ pub(super) fn execute(
         _ => (0, MAX_ROWS),
     };
     let is_write = matches!(operation, Operation::Execute);
-    // The SQLite connection never receives an ambient file path. A capability
-    // directory owns the ordinary SQLite image; only a successful write may
-    // replace that image, under the shared app storage lease.
-    let mut conn = Connection::open_in_memory().map_err(db_error)?;
-    // The heap limit is process-wide across embedded connections. Unlike the
-    // image and result limits it also bounds transient SQLite sort/CTE memory.
-    conn.pragma_update(None, "hard_heap_limit", 64 * 1024 * 1024_i64)
-        .map_err(db_error)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
-        .map_err(db_error)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
-        .map_err(db_error)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, true)
-        .map_err(db_error)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_ATTACH_WRITE, false)
-        .map_err(db_error)?;
-    match storage.read_database(&name, MAX_BYTES) {
-        Ok(bytes) if !bytes.is_empty() => conn
-            .deserialize_read_exact(MAIN_DB, bytes.as_slice(), bytes.len(), !is_write)
-            .map_err(db_error)?,
-        Ok(_) => return Err(Error::Database("empty SQLite image".into())),
-        Err(Error::NotFound) => (),
+    // Validate the current file even on hits. Never keep a read snapshot
+    // alongside a writable copy under SQLite's process-wide heap limit.
+    let cached = cache.take();
+    let image = match storage.open_database(&name) {
+        Ok(image) => Some(image),
+        Err(Error::NotFound) => None,
         Err(err) => return Err(err),
-    }
-    conn.pragma_update(None, "temp_store", "MEMORY")
-        .map_err(db_error)?;
-    let page_size: i64 = conn
-        .pragma_query_value(None, "page_size", |row| row.get(0))
-        .map_err(db_error)?;
-    if !(512..=65_536).contains(&page_size) {
-        return Err(Error::Database("invalid SQLite page size".into()));
-    }
-    conn.pragma_update(None, "max_page_count", MAX_BYTES as i64 / page_size)
-        .map_err(db_error)?;
-    for (limit, value) in [
-        (Limit::SQLITE_LIMIT_ATTACHED, 0),
-        (Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE as i32),
-        (Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL as i32),
-        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
-        (Limit::SQLITE_LIMIT_COLUMN, 128),
-        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
-        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 16),
-        (Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
-    ] {
-        conn.set_limit(limit, value).map_err(db_error)?;
-    }
+    };
+    let fresh;
+    let conn = if !is_write && let Some((file, stamp)) = image {
+        &cache
+            .insert(match cached {
+                Some(entry) if entry.name == name && entry.stamp == stamp => entry,
+                other => {
+                    drop(other);
+                    Snapshot {
+                        name: name.clone(),
+                        connection: open(Some((file, stamp.size)), true)?,
+                        stamp,
+                    }
+                }
+            })
+            .connection
+    } else {
+        drop(cached);
+        fresh = open(image.map(|(file, stamp)| (file, stamp.size)), !is_write)?;
+        &fresh
+    };
     let deadline = Instant::now() + Duration::from_millis(750);
-    let scope = scope.cloned();
-    let interrupt = scope.clone();
+    let interrupt = scope.cloned();
     conn.progress_handler(
         500,
         Some(move || cancelled(interrupt.as_ref()) || Instant::now() >= deadline),
     )
     .map_err(db_error)?;
-    conn.authorizer(Some(authorize)).map_err(db_error)?;
-    let mut batch = Batch::new(&conn, &sql);
+    let mut batch = Batch::new(conn, &sql);
     let mut stmt = batch
         .next()
         .map_err(db_error)?
@@ -190,7 +179,7 @@ pub(super) fn execute(
         }
         let changed = stmt.execute(params_from_iter(&params)).map_err(db_error)?;
         drop(stmt);
-        if cancelled(scope.as_ref()) || Instant::now() >= deadline {
+        if cancelled(scope) || Instant::now() >= deadline {
             return Err(Error::Timeout);
         }
         // Preparing and executing app SQL is complete. The serializer itself
@@ -280,6 +269,56 @@ pub(super) fn execute(
     }
 }
 
+// SQLite never receives an ambient path. Deserialize directly from the
+// same capability-checked handle that supplied the stamp.
+fn open(image: Option<(cap_std::fs::File, u64)>, readonly: bool) -> Outcome<Connection> {
+    let mut conn = Connection::open_in_memory().map_err(db_error)?;
+    conn.pragma_update(None, "hard_heap_limit", 64 * 1024 * 1024_i64)
+        .map_err(db_error)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(db_error)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(db_error)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, true)
+        .map_err(db_error)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_ATTACH_WRITE, false)
+        .map_err(db_error)?;
+    if let Some((file, size)) = image {
+        if size == 0 {
+            return Err(Error::Database("empty SQLite image".into()));
+        }
+        if size > MAX_BYTES as u64 {
+            return Err(Error::Io("file exceeds the size limit".into()));
+        }
+        conn.deserialize_read_exact(MAIN_DB, file, size as usize, readonly)
+            .map_err(db_error)?;
+    }
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(db_error)?;
+    let page_size: i64 = conn
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .map_err(db_error)?;
+    if !(512..=65_536).contains(&page_size) {
+        return Err(Error::Database("invalid SQLite page size".into()));
+    }
+    conn.pragma_update(None, "max_page_count", MAX_BYTES as i64 / page_size)
+        .map_err(db_error)?;
+    for (limit, value) in [
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE as i32),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL as i32),
+        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
+        (Limit::SQLITE_LIMIT_COLUMN, 128),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
+        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 16),
+        (Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
+    ] {
+        conn.set_limit(limit, value).map_err(db_error)?;
+    }
+    conn.authorizer(Some(authorize)).map_err(db_error)?;
+    Ok(conn)
+}
+
 fn charge(budget: &mut usize, bytes: usize) -> Outcome<()> {
     *budget = budget
         .checked_sub(bytes)
@@ -353,4 +392,71 @@ fn db_error(error: rusqlite::Error) -> Error {
 
 fn invalid(error: impl std::fmt::Display) -> Error {
     Error::InvalidRequest(error.to_string())
+}
+
+#[test]
+fn reads_share_one_snapshot_until_write_or_external_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let storage = Storage::at("test", Some(root.path().to_owned()));
+    let _lease = storage.claim().unwrap();
+    let mut cache = None;
+    let run = |cache: &mut Cache, operation, sql: &str| {
+        execute(
+            &storage,
+            cache,
+            Command {
+                name: "notes".into(),
+                sql: sql.into(),
+                params: vec![],
+                operation,
+            },
+            None,
+        )
+        .unwrap()
+    };
+    let query = "SELECT value FROM notes";
+    let read = |cache: &mut Cache| {
+        let Reply::Rows(rows) = run(cache, Operation::Query, query) else {
+            panic!()
+        };
+        rows
+    };
+    run(
+        &mut cache,
+        Operation::Execute,
+        "CREATE TABLE notes AS SELECT 1 AS value",
+    );
+    assert_eq!(read(&mut cache), vec![vec![SqlValue::Integer(1)]]);
+    // A connection-local limit distinguishes reuse from reopening identical bytes.
+    let limit = Limit::SQLITE_LIMIT_COLUMN;
+    cache
+        .as_ref()
+        .unwrap()
+        .connection
+        .set_limit(limit, 12)
+        .unwrap();
+    let Reply::Page(page) = run(
+        &mut cache,
+        Operation::Page {
+            offset: 0,
+            limit: 1,
+        },
+        query,
+    ) else {
+        panic!()
+    };
+    assert_eq!(page.rows, vec![vec![SqlValue::Integer(1)]]);
+    assert_eq!(cache.as_ref().unwrap().connection.limit(limit).unwrap(), 12);
+    run(&mut cache, Operation::Execute, "UPDATE notes SET value = 2");
+    assert!(cache.is_none());
+    assert_eq!(read(&mut cache), vec![vec![SqlValue::Integer(2)]]);
+
+    let external = Connection::open_in_memory().unwrap();
+    external
+        .execute("CREATE TABLE notes AS SELECT 3 AS value", [])
+        .unwrap();
+    storage
+        .write_database("notes", &external.serialize(MAIN_DB).unwrap())
+        .unwrap();
+    assert_eq!(read(&mut cache), vec![vec![SqlValue::Integer(3)]]);
 }
