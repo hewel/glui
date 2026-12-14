@@ -14,7 +14,7 @@ pub const ERROR_RESULT: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Type {
-    Message,
+    Parameter(usize),
     Named(&'static str, &'static str, &'static [Type]),
     Tuple(&'static [Type]),
     Function(&'static [Type], &'static Type),
@@ -75,7 +75,8 @@ macro_rules! schema {
     (@label $label:literal) => { Some($label) };
 }
 
-use Type::{Function, Message as MSG, Named, Tuple};
+use Type::{Function, Named, Parameter, Tuple};
+const MSG: Type = Parameter(0);
 const STR: Type = Named("gleam", "String", &[]);
 const INT: Type = Named("gleam", "Int", &[]);
 const BOOL: Type = Named("gleam", "Bool", &[]);
@@ -83,7 +84,11 @@ const NODE: Type = Named("glui", "Node", &[MSG]);
 const STYLE: Type = Named("glui/style", "Style", &[]);
 const EFFECT: Type = Named("glui/effect", "Effect", &[MSG]);
 const ERROR: Type = Named("glui/effect", "Error", &[]);
-const SUB: Type = Named("glui/subscription", "Subscription", &[MSG]);
+const SUB: Type = Named(
+    "glui/internal/sub",
+    "Subscription",
+    &[MSG, Parameter(1), Parameter(2)],
+);
 macro_rules! list {
     ($item:expr) => {
         Named("gleam", "List", &[$item])
@@ -132,7 +137,9 @@ schema! {
         Markdown(STR, TEXT_REPLY), Scope(STR, EFFECT), CancelScope(STR),
         Host(STR, STR, STR, TEXT_REPLY), Sidecar(STR, STR, INT, TEXT_REPLY),
         HttpWithRedirects(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
-            reply!(Named("glui/effect", "Response", &[])))
+            reply!(Named("glui/effect", "Response", &[]))),
+        HttpStream(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
+            Named("glui/effect", "StreamFormat", &[]), Function(&[Named("glui/effect", "StreamEvent", &[])], &MSG))
     }
     RedirectPolicy: "glui/effect", "RedirectPolicy", 0 {
         Manual(), SameOrigin(INT), Follow(INT)
@@ -156,12 +163,27 @@ schema! {
         NotFound(), InvalidPath(), PermissionDenied(), Timeout(), Network(STR), Io(STR),
         Clipboard(STR), InvalidRequest(STR), AlreadyExists(), Database(STR), Platform(STR)
     }
-    Subscription: "glui/subscription", "Subscription", 1 {
+    Subscription: "glui/internal/sub", "Subscription", 3 {
         None(), Batch(list!(SUB)), Every(INT, Function(&[INT], &MSG)), File(STR, Function(&[STR], &MSG)),
         Resize(Function(&[INT, INT], &MSG)), Focus(Function(&[BOOL], &MSG)), Key(STR, MSG),
         Keys(Function(&[STR], &MSG)), Background(Function(&[BOOL], &MSG)), Open(MSG), Close(MSG),
         Theme(Function(&[STR], &MSG)), Platform(STR, Function(&[STR], &MSG)), Frame(Function(&[INT], &MSG)),
-        Scope(STR, SUB), WindowMessage(STR, Function(&[STR, STR], &MSG))
+        Scope(STR, SUB), WindowMessage(STR, Function(&[STR, STR], &MSG)),
+        Sse(STR, Parameter(1), Function(&[Parameter(2)], &MSG))
+    }
+    StreamFormat: "glui/effect", "StreamFormat", 0 { Text(), Sse() }
+    StreamEvent: "glui/effect", "StreamEvent", 0 {
+        StreamConnected(@"status" INT, @"headers" HEADERS), StreamText(STR),
+        ServerEvent(@"id" STR, @"event" STR, @"data" STR), StreamCompleted(), StreamFailed(ERROR)
+    }
+    EventSource: "glui/subscription", "EventSource", 0 {
+        EventSource(@"url" STR, @"headers" HEADERS, @"redirects" Named("glui/effect", "RedirectPolicy", &[]),
+            @"last_event_id" STR, @"reconnect_ms" INT)
+    }
+    SseEvent: "glui/subscription", "SseEvent", 0 {
+        SseConnected(@"status" INT, @"headers" HEADERS),
+        SseMessage(@"id" STR, @"event" STR, @"data" STR),
+        SseReconnecting(@"after_ms" INT, @"error" ERROR), SseStopped(ERROR)
     }
 }
 
@@ -203,6 +225,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 1_789_089_368);
+        assert_eq!(fingerprint(), 1_204_680_303);
     }
 }

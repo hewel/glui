@@ -1,6 +1,5 @@
 //! Worker-side stream primitives. Protocol adapters own the slot for the
 //! connection lifetime and translate deliveries on the VM thread.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -15,7 +14,7 @@ const MAX_STREAM_BYTES: usize = 512 * 1024;
 const MAX_APP_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROCESS_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TEXT_BATCH: usize = 32 * 1024;
-const MAX_EVENT: usize = 256 * 1024;
+pub(super) const MAX_EVENT: usize = 256 * 1024;
 const DELIVERY_BYTES: usize = 64 * 1024;
 const STREAM_CONCURRENCY: usize = 8;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -26,12 +25,15 @@ pub(super) fn claim_slot() -> Outcome<Slot> {
 
 #[derive(Debug)]
 pub(super) enum StreamItem {
+    Connected(u16, Vec<(String, String)>),
+    Reconnect(super::sse::Resume, Error),
     Text(String),
     Event {
         id: String,
         event: String,
         data: String,
     },
+    #[allow(dead_code)]
     Progress {
         transferred: u64,
         total: Option<u64>,
@@ -42,6 +44,8 @@ pub(super) enum StreamItem {
 impl StreamItem {
     fn bytes(&self) -> usize {
         match self {
+            Self::Connected(_, headers) => headers.iter().map(|(k, v)| k.len() + v.len()).sum(),
+            Self::Reconnect(resume, _) => resume.id.len(),
             Self::Text(text) => text.len(),
             Self::Event { id, event, data } => id.len() + event.len() + data.len(),
             Self::Progress { .. } | Self::Terminal(_) => 0,
@@ -89,6 +93,7 @@ pub(super) struct Mailbox {
     process: &'static Process,
     app: Arc<Backlog>,
     queue: Mutex<Queue>,
+    connection: Mutex<Option<(super::http::Lease, Slot)>>,
     wakeup: Wakeup,
     #[cfg(test)]
     waiting: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
@@ -102,6 +107,8 @@ impl Mailbox {
     }
 
     pub(super) fn cancel(&self) {
+        // Drop the exclusive lease outside the process lock, interrupting socket I/O.
+        self.connection.lock().unwrap().take();
         let mut process = self.process.bytes.lock().unwrap();
         let mut queue = self.queue.lock().unwrap();
         self.refund(&mut process, queue.bytes);
@@ -116,6 +123,27 @@ pub(super) struct StreamTx(Arc<Mailbox>);
 pub(super) struct StreamRx(Arc<Mailbox>, Arc<Cancellation>);
 
 impl Workers {
+    pub(super) fn start_stream(
+        &self,
+        scope: Option<&Arc<Cancellation>>,
+        run: impl FnOnce(&ureq::Agent, &StreamTx, &Cancellation) -> Outcome<()> + Send + 'static,
+    ) -> Outcome<StreamRx> {
+        let slot = claim_slot()?;
+        let lease = self.idle_http.lease()?;
+        let agent = lease.agent().clone();
+        let (tx, rx) = self.stream(scope);
+        let token = rx.1.clone();
+        *tx.0.connection.lock().unwrap() = Some((lease, slot));
+        std::thread::Builder::new()
+            .name("glui-stream".into())
+            .spawn(move || {
+                let result = run(&agent, &tx, &token);
+                tx.0.connection.lock().unwrap().take();
+                let _ = tx.send(StreamItem::Terminal(result));
+            })?;
+        Ok(rx)
+    }
+
     pub(super) fn stream(&self, scope: Option<&Arc<Cancellation>>) -> (StreamTx, StreamRx) {
         channel(&PROCESS, self.streams.clone(), self.wakeup.clone(), scope)
     }
@@ -132,6 +160,7 @@ fn channel(
         app,
         wakeup,
         queue: Mutex::default(),
+        connection: Mutex::default(),
         #[cfg(test)]
         waiting: Default::default(),
     });
@@ -229,6 +258,11 @@ impl Drop for StreamTx {
 }
 
 impl StreamRx {
+    #[cfg(test)]
+    pub(super) fn on_block(&self, waiting: std::sync::mpsc::Sender<()>) {
+        self.0.waiting.set(waiting).unwrap();
+    }
+
     pub(super) fn cancelled(&self) -> bool {
         self.1.cancelled()
     }

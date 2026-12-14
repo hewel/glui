@@ -9,10 +9,11 @@ use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::abi::Subscription;
 use glui_vm::{Value, Vm};
 
-use super::ScopePath;
 use super::storage::{self, Stamp};
+use super::stream::{StreamItem, StreamRx};
 use super::workers::{Error, Outcome, Workers};
 use super::{Delivery, MAX_DEPTH, WORKER_POLL, platform_event_name, saturating_add, variant};
+use super::{Permissions, ScopePath, StreamBudget, job, reply, sse};
 
 const FILE_POLL: Duration = Duration::from_millis(250);
 const MAX_SUBSCRIPTIONS: usize = 256;
@@ -32,6 +33,7 @@ struct Entry {
 }
 
 enum Source {
+    Sse(Arc<str>, Box<EventSource>),
     Every(Duration, Instant),
     File(Arc<str>, Watch),
     Resize,
@@ -58,6 +60,114 @@ enum Progress {
     File(Watch),
 }
 
+struct EventSource {
+    config: Outcome<(super::workers::Request, sse::Resume)>,
+    state: Connection,
+}
+
+enum Connection {
+    Staged,
+    Live(StreamRx),
+    Waiting(Instant, sse::Resume),
+    Pending(StreamItem),
+    Stopped,
+}
+
+impl EventSource {
+    fn start(&mut self, workers: &Workers) {
+        let resume = match &self.state {
+            Connection::Staged => None,
+            Connection::Waiting(_, resume) => Some(resume),
+            _ => return,
+        };
+        let (request, initial) = match &self.config {
+            Ok(config) => config,
+            Err(error) => {
+                self.state = Connection::Pending(StreamItem::Terminal(Err(error.clone())));
+                return;
+            }
+        };
+        let cursor = resume.unwrap_or(initial);
+        let mut request = request.clone();
+        request.headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("last-event-id") && !name.eq_ignore_ascii_case("accept")
+        });
+        request
+            .headers
+            .push(("accept".into(), "text/event-stream".into()));
+        if !cursor.id.is_empty() {
+            request
+                .headers
+                .push(("last-event-id".into(), cursor.id.clone()));
+        }
+        let resume = cursor.normalized();
+        let rx = workers.start_stream(None, move |agent, tx, token| {
+            sse::receive(
+                agent,
+                tx,
+                token,
+                request,
+                glui_bytecode::abi::StreamFormat::Sse,
+                Some(resume),
+            )
+        });
+        self.state = match rx {
+            Ok(rx) => Connection::Live(rx),
+            // During a hot reload the outgoing VM may still hold every slot.
+            Err(error @ Error::Platform(_)) => {
+                Connection::Pending(StreamItem::Reconnect(cursor.normalized(), error))
+            }
+            Err(error) => Connection::Pending(StreamItem::Terminal(Err(error))),
+        };
+    }
+
+    fn poll(
+        &mut self,
+        workers: &Workers,
+        now: Instant,
+        budget: &mut StreamBudget,
+    ) -> Option<StreamItem> {
+        if matches!(self.state, Connection::Waiting(at, _) if now >= at) {
+            self.start(workers);
+        }
+        let mut item = match &self.state {
+            Connection::Live(rx) => rx.poll_next(budget)?,
+            Connection::Pending(_) => {
+                let Connection::Pending(item) =
+                    std::mem::replace(&mut self.state, Connection::Stopped)
+                else {
+                    unreachable!()
+                };
+                item
+            }
+            _ => return None,
+        };
+        match &mut item {
+            StreamItem::Reconnect(resume, _) => {
+                self.state = Connection::Waiting(
+                    now + resume.delay(),
+                    sse::Resume {
+                        id: std::mem::take(&mut resume.id),
+                        ms: resume.ms,
+                    },
+                );
+            }
+            StreamItem::Terminal(_) => self.state = Connection::Stopped,
+            _ => (),
+        }
+        Some(item)
+    }
+
+    fn deadline(&self, now: Instant) -> Option<Instant> {
+        match &self.state {
+            Connection::Live(rx) => rx.deadline(now),
+            Connection::Waiting(at, _) => Some(*at),
+            Connection::Pending(_) => Some(now),
+            Connection::Stopped | Connection::Staged => None,
+        }
+    }
+}
+
 struct Watch {
     next: Option<Instant>,
     last: Option<Option<Stamp>>,
@@ -70,19 +180,33 @@ impl Subscriptions {
         value: &Value,
         mut workers: Option<&mut Workers>,
         now: Instant,
-        allow_files: bool,
+        permissions: Permissions,
     ) -> Result<()> {
         let mut entries = Vec::new();
-        let mut budget = MAX_SUBSCRIPTIONS;
+        let budget = job::Budget {
+            nodes: MAX_SUBSCRIPTIONS.into(),
+            bytes: super::MAX_PENDING_BYTES.into(),
+        };
         flatten(
             value,
             now,
             &mut entries,
             0,
-            &mut budget,
-            allow_files,
+            &budget,
+            permissions,
             &mut Vec::new(),
         )?;
+        // Validate before moving any live generation. Unlike timers and file
+        // watches, an EventSource has exactly one owner, never an occurrence.
+        let mut keys = HashSet::new();
+        for entry in &entries {
+            if let Source::Sse(key, _) = &entry.source {
+                ensure!(
+                    keys.insert((&entry.scope, key)),
+                    "duplicate SSE subscription key: {key}"
+                );
+            }
+        }
         if !entries
             .iter()
             .any(|entry| matches!(entry.source, Source::File(..)))
@@ -94,8 +218,13 @@ impl Subscriptions {
         // Match repeating sources by identity and occurrence. Callbacks may capture a
         // new model, but re-rendering must not keep resetting the timer or baseline.
         let mut previous = HashMap::<(ScopePath, Key), VecDeque<Progress>>::new();
+        let mut sources = HashMap::new();
         for entry in self.entries.drain(..) {
             let (key, progress) = match entry.source {
+                Source::Sse(key, source) => {
+                    sources.insert((entry.scope, key), source);
+                    continue;
+                }
                 Source::Every(interval, next) => (Key::Every(interval), Progress::Every(next)),
                 Source::File(path, watch) => (Key::File(path), Progress::File(watch)),
                 _ => continue,
@@ -107,6 +236,13 @@ impl Subscriptions {
         }
         for entry in &mut entries {
             match &mut entry.source {
+                Source::Sse(key, source) => {
+                    if let Some(old) = sources.remove(&(entry.scope.clone(), key.clone()))
+                        && old.config == source.config
+                    {
+                        *source = old;
+                    }
+                }
                 Source::Every(interval, next) => {
                     if let Some(Progress::Every(old)) = previous
                         .get_mut(&(entry.scope.clone(), Key::Every(*interval)))
@@ -128,6 +264,17 @@ impl Subscriptions {
                 _ => (),
             }
         }
+        // Return all replaced/removed slots before claiming any new ones.
+        drop(sources);
+        if let Some(workers) = workers {
+            for entry in &mut entries {
+                if let Source::Sse(_, source) = &mut entry.source
+                    && matches!(source.state, Connection::Staged)
+                {
+                    source.start(workers);
+                }
+            }
+        }
         self.entries = entries;
         if self.poll_start >= self.entries.len() {
             self.poll_start = 0;
@@ -138,9 +285,22 @@ impl Subscriptions {
     pub(super) fn start_watches(&mut self, workers: &mut Workers) {
         let now = Instant::now();
         for entry in &mut self.entries {
+            if let Source::Sse(_, source) = &mut entry.source {
+                source.start(workers);
+            }
             if let Source::File(path, watch) = &mut entry.source {
                 self.monitor.get_or_insert_with(|| Monitor::start(workers));
                 watch.start(workers, path, now);
+            }
+        }
+    }
+
+    pub(super) fn revoke_network(&mut self) {
+        for entry in &mut self.entries {
+            if let Source::Sse(_, source) = &mut entry.source {
+                source.config = Err(Error::PermissionDenied);
+                source.state =
+                    Connection::Pending(StreamItem::Terminal(Err(Error::PermissionDenied)));
             }
         }
     }
@@ -194,7 +354,12 @@ impl Subscriptions {
             .collect()
     }
 
-    pub(super) fn poll(&mut self, workers: &mut Workers, now: Instant) -> Option<Delivery> {
+    pub(super) fn poll(
+        &mut self,
+        workers: &mut Workers,
+        now: Instant,
+        budget: &mut StreamBudget,
+    ) -> Option<Delivery> {
         let fallback = self
             .monitor
             .as_mut()
@@ -203,6 +368,16 @@ impl Subscriptions {
         for index in (self.poll_start..count).chain(0..self.poll_start) {
             let entry = &mut self.entries[index];
             let data = match &mut entry.source {
+                Source::Sse(_, source) => {
+                    let Some(item) = source.poll(workers, now, budget) else {
+                        continue;
+                    };
+                    self.poll_start = (index + 1) % count;
+                    return Some(Delivery::Response(
+                        entry.handler.clone(),
+                        reply::stream_value(item, true),
+                    ));
+                }
                 Source::Every(interval, next) if now >= *next => {
                     *next = saturating_add(now, *interval);
                     let epoch_ms =
@@ -235,6 +410,7 @@ impl Subscriptions {
         self.entries
             .iter()
             .filter_map(|entry| match &entry.source {
+                Source::Sse(_, source) => source.deadline(now),
                 Source::Every(_, next) => Some(*next),
                 Source::File(_, watch) if watch.rx.is_some() => Some(now + WORKER_POLL),
                 Source::File(_, watch) => watch.next,
@@ -476,15 +652,15 @@ fn flatten(
     now: Instant,
     entries: &mut Vec<Entry>,
     depth: usize,
-    budget: &mut usize,
-    allow_files: bool,
+    budget: &job::Budget,
+    permissions: Permissions,
     scope: &mut ScopePath,
 ) -> Result<()> {
     ensure!(
-        depth < MAX_DEPTH && *budget > 0,
+        depth < MAX_DEPTH && budget.nodes.get() > 0,
         "subscription tree exceeds the size limit"
     );
-    *budget -= 1;
+    budget.nodes.set(budget.nodes.get() - 1);
     let (tag, fields) = variant(value)?;
     let Some(tag) = Subscription::get(tag) else {
         bail!("invalid Subscription constructor {tag}/{}", fields.len())
@@ -500,9 +676,31 @@ fn flatten(
         (Subscription::None, []) => return Ok(()),
         (Subscription::Batch, [children]) => {
             for child in children.list_iter()? {
-                flatten(child, now, entries, depth + 1, budget, allow_files, scope)?;
+                flatten(child, now, entries, depth + 1, budget, permissions, scope)?;
             }
             return Ok(());
+        }
+        (Subscription::Sse, [key, source, then]) => {
+            let key = key.text()?;
+            ensure!(
+                key.len() <= super::MAX_EVENT_DATA,
+                "SSE key exceeds the size limit"
+            );
+            let config = if permissions.allows("network") {
+                job::event_source(source, budget)
+            } else {
+                Err(Error::PermissionDenied)
+            };
+            (
+                Source::Sse(
+                    key.into(),
+                    Box::new(EventSource {
+                        config,
+                        state: Connection::Staged,
+                    }),
+                ),
+                callback(then)?,
+            )
         }
         (Subscription::Every, [ms, then]) => {
             let interval = Duration::from_millis(ms.int()?.max(1) as u64);
@@ -514,7 +712,7 @@ fn flatten(
         (Subscription::File, [path, then]) => {
             let path = path.text()?;
             let then = callback(then)?;
-            if !allow_files {
+            if !permissions.allows("filesystem") {
                 return Ok(());
             }
             ensure!(
@@ -561,7 +759,7 @@ fn flatten(
                 "subscription scope exceeds the size limit"
             );
             scope.push(owner.into());
-            flatten(child, now, entries, depth + 1, budget, allow_files, scope)?;
+            flatten(child, now, entries, depth + 1, budget, permissions, scope)?;
             scope.pop();
             return Ok(());
         }

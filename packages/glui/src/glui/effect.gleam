@@ -34,6 +34,19 @@ pub type RedirectPolicy {
   Follow(Int)
 }
 
+pub type StreamFormat {
+  Text
+  Sse
+}
+
+pub type StreamEvent {
+  StreamConnected(status: Int, headers: List(#(String, String)))
+  StreamText(String)
+  ServerEvent(id: String, event: String, data: String)
+  StreamCompleted
+  StreamFailed(Error)
+}
+
 pub type Response {
   Response(status: Int, headers: List(#(String, String)), body: String)
 }
@@ -99,6 +112,7 @@ pub opaque type Effect(msg) {
   Host(String, String, String, fn(Result(String, Error)) -> msg)
   Sidecar(String, String, Int, fn(Result(String, Error)) -> msg)
   HttpWithRedirects(Request, RedirectPolicy, fn(Result(Response, Error)) -> msg)
+  HttpStream(Request, RedirectPolicy, StreamFormat, fn(StreamEvent) -> msg)
 }
 
 pub fn none() -> Effect(msg) {
@@ -169,6 +183,18 @@ pub fn http_with_redirects(
   on_response: fn(Result(Response, Error)) -> msg,
 ) -> Effect(msg) {
   HttpWithRedirects(request, redirects, on_response)
+}
+
+/// Stream a single response with the `network` permission. The timeout covers
+/// connection and headers, then each idle read. This never reconnects.
+/// A sequence continues after StreamCompleted or StreamFailed.
+pub fn http_stream(
+  request: Request,
+  redirects: RedirectPolicy,
+  format: StreamFormat,
+  on_event: fn(StreamEvent) -> msg,
+) -> Effect(msg) {
+  HttpStream(request, redirects, format, on_event)
 }
 
 pub fn read(
@@ -405,6 +431,10 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     HttpWithRedirects(request, redirects, then) ->
       HttpWithRedirects(request, redirects, fn(result) {
         transform(then(result))
+      })
+    HttpStream(request, redirects, format, then) ->
+      HttpStream(request, redirects, format, fn(event) {
+        transform(then(event))
       })
     Read(key, then) -> Read(key, fn(result) { transform(then(result)) })
     Persist(key, contents, then) ->

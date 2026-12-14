@@ -34,6 +34,18 @@ fn runtime() -> (Vm, Value) {
             function("init", 0, 1, vec![Op::Closure(0, 2, vec![]), Op::Return(0)]),
             function("update", 2, 2, vec![Op::Return(0)]),
             function("identity", 1, 1, vec![Op::Return(0)]),
+            function(
+                "new_callback",
+                0,
+                1,
+                vec![Op::Closure(0, 4, vec![]), Op::Return(0)],
+            ),
+            function(
+                "updated",
+                1,
+                1,
+                vec![Op::Text(0, "updated".into()), Op::Return(0)],
+            ),
         ],
         init: 0,
         update: 1,
@@ -570,6 +582,386 @@ fn receive_request(listener: &TcpListener) -> (std::net::TcpStream, String, Vec<
     (reader.into_inner(), headers, body)
 }
 
+fn finite(url: &str, format: abi::StreamFormat, callback: &Value) -> Value {
+    let request = value(
+        0,
+        vec![
+            Value::string("POST"),
+            Value::string(url),
+            Value::sequence(vec![]).unwrap(),
+            Value::string("query"),
+            Value::Int(2000),
+        ],
+    );
+    value(
+        abi::Effect::HttpStream as u16,
+        vec![
+            request,
+            value(0, vec![]),
+            value(format as u16, vec![]),
+            callback.clone(),
+        ],
+    )
+}
+
+fn source(url: &str, callback: &Value) -> Value {
+    let config = value(
+        0,
+        vec![
+            Value::string(url),
+            Value::sequence(vec![]).unwrap(),
+            value(0, vec![]),
+            Value::string("seed"),
+            Value::Int(5000),
+        ],
+    );
+    value(
+        abi::Subscription::Sse as u16,
+        vec![Value::string("feed"), config, callback.clone()],
+    )
+}
+
+const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
+
+fn event_fields(event: &Value, expected: u16) -> &[Value] {
+    let (tag, fields) = variant(event).unwrap();
+    assert_eq!(tag, expected, "{event:?}");
+    fields
+}
+
+fn disconnected(socket: &mut std::net::TcpStream) {
+    match socket.read(&mut [0]) {
+        Ok(0) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+        other => panic!("expected socket close, got {other:?}"),
+    }
+}
+
+fn all_slots_available() {
+    let _slots: Vec<_> = (0..8).map(|_| stream::claim_slot().unwrap()).collect();
+}
+
+#[test]
+fn finite_post_stream_sequence_and_utf8_text() -> Result<()> {
+    use abi::StreamEvent::*;
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("finite")?;
+    let (listener, url) = loopback();
+    effects.submit(&group(
+        2,
+        vec![
+            finite(&url, abi::StreamFormat::Sse, &callback),
+            send("after"),
+        ],
+    ))?;
+    let (mut socket, headers, body) = receive_request(&listener);
+    assert!(headers.starts_with("post / "));
+    assert_eq!(body, b"query");
+    write!(
+        socket,
+        "{SSE_HEAD}id: 3\ndata: one\n\nevent: note\ndata: two\n\n"
+    )?;
+    let connected = next(&mut effects, &mut vm);
+    let fields = event_fields(&connected, StreamConnected as u16);
+    assert_eq!(fields[0].int()?, 200);
+    assert!(
+        fields[1]
+            .list_iter()?
+            .any(|h| variant(h).unwrap().1[0].text().unwrap() == "content-type")
+    );
+    for (kind, text) in [("message", "one"), ("note", "two")] {
+        let event = next(&mut effects, &mut vm);
+        let fields = event_fields(&event, ServerEvent as u16);
+        assert_eq!(
+            (fields[0].text()?, fields[1].text()?, fields[2].text()?),
+            ("3", kind, text)
+        );
+    }
+    assert!(effects.poll(&mut vm)?.is_none());
+    drop(socket);
+    event_fields(&next(&mut effects, &mut vm), StreamCompleted as u16);
+    assert_eq!(next(&mut effects, &mut vm).text()?, "after");
+
+    effects.submit(&finite(&url, abi::StreamFormat::Text, &callback))?;
+    let (mut socket, _, _) = receive_request(&listener);
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\na\xe9")?;
+    event_fields(&next(&mut effects, &mut vm), StreamConnected as u16);
+    assert_eq!(
+        event_fields(&next(&mut effects, &mut vm), StreamText as u16)[0].text()?,
+        "a"
+    );
+    socket.write_all(b"\x9b\xaab")?;
+    assert_eq!(
+        event_fields(&next(&mut effects, &mut vm), StreamText as u16)[0].text()?,
+        "雪b"
+    );
+    event_fields(&next(&mut effects, &mut vm), StreamCompleted as u16);
+    assert!(effects.is_idle());
+    Ok(())
+}
+
+#[test]
+fn cancelling_live_and_backpressured_streams_releases_socket_and_slot() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("abort")?;
+    let (listener, url) = loopback();
+    for scoped in [false, true] {
+        let job = named("live", finite(&url, abi::StreamFormat::Sse, &callback));
+        if scoped {
+            effects.submit(&value(
+                abi::Effect::Scope as u16,
+                vec![Value::string("page"), job],
+            ))?;
+        } else {
+            effects.submit(&job)?;
+        }
+        let (mut socket, _, _) = receive_request(&listener);
+        write!(socket, "{SSE_HEAD}")?;
+        event_fields(
+            &next(&mut effects, &mut vm),
+            abi::StreamEvent::StreamConnected as u16,
+        );
+        if scoped {
+            let mut job = &effects.jobs.front().unwrap().0;
+            while let Job::Scoped(_, inner) = job {
+                job = inner;
+            }
+            let Job::Stream(rx, _) = job else { panic!() };
+            let (tx, blocked) = std::sync::mpsc::channel();
+            rx.on_block(tx);
+            socket.write_all("data: stale\n\n".repeat(64).as_bytes())?;
+            blocked.recv_timeout(Duration::from_secs(2))?;
+            effects.submit(&value(
+                abi::Effect::CancelScope as u16,
+                vec![Value::string("page")],
+            ))?;
+        } else {
+            effects.submit(&cancel("live"))?;
+        }
+        all_slots_available();
+        disconnected(&mut socket);
+        assert!(effects.poll(&mut vm)?.is_none());
+        assert!(effects.is_idle());
+    }
+    Ok(())
+}
+
+#[test]
+fn stream_permission_failures_and_invalid_sources_are_terminal() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("denied")?;
+    let (listener, url) = loopback();
+    effects.set_permissions(&[]);
+    effects.submit(&group(
+        2,
+        vec![
+            finite(&url, abi::StreamFormat::Text, &callback),
+            send("after"),
+        ],
+    ))?;
+    let failed = next(&mut effects, &mut vm);
+    let fields = event_fields(&failed, abi::StreamEvent::StreamFailed as u16);
+    event_fields(&fields[0], abi::Error::PermissionDenied as u16);
+    assert_eq!(next(&mut effects, &mut vm).text()?, "after");
+    for (url, expected) in [
+        (url.as_str(), abi::Error::PermissionDenied),
+        ("file:///bad", abi::Error::InvalidRequest),
+    ] {
+        effects.subscribe(&source(url, &callback))?;
+        let stopped = next(&mut effects, &mut vm);
+        let fields = event_fields(&stopped, abi::SseEvent::SseStopped as u16);
+        event_fields(&fields[0], expected as u16);
+        effects.subscribe(&source(url, &callback))?;
+        assert!(effects.deadline().is_none());
+        effects.set_permissions(&["network".into()]);
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn staged_event_source_keeps_latest_callback_resumes_and_stops_on_204() -> Result<()> {
+    use abi::SseEvent::*;
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("persistent")?;
+    let (listener, url) = loopback();
+    let sub = source(&url, &callback);
+    let scoped = value(
+        abi::Subscription::Scope as u16,
+        vec![Value::string("other"), sub.clone()],
+    );
+    effects.stage_subscriptions(&group(1, vec![sub.clone(), scoped]))?;
+    effects.stage_subscriptions(&sub)?;
+    assert!(effects.deadline().is_none());
+    all_slots_available();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    effects.submit_startup(vec![])?;
+    let (mut socket, headers, _) = receive_request(&listener);
+    assert!(headers.contains("last-event-id: seed"));
+    write!(socket, "{SSE_HEAD}")?;
+    event_fields(&next(&mut effects, &mut vm), SseConnected as u16);
+    assert!(effects.is_idle());
+    assert!(
+        effects
+            .subscribe(&group(1, vec![sub.clone(), sub.clone()]))
+            .is_err()
+    );
+    effects.subscribe(&source(&url, &vm.call(3, &[])?))?;
+    write!(socket, "retry: 300\nid: 42\ndata: old\n\n")?;
+    assert_eq!(next(&mut effects, &mut vm).text()?, "updated");
+    effects.subscribe(&sub)?;
+    write!(socket, "data: current\n\nid: incomplete\n")?;
+    let msg = next(&mut effects, &mut vm);
+    let fields = event_fields(&msg, SseMessage as u16);
+    assert_eq!((fields[0].text()?, fields[2].text()?), ("42", "current"));
+    drop(socket);
+    let reconnect = next(&mut effects, &mut vm);
+    assert_eq!(
+        event_fields(&reconnect, SseReconnecting as u16)[0].int()?,
+        300
+    );
+    effects.subscribe(&sub)?;
+    let at = effects.deadline().unwrap();
+    let mut budget = StreamBudget::default();
+    assert!(
+        effects
+            .subscriptions
+            .poll(&mut effects.actions.workers, at, &mut budget)
+            .is_none()
+    );
+    let (mut second, headers, _) = receive_request(&listener);
+    assert!(headers.contains("last-event-id: 42"));
+    respond(&mut second, 204, "");
+    event_fields(&next(&mut effects, &mut vm), SseStopped as u16);
+    effects.subscribe(&sub)?;
+    assert!(effects.deadline().is_none());
+    all_slots_available();
+    Ok(())
+}
+
+#[test]
+fn changing_and_removing_sources_discards_backlog_and_leaves_short_http_independent() -> Result<()>
+{
+    use abi::SseEvent::*;
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("isolation")?;
+    let (listener, url) = loopback();
+    effects.subscribe(&source(&url, &callback))?;
+    let (mut first, _, _) = receive_request(&listener);
+    write!(first, "{SSE_HEAD}data: stale\n\n")?;
+    event_fields(&next(&mut effects, &mut vm), SseConnected as u16);
+    effects.subscribe(&source(&format!("{url}/changed"), &callback))?;
+    disconnected(&mut first);
+    let (mut live, headers, _) = receive_request(&listener);
+    assert!(headers.starts_with("get /changed "));
+    write!(live, "{SSE_HEAD}")?;
+    event_fields(&next(&mut effects, &mut vm), SseConnected as u16);
+    effects.submit(&http(&url, 2000, &callback))?;
+    let (mut short, _, _) = receive_request(&listener);
+    respond(&mut short, 200, "");
+    assert_eq!(variant(ok(&next(&mut effects, &mut vm)))?.1[0].int()?, 200);
+    write!(live, "data: pending\n\ndata: unread\n\n")?;
+    event_fields(&next(&mut effects, &mut vm), SseMessage as u16);
+    effects.subscribe(&value(0, vec![]))?;
+    all_slots_available();
+    disconnected(&mut live);
+    assert!(effects.poll(&mut vm)?.is_none());
+    assert!(effects.deadline().is_none());
+    Ok(())
+}
+
+#[test]
+fn source_restarts_on_header_redirect_and_retry_changes() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("config")?;
+    let (listener, url) = loopback();
+    let mut previous = None;
+    for (header, follow, retry) in [
+        ("a", false, 500),
+        ("b", false, 500),
+        ("b", true, 500),
+        ("b", true, 501),
+    ] {
+        let headers = Value::sequence(vec![value(
+            abi::TUPLE,
+            vec![Value::string("x-test"), Value::string(header)],
+        )])?;
+        let policy = if follow {
+            value(abi::RedirectPolicy::SameOrigin as u16, vec![Value::Int(1)])
+        } else {
+            value(0, vec![])
+        };
+        let config = value(
+            0,
+            vec![
+                Value::string(&url),
+                headers,
+                policy,
+                Value::string(""),
+                Value::Int(retry),
+            ],
+        );
+        effects.subscribe(&value(
+            abi::Subscription::Sse as u16,
+            vec![Value::string("k"), config, callback.clone()],
+        ))?;
+        if let Some(mut socket) = previous {
+            disconnected(&mut socket);
+        }
+        let (mut socket, headers, _) = receive_request(&listener);
+        assert!(headers.contains(&format!("x-test: {header}")));
+        assert!(!headers.contains("last-event-id:"));
+        write!(socket, "{SSE_HEAD}")?;
+        event_fields(
+            &next(&mut effects, &mut vm),
+            abi::SseEvent::SseConnected as u16,
+        );
+        previous = Some(socket);
+    }
+    Ok(())
+}
+
+#[test]
+fn finite_idle_read_times_out_after_headers() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("idle-read")?;
+    let (listener, url) = loopback();
+    let request = http(&url, 250, &callback);
+    effects.submit(&value(
+        abi::Effect::HttpStream as u16,
+        vec![
+            variant(&request)?.1[0].clone(),
+            value(0, vec![]),
+            value(abi::StreamFormat::Text as u16, vec![]),
+            callback,
+        ],
+    ))?;
+    let (mut socket, _, _) = receive_request(&listener);
+    write!(socket, "{SSE_HEAD}")?;
+    event_fields(
+        &next(&mut effects, &mut vm),
+        abi::StreamEvent::StreamConnected as u16,
+    );
+    let failed = next(&mut effects, &mut vm);
+    let fields = event_fields(&failed, abi::StreamEvent::StreamFailed as u16);
+    event_fields(&fields[0], abi::Error::Timeout as u16);
+    disconnected(&mut socket);
+    Ok(())
+}
+
 fn respond(socket: &mut std::net::TcpStream, status: u16, location: &str) {
     write!(socket, "HTTP/1.1 {status} Result\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
 }
@@ -784,7 +1176,7 @@ fn http_slow_redirects_share_one_deadline() {
     let request = open_http(url, Duration::from_millis(240));
     let deadline = Instant::now() + request.timeout;
     assert!(matches!(
-        http::send_request(lease.agent(), request, deadline, None),
+        http::send_request(lease.agent(), request, http::Timeout::Total(deadline), None),
         Err(workers::Error::Timeout)
     ));
     server.join().unwrap();
@@ -812,7 +1204,8 @@ fn http_decoded_limit_with_chunked_and_eof_framing() {
         let request = open_http(url, Duration::from_secs(5));
         let deadline = Instant::now() + request.timeout;
         let (response, _, until) =
-            http::send_request(lease.agent(), request, deadline, None).unwrap();
+            http::send_request(lease.agent(), request, http::Timeout::Total(deadline), None)
+                .unwrap();
         let result = http::read_text(response, until, None);
         if extra == 0 {
             assert_eq!(result.unwrap().body.len(), size);
@@ -837,8 +1230,13 @@ fn http_cancellation_between_body_chunks_stops_reading() {
     let request = open_http(url, Duration::from_secs(2));
     let deadline = Instant::now() + request.timeout;
     let token = Cancellation::new(None);
-    let (response, _, until) =
-        http::send_request(lease.agent(), request, deadline, Some(&token)).unwrap();
+    let (response, _, until) = http::send_request(
+        lease.agent(),
+        request,
+        http::Timeout::Total(deadline),
+        Some(&token),
+    )
+    .unwrap();
     struct CancelAfterRead<'a>(ureq::BodyReader<'static>, &'a Cancellation);
     impl Read for CancelAfterRead<'_> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -898,7 +1296,7 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
                 &clock,
                 Some(&mut effects.actions.workers),
                 start + Duration::from_millis(elapsed),
-                true,
+                Permissions::LEGACY,
             )
             .unwrap();
     }
@@ -907,6 +1305,7 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
         .poll(
             &mut effects.actions.workers,
             start + Duration::from_millis(100),
+            &mut StreamBudget::default(),
         )
         .unwrap();
     assert!(tick.deliver(&mut vm).unwrap().int().unwrap() > 0);
@@ -930,11 +1329,23 @@ fn removing_a_scoped_timer_preserves_its_siblings_own_deadline() -> Result<()> {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let subs = &mut effects.subscriptions;
-    subs.replace(&timer("a"), None, at(0), true)?;
-    subs.replace(&group(1, vec![timer("a"), timer("b")]), None, at(30), true)?;
-    subs.replace(&timer("b"), None, at(70), true)?;
-    assert!(subs.poll(&mut effects.actions.workers, at(100)).is_none());
-    assert!(subs.poll(&mut effects.actions.workers, at(130)).is_some());
+    subs.replace(&timer("a"), None, at(0), Permissions::LEGACY)?;
+    subs.replace(
+        &group(1, vec![timer("a"), timer("b")]),
+        None,
+        at(30),
+        Permissions::LEGACY,
+    )?;
+    subs.replace(&timer("b"), None, at(70), Permissions::LEGACY)?;
+    let mut budget = StreamBudget::default();
+    assert!(
+        subs.poll(&mut effects.actions.workers, at(100), &mut budget)
+            .is_none()
+    );
+    assert!(
+        subs.poll(&mut effects.actions.workers, at(130), &mut budget)
+            .is_some()
+    );
     Ok(())
 }
 
@@ -954,9 +1365,11 @@ fn external_file_changes_wake_and_deliver_without_advancing_poll_time() -> Resul
     wait()?;
     wait()?;
     let mut poll = || {
-        effects
-            .subscriptions
-            .poll(&mut effects.actions.workers, now)
+        effects.subscriptions.poll(
+            &mut effects.actions.workers,
+            now,
+            &mut StreamBudget::default(),
+        )
     };
     assert!(poll().is_none());
     let path = root.path().join("events/files/notes");
@@ -994,6 +1407,7 @@ fn failed_watcher_setup_falls_back_to_stamp_checks() -> Result<()> {
         effects.subscriptions.poll(
             &mut effects.actions.workers,
             now + Duration::from_millis(ms),
+            &mut StreamBudget::default(),
         )
     };
     assert!(poll(0).is_none());

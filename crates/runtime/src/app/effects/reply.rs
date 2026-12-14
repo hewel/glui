@@ -60,42 +60,86 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
             ],
         )?,
         Ok(Reply::Http(reply)) => {
-            let headers = reply
-                .headers
-                .into_iter()
-                .map(|(name, value)| {
-                    Value::variant(abi::TUPLE, vec![Value::string(name), Value::string(value)])
-                })
-                .collect::<Result<_>>()?;
+            let headers = header_value(reply.headers)?;
             Value::variant(
                 abi::Response::Response as u16,
                 vec![
                     Value::Int(i64::from(reply.status)),
-                    Value::sequence(headers)?,
+                    headers,
                     Value::string(reply.body),
                 ],
             )?
         }
-        Err(error) => {
-            let (tag, detail) = match error {
-                Error::NotFound => (ErrorTag::NotFound, None),
-                Error::InvalidPath => (ErrorTag::InvalidPath, None),
-                Error::PermissionDenied => (ErrorTag::PermissionDenied, None),
-                Error::Timeout => (ErrorTag::Timeout, None),
-                Error::Network(message) => (ErrorTag::Network, Some(message)),
-                Error::Io(message) => (ErrorTag::Io, Some(message)),
-                Error::Clipboard(message) => (ErrorTag::Clipboard, Some(message)),
-                Error::InvalidRequest(message) => (ErrorTag::InvalidRequest, Some(message)),
-                Error::AlreadyExists => (ErrorTag::AlreadyExists, None),
-                Error::Database(message) => (ErrorTag::Database, Some(message)),
-                Error::Platform(message) => (ErrorTag::Platform, Some(message)),
-            };
-            let error =
-                Value::variant(tag as u16, detail.into_iter().map(Value::string).collect())?;
-            return Value::variant(abi::ERROR_RESULT, vec![error]);
-        }
+        Err(error) => return Value::variant(abi::ERROR_RESULT, vec![error_value(error)?]),
     };
     Value::variant(abi::OK, vec![reply])
+}
+
+fn header_value(headers: Vec<(String, String)>) -> Result<Value> {
+    Value::sequence(
+        headers
+            .into_iter()
+            .map(|(name, value)| {
+                Value::variant(abi::TUPLE, vec![Value::string(name), Value::string(value)])
+            })
+            .collect::<Result<_>>()?,
+    )
+}
+
+fn error_value(error: Error) -> Result<Value> {
+    let (tag, detail) = match error {
+        Error::NotFound => (ErrorTag::NotFound, None),
+        Error::InvalidPath => (ErrorTag::InvalidPath, None),
+        Error::PermissionDenied => (ErrorTag::PermissionDenied, None),
+        Error::Timeout => (ErrorTag::Timeout, None),
+        Error::Network(message) => (ErrorTag::Network, Some(message)),
+        Error::Io(message) => (ErrorTag::Io, Some(message)),
+        Error::Clipboard(message) => (ErrorTag::Clipboard, Some(message)),
+        Error::InvalidRequest(message) => (ErrorTag::InvalidRequest, Some(message)),
+        Error::AlreadyExists => (ErrorTag::AlreadyExists, None),
+        Error::Database(message) => (ErrorTag::Database, Some(message)),
+        Error::Platform(message) => (ErrorTag::Platform, Some(message)),
+    };
+    Value::variant(tag as u16, detail.into_iter().map(Value::string).collect())
+}
+
+pub(super) fn stream_value(item: super::stream::StreamItem, persistent: bool) -> Result<Value> {
+    use super::stream::StreamItem::*;
+    use abi::{SseEvent as S, StreamEvent as F};
+    let (tag, fields) = match item {
+        Connected(status, headers) => (
+            if persistent {
+                S::SseConnected as u16
+            } else {
+                F::StreamConnected as u16
+            },
+            vec![Value::Int(status.into()), header_value(headers)?],
+        ),
+        Event { id, event, data } => (
+            if persistent {
+                S::SseMessage as u16
+            } else {
+                F::ServerEvent as u16
+            },
+            vec![Value::string(id), Value::string(event), Value::string(data)],
+        ),
+        Text(text) => (F::StreamText as u16, vec![Value::string(text)]),
+        Reconnect(resume, error) => (
+            S::SseReconnecting as u16,
+            vec![Value::Int(resume.ms), error_value(error)?],
+        ),
+        Terminal(Ok(())) => (F::StreamCompleted as u16, vec![]),
+        Terminal(Err(error)) => (
+            if persistent {
+                S::SseStopped as u16
+            } else {
+                F::StreamFailed as u16
+            },
+            vec![error_value(error)?],
+        ),
+        Progress { .. } => unreachable!("HTTP text streams do not emit transfer progress"),
+    };
+    Value::variant(tag, fields)
 }
 
 fn sql_rows(rows: Vec<Vec<SqlValue>>) -> Result<Value> {

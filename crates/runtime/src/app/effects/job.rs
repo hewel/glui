@@ -38,13 +38,11 @@ impl Budget {
 
 pub(super) enum Job {
     Done,
-    Batch {
-        children: Vec<Job>,
-        next: usize,
-    },
+    Batch { children: Vec<Job>, next: usize },
     // The protocol supplies its own VM mapping; the scheduler only owns lifetime.
-    #[allow(dead_code)]
+    StartStream(Outcome<Request>, abi::StreamFormat, Value),
     Stream(StreamRx, Box<dyn Fn(StreamItem) -> Delivery>),
+    StreamFailed(Error, Value),
     Sequence(VecDeque<Job>),
     Owned(TaskIdentity, Box<Job>),
     Scoped(Arc<Cancellation>, Box<Job>),
@@ -171,6 +169,18 @@ impl Job {
                 message.clone(),
             ),
             (Effect::Focus, [id]) => Self::Focus(text(id)?),
+            (Effect::HttpStream, [request, policy, format, then]) => {
+                let (tag, fields) = variant(format)?;
+                let Some(format) = abi::StreamFormat::decode(tag, fields.len()) else {
+                    bail!("invalid stream format")
+                };
+                let request = if permissions.allows("network") {
+                    decode_request(request, Some(policy), budget)
+                } else {
+                    Err(Error::PermissionDenied)
+                };
+                Self::StartStream(request, format, callback(then)?)
+            }
             (Effect::Http | Effect::HttpWithRedirects, [request, policy @ .., then])
                 if fields.len() == tag.descriptor().arity() =>
             {
@@ -450,6 +460,7 @@ impl Job {
             | Self::Window(..)
             | Self::After(..)
             | Self::Post(..)
+            | Self::StartStream(..)
             | Self::Request(..) => (),
             _ => return,
         }
@@ -486,6 +497,30 @@ impl Job {
                 Ok(pending) => Self::Waiting(pending, then),
                 Err(error) => Self::Respond(Err(error), then),
             },
+            Self::StartStream(request, format, then) => {
+                let rx = request.and_then(|request| {
+                    if !actions.permissions.allows("network") {
+                        return Err(Error::PermissionDenied);
+                    }
+                    actions
+                        .workers
+                        .start_stream(scope, move |agent, tx, token| {
+                            super::sse::receive(agent, tx, token, request, format, None)
+                        })
+                });
+                match rx {
+                    Ok(rx) => Self::Stream(
+                        rx,
+                        Box::new(move |item| {
+                            Delivery::Response(
+                                then.clone(),
+                                super::reply::stream_value(item, false),
+                            )
+                        }),
+                    ),
+                    Err(error) => Self::StreamFailed(error, then),
+                }
+            }
             Self::Request(_, then, _) if !actions.permissions.allows("network") => {
                 Self::Respond(Err(Error::PermissionDenied), then)
             }
@@ -541,12 +576,16 @@ impl Job {
                 None => return None,
             }),
             Self::Timer(at, _) if now >= *at => None,
-            Self::Send(_) | Self::Respond(..) => None,
+            Self::Send(_) | Self::Respond(..) | Self::StreamFailed(..) => None,
             _ => return None,
         };
         match std::mem::replace(self, Self::Done) {
             Self::Send(message) | Self::Timer(_, message) => Some(Delivery::Message(message)),
             Self::Respond(result, then) => Some(Delivery::response(then, result)),
+            Self::StreamFailed(error, then) => Some(Delivery::Response(
+                then,
+                super::reply::stream_value(StreamItem::Terminal(Err(error)), false),
+            )),
             Self::Waiting(_, then) | Self::Http(_, then, _) => Some(Delivery::response(
                 then,
                 result.expect("worker returned a result"),
@@ -609,21 +648,7 @@ fn decode_request(value: &Value, policy: Option<&Value>, budget: &Budget) -> Out
     else {
         return Err(invalid());
     };
-    let headers = headers.list_iter().map_err(|_| invalid())?;
-    if headers.len() > 64 {
-        return Err(invalid());
-    }
-    let headers = headers
-        .map(|header| {
-            let (abi::TUPLE, [name, value]) = variant(header).map_err(|_| invalid())? else {
-                return Err(invalid());
-            };
-            Ok((
-                limited(name, 128, invalid(), budget)?,
-                limited(value, 8192, invalid(), budget)?,
-            ))
-        })
-        .collect::<Outcome<_>>()?;
+    let headers = decode_headers(headers, budget)?;
     let timeout = timeout.int().map_err(|_| invalid())?;
     if !(1..=120_000).contains(&timeout) {
         return Err(Error::InvalidRequest(
@@ -638,4 +663,51 @@ fn decode_request(value: &Value, policy: Option<&Value>, budget: &Budget) -> Out
         body: limited(body, workers::MAX_HTTP_BODY, invalid(), budget)?,
         timeout: Duration::from_millis(timeout as u64),
     })
+}
+
+fn decode_headers(headers: &Value, budget: &Budget) -> Outcome<Vec<(String, String)>> {
+    let invalid =
+        || Error::InvalidRequest("invalid HTTP headers or headers exceed the size limit".into());
+    let headers = headers.list_iter().map_err(|_| invalid())?;
+    if headers.len() > 64 {
+        return Err(invalid());
+    }
+    headers
+        .map(|header| {
+            let (abi::TUPLE, [name, value]) = variant(header).map_err(|_| invalid())? else {
+                return Err(invalid());
+            };
+            Ok((
+                limited(name, 128, invalid(), budget)?,
+                limited(value, 8192, invalid(), budget)?,
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn event_source(
+    value: &Value,
+    budget: &Budget,
+) -> Outcome<(Request, super::sse::Resume)> {
+    let invalid = || Error::InvalidRequest("invalid EventSource".into());
+    let (tag, fields) = variant(value).map_err(|_| invalid())?;
+    let (Some(abi::EventSource::EventSource), [url, headers, policy, id, ms]) =
+        (abi::EventSource::get(tag), fields)
+    else {
+        return Err(invalid());
+    };
+    let headers = decode_headers(headers, budget)?;
+    let request = Request {
+        redirects: decode_redirects(Some(policy))?,
+        method: "GET".into(),
+        url: limited(url, 8192, invalid(), budget)?,
+        headers,
+        body: String::new(),
+        timeout: Duration::from_secs(15),
+    };
+    let resume = super::sse::Resume {
+        id: limited(id, 8192, invalid(), budget)?,
+        ms: ms.int().map_err(|_| invalid())?,
+    };
+    Ok((request, resume))
 }

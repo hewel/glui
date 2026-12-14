@@ -111,12 +111,18 @@ impl<'a> Contract<'a> {
             types.vars.clear();
             let input = types.instantiate(&arg.type_);
             let output = types.instantiate(&function.return_type);
-            let subscription_message = parameter(&output, "glui/subscription", "Subscription")
-                .ok_or((
-                    function.location,
-                    "Expected subscriptions(model) to return subscription.Subscription(message).",
-                ))?;
-            verify_abi(work, "glui/subscription", function.location)?;
+            let subscription_message = subscription_parameter(&output).ok_or((
+                function.location,
+                "Expected subscriptions(model) to return subscription.Subscription(message).",
+            ))?;
+            verify_abi(work, abi::Subscription::SCHEMA.module, function.location)?;
+            if work.modules.contains_key("glui/subscription") {
+                verify_abi(work, "glui/subscription", function.location)?;
+                if !effects {
+                    // EventSource and SseEvent also cross the effect ABI.
+                    verify_abi(work, "glui/effect", function.location)?;
+                }
+            }
             require(
                 &model,
                 &input,
@@ -171,6 +177,36 @@ fn parameter<'a>(ty: &'a Type, module: &str, name: &str) -> Option<&'a Arc<Type>
     }
 }
 
+fn subscription_parameter(ty: &Type) -> Option<&Arc<Type>> {
+    let Type::Named {
+        module,
+        name,
+        arguments,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let schema = &abi::Subscription::SCHEMA;
+    let [message, source, event] = arguments.as_slice() else {
+        return None;
+    };
+    // Locale-only subscriptions leave the two unused SSE parameters generic.
+    let accepts = |actual: &Arc<Type>, expected: &abi::Schema| {
+        matches!(actual.as_ref(), Type::Var { .. })
+            || matches_type(
+                actual,
+                &abi::Type::Named(expected.module, expected.name, &[]),
+                &[],
+            )
+    };
+    (module == schema.module
+        && name == schema.name
+        && accepts(source, &abi::EventSource::SCHEMA)
+        && accepts(event, &abi::SseEvent::SCHEMA))
+    .then_some(message)
+}
+
 fn result_shape(ty: &Arc<Type>) -> (&Arc<Type>, Option<&Arc<Type>>) {
     if let Type::Tuple { elements } = ty.as_ref()
         && let [model, effect] = elements.as_slice()
@@ -204,7 +240,7 @@ fn verify_abi(work: &Worklist<'_>, module: &str, location: SrcSpan) -> Result<()
                     "glui/effect" => {
                         "Incompatible glui/effect ABI: check constructors, labels and field types."
                     }
-                    "glui/subscription" => {
+                    "glui/subscription" | "glui/internal/sub" => {
                         "Incompatible glui/subscription ABI: check constructors, labels and field types."
                     }
                     "glui/style" => {
@@ -252,9 +288,9 @@ fn matches_type(ty: &Arc<Type>, expected: &abi::Type, params: &[Arc<Type>]) -> b
     };
     let ty = collapse_links(ty.clone());
     match (ty.as_ref(), expected) {
-        (Type::Var { .. }, abi::Type::Message) => {
-            matches!(params, [param] if collapse_links(param.clone()) == ty)
-        }
+        (Type::Var { .. }, abi::Type::Parameter(index)) => params
+            .get(*index)
+            .is_some_and(|param| collapse_links(param.clone()) == ty),
         (
             Type::Named {
                 module,

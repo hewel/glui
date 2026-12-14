@@ -10,6 +10,7 @@ use super::workers::{
     Cancellation, Error, MAX_HTTP_BODY, Outcome, Request, Response, disconnected,
 };
 
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Redirects {
     Manual,
     Follow { remaining: u8, same_origin: bool },
@@ -78,7 +79,7 @@ fn remaining(deadline: Instant, scope: Option<&Cancellation>) -> Outcome<Duratio
         .ok_or(Error::Timeout)
 }
 
-fn network_error(error: ureq::Error) -> Error {
+pub(super) fn network_error(error: ureq::Error) -> Error {
     match error {
         ureq::Error::Timeout(_) => Error::Timeout,
         ureq::Error::Io(io) if io.kind() == io::ErrorKind::TimedOut => Error::Timeout,
@@ -124,12 +125,21 @@ fn same_http_origin(a: &Url, b: &Url) -> bool {
 
 type ResponseBody = ureq::http::Response<ureq::Body>;
 
+pub(super) enum Timeout {
+    Total(Instant),
+    Stream(Duration),
+}
+
 pub(super) fn send_request(
     agent: &ureq::Agent,
     request: Request,
-    deadline: Instant,
+    timeout: Timeout,
     scope: Option<&Cancellation>,
 ) -> Outcome<(ResponseBody, Url, Instant)> {
+    let deadline = match timeout {
+        Timeout::Total(until) => until,
+        Timeout::Stream(_) => Instant::now() + request.timeout,
+    };
     remaining(deadline, scope)?;
     let mut url = platform::http_url(&request.url)?;
     let mut redirects = request.redirects;
@@ -153,9 +163,19 @@ pub(super) fn send_request(
         if local {
             config = config.proxy(None);
         }
-        let hop = config
-            .timeout_global(Some(remaining(deadline, scope)?))
-            .build();
+        let left = Some(remaining(deadline, scope)?);
+        let hop = match timeout {
+            Timeout::Total(_) => config.timeout_global(left),
+            // A global or receive-body timeout would kill healthy long-lived streams.
+            Timeout::Stream(idle) => config
+                .timeout_resolve(left)
+                .timeout_connect(left)
+                .timeout_send_request(left)
+                .timeout_send_body(left)
+                .timeout_recv_response(left)
+                .timeout_per_read(Some(idle)),
+        }
+        .build();
         let response = if hop.body().is_empty() {
             agent.run(hop.map(|_| ()))
         } else {
@@ -213,14 +233,8 @@ pub(super) fn send_request(
     }
 }
 
-pub(super) fn read_text(
-    response: ResponseBody,
-    deadline: Instant,
-    scope: Option<&Cancellation>,
-) -> Outcome<Response> {
-    let (parts, body) = response.into_parts();
-    let headers = parts
-        .headers
+pub(super) fn headers(headers: &ureq::http::HeaderMap) -> Vec<(String, String)> {
+    headers
         .iter()
         .map(|(name, value)| {
             (
@@ -228,7 +242,16 @@ pub(super) fn read_text(
                 String::from_utf8_lossy(value.as_bytes()).into_owned(),
             )
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn read_text(
+    response: ResponseBody,
+    deadline: Instant,
+    scope: Option<&Cancellation>,
+) -> Outcome<Response> {
+    let (parts, body) = response.into_parts();
+    let headers = headers(&parts.headers);
     // Preserve ureq's existing lossy decoding for text/* responses.
     let reader = if body
         .mime_type()

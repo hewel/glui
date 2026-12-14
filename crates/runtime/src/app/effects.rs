@@ -15,6 +15,7 @@ mod markdown;
 mod platform;
 mod reply;
 mod sidecar;
+mod sse;
 pub(crate) mod storage;
 mod stream;
 mod subscriptions;
@@ -186,6 +187,9 @@ impl Effects {
                 .iter()
                 .fold(0, |bits, name| bits | Permissions::bit(name)),
         );
+        if !self.actions.permissions.allows("network") {
+            self.subscriptions.revoke_network();
+        }
         if !self.actions.permissions.allows("filesystem") {
             self.subscriptions.drop_files();
         }
@@ -308,7 +312,7 @@ impl Effects {
             subscriptions,
             None,
             Instant::now(),
-            self.actions.permissions.allows("filesystem"),
+            self.actions.permissions,
         )
     }
 
@@ -317,7 +321,7 @@ impl Effects {
             subscriptions,
             Some(&mut self.actions.workers),
             Instant::now(),
-            self.actions.permissions.allows("filesystem"),
+            self.actions.permissions,
         )
     }
 
@@ -367,7 +371,9 @@ impl Effects {
         }
         let now = Instant::now();
         if self.prefer_subscription
-            && let Some(message) = self.subscriptions.poll(&mut self.actions.workers, now)
+            && let Some(message) = self
+                .subscriptions
+                .poll(&mut self.actions.workers, now, budget)
         {
             self.prefer_subscription = false;
             return message.deliver(vm).map(Some);
@@ -377,7 +383,9 @@ impl Effects {
             return message.deliver(vm).map(Some);
         }
         if !self.prefer_subscription
-            && let Some(message) = self.subscriptions.poll(&mut self.actions.workers, now)
+            && let Some(message) = self
+                .subscriptions
+                .poll(&mut self.actions.workers, now, budget)
         {
             return message.deliver(vm).map(Some);
         }

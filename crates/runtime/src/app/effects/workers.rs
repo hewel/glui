@@ -33,7 +33,7 @@ fn long_connections_leave_all_short_request_slots_available() {
 
 /// Recoverable operation failure, mapped one-to-one to `glui/effect.Error`.
 /// Use `InvalidRequest` for bad input and `Platform` for host-specific failures.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
     NotFound,
@@ -80,6 +80,7 @@ pub(super) enum Reply {
     Page(database::Page),
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Request {
     pub(super) redirects: http::Redirects,
     pub(super) method: String,
@@ -357,7 +358,7 @@ pub(super) struct Workers {
     sidecars: Arc<Mutex<Lane<()>>>,
     pub(super) wakeup: Wakeup,
     pub(super) streams: Arc<stream::Backlog>,
-    idle_http: http::Pool,
+    pub(super) idle_http: http::Pool,
     pub(super) storage: Arc<Storage>,
     disk: Arc<Mutex<Lane<Disk>>>,
     disk_pending: Arc<()>,
@@ -549,11 +550,16 @@ impl Workers {
             .name("glui-http".into())
             .spawn(move || {
                 if !cancelled(scope.as_ref()) {
-                    let reply = http::send_request(&agent, request, deadline, scope.as_deref())
-                        .and_then(|(response, _, deadline)| {
-                            http::read_text(response, deadline, scope.as_deref())
-                        })
-                        .map(Reply::Http);
+                    let reply = http::send_request(
+                        &agent,
+                        request,
+                        http::Timeout::Total(deadline),
+                        scope.as_deref(),
+                    )
+                    .and_then(|(response, _, deadline)| {
+                        http::read_text(response, deadline, scope.as_deref())
+                    })
+                    .map(Reply::Http);
                     drop(slot);
                     let _ = tx.send(reply);
                     wakeup.wake();

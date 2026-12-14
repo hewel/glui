@@ -2,7 +2,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import glui
-import glui/subscription
+import glui/internal/sub
 
 /// A locale tag; use `locale` to construct one from user or host preferences.
 pub opaque type Locale {
@@ -228,16 +228,16 @@ pub fn high_contrast(node: glui.Node(msg), enabled: Bool) -> glui.Node(msg) {
 /// Receive the host locale at app startup, including `GLUI_LOCALE` overrides.
 pub fn system_locale(
   then: fn(Locale) -> msg,
-) -> subscription.Subscription(msg) {
-  subscription.platform("locale", fn(value) { then(locale(value)) })
+) -> sub.Subscription(msg, source, event) {
+  sub.Platform("locale", fn(value) { then(locale(value)) })
 }
 
 /// Receive the host high-contrast preference (`GLUI_HIGH_CONTRAST` on
 /// hosts without a system preference), independently of the app override.
 pub fn system_contrast(
   then: fn(Bool) -> msg,
-) -> subscription.Subscription(msg) {
-  subscription.platform("contrast", fn(value) { then(value == "high") })
+) -> sub.Subscription(msg, source, event) {
+  sub.Platform("contrast", fn(value) { then(value == "high") })
 }
 
 /// Integer cardinal rules for Arabic, Chinese, English, French, German,

@@ -1,23 +1,39 @@
 import gleam/list
+import glui/effect
+import glui/internal/sub.{
+  Background, Batch, Close, Every, File, Focus, Frame, Key, Keys, None, Open,
+  Platform, Resize, Scope, Sse, Theme, WindowMessage,
+}
 
-// Constructor order and arity are the native host ABI.
-pub opaque type Subscription(msg) {
-  None
-  Batch(List(Subscription(msg)))
-  Every(Int, fn(Int) -> msg)
-  File(String, fn(String) -> msg)
-  Resize(fn(Int, Int) -> msg)
-  Focus(fn(Bool) -> msg)
-  Key(String, msg)
-  Keys(fn(String) -> msg)
-  Background(fn(Bool) -> msg)
-  Open(msg)
-  Close(msg)
-  Theme(fn(String) -> msg)
-  Platform(String, fn(String) -> msg)
-  Frame(fn(Int) -> msg)
-  Scope(String, Subscription(msg))
-  WindowMessage(String, fn(String, String) -> msg)
+pub type EventSource {
+  EventSource(
+    url: String,
+    headers: List(#(String, String)),
+    redirects: effect.RedirectPolicy,
+    last_event_id: String,
+    reconnect_ms: Int,
+  )
+}
+
+pub type SseEvent {
+  SseConnected(status: Int, headers: List(#(String, String)))
+  SseMessage(id: String, event: String, data: String)
+  SseReconnecting(after_ms: Int, error: effect.Error)
+  SseStopped(effect.Error)
+}
+
+pub type Subscription(msg) =
+  sub.Subscription(msg, EventSource, SseEvent)
+
+/// Keep one GET stream per key in this scope. Requires `network`.
+/// Changing the source restarts it. Reconnects resume with Last-Event-ID;
+/// retry delays are clamped to 250–60000 ms. HTTP 204 stops the stream.
+pub fn sse(
+  key: String,
+  source: EventSource,
+  on_event: fn(SseEvent) -> msg,
+) -> Subscription(msg) {
+  Sse(key, source, on_event)
 }
 
 pub fn none() -> Subscription(msg) {
@@ -29,7 +45,10 @@ pub fn batch(subscriptions: List(Subscription(msg))) -> Subscription(msg) {
 }
 
 /// Keep timers and file baselines independent of sibling components.
-pub fn scope(owner: String, subscription: Subscription(msg)) -> Subscription(msg) {
+pub fn scope(
+  owner: String,
+  subscription: Subscription(msg),
+) -> Subscription(msg) {
   Scope(owner, subscription)
 }
 
@@ -128,6 +147,8 @@ pub fn map(
     Platform(name, then) -> Platform(name, fn(data) { transform(then(data)) })
     Frame(then) -> Frame(fn(time) { transform(then(time)) })
     Scope(owner, child) -> Scope(owner, map(child, transform))
+    Sse(key, source, then) ->
+      Sse(key, source, fn(event) { transform(then(event)) })
     WindowMessage(channel, then) ->
       WindowMessage(channel, fn(sender, data) { transform(then(sender, data)) })
   }
