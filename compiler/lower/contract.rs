@@ -4,6 +4,7 @@ use crate::{
     build::Module,
     type_::{Type, TypeVar, collapse_links, unbound_var, unify},
 };
+use glui_bytecode::abi;
 use src_span::SrcSpan;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -71,9 +72,7 @@ impl<'a> Contract<'a> {
             ));
         }
         if effects {
-            for (name, abi) in EFFECT_TYPES {
-                verify_abi(work, "glui/effect", name, abi, init.location)?;
-            }
+            verify_abi(work, "glui/effect", init.location)?;
         }
         for (other, location) in [
             (init_model, init.location),
@@ -117,13 +116,7 @@ impl<'a> Contract<'a> {
                     function.location,
                     "Expected subscriptions(model) to return subscription.Subscription(message).",
                 ))?;
-            verify_abi(
-                work,
-                "glui/subscription",
-                "Subscription",
-                SUBSCRIPTION_ABI,
-                function.location,
-            )?;
+            verify_abi(work, "glui/subscription", function.location)?;
             require(
                 &model,
                 &input,
@@ -197,118 +190,85 @@ fn require(
     unify(ty.clone(), other.clone()).map_err(|_| (location, error))
 }
 
-// Constructor order is the native host's wire tag; an arbitrary module with the
-// same nominal type name must not accidentally be decoded as the SDK.
-const EFFECT_ABI: &[(&str, usize)] = &[
-    ("None", 0),
-    ("Batch", 1),
-    ("Sequence", 1),
-    ("Named", 2),
-    ("Cancel", 1),
-    ("Send", 1),
-    ("After", 2),
-    ("Focus", 1),
-    ("Http", 2),
-    ("Read", 2),
-    ("Persist", 3),
-    ("Remove", 2),
-    ("ReadFile", 2),
-    ("WriteFile", 3),
-    ("RemoveFile", 2),
-    ("ReadClipboard", 1),
-    ("WriteClipboard", 2),
-    ("Window", 2),
-    ("ListFiles", 2),
-    ("CreateFile", 3),
-    ("MakeDirectory", 2),
-    ("RemoveDirectory", 2),
-    ("DbExecute", 4),
-    ("DbQuery", 4),
-    ("DbPage", 5),
-    ("Notify", 3),
-    ("PickFile", 1),
-    ("OpenLink", 2),
-    ("Markdown", 2),
-    ("Scope", 2),
-    ("CancelScope", 1),
-    ("Host", 4),
-    ("Sidecar", 4),
-];
+pub(super) fn verify_ui(work: &Worklist<'_>, location: SrcSpan) -> Result<()> {
+    verify_abi(work, "glui", location)?;
+    verify_abi(work, "glui/style", location)
+}
 
-type ConstructorAbi = &'static [(&'static str, usize)];
+fn verify_abi(work: &Worklist<'_>, module: &str, location: SrcSpan) -> Result<()> {
+    for schema in abi::SCHEMAS.iter().filter(|s| s.module == module) {
+        if !definition(work, module, schema.name).is_some_and(|def| matches_schema(def, schema)) {
+            return Err((
+                location,
+                match module {
+                    "glui/effect" => {
+                        "Incompatible glui/effect ABI: check constructors, labels and field types."
+                    }
+                    "glui/subscription" => {
+                        "Incompatible glui/subscription ABI: check constructors, labels and field types."
+                    }
+                    "glui/style" => {
+                        "Incompatible glui/style.Style ABI: check constructors, labels and field types."
+                    }
+                    _ => {
+                        "Incompatible glui.Node or Attribute ABI: check constructors, labels and field types."
+                    }
+                },
+            ));
+        }
+    }
+    Ok(())
+}
 
-const EFFECT_TYPES: &[(&str, ConstructorAbi)] = &[
-    ("Effect", EFFECT_ABI),
-    ("Request", &[("Request", 5)]),
-    ("Response", &[("Response", 3)]),
-    ("FileEntry", &[("FileEntry", 3)]),
-    ("Page", &[("Page", 3)]),
-    (
-        "SqlValue",
-        &[
-            ("SqlNull", 0),
-            ("SqlInt", 1),
-            ("SqlFloat", 1),
-            ("SqlText", 1),
-            ("SqlBlob", 1),
-        ],
-    ),
-    (
-        "Error",
-        &[
-            ("NotFound", 0),
-            ("InvalidPath", 0),
-            ("PermissionDenied", 0),
-            ("Timeout", 0),
-            ("Network", 1),
-            ("Io", 1),
-            ("Clipboard", 1),
-            ("InvalidRequest", 1),
-            ("AlreadyExists", 0),
-            ("Database", 1),
-            ("Platform", 1),
-        ],
-    ),
-];
-
-const SUBSCRIPTION_ABI: &[(&str, usize)] = &[
-    ("None", 0),
-    ("Batch", 1),
-    ("Every", 2),
-    ("File", 2),
-    ("Resize", 1),
-    ("Focus", 1),
-    ("Key", 2),
-    ("Keys", 1),
-    ("Background", 1),
-    ("Open", 1),
-    ("Close", 1),
-    ("Theme", 1),
-    ("Platform", 2),
-    ("Frame", 1),
-    ("Scope", 2),
-    ("WindowMessage", 2),
-];
-
-fn verify_abi(
-    work: &Worklist<'_>,
-    module: &str,
-    name: &str,
-    abi: &[(&str, usize)],
-    location: SrcSpan,
-) -> Result<()> {
-    if definition(work, module, name).is_some_and(|def| {
-        def.constructors
+fn matches_schema(def: &TypedCustomType, schema: &abi::Schema) -> bool {
+    let params = &def.typed_parameters;
+    params.len() == schema.parameters
+        && def.constructors.len() == schema.constructors.len()
+        && def
+            .constructors
             .iter()
-            .map(|c| (c.name.as_str(), c.arguments.len()))
-            .eq(abi.iter().copied())
-    }) {
-        Ok(())
-    } else {
-        Err((
-            location,
-            "This app requires matching glui effect and subscription types.",
-        ))
+            .zip(schema.constructors)
+            .all(|(actual, expected)| {
+                actual.name == expected.name
+                    && actual.arguments.len() == expected.arity()
+                    && actual
+                        .arguments
+                        .iter()
+                        .zip(expected.fields)
+                        .all(|(field, (label, ty))| {
+                            field.label.as_ref().map(|(_, name)| name.as_str()) == *label
+                                && matches_type(&field.type_, ty, params)
+                        })
+            })
+}
+
+fn matches_type(ty: &Arc<Type>, expected: &abi::Type, params: &[Arc<Type>]) -> bool {
+    let arguments_match = |actual: &[Arc<Type>], expected: &[abi::Type]| {
+        actual.len() == expected.len()
+            && actual
+                .iter()
+                .zip(expected)
+                .all(|(a, e)| matches_type(a, e, params))
+    };
+    let ty = collapse_links(ty.clone());
+    match (ty.as_ref(), expected) {
+        (Type::Var { .. }, abi::Type::Message) => {
+            matches!(params, [param] if collapse_links(param.clone()) == ty)
+        }
+        (
+            Type::Named {
+                module,
+                name,
+                arguments,
+                ..
+            },
+            abi::Type::Named(m, n, args),
+        ) => module == *m && name == *n && arguments_match(arguments, args),
+        (Type::Tuple { elements }, abi::Type::Tuple(args)) => arguments_match(elements, args),
+        (Type::Fn { arguments, return_ }, abi::Type::Function(args, result)) => {
+            arguments_match(arguments, args) && matches_type(return_, result, params)
+        }
+        _ => false,
     }
 }
 
@@ -508,6 +468,29 @@ mod tests {
         let work = Worklist::new(&[&entry]);
         let view = find_function(&entry, "view").expect("test app must export view");
         Contract::check(&work, &entry, view).map(|contract| contract.model_schema)
+    }
+
+    #[test]
+    fn rejects_same_arity_field_and_label_drift() {
+        let matches = |source: &str, schema: &abi::Schema| {
+            let ast =
+                compile_module("example", source, None, vec![]).expect("valid SDK declaration");
+            matches_schema(&ast.definitions.custom_types[0], schema)
+        };
+        let response = "pub type Response { Response(status: Int, headers: List(#(String, String)), body: String) }";
+        let schema = &abi::Response::SCHEMA;
+        assert!(matches(response, schema));
+        assert!(!matches(&response.replace("status:", "code:"), schema));
+        assert!(!matches(
+            &response.replace("String, String", "String, Int"),
+            schema
+        ));
+        assert!(!matches(
+            &response
+                .replace("Int", "String")
+                .replace("body: String", "body: Int"),
+            schema
+        ));
     }
 
     #[test]

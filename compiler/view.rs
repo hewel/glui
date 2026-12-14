@@ -11,7 +11,9 @@ use crate::{
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
-use glui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
+use glui_bytecode::{
+    Content, Kind, Site, Style, StyleRule, Template, Utility, abi::UI_DEPTH_LIMIT,
+};
 use num_traits::ToPrimitive;
 
 /// Partial evaluation is an optimization, not a grammar for application code.
@@ -155,7 +157,10 @@ impl<'a> View<'a> {
             styles: Vec::new(),
             click: None,
         };
-        let Some(base) = layers.peel(expr, 0).filter(|_| depth < 64) else {
+        if depth >= UI_DEPTH_LIMIT {
+            return Err((expr.location(), "UI nesting limit exceeded."));
+        }
+        let Some(base) = layers.peel(expr, 0) else {
             return Ok(self.fragment(expr, parent));
         };
         let mut style = Style::default();
@@ -429,11 +434,12 @@ impl<'a> Evaluator<'a> {
                 if module != "glui/style" {
                     return None;
                 }
-                let tag = Utility::ABI
+                let constructor = Utility::SCHEMA
+                    .constructors
                     .iter()
-                    .position(|&(constructor, arity)| constructor == name && arity == args.len())?;
+                    .find(|c| c.name == name && c.arity() == args.len())?;
                 Static::Style(
-                    Utility::get(tag as u16)?,
+                    Utility::get(constructor.tag)?,
                     args.iter()
                         .map(|e| self.expr(&e.value, env, depth, remaining))
                         .collect::<Option<Rc<[_]>>>()?,

@@ -25,6 +25,7 @@ pub(super) fn program<'a>(
 ) -> Result<Program> {
     *error_module = entry;
     let mut work = Worklist::new(modules);
+    contract::verify_ui(&work, view.location)?;
     let contract = Contract::check(&work, entry, view)?;
     let init = work.named(entry.name.as_str(), "init", contract.init.location)?;
     let update = work.named(entry.name.as_str(), "update", contract.update.location)?;

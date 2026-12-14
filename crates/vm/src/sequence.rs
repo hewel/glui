@@ -149,10 +149,22 @@ impl Sequence {
     }
 
     fn take_rest(&mut self) -> Option<Rc<Self>> {
+        if let Some(flat) = self.flat.get_mut() {
+            flat.iter_mut().for_each(crate::drop_deep);
+        }
         match std::mem::replace(&mut self.part, Part::Empty) {
             Part::Empty => None,
-            Part::One { next, .. } => Some(next),
-            Part::Many(chunk, _) => Rc::into_inner(chunk).map(|chunk| chunk.next),
+            Part::One {
+                mut value, next, ..
+            } => {
+                crate::drop_deep(&mut value);
+                Some(next)
+            }
+            Part::Many(chunk, _) => Rc::into_inner(chunk).map(|mut chunk| {
+                // A suffix can still own a deeper prefix of the shared chunk.
+                chunk.items.iter_mut().for_each(crate::drop_deep);
+                chunk.next
+            }),
         }
     }
 }

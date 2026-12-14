@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use glui_bytecode::abi::SqlValue as SqlTag;
 use glui_vm::Value;
 use rusqlite::config::DbConfig;
 use rusqlite::fallible_iterator::FallibleIterator;
@@ -53,20 +54,21 @@ pub(super) fn params(
     list.map(|value| {
         charge_input(std::mem::size_of::<SqlValue>())?;
         let (tag, fields) = super::variant(value).map_err(invalid)?;
+        let tag = SqlTag::get(tag).ok_or_else(|| invalid("invalid SQL value"))?;
         match (tag, fields) {
-            (0, []) => Ok(SqlValue::Null),
-            (1, [value]) => Ok(SqlValue::Integer(value.int().map_err(invalid)?)),
-            (2, [value]) => {
+            (SqlTag::SqlNull, []) => Ok(SqlValue::Null),
+            (SqlTag::SqlInt, [value]) => Ok(SqlValue::Integer(value.int().map_err(invalid)?)),
+            (SqlTag::SqlFloat, [value]) => {
                 let number = value.float().map_err(invalid)?;
                 if !number.is_finite() {
                     return Err(invalid("expected a finite SQLite float"));
                 }
                 Ok(SqlValue::Real(number))
             }
-            (3 | 4, [value]) => {
+            (SqlTag::SqlText | SqlTag::SqlBlob, [value]) => {
                 let text = parameter_text(value, &mut budget)?;
                 charge_input(text.len())?;
-                if tag == 3 {
+                if tag == SqlTag::SqlText {
                     Ok(SqlValue::Text(text.to_owned()))
                 } else {
                     Ok(SqlValue::Blob(STANDARD.decode(text).map_err(invalid)?))

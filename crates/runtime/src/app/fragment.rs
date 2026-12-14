@@ -5,7 +5,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use glui_bytecode::{Kind, ViewTag};
+use glui_bytecode::{
+    Kind,
+    abi::{Attribute, UI_DEPTH_LIMIT, ViewTag},
+};
 use glui_vm::{Value, Vm};
 
 use super::{
@@ -94,7 +97,9 @@ impl Fragment {
             plan: Fragment::default(),
         };
         builder.index_children(builder.old.clone());
-        builder.visit(value, Identity::Root, parent, previous, 0)?;
+        // A fragment replaces its site, not the ancestors in the template.
+        let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
+        builder.visit(value, Identity::Root, parent, previous, depth)?;
         Ok(builder.plan)
     }
 
@@ -193,7 +198,7 @@ impl Reconciler<'_> {
         previous: Option<usize>,
         depth: usize,
     ) -> Result<()> {
-        ensure!(depth < 128, "component nesting limit exceeded");
+        ensure!(depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
         self.budget.charge_nodes(1)?;
         let mut node = value;
         let mut click = None;
@@ -205,11 +210,8 @@ impl Reconciler<'_> {
             let Value::Variant(v) = node else {
                 bail!("expected a glui.Node")
             };
-            let tag = ViewTag::get(v.tag).context("unknown UI constructor")?;
-            ensure!(
-                v.fields.len() == ViewTag::ABI[usize::from(v.tag)].1,
-                "invalid UI constructor arity"
-            );
+            let tag = ViewTag::decode(v.tag, v.fields.len())
+                .context("invalid UI constructor or arity")?;
             match tag {
                 ViewTag::Styled => {
                     self.budget.charge_style_work(1)?;
@@ -243,11 +245,14 @@ impl Reconciler<'_> {
             if tag == ViewTag::Handle {
                 attrs.listen(fields, self.budget)?;
             } else {
-                attrs.set(
-                    fields[1].field(0)?.text()?,
-                    fields[1].field(1)?.text()?,
-                    self.budget,
-                )?;
+                let Value::Variant(attr) = &fields[1] else {
+                    bail!("expected glui.Attribute")
+                };
+                ensure!(
+                    Attribute::decode(attr.tag, attr.fields.len()) == Some(Attribute::Attribute),
+                    "invalid glui.Attribute"
+                );
+                attrs.set(attr.fields[0].text()?, attr.fields[1].text()?, self.budget)?;
             }
         }
         ensure!(

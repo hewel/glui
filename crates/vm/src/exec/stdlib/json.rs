@@ -13,6 +13,10 @@ const OBJECT: u16 = 6;
 
 impl Execution {
     pub(super) fn json_encode(&mut self, value: &Value) -> Result<Value> {
+        ensure!(
+            value.depth() <= crate::RECURSIVE_DEPTH_LIMIT,
+            "JSON nesting limit exceeded"
+        );
         let mut output = Vec::new();
         self.write_json(value, &mut output)?;
         Ok(Value::string(
@@ -106,7 +110,8 @@ impl JsonBudget {
             rest: text,
             budget: self,
         };
-        let value = parser.value(crate::VALUE_DEPTH_LIMIT - 1)?;
+        // The recursive JSON parser has its own input limit, independent of UI values.
+        let value = parser.value(crate::RECURSIVE_DEPTH_LIMIT - 1)?;
         parser.whitespace();
         ensure!(
             parser.rest.is_empty(),

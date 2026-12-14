@@ -1,4 +1,4 @@
-use super::{Captures, Closure, Metadata, Sequence, VALUE_DEPTH_LIMIT, Value};
+use super::{Captures, Closure, Metadata, Sequence, Value, sequence};
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{Binary, Function, Id, Op, Program, Reg};
 use std::rc::Rc;
@@ -24,6 +24,36 @@ type Registers = Vec<Option<Value>>;
 pub(super) enum Comparison {
     Gleam,
     Representation,
+}
+
+// Resume only unvisited siblings, never materialize a whole list or recurse
+// through a chain of single-child nodes.
+enum Siblings<'a> {
+    Fields(&'a [Value], &'a [Value]),
+    Lists(sequence::Iter<'a>, sequence::Iter<'a>),
+}
+
+impl<'a> Siblings<'a> {
+    fn next(&mut self) -> Option<(&'a Value, &'a Value)> {
+        match self {
+            Self::Fields(a, b) => {
+                let (left, rest) = a.split_first()?;
+                *a = rest;
+                let (right, rest) = b.split_first()?;
+                *b = rest;
+                Some((left, right))
+            }
+            Self::Lists(a, b) if !a.shares_remaining(b) => Some((a.next()?, b.next()?)),
+            _ => None,
+        }
+    }
+
+    fn has_more(&self) -> bool {
+        match self {
+            Self::Fields(a, _) => !a.is_empty(),
+            Self::Lists(a, b) => !a.shares_remaining(b),
+        }
+    }
 }
 
 pub(super) struct Execution {
@@ -123,98 +153,88 @@ impl Execution {
         self.compare(left, right, nesting, Comparison::Gleam)
     }
 
-    pub(super) fn compare(
+    pub(super) fn compare<'a>(
         &mut self,
-        left: &Value,
-        right: &Value,
+        mut left: &'a Value,
+        mut right: &'a Value,
         nesting: usize,
         mode: Comparison,
     ) -> Result<bool> {
-        self.spend(1)?;
-        ensure!(nesting <= VALUE_DEPTH_LIMIT, "value nesting limit exceeded");
-        match (left, right) {
-            (Value::Int(left), Value::Int(right)) => Ok(left == right),
-            (Value::Float(left), Value::Float(right)) => Ok(match mode {
-                Comparison::Gleam => left == right,
-                Comparison::Representation => left.to_bits() == right.to_bits(),
-            }),
-            (Value::Bool(left), Value::Bool(right)) => Ok(left == right),
-            (Value::BitArray(left), Value::BitArray(right)) => self.same_bits(left, right),
-            (Value::Dict(left), Value::Dict(right)) => {
-                if Rc::ptr_eq(left, right) {
-                    return Ok(true);
-                }
-                match mode {
-                    Comparison::Gleam => left.equal(right, self, nesting + 1),
-                    Comparison::Representation => {
-                        left.same_representation(right, self, nesting + 1)
-                    }
-                }
-            }
-            (Value::Text(left), Value::Text(right)) => {
-                if Rc::ptr_eq(left, right) {
-                    return Ok(true);
-                }
-                if left.len() != right.len() {
-                    return Ok(false);
-                }
-                self.spend(left.len())?;
-                Ok(left == right)
-            }
-            (Value::Variant(left), Value::Variant(right)) => {
-                if Rc::ptr_eq(left, right) {
-                    return Ok(true);
-                }
-                if left.tag != right.tag {
-                    return Ok(false);
-                }
-                self.same_values(&left.fields, &right.fields, nesting + 1, mode)
-            }
-            (Value::List(left), Value::List(right)) => {
-                if left.len() != right.len() {
-                    return Ok(false);
-                }
-                let mut left = left.iter();
-                let mut right = right.iter();
-                while !left.shares_remaining(&right) {
-                    let (Some(a), Some(b)) = (left.next(), right.next()) else {
-                        return Ok(true);
-                    };
-                    if !self.compare(a, b, nesting + 1, mode)? {
+        // Only dictionary lookup re-enters comparison recursively.
+        ensure!(
+            nesting <= crate::RECURSIVE_DEPTH_LIMIT,
+            "dictionary nesting limit exceeded"
+        );
+        let mut pending = Vec::new();
+        loop {
+            self.spend(1)?;
+            let mut children = match (left, right) {
+                (Value::Variant(a), Value::Variant(b)) if !Rc::ptr_eq(a, b) => {
+                    if a.tag != b.tag || a.fields.len() != b.fields.len() {
                         return Ok(false);
                     }
+                    Some(Siblings::Fields(&a.fields, &b.fields))
                 }
-                Ok(true)
-            }
-            (Value::Closure(left), Value::Closure(right)) => {
-                if Rc::ptr_eq(left, right) {
+                (Value::Closure(a), Value::Closure(b)) if !Rc::ptr_eq(a, b) => {
+                    if a.function != b.function || a.captures().len() != b.captures().len() {
+                        return Ok(false);
+                    }
+                    Some(Siblings::Fields(a.captures(), b.captures()))
+                }
+                (Value::List(a), Value::List(b)) => {
+                    if a.len() != b.len() {
+                        return Ok(false);
+                    }
+                    Some(Siblings::Lists(a.iter(), b.iter()))
+                }
+                _ => {
+                    let equal = match (left, right) {
+                        (Value::Variant(_), Value::Variant(_))
+                        | (Value::Closure(_), Value::Closure(_)) => true,
+                        (Value::Int(a), Value::Int(b)) => a == b,
+                        (Value::Float(a), Value::Float(b)) => match mode {
+                            Comparison::Gleam => a == b,
+                            Comparison::Representation => a.to_bits() == b.to_bits(),
+                        },
+                        (Value::Bool(a), Value::Bool(b)) => a == b,
+                        (Value::BitArray(a), Value::BitArray(b)) => self.same_bits(a, b)?,
+                        (Value::Dict(a), Value::Dict(b)) => {
+                            Rc::ptr_eq(a, b)
+                                || match mode {
+                                    Comparison::Gleam => a.equal(b, self, nesting + 1)?,
+                                    Comparison::Representation => {
+                                        a.same_representation(b, self, nesting + 1)?
+                                    }
+                                }
+                        }
+                        (Value::Text(a), Value::Text(b)) => {
+                            Rc::ptr_eq(a, b)
+                                || (a.len() == b.len() && {
+                                    self.spend(a.len())?;
+                                    a == b
+                                })
+                        }
+                        _ => false,
+                    };
+                    if !equal {
+                        return Ok(false);
+                    }
+                    None
+                }
+            };
+            loop {
+                let Some(mut siblings) = children.take().or_else(|| pending.pop()) else {
                     return Ok(true);
+                };
+                if let Some(pair) = siblings.next() {
+                    (left, right) = pair;
+                    if siblings.has_more() {
+                        pending.push(siblings);
+                    }
+                    break;
                 }
-                if left.function != right.function {
-                    return Ok(false);
-                }
-                self.same_values(left.captures(), right.captures(), nesting + 1, mode)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    fn same_values(
-        &mut self,
-        left: &[Value],
-        right: &[Value],
-        nesting: usize,
-        mode: Comparison,
-    ) -> Result<bool> {
-        if left.len() != right.len() {
-            return Ok(false);
-        }
-        for (left, right) in left.iter().zip(right) {
-            if !self.compare(left, right, nesting, mode)? {
-                return Ok(false);
             }
         }
-        Ok(true)
     }
 
     fn prepare<'a>(

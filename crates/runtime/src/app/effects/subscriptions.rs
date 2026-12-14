@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use glui_bytecode::abi::Subscription;
 use glui_vm::{Value, Vm};
 
 use super::ScopePath;
@@ -485,6 +486,9 @@ fn flatten(
     );
     *budget -= 1;
     let (tag, fields) = variant(value)?;
+    let Some(tag) = Subscription::get(tag) else {
+        bail!("invalid Subscription constructor {tag}/{}", fields.len())
+    };
     let callback = |v: &Value| {
         ensure!(
             matches!(v, Value::Closure(_)),
@@ -493,21 +497,21 @@ fn flatten(
         Ok(v.clone())
     };
     let (source, handler) = match (tag, fields) {
-        (0, []) => return Ok(()),
-        (1, [children]) => {
+        (Subscription::None, []) => return Ok(()),
+        (Subscription::Batch, [children]) => {
             for child in children.list_iter()? {
                 flatten(child, now, entries, depth + 1, budget, allow_files, scope)?;
             }
             return Ok(());
         }
-        (2, [ms, then]) => {
+        (Subscription::Every, [ms, then]) => {
             let interval = Duration::from_millis(ms.int()?.max(1) as u64);
             (
                 Source::Every(interval, saturating_add(now, interval)),
                 callback(then)?,
             )
         }
-        (3, [path, then]) => {
+        (Subscription::File, [path, then]) => {
             let path = path.text()?;
             let then = callback(then)?;
             if !allow_files {
@@ -529,19 +533,19 @@ fn flatten(
                 then,
             )
         }
-        (4, [then]) => (Source::Resize, callback(then)?),
-        (5, [then]) => (Source::Focus, callback(then)?),
-        (6, [key, message]) => {
+        (Subscription::Resize, [then]) => (Source::Resize, callback(then)?),
+        (Subscription::Focus, [then]) => (Source::Focus, callback(then)?),
+        (Subscription::Key, [key, message]) => {
             let key = key.text()?;
             ensure!(key.len() <= 64, "subscription key exceeds the size limit");
             (Source::Key(key.to_owned()), message.clone())
         }
-        (7, [then]) => (Source::Keys, callback(then)?),
-        (8, [then]) => (Source::Background, callback(then)?),
-        (9, [message]) => (Source::Open, message.clone()),
-        (10, [message]) => (Source::Close, message.clone()),
-        (11, [then]) => (Source::Theme, callback(then)?),
-        (12, [name, then]) => {
+        (Subscription::Keys, [then]) => (Source::Keys, callback(then)?),
+        (Subscription::Background, [then]) => (Source::Background, callback(then)?),
+        (Subscription::Open, [message]) => (Source::Open, message.clone()),
+        (Subscription::Close, [message]) => (Source::Close, message.clone()),
+        (Subscription::Theme, [then]) => (Source::Theme, callback(then)?),
+        (Subscription::Platform, [name, then]) => {
             let name = name.text()?;
             ensure!(
                 platform_event_name(name),
@@ -549,8 +553,8 @@ fn flatten(
             );
             (Source::Platform(name.to_owned()), callback(then)?)
         }
-        (13, [then]) => (Source::Frame, callback(then)?),
-        (14, [owner, child]) => {
+        (Subscription::Frame, [then]) => (Source::Frame, callback(then)?),
+        (Subscription::Scope, [owner, child]) => {
             let owner = owner.text()?;
             ensure!(
                 owner.len() <= super::MAX_EVENT_DATA,
@@ -561,7 +565,7 @@ fn flatten(
             scope.pop();
             return Ok(());
         }
-        (15, [channel, then]) => {
+        (Subscription::WindowMessage, [channel, then]) => {
             let channel = channel.text()?;
             ensure!(
                 crate::app::window::valid_key(channel),
@@ -569,7 +573,11 @@ fn flatten(
             );
             (Source::WindowMessage(channel.to_owned()), callback(then)?)
         }
-        _ => bail!("invalid Subscription constructor {tag}/{}", fields.len()),
+        _ => bail!(
+            "invalid Subscription constructor {}/{}",
+            tag as u16,
+            fields.len()
+        ),
     };
     entries.push(Entry {
         source,

@@ -398,7 +398,10 @@ impl App {
                     Some(self.scene.offsets[p])
                 }
             };
-            ensure!(open.len() < 128, "static UI nesting limit exceeded");
+            ensure!(
+                open.len() < glui_bytecode::abi::UI_DEPTH_LIMIT,
+                "UI nesting limit exceeded"
+            );
             self.scene.offsets.push(start);
             let mut bind = |slot: usize, target| -> Result<Value> {
                 let target_slot = targets.get_mut(slot).context("invalid UI binding")?;

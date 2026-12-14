@@ -1,4 +1,4 @@
-use crate::decode;
+use crate::{Utility, decode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,57 +46,6 @@ pub enum Kind {
     Text,
     Input,
 }
-
-// Gleam erases constructor names. Check this ABI at link time before relying
-// on the numeric tags in values returned by a component.
-macro_rules! tags {
-    ($name:ident { $($variant:ident: $arity:literal),+ }) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name { $($variant),+ }
-
-        impl $name {
-            pub const ABI: &'static [(&'static str, usize)] = &[$((stringify!($variant), $arity)),+];
-
-            pub fn get(index: u16) -> Option<Self> {
-                [$(Self::$variant),+].get(usize::from(index)).copied()
-            }
-        }
-    };
-}
-
-tags!(ViewTag {
-    Column: 1,
-    Row: 1,
-    Text: 1,
-    Button: 1,
-    OnClick: 2,
-    Styled: 2,
-    Input: 4,
-    Keyed: 1,
-    Decorated: 2,
-    Handle: 4
-});
-tags!(Utility {
-    Padding: 1,
-    Gap: 1,
-    Width: 1,
-    Height: 1,
-    Radius: 1,
-    TextSize: 1,
-    TextColor: 1,
-    Background: 1,
-    Hover: 1,
-    Start: 0,
-    Property: 5,
-    Token: 2,
-    ColorToken: 2,
-    Rule: 3,
-    Tint: 5,
-    TokenRgba: 2,
-    Outset: 5,
-    Contact: 5,
-    InsetShadow: 5
-});
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StyleRule {

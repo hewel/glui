@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use glui_bytecode::abi::{self, Error as ErrorTag, SqlValue as SqlTag};
 use glui_vm::{Value, Vm};
 use rusqlite::types::Value as SqlValue;
 
@@ -31,7 +32,7 @@ impl Delivery {
 
 fn result_value(result: Outcome<Reply>) -> Result<Value> {
     let reply = match result {
-        Ok(Reply::Unit) => Value::variant(0, vec![])?,
+        Ok(Reply::Unit) => Value::variant(abi::NIL, vec![])?,
         Ok(Reply::Text(text)) => Value::string(text),
         Ok(Reply::Count(count)) => Value::Int(count),
         Ok(Reply::Files(entries)) => Value::sequence(
@@ -39,7 +40,7 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
                 .into_iter()
                 .map(|entry| {
                     Value::variant(
-                        0,
+                        abi::FileEntry::FileEntry as u16,
                         vec![
                             Value::string(entry.name),
                             Value::Bool(entry.is_directory),
@@ -51,7 +52,7 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
         )?,
         Ok(Reply::Rows(rows)) => sql_rows(rows)?,
         Ok(Reply::Page(page)) => Value::variant(
-            0,
+            abi::Page::Page as u16,
             vec![
                 Value::sequence(page.columns.into_iter().map(Value::string).collect())?,
                 sql_rows(page.rows)?,
@@ -63,11 +64,11 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
                 .headers
                 .into_iter()
                 .map(|(name, value)| {
-                    Value::variant(0, vec![Value::string(name), Value::string(value)])
+                    Value::variant(abi::TUPLE, vec![Value::string(name), Value::string(value)])
                 })
                 .collect::<Result<_>>()?;
             Value::variant(
-                0,
+                abi::Response::Response as u16,
                 vec![
                     Value::Int(i64::from(reply.status)),
                     Value::sequence(headers)?,
@@ -77,23 +78,24 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
         }
         Err(error) => {
             let (tag, detail) = match error {
-                Error::NotFound => (0, None),
-                Error::InvalidPath => (1, None),
-                Error::PermissionDenied => (2, None),
-                Error::Timeout => (3, None),
-                Error::Network(message) => (4, Some(message)),
-                Error::Io(message) => (5, Some(message)),
-                Error::Clipboard(message) => (6, Some(message)),
-                Error::InvalidRequest(message) => (7, Some(message)),
-                Error::AlreadyExists => (8, None),
-                Error::Database(message) => (9, Some(message)),
-                Error::Platform(message) => (10, Some(message)),
+                Error::NotFound => (ErrorTag::NotFound, None),
+                Error::InvalidPath => (ErrorTag::InvalidPath, None),
+                Error::PermissionDenied => (ErrorTag::PermissionDenied, None),
+                Error::Timeout => (ErrorTag::Timeout, None),
+                Error::Network(message) => (ErrorTag::Network, Some(message)),
+                Error::Io(message) => (ErrorTag::Io, Some(message)),
+                Error::Clipboard(message) => (ErrorTag::Clipboard, Some(message)),
+                Error::InvalidRequest(message) => (ErrorTag::InvalidRequest, Some(message)),
+                Error::AlreadyExists => (ErrorTag::AlreadyExists, None),
+                Error::Database(message) => (ErrorTag::Database, Some(message)),
+                Error::Platform(message) => (ErrorTag::Platform, Some(message)),
             };
-            let error = Value::variant(tag, detail.into_iter().map(Value::string).collect())?;
-            return Value::variant(1, vec![error]);
+            let error =
+                Value::variant(tag as u16, detail.into_iter().map(Value::string).collect())?;
+            return Value::variant(abi::ERROR_RESULT, vec![error]);
         }
     };
-    Value::variant(0, vec![reply])
+    Value::variant(abi::OK, vec![reply])
 }
 
 fn sql_rows(rows: Vec<Vec<SqlValue>>) -> Result<Value> {
@@ -104,15 +106,21 @@ fn sql_rows(rows: Vec<Vec<SqlValue>>) -> Result<Value> {
                     row.into_iter()
                         .map(|cell| {
                             let (tag, value) = match cell {
-                                SqlValue::Null => (0, None),
-                                SqlValue::Integer(value) => (1, Some(Value::Int(value))),
-                                SqlValue::Real(value) => (2, Some(Value::Float(value))),
-                                SqlValue::Text(value) => (3, Some(Value::string(value))),
+                                SqlValue::Null => (SqlTag::SqlNull, None),
+                                SqlValue::Integer(value) => {
+                                    (SqlTag::SqlInt, Some(Value::Int(value)))
+                                }
+                                SqlValue::Real(value) => {
+                                    (SqlTag::SqlFloat, Some(Value::Float(value)))
+                                }
+                                SqlValue::Text(value) => {
+                                    (SqlTag::SqlText, Some(Value::string(value)))
+                                }
                                 SqlValue::Blob(value) => {
-                                    (4, Some(Value::string(STANDARD.encode(value))))
+                                    (SqlTag::SqlBlob, Some(Value::string(STANDARD.encode(value))))
                                 }
                             };
-                            Value::variant(tag, value.into_iter().collect())
+                            Value::variant(tag as u16, value.into_iter().collect())
                         })
                         .collect::<Result<_>>()?,
                 )

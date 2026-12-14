@@ -35,11 +35,17 @@ pub struct Variant {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Metadata {
-    depth: u8,
+    depth: u16,
     contains_closure: bool,
 }
 
-const VALUE_DEPTH_LIMIT: usize = 64;
+// A mounted level can contain a Node, its child list and all four modifier
+// constructors. Leave room at the leaf for nested style lists and rules.
+const VALUE_DEPTH_LIMIT: usize =
+    6 * glui_bytecode::abi::UI_DEPTH_LIMIT + 2 * glui_bytecode::abi::STYLE_DEPTH_LIMIT;
+const _: () = assert!(VALUE_DEPTH_LIMIT <= u16::MAX as usize);
+// Keep recursive codecs and dictionary operations on their original stack budget.
+const RECURSIVE_DEPTH_LIMIT: usize = 64;
 /// Maximum total JSON source bytes decoded in a turn, including HTTP bodies.
 pub const JSON_BYTE_LIMIT: usize = 10 * 1024 * 1024;
 
@@ -47,7 +53,7 @@ impl Metadata {
     fn include(&mut self, child: &Value) -> Result<()> {
         let depth = child.depth() + 1;
         ensure!(depth <= VALUE_DEPTH_LIMIT, "value nesting limit exceeded");
-        self.depth = self.depth.max(depth as u8);
+        self.depth = self.depth.max(depth as u16);
         self.contains_closure |= child.contains_closure();
         Ok(())
     }
@@ -68,7 +74,7 @@ impl Metadata {
 pub struct Closure {
     function: Id,
     captures: Captures,
-    depth: u8,
+    depth: u16,
 }
 
 #[derive(Debug)]
@@ -92,6 +98,56 @@ impl Closure {
             Captures::None => &[],
             Captures::One(value) => std::slice::from_ref(value),
             Captures::Many(values) => values,
+        }
+    }
+}
+
+// Rc clones are shallow. When the last reference goes away, defer deep
+// children to the outermost destructor instead of nesting Rust drop glue.
+// Ordinary values never touch the queue. No borrow spans a destructor.
+fn drop_deep(value: &mut Value) {
+    if value.depth() < 32 {
+        return;
+    }
+    thread_local! {
+        static PENDING: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+    }
+    PENDING.with(|pending| {
+        let value = std::mem::replace(value, Value::Bool(false));
+        {
+            let mut queue = pending.borrow_mut();
+            if let Some(queue) = queue.as_mut() {
+                queue.push(value);
+                return;
+            }
+            *queue = Some(Vec::new());
+        }
+        drop(value);
+        loop {
+            let child = pending.borrow_mut().as_mut().unwrap().pop();
+            let Some(child) = child else { break };
+            drop(child);
+        }
+        *pending.borrow_mut() = None;
+    });
+}
+
+impl Drop for Variant {
+    fn drop(&mut self) {
+        if self.metadata.depth > 32 {
+            self.fields.iter_mut().for_each(drop_deep);
+        }
+    }
+}
+
+impl Drop for Closure {
+    fn drop(&mut self) {
+        if self.depth > 32 {
+            match &mut self.captures {
+                Captures::None => {}
+                Captures::One(value) => drop_deep(value),
+                Captures::Many(values) => values.iter_mut().for_each(drop_deep),
+            }
         }
     }
 }

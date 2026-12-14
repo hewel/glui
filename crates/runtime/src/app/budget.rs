@@ -337,6 +337,132 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_fragments_count_elements_including_template_ancestors() {
+        use glui_bytecode::abi::{Attribute, UI_DEPTH_LIMIT};
+        let (mut vm, callback) = runtime();
+        let mut view = variant(
+            ViewTag::OnClick as u16,
+            vec![
+                variant(ViewTag::Button as u16, vec![Value::string("leaf")]),
+                Value::Int(1),
+            ],
+        );
+        let attr = variant(
+            Attribute::Attribute as u16,
+            vec![Value::string("label"), Value::string("layer")],
+        );
+        let styles = list(vec![variant(Utility::Padding as u16, vec![Value::Int(1)])]);
+        for _ in 1..UI_DEPTH_LIMIT {
+            view = variant(ViewTag::Column as u16, vec![list(vec![view])]);
+            view = variant(ViewTag::Styled as u16, vec![view, styles.clone()]);
+            view = variant(ViewTag::Decorated as u16, vec![view, attr.clone()]);
+            view = variant(
+                ViewTag::Handle as u16,
+                vec![
+                    view,
+                    Value::string("click"),
+                    Value::Bool(false),
+                    callback.clone(),
+                ],
+            );
+        }
+        let mut nodes = vec![];
+        let mut id = 0;
+        Fragment::plan(
+            &mut vm,
+            &mut id,
+            &[],
+            0..0,
+            None,
+            &view,
+            &mut Budget::new(0, 0).unwrap(),
+        )
+        .unwrap()
+        .mount(&mut nodes);
+        assert_eq!(nodes.len(), UI_DEPTH_LIMIT);
+        assert_eq!(nodes.last().unwrap().text, "leaf");
+        let error = Fragment::plan(
+            &mut vm,
+            &mut id,
+            &nodes,
+            1..nodes.len(),
+            Some(0),
+            &view,
+            &mut Budget::new(1, 0).unwrap(),
+        )
+        .err()
+        .expect("an extra static parent exceeds the path limit");
+        assert_eq!(error.to_string(), "UI nesting limit exceeded");
+    }
+
+    #[test]
+    fn incremental_fragments_match_fresh_mounts() {
+        use crate::app::{Scene, paint::Painter};
+        let (mut vm, renderer) = runtime();
+        let mut scene = Scene::default();
+        let mut painter = Painter::default();
+        let mut id = 1;
+        for keys in [&["a", "b"][..], &["b", "c", "a"], &["c"], &[], &["a", "c"]] {
+            let rows = keys
+                .iter()
+                .map(|key| {
+                    variant(
+                        glui_bytecode::abi::TUPLE,
+                        vec![Value::string(*key), renderer.clone()],
+                    )
+                })
+                .collect();
+            let mut children = vec![variant(ViewTag::Keyed as u16, vec![list(rows)])];
+            for key in keys {
+                let text = variant(ViewTag::Text as u16, vec![Value::string(*key)]);
+                let style = variant(Utility::Gap as u16, vec![Value::Int(keys.len() as i64)]);
+                children.push(variant(
+                    ViewTag::Styled as u16,
+                    vec![text, list(vec![style])],
+                ));
+            }
+            let value = variant(ViewTag::Column as u16, vec![list(children)]);
+            let plan = Fragment::plan(
+                &mut vm,
+                &mut id,
+                &scene.nodes,
+                0..scene.nodes.len(),
+                None,
+                &value,
+                &mut Budget::new(0, 0).unwrap(),
+            )
+            .unwrap();
+            if scene.nodes.is_empty() {
+                plan.mount(&mut scene.nodes);
+                scene.offsets = vec![0, scene.nodes.len()];
+            } else {
+                plan.commit(0, &mut scene, &mut painter);
+            }
+            scene.reindex();
+            let mut fresh = vec![];
+            Fragment::plan(
+                &mut vm,
+                &mut 1,
+                &[],
+                0..0,
+                None,
+                &value,
+                &mut Budget::new(0, 0).unwrap(),
+            )
+            .unwrap()
+            .mount(&mut fresh);
+            assert_eq!(scene.nodes.len(), fresh.len());
+            for (a, b) in scene.nodes.iter().zip(fresh) {
+                assert_eq!(
+                    (a.parent, a.kind, &a.identity, &a.text),
+                    (b.parent, b.kind, &b.identity, &b.text)
+                );
+                assert!(a.style == b.style && a.attrs == b.attrs);
+            }
+        }
+    }
+
+    #[test]
     fn repeated_style_rule_subtrees_share_the_work_budget_between_bindings() {
         let mut rules = list(vec![variant(Utility::Gap as u16, vec![Value::Int(2)])]);
         for _ in 0..3 {

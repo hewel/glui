@@ -7,7 +7,7 @@ use crate::{
     strings::convert_string_escape_chars,
 };
 use camino::Utf8Path;
-use glui_bytecode::{Package, Utility, ViewTag, Window};
+use glui_bytecode::{Package, Window};
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
 
@@ -67,36 +67,6 @@ fn lower(
         })?;
     let modules: Vec<_> = roots.iter().chain(dependencies).collect();
     let start = SrcSpan::new(0, 0);
-    for (module_name, type_name, abi) in [
-        ("glui", "Node", ViewTag::ABI),
-        ("glui/style", "Style", Utility::ABI),
-    ] {
-        let compatible = modules
-            .iter()
-            .find(|m| m.name == module_name)
-            .and_then(|m| {
-                m.ast
-                    .definitions
-                    .custom_types
-                    .iter()
-                    .find(|t| t.name == type_name)
-            })
-            .is_some_and(|t| {
-                t.constructors
-                    .iter()
-                    .map(|c| (c.name.as_str(), c.arguments.len()))
-                    .eq(abi.iter().copied())
-            });
-        if !compatible {
-            return Err(diagnostic(
-                entry,
-                (
-                    start,
-                    "This app requires a matching glui package (glui.Node and glui/style.Style).",
-                ),
-            ));
-        }
-    }
     let view = entry
         .ast
         .definitions

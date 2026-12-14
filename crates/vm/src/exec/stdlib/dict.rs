@@ -54,6 +54,19 @@ impl Entries {
     }
 }
 
+impl Drop for Entries {
+    fn drop(&mut self) {
+        let entries: &mut [Entry] = match self {
+            Self::Single(entry) => entry,
+            Self::Collision(entries) => entries,
+        };
+        for (key, value) in entries {
+            crate::drop_deep(key);
+            crate::drop_deep(value);
+        }
+    }
+}
+
 impl Dict {
     pub(crate) fn depth(&self) -> usize {
         1 + self.0.as_ref().map_or(0, |node| node.item_depth)
@@ -202,7 +215,7 @@ impl Dict {
 
     fn value(self) -> Result<Value> {
         ensure!(
-            self.depth() <= super::super::VALUE_DEPTH_LIMIT,
+            self.depth() <= crate::VALUE_DEPTH_LIMIT,
             "value nesting limit exceeded"
         );
         Ok(Value::Dict(Rc::new(self)))
@@ -424,6 +437,10 @@ fn side<'a, T>(hash: u64, bit: u64, left: &'a T, right: &'a T) -> &'a T {
 }
 
 fn hash(vm: &mut Execution, value: &Value) -> Result<u64> {
+    ensure!(
+        value.depth() <= crate::RECURSIVE_DEPTH_LIMIT,
+        "dictionary key nesting limit exceeded"
+    );
     let mut hasher = DefaultHasher::new();
     hash_into(vm, value, &mut hasher)?;
     Ok(hasher.finish())

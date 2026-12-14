@@ -1,6 +1,28 @@
 --- a/compiler-cli/src/lib.rs
 +++ b/compiler-cli/src/lib.rs
-@@ -1042,7 +1042,11 @@
+@@ -1017,6 +1017,21 @@
+ }
+ 
+ pub fn main() {
++    // A literal UI path nests calls and list expressions before the native
++    // pass even runs. Give Gleam's recursive parser and typer bounded room
++    // for a full 128-element path, including in debug builds.
++    if std::env::var_os("GLUI_ENTRY").is_some() {
++        return std::thread::Builder::new()
++            .stack_size(64 * 1024 * 1024)
++            .spawn(run_cli)
++            .expect("starting the native compiler")
++            .join()
++            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
++    }
++    run_cli()
++}
++
++fn run_cli() {
+     initialise_logger();
+     panic::add_handler();
+     let stderr = cli::stderr_buffer_writer();
+@@ -1042,7 +1057,11 @@
          Options {
              root_target_support: TargetSupport::Enforced,
              warnings_as_errors: false,

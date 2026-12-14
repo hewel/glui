@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
+use glui_bytecode::abi::{self, Effect};
 use glui_vm::Value;
 
 use super::workers::{self, Cancellation, Error, Http, Outcome, Pending, Reply, Request, Task};
@@ -68,6 +69,9 @@ impl Job {
         );
         budget.nodes.set(nodes - 1);
         let (tag, fields) = variant(value)?;
+        let Some(tag) = Effect::get(tag) else {
+            bail!("invalid Effect constructor {tag}/{}", fields.len())
+        };
         let text = |v: &Value| -> Result<String> {
             let value = v.text()?;
             ensure!(
@@ -114,31 +118,31 @@ impl Job {
             )
         };
         Ok(match (tag, fields) {
-            (0, []) => Self::Done,
-            (1, [children]) => Self::Batch(
+            (Effect::None, []) => Self::Done,
+            (Effect::Batch, [children]) => Self::Batch(
                 children
                     .list_iter()?
                     .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
                     .collect::<Result<_>>()?,
             ),
-            (2, [children]) => Self::Sequence(
+            (Effect::Sequence, [children]) => Self::Sequence(
                 children
                     .list_iter()?
                     .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
                     .collect::<Result<_>>()?,
             ),
-            (3, [key, child]) => Self::Owned(
+            (Effect::Named, [key, child]) => Self::Owned(
                 TaskIdentity {
                     path: owners.clone(),
                     key: Some(text(key)?),
                 },
                 Box::new(Self::decode(child, depth + 1, budget, permissions, owners)?),
             ),
-            (4, [key]) => Self::Cancel(TaskIdentity {
+            (Effect::Cancel, [key]) => Self::Cancel(TaskIdentity {
                 path: owners.clone(),
                 key: Some(text(key)?),
             }),
-            (29, [owner, child]) => {
+            (Effect::Scope, [owner, child]) => {
                 owners.push(text(owner)?.into());
                 let id = TaskIdentity {
                     path: owners.clone(),
@@ -148,18 +152,18 @@ impl Job {
                 owners.pop();
                 Self::Owned(id, Box::new(child))
             }
-            (30, [owner]) => {
+            (Effect::CancelScope, [owner]) => {
                 let mut path = owners.clone();
                 path.push(text(owner)?.into());
                 Self::Cancel(TaskIdentity { path, key: None })
             }
-            (5, [message]) => Self::Send(message.clone()),
-            (6, [ms, message]) => Self::After(
+            (Effect::Send, [message]) => Self::Send(message.clone()),
+            (Effect::After, [ms, message]) => Self::After(
                 Duration::from_millis(ms.int()?.max(0) as u64),
                 message.clone(),
             ),
-            (7, [id]) => Self::Focus(text(id)?),
-            (8, [request, then]) => {
+            (Effect::Focus, [id]) => Self::Focus(text(id)?),
+            (Effect::Http, [request, then]) => {
                 let then = callback(then)?;
                 if !permissions.allows("network") {
                     return Ok(Self::Respond(Err(Error::PermissionDenied), then));
@@ -172,36 +176,48 @@ impl Job {
                     Err(error) => Self::Respond(Err(error), then),
                 }
             }
-            (9 | 12, [name, then]) => {
-                post(path(name).map(|name| Task::Read(tag == 9, name)), then)?
-            }
-            (10 | 13, [name, body, then]) => post(
-                (|| Ok(Task::Write(tag == 10, path(name)?, input(body, MAX_TEXT)?)))(),
+            (Effect::Read | Effect::ReadFile, [name, then]) => post(
+                path(name).map(|name| Task::Read(tag == Effect::Read, name)),
                 then,
             )?,
-            (11 | 14, [name, then]) => {
-                post(path(name).map(|name| Task::Remove(tag == 11, name)), then)?
-            }
-            (15, [then]) => post(Ok(Task::ReadClipboard), then)?,
-            (16, [body, then]) => post(
+            (Effect::Persist | Effect::WriteFile, [name, body, then]) => post(
+                (|| {
+                    Ok(Task::Write(
+                        tag == Effect::Persist,
+                        path(name)?,
+                        input(body, MAX_TEXT)?,
+                    ))
+                })(),
+                then,
+            )?,
+            (Effect::Remove | Effect::RemoveFile, [name, then]) => post(
+                path(name).map(|name| Task::Remove(tag == Effect::Remove, name)),
+                then,
+            )?,
+            (Effect::ReadClipboard, [then]) => post(Ok(Task::ReadClipboard), then)?,
+            (Effect::WriteClipboard, [body, then]) => post(
                 input(body, workers::MAX_CLIPBOARD).map(Task::WriteClipboard),
                 then,
             )?,
-            (17, [command, data]) => Self::Window(text(command)?, text(data)?),
-            (18, [name, then]) => post(path(name).map(Task::ListFiles), then)?,
-            (19, [name, body, then]) => post(
+            (Effect::Window, [command, data]) => Self::Window(text(command)?, text(data)?),
+            (Effect::ListFiles, [name, then]) => post(path(name).map(Task::ListFiles), then)?,
+            (Effect::CreateFile, [name, body, then]) => post(
                 (|| Ok(Task::CreateFile(path(name)?, input(body, MAX_TEXT)?)))(),
                 then,
             )?,
-            (20, [name, then]) => post(path(name).map(Task::MakeDirectory), then)?,
-            (21, [name, then]) => post(path(name).map(Task::RemoveDirectory), then)?,
-            (22 | 23, [name, sql, params, then]) => post(
+            (Effect::MakeDirectory, [name, then]) => {
+                post(path(name).map(Task::MakeDirectory), then)?
+            }
+            (Effect::RemoveDirectory, [name, then]) => {
+                post(path(name).map(Task::RemoveDirectory), then)?
+            }
+            (Effect::DbExecute | Effect::DbQuery, [name, sql, params, then]) => post(
                 (|| {
                     Ok(Task::Database(database::Command {
                         name: limited(name, 255, Error::InvalidPath, budget)?,
                         sql: input(sql, database::MAX_SQL)?,
                         params: database::params(params, |bytes| budget.charge(bytes))?,
-                        operation: if tag == 22 {
+                        operation: if tag == Effect::DbExecute {
                             database::Operation::Execute
                         } else {
                             database::Operation::Query
@@ -210,7 +226,7 @@ impl Job {
                 })(),
                 then,
             )?,
-            (24, [name, sql, offset, limit, then]) => {
+            (Effect::DbPage, [name, sql, offset, limit, then]) => {
                 let (offset, limit) = (offset.int()?, limit.int()?);
                 post(
                     (|| {
@@ -224,7 +240,7 @@ impl Job {
                     then,
                 )?
             }
-            (25, [title, body, then]) => post(
+            (Effect::Notify, [title, body, then]) => post(
                 (|| {
                     Ok(Task::Platform(platform::Command::Notify(
                         input(title, 256)?,
@@ -233,12 +249,14 @@ impl Job {
                 })(),
                 then,
             )?,
-            (26, [then]) => post(Ok(Task::Platform(platform::Command::PickFile)), then)?,
-            (27, [url, then]) => post(
+            (Effect::PickFile, [then]) => {
+                post(Ok(Task::Platform(platform::Command::PickFile)), then)?
+            }
+            (Effect::OpenLink, [url, then]) => post(
                 input(url, 8192).map(|url| Task::Platform(platform::Command::OpenLink(url))),
                 then,
             )?,
-            (28, [source, then]) => post(
+            (Effect::Markdown, [source, then]) => post(
                 input(source, 128 * 1024).map(|source| {
                     Task::Compute(workers::Module::register(
                         source,
@@ -249,7 +267,7 @@ impl Job {
                 }),
                 then,
             )?,
-            (31, [module, operation, payload, then]) => post(
+            (Effect::Host, [module, operation, payload, then]) => post(
                 (|| {
                     if !permissions.allows("host") {
                         return Err(Error::PermissionDenied);
@@ -262,7 +280,7 @@ impl Job {
                 })(),
                 then,
             )?,
-            (32, [helper, body, ms, then]) => {
+            (Effect::Sidecar, [helper, body, ms, then]) => {
                 if !permissions.allows("sidecar") {
                     return Ok(Self::Respond(Err(Error::PermissionDenied), callback(then)?));
                 }
@@ -279,7 +297,7 @@ impl Job {
                     then,
                 )?
             }
-            _ => bail!("invalid Effect constructor {tag}/{}", fields.len()),
+            _ => bail!("invalid Effect constructor {}/{}", tag as u16, fields.len()),
         })
     }
 
@@ -507,7 +525,10 @@ fn decode_request(value: &Value, budget: &Budget) -> Outcome<Request> {
     fn invalid() -> Error {
         Error::InvalidRequest("invalid HTTP request or request exceeds its size limit".into())
     }
-    let (0, [method, url, headers, body, timeout]) = variant(value).map_err(|_| invalid())? else {
+    let (tag, fields) = variant(value).map_err(|_| invalid())?;
+    let (Some(abi::Request::Request), [method, url, headers, body, timeout]) =
+        (abi::Request::get(tag), fields)
+    else {
         return Err(invalid());
     };
     let headers = headers.list_iter().map_err(|_| invalid())?;
@@ -516,7 +537,7 @@ fn decode_request(value: &Value, budget: &Budget) -> Outcome<Request> {
     }
     let headers = headers
         .map(|header| {
-            let (0, [name, value]) = variant(header).map_err(|_| invalid())? else {
+            let (abi::TUPLE, [name, value]) = variant(header).map_err(|_| invalid())? else {
                 return Err(invalid());
             };
             Ok((

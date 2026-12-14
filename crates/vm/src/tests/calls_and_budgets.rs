@@ -188,6 +188,41 @@ fn shared_subtrees_do_not_exhaust_the_budget_on_copy() {
 }
 
 #[test]
+fn full_depth_values_compare_clone_and_drop_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+            p.functions.push(function(
+                "equal",
+                2,
+                2,
+                vec![Op::Eq(0, 0, 1), Op::Return(0)],
+            ));
+            let mut vm = Vm::new(p).unwrap();
+            let nested = |leaf| {
+                (0..crate::VALUE_DEPTH_LIMIT).fold(Value::Int(leaf), |child, level| {
+                    match level % 3 {
+                        0 => Value::sequence(vec![child]),
+                        1 => Value::variant(0, vec![child, Value::Int(1)]),
+                        _ => Value::sequence(vec![child, Value::Int(2)]),
+                    }
+                    .unwrap()
+                })
+            };
+            let left = nested(1);
+            let right = nested(1);
+            assert!(vm.same(&left.clone(), &right).unwrap());
+            assert!(vm.call(2, &[&left, &right]).unwrap().bool().unwrap());
+            assert!(!vm.same(&left, &nested(2)).unwrap());
+            assert!(Value::variant(0, vec![left]).is_err());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn list_nesting_is_limited_even_without_calls() {
     let mut vm = Vm::new(program(function(
         "nested",

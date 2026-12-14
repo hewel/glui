@@ -116,17 +116,17 @@ fn apply(
     depth: usize,
     budget: &mut Budget,
 ) -> Result<()> {
-    ensure!(depth < 128, "style rule nesting exceeds 128 levels");
+    ensure!(
+        depth < glui_bytecode::abi::STYLE_DEPTH_LIMIT,
+        "style rule nesting exceeds 128 levels"
+    );
     for attr in value.list_iter()? {
         budget.charge_style_work(1)?;
         let Value::Variant(v) = attr else {
             bail!("expected a style utility")
         };
-        let utility = Utility::get(v.tag).context("unknown style utility")?;
-        ensure!(
-            v.fields.len() == Utility::ABI[usize::from(v.tag)].1,
-            "invalid style arity"
-        );
+        let utility =
+            Utility::decode(v.tag, v.fields.len()).context("invalid style utility or arity")?;
         let f = &v.fields;
         let error = anyhow::Error::msg;
         if !matches!(utility, Utility::Hover | Utility::Rule) {
