@@ -143,7 +143,8 @@ schema! {
         Download(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
             STR, BOOL, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG)),
         Upload(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
-            STR, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG))
+            STR, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG)),
+        ScrollTo(STR, INT, INT), ScrollIntoView(STR)
     }
     RedirectPolicy: "glui/effect", "RedirectPolicy", 0 {
         Manual(), SameOrigin(INT), Follow(INT)
@@ -233,6 +234,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 3_691_511_378);
+        assert_eq!(fingerprint(), 1_627_044_590);
     }
 }

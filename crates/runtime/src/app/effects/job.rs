@@ -49,6 +49,7 @@ pub(super) enum Job {
     Scoped(Arc<Cancellation>, Box<Job>),
     Cancel(TaskIdentity),
     Focus(String),
+    Scroll(super::Scroll),
     Window(String, String),
     Send(Value),
     After(Duration, Value),
@@ -170,6 +171,14 @@ impl Job {
                 message.clone(),
             ),
             (Effect::Focus, [id]) => Self::Focus(text(id)?),
+            (Effect::ScrollTo, [id, x, y]) => Self::Scroll(super::Scroll {
+                id: text(id)?,
+                offset: Some((x.int()?, y.int()?)),
+            }),
+            (Effect::ScrollIntoView, [id]) => Self::Scroll(super::Scroll {
+                id: text(id)?,
+                offset: None,
+            }),
             (Effect::Download | Effect::Upload, [request, policy, file, options @ .., then])
                 if fields.len() == tag.descriptor().arity() =>
             {
@@ -344,7 +353,7 @@ impl Job {
         credit: bool,
     ) -> bool {
         match self {
-            Self::Done | Self::Focus(_) | Self::Window(..) => false,
+            Self::Done | Self::Focus(_) | Self::Scroll(_) | Self::Window(..) => false,
             Self::Cancel(key) => {
                 if credit {
                     canceled_keys.push(key);
@@ -474,6 +483,7 @@ impl Job {
             Self::Owned(..)
             | Self::Cancel(_)
             | Self::Focus(_)
+            | Self::Scroll(_)
             | Self::Window(..)
             | Self::After(..)
             | Self::Post(..)
@@ -495,6 +505,13 @@ impl Job {
             Self::Focus(id) => {
                 actions.focus = Some(super::ScopedMessage {
                     payload: id,
+                    scope: scope.cloned(),
+                });
+                Self::Done
+            }
+            Self::Scroll(payload) => {
+                actions.scrolls.push(super::ScopedMessage {
+                    payload,
                     scope: scope.cloned(),
                 });
                 Self::Done

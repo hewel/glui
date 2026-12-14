@@ -87,6 +87,12 @@ impl Input {
     }
 }
 
+pub(super) fn cursor_area(app: &App, id: NodeId) -> Option<Rect> {
+    app.painter
+        .caret_rect(id)
+        .or_else(|| app.painter.visible_rect(id))
+}
+
 impl ImeState {
     pub(super) fn reset(&mut self, app: &mut App, window: &dyn Window) {
         app.painter.clear_preedit();
@@ -106,10 +112,7 @@ impl ImeState {
             }
             return;
         };
-        let area = app
-            .painter
-            .caret_rect(id)
-            .or_else(|| app.painter.visible_rect(id));
+        let area = cursor_area(app, id);
         let (anchor, caret) = editor.selection();
         let context = (mode != Mode::Password).then(|| (editor.revision(), anchor, caret));
         if self.field != Some(id) || self.mode != Some(mode) {

@@ -64,6 +64,20 @@ impl Painter {
         Some((item.scroll, item.scroll_max + item.scroll_min))
     }
 
+    pub(in crate::app) fn scroll_to(&mut self, id: NodeId, x: i64, y: i64) -> bool {
+        let Some(item) = self.nodes.get_mut(&id).filter(|item| item.scroll_enabled) else {
+            return false;
+        };
+        let scale = self.viewport.unwrap().1;
+        let previous = item.scroll;
+        item.scroll = Vec2::new(x as f64 * scale, y as f64 * scale);
+        item.clamp_scroll();
+        if item.scroll != previous {
+            self.update_visible();
+        }
+        true
+    }
+
     pub(crate) fn access_scroll_by(&mut self, id: NodeId, delta: Vec2) -> bool {
         let Some(item) = self.nodes.get_mut(&id) else {
             return false;

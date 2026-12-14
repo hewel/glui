@@ -106,11 +106,18 @@ struct TaskIdentity {
     key: Option<String>,
 }
 
+pub(super) struct Scroll {
+    pub id: String,
+    // None reveals the target rather than positioning its contents.
+    pub offset: Option<(i64, i64)>,
+}
+
 struct Actions {
     workers: Workers,
     tasks: HashMap<TaskIdentity, Vec<Weak<Cancellation>>>,
     generation: u64,
     focus: Option<ScopedMessage<String>>,
+    scrolls: Vec<ScopedMessage<Scroll>>,
     windows: VecDeque<WindowCommand>,
     window_errors: VecDeque<ScopedMessage<String>>,
     permissions: Permissions,
@@ -171,6 +178,7 @@ impl Effects {
                 tasks: HashMap::new(),
                 generation: 0,
                 focus: None,
+                scrolls: Vec::new(),
                 windows: VecDeque::new(),
                 window_errors: VecDeque::new(),
                 permissions: Permissions::LEGACY,
@@ -459,6 +467,32 @@ impl Effects {
             .map(|focus| focus.payload)
     }
 
+    pub(super) fn has_scrolls(&self) -> bool {
+        !self.actions.scrolls.is_empty()
+    }
+
+    pub(super) fn drain_scrolls(&mut self, mut apply: impl FnMut(&Scroll)) {
+        let queue = &mut self.actions.scrolls;
+        // Cancel before coalescing: a cancelled replacement cannot hide a
+        // still-live request. Keep each winner at its original batch position.
+        queue.retain(|request| !workers::cancelled(request.scope.as_ref()));
+        let mut last = HashMap::new();
+        if queue.len() > 1 {
+            for (index, request) in queue.iter().enumerate() {
+                if request.payload.offset.is_some() {
+                    last.insert(&request.payload.id, index);
+                }
+            }
+        }
+        for (index, request) in queue.iter().enumerate() {
+            let scroll = &request.payload;
+            if scroll.offset.is_none() || last.get(&scroll.id).is_none_or(|&i| i == index) {
+                apply(scroll);
+            }
+        }
+        queue.clear();
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         let now = Instant::now();
         self.jobs
@@ -470,6 +504,7 @@ impl Effects {
                     .headless_deadline(&self.actions.workers, now),
             )
             .chain(self.actions.focus.as_ref().map(|_| now))
+            .chain(self.has_scrolls().then_some(now))
             .chain(
                 (!self.actions.windows.is_empty()
                     || !self.actions.window_errors.is_empty()
@@ -482,6 +517,7 @@ impl Effects {
 
     pub(super) fn is_idle(&self) -> bool {
         self.actions.focus.is_none()
+            && !self.has_scrolls()
             && self.actions.windows.is_empty()
             && self.actions.window_errors.is_empty()
             && self.messages.is_empty()

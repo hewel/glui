@@ -123,6 +123,8 @@ pub opaque type Effect(msg) {
   HttpStream(Request, RedirectPolicy, StreamFormat, fn(StreamEvent) -> msg)
   Download(Request, RedirectPolicy, String, Bool, fn(TransferEvent) -> msg)
   Upload(Request, RedirectPolicy, String, fn(TransferEvent) -> msg)
+  ScrollTo(String, Int, Int)
+  ScrollIntoView(String)
 }
 
 pub fn none() -> Effect(msg) {
@@ -173,6 +175,21 @@ pub fn after(milliseconds: Int, message: msg) -> Effect(msg) {
 /// Request keyboard focus for the control with this ID in the rendered UI.
 pub fn focus(id: String) -> Effect(msg) {
   Focus(id)
+}
+
+/// Scroll a native `s.scroll()` container with this ID to logical pixels `(x, y)`.
+/// The root also scrolls by default unless clipped. Offsets clamp to the
+/// laid-out range, which can be negative for reverse layouts. This does not
+/// control `glui/data` virtual lists (`Viewport` or `VariableViewport`).
+/// After layout and focus reveal, only the last scroll_to per ID runs.
+pub fn scroll_to(id: String, x x: Int, y y: Int) -> Effect(msg) {
+  ScrollTo(id, x, y)
+}
+
+/// Scroll native scrollable ancestors so the node with this ID is visible.
+/// The node must be mounted and available in the current frame.
+pub fn scroll_into_view(id: String) -> Effect(msg) {
+  ScrollIntoView(id)
 }
 
 /// Send a text HTTP request with the `network` permission. HTTP statuses,
@@ -461,6 +478,8 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     Send(message) -> Send(transform(message))
     After(milliseconds, message) -> After(milliseconds, transform(message))
     Focus(id) -> Focus(id)
+    ScrollTo(id, x, y) -> ScrollTo(id, x, y)
+    ScrollIntoView(id) -> ScrollIntoView(id)
     Http(request, then) -> Http(request, fn(result) { transform(then(result)) })
     HttpWithRedirects(request, redirects, then) ->
       HttpWithRedirects(request, redirects, fn(result) {

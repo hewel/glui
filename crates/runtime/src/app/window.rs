@@ -1277,7 +1277,7 @@ pub(super) mod tests {
             assert_eq!(app.model.text()?, text);
             assert!(app.deadline().is_some_and(|at| at <= Instant::now()));
         }
-        assert!(app.tick()?);
+        assert!(app.tick(&mut input::Input::headless())?);
         assert_eq!(app.model.text()?, "third");
         assert!(app.deadline().is_none());
         Ok(())

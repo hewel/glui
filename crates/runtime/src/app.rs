@@ -197,6 +197,19 @@ enum Change {
     Fragment(usize, Fragment),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ScrollFailure {
+    Missing,
+    Blocked,
+    NotScrollable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ScrollDiagnostic {
+    id: String,
+    reason: ScrollFailure,
+}
+
 struct App {
     namespace: String,
     permissions: Vec<String>,
@@ -220,6 +233,7 @@ struct App {
     startup: Option<Vec<effects::Prepared>>,
     scene: Scene,
     painter: paint::Painter,
+    scroll_diagnostics: Vec<ScrollDiagnostic>,
     hovered: Option<NodeId>,
     focused: Option<NodeId>,
     pressed: Option<NodeId>,
@@ -338,6 +352,7 @@ impl App {
             startup: Some(Vec::new()),
             scene: Scene::default(),
             painter: paint::Painter::default(),
+            scroll_diagnostics: Vec::new(),
             hovered: None,
             focused: None,
             pressed: None,
@@ -740,6 +755,38 @@ impl App {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn scroll_diagnostics(&self) -> &[ScrollDiagnostic] {
+        &self.scroll_diagnostics
+    }
+
+    // Retain failures from the most recent scroll batch, never the requests.
+    fn apply_scrolls(&mut self) -> bool {
+        if !self.effects.has_scrolls() {
+            return false;
+        }
+        self.scroll_diagnostics.clear();
+        self.effects.drain_scrolls(|request| {
+            let target = self.scene.nodes.iter().find(|n| n.attrs.id == request.id);
+            let reason = match target {
+                None => ScrollFailure::Missing,
+                Some(node) if self.scene.blocked(node.id) => ScrollFailure::Blocked,
+                Some(node) => match request.offset {
+                    Some((x, y)) if !self.painter.scroll_to(node.id, x, y) => {
+                        ScrollFailure::NotScrollable
+                    }
+                    Some(_) => return,
+                    None => return self.painter.reveal(node.id),
+                },
+            };
+            self.scroll_diagnostics.push(ScrollDiagnostic {
+                id: request.id.clone(),
+                reason,
+            });
+        });
+        true
+    }
+
     fn apply_focus(&mut self) -> bool {
         if let Some(name) = self.effects.take_focus()
             && let Some(node) = self.scene.nodes.iter().find(|n| n.attrs.id == name)
@@ -825,8 +872,13 @@ impl App {
         Ok(self.apply_focus() || changed)
     }
 
-    fn tick(&mut self) -> Result<bool> {
-        self.tick_until(Instant::now() + TURN_BUDGET)
+    fn tick(&mut self, input: &mut window::input::Input) -> Result<bool> {
+        let changed = self.tick_until(Instant::now() + TURN_BUDGET)?;
+        if self.effects.has_scrolls() {
+            input.settle_headless(self)?;
+            return Ok(true);
+        }
+        Ok(changed)
     }
 
     fn tick_until(&mut self, until: Instant) -> Result<bool> {

@@ -5,6 +5,8 @@ use super::super::pointer::Position;
 use super::ime::ime_context;
 use super::*;
 
+mod scroll;
+
 fn editor_app(storage: &std::path::Path) -> Result<App> {
     use glui_bytecode::{Content, Function, Op, Site, Slot};
     let mut package = super::super::tests::editor_package();

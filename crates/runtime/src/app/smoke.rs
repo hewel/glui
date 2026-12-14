@@ -55,9 +55,12 @@ fn snapshot(app: &App, pixels: &[u8], path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn settled(app: &mut App, idle: bool) -> Result<()> {
+fn settled(app: &mut App, input: &mut Input, idle: bool) -> Result<()> {
+    if app.effects.has_scrolls() {
+        input.settle_headless(app)?;
+    }
     app.painter.prepare(&app.scene, app.size, 1.0);
-    wait_until(app, None, |app| {
+    wait_until(app, input, None, |app| {
         (!idle || (app.effects.is_idle() && app.tools.deferred.is_empty()))
             && !app.effects.pending_io()
             && app.painter.asset_deadline().is_none()
@@ -166,6 +169,7 @@ pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Res
 
 fn wait_until(
     app: &mut App,
+    input: &mut Input,
     mut clock: Option<&mut Duration>,
     ready: impl Fn(&App) -> bool,
 ) -> Result<()> {
@@ -185,7 +189,7 @@ fn wait_until(
                 )?;
             }
         }
-        if app.tick()? {
+        if app.tick(input)? {
             app.painter.prepare(&app.scene, app.size, 1.0);
         }
         if ready(app) {
@@ -198,6 +202,7 @@ fn wait_until(
         {
             if Instant::now() >= next_frame {
                 step_frame(app, elapsed)?;
+                input.settle_headless(app)?;
                 app.painter.prepare(&app.scene, app.size, 1.0);
                 next_frame = Instant::now() + FRAME_STEP;
                 continue;
@@ -222,8 +227,8 @@ pub(super) fn run(
     let mut elapsed = Duration::ZERO;
     app.event("open", "")?;
     step_frame(&mut app, &mut elapsed)?;
-    settled(&mut app, false)?;
     let mut input = Input::headless();
+    settled(&mut app, &mut input, false)?;
     if matches!(mode, Headless::Smoke(Some(_))) {
         input.settle_headless(&mut app)?;
     }
@@ -273,6 +278,9 @@ pub(super) fn run(
                 }
                 step_frame(&mut app, &mut elapsed)?;
                 drop(update);
+                if app.effects.has_scrolls() {
+                    input.settle_headless(&mut app)?;
+                }
                 paint(&mut app, &mut renderer, &mut pixels);
                 *sample = start.elapsed().as_micros() as u64;
                 stages[i] = profile.take();
@@ -321,7 +329,7 @@ pub(super) fn run(
         let (action, arg) = step.split_once(' ').unwrap_or((step, ""));
         if action == "restart" {
             app.event("close", "")?;
-            wait_until(&mut app, None, |app| !app.effects.pending_io())?;
+            wait_until(&mut app, &mut input, None, |app| !app.effects.pending_io())?;
             ensure!(!app.scene.prevent_close(), "application declined to close");
             let hosts = app.effects.hosts().clone();
             let trace = app.slot_trace.take();
@@ -333,8 +341,8 @@ pub(super) fn run(
             app.enable_tools();
             app.event("open", "")?;
             step_frame(&mut app, &mut elapsed)?;
-            settled(&mut app, false)?;
             input = Input::headless();
+            settled(&mut app, &mut input, false)?;
             input.settle_headless(&mut app)?;
             renderer.resize(app.size.0, app.size.1);
             paint(&mut app, &mut renderer, &mut pixels);
@@ -343,13 +351,13 @@ pub(super) fn run(
         }
         let mut execute = || -> Result<()> {
             match action {
-                "wait" => wait_until(&mut app, Some(&mut elapsed), |app| {
+                "wait" => wait_until(&mut app, &mut input, Some(&mut elapsed), |app| {
                     app.scene
                         .nodes
                         .iter()
                         .any(|n| n.text == arg && !access::is_private(&app.scene, n.id))
                 })?,
-                "await_idle" => settled(&mut app, true)?,
+                "await_idle" => settled(&mut app, &mut input, true)?,
                 "http_fixture" => return Ok(()),
                 "frame" => {
                     let (w, h) = arg.split_once('x').context("expected WIDTHxHEIGHT")?;
@@ -497,7 +505,7 @@ pub(super) fn run(
                     }
                 }
                 "image" => {
-                    settled(&mut app, false)?;
+                    settled(&mut app, &mut input, false)?;
                     let id = app
                         .scene
                         .nodes
@@ -564,7 +572,7 @@ pub(super) fn run(
         println!("{}: {action}", line + 1);
     }
     app.event("close", "")?;
-    wait_until(&mut app, None, |app| !app.effects.pending_io())?;
+    wait_until(&mut app, &mut input, None, |app| !app.effects.pending_io())?;
     println!("Glui native smoke OK: {}", app.title);
     Ok(())
 }

@@ -194,27 +194,35 @@ impl Input {
         }
         self.restore_playback(app, window);
         self.resize(app, window, window.surface_size())?;
+        if app.effects.has_scrolls() {
+            self.settle_focus(app, Some(window))?;
+        }
         prepare(app, window, self.active);
-        self.reveal_focus(app);
+        self.post_layout(app);
         if self.silent_hover {
             self.hit_hover(app, self.pointer.position);
         } else {
             self.update_hover(app, self.pointer.position, window.scale_factor())?;
         }
-        self.settle(app, window)?;
+        self.settle_focus(app, Some(window))?;
         prepare(app, window, self.active);
-        self.reveal_focus(app);
+        if self.post_layout(app) {
+            // Hover/focus handlers may have scrolled again. Refresh the hit
+            // without recursively dispatching another round of handlers.
+            self.hit_hover(app, self.pointer.position);
+        }
         self.sync_cursor(app, window);
         self.sync_ime(app, window);
         Ok(())
     }
 
-    fn reveal_focus(&mut self, app: &mut App) {
+    fn post_layout(&mut self, app: &mut App) -> bool {
         if std::mem::take(&mut self.reveal)
             && let Some(id) = app.focused
         {
             app.painter.reveal(id);
         }
+        app.apply_scrolls()
     }
 
     pub(super) fn settle(&mut self, app: &mut App, window: &dyn Window) -> Result<bool> {
@@ -290,9 +298,11 @@ impl Input {
     pub(in crate::app) fn settle_headless(&mut self, app: &mut App) -> Result<()> {
         if !app.tools.paused() {
             self.settle_focus(app, None)?;
-            if self.reveal {
+            if self.reveal || app.effects.has_scrolls() {
                 prepare_pointer(app, None, true);
-                self.reveal_focus(app);
+                if self.post_layout(app) {
+                    self.hit_hover(app, self.pointer.position);
+                }
             }
         }
         Ok(())

@@ -12,6 +12,14 @@ import glui/overlay
 
 pub fn main() {
   localization()
+  let scroll = effect.scroll_to("list", x: -10, y: 120)
+  let reveal = effect.scroll_into_view("row")
+  assert effect.map(scroll, fn(_: Int) { "mapped" })
+    == effect.scroll_to("list", x: -10, y: 120)
+  assert effect.map(reveal, fn(_: Int) { "mapped" })
+    == effect.scroll_into_view("row")
+  assert scroll != effect.scroll_to("list", x: 120, y: -10)
+  assert reveal != effect.scroll_into_view("other")
   let rows = [#("a", 10), #("b", 20), #("c", 30)]
   let window = data.variable_viewport(rows, 13, 17)
   // b is clipped by three pixels; c starts exactly at the bottom edge.
