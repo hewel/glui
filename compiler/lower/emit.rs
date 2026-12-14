@@ -1,5 +1,5 @@
 use super::scope::{CaptureSource, Frame, Operand};
-use super::{Intrinsic, Name, Reads, Result, Worklist, narrow};
+use super::{Intrinsic, ModelUse, Name, Reads, Result, Worklist, narrow};
 use crate::{
     ast::{
         AssignmentKind, BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedArg, TypedClause,
@@ -21,7 +21,7 @@ mod matching;
 
 pub(super) struct Emitter<'w, 'a> {
     work: &'w mut Worklist<'a>,
-    reads: &'w mut Reads,
+    reads: &'w mut Reads<'a>,
     project_model: bool,
     frame: Frame<'w, 'a>,
 }
@@ -29,7 +29,7 @@ pub(super) struct Emitter<'w, 'a> {
 impl<'w, 'a> Emitter<'w, 'a> {
     pub(super) fn new(
         work: &'w mut Worklist<'a>,
-        reads: &'w mut Reads,
+        reads: &'w mut Reads<'a>,
         project_model: bool,
         parent: Option<&'w mut dyn CaptureSource<'a>>,
         source: &'a Module,
@@ -179,13 +179,13 @@ impl<'w, 'a> Emitter<'w, 'a> {
                         let id = self
                             .work
                             .named(module.as_str(), name.as_str(), fun.location())?;
-                        let args = self.arguments(arguments)?;
+                        let args = self.arguments(fun, arguments)?;
                         self.frame.push(*location, Op::TailCall(id, args));
                         return Ok(());
                     }
                 } else if record_constructor(fun).is_none() {
                     let callee = self.read(fun)?;
-                    let args = self.arguments(arguments)?;
+                    let args = self.arguments(fun, arguments)?;
                     self.frame.push(*location, Op::TailApply(callee, args));
                     return Ok(());
                 }
@@ -405,10 +405,22 @@ impl<'w, 'a> Emitter<'w, 'a> {
     }
 
     fn value(&mut self, operand: Operand, span: SrcSpan) -> Result<Reg> {
+        self.materialize(operand, span, ModelUse::Value)
+    }
+
+    fn materialize(
+        &mut self,
+        operand: Operand,
+        span: SrcSpan,
+        reason: ModelUse<'a>,
+    ) -> Result<Reg> {
         match operand {
             Operand::Register(reg) => Ok(reg),
             Operand::Model => {
-                *self.reads = None;
+                // Nested closures share this state. Keep the first loss of precision.
+                if self.reads.is_ok() {
+                    *self.reads = Err((reason, span));
+                }
                 self.frame.model(span)
             }
         }
@@ -422,12 +434,12 @@ impl<'w, 'a> Emitter<'w, 'a> {
     fn field(&mut self, record: Operand, index: impl TryInto<u16>, span: SrcSpan) -> Result<Reg> {
         let index = narrow(index, span, "Field index is too large for bytecode.")?;
         if matches!(record, Operand::Model) && (!self.frame.is_closure() || self.project_model) {
-            if let Some(reads) = self.reads.as_mut() {
+            if let Ok(reads) = self.reads.as_mut() {
                 let _ = reads.insert(index);
             }
             return self.frame.model_field(index, span);
         }
-        let src = self.value(record, span)?;
+        let src = self.materialize(record, span, ModelUse::VariantMatch)?;
         self.emit(span, |dst| Op::Field(dst, src, index))
     }
 
@@ -446,9 +458,15 @@ impl<'w, 'a> Emitter<'w, 'a> {
         })
     }
 
-    fn arguments(&mut self, arguments: &'a [CallArg<Expr>]) -> Result<Vec<Reg>> {
+    fn arguments(&mut self, fun: &'a Expr, arguments: &'a [CallArg<Expr>]) -> Result<Vec<Reg>> {
         // Inference has already placed labelled arguments in declaration order.
-        arguments.iter().map(|arg| self.read(&arg.value)).collect()
+        arguments
+            .iter()
+            .map(|arg| {
+                let operand = self.expr(&arg.value)?;
+                self.materialize(operand, arg.value.location(), ModelUse::Arg(fun))
+            })
+            .collect()
     }
 
     fn call(
@@ -458,25 +476,26 @@ impl<'w, 'a> Emitter<'w, 'a> {
         span: SrcSpan,
     ) -> Result<Reg> {
         if let Some((name, arity, tag)) = record_constructor(fun) {
-            return self.intrinsic(Intrinsic::record(name, tag), arity, arguments, span);
+            return self.intrinsic(fun, Intrinsic::record(name, tag), arity, arguments, span);
         }
         if let Some((module, name)) = fun.module_function_name() {
             if let Some((intrinsic, arity)) = Intrinsic::standard(module, name) {
-                return self.intrinsic(intrinsic, arity, arguments, span);
+                return self.intrinsic(fun, intrinsic, arity, arguments, span);
             }
             let id = self
                 .work
                 .named(module.as_str(), name.as_str(), fun.location())?;
-            let args = self.arguments(arguments)?;
+            let args = self.arguments(fun, arguments)?;
             return self.emit(span, |dst| Op::Call(dst, id, args));
         }
-        let fun = self.read(fun)?;
-        let args = self.arguments(arguments)?;
-        self.emit(span, |dst| Op::Apply(dst, fun, args))
+        let callee = self.read(fun)?;
+        let args = self.arguments(fun, arguments)?;
+        self.emit(span, |dst| Op::Apply(dst, callee, args))
     }
 
     fn intrinsic(
         &mut self,
+        fun: &'a Expr,
         intrinsic: Intrinsic,
         arity: u16,
         args: &'a [CallArg<Expr>],
@@ -485,7 +504,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
         if usize::from(arity) != args.len() {
             return Err((span, "Native intrinsic arity does not match its call."));
         }
-        let args = self.arguments(args)?;
+        let args = self.arguments(fun, args)?;
         self.emit_intrinsic(intrinsic, args, span)
     }
 

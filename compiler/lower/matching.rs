@@ -136,7 +136,7 @@ impl<'a> Emitter<'_, 'a> {
             } => {
                 if failures.is_some() && !(matches!(operand, Operand::Model) && self.project_model)
                 {
-                    let src = self.value(operand, span)?;
+                    let src = self.materialize(operand, span, ModelUse::VariantMatch)?;
                     let tag = Intrinsic::record(
                         (constructor.module.as_str(), constructor.name.as_str()),
                         constructor.constructor_index,
@@ -160,7 +160,7 @@ impl<'a> Emitter<'_, 'a> {
                 let mut list = operand;
                 for (index, head) in elements.iter().enumerate() {
                     // A list test depends on shape, not on a fixed model field.
-                    let src = self.value(list, span)?;
+                    let src = self.materialize(list, span, ModelUse::Pattern)?;
                     self.test(src, 1, head.location(), failures)?;
                     self.pattern_field(head, Operand::Register(src), 0, failures)?;
                     if index + 1 != elements.len()
@@ -175,7 +175,7 @@ impl<'a> Emitter<'_, 'a> {
                 if let Some(tail) = tail {
                     self.pattern(&tail.pattern, list, failures)?;
                 } else if failures.is_some() {
-                    let src = self.value(list, span)?;
+                    let src = self.materialize(list, span, ModelUse::Pattern)?;
                     self.test(src, 0, span, failures)?;
                 }
                 Ok(())
@@ -210,7 +210,7 @@ impl<'a> Emitter<'_, 'a> {
                 let prefix = convert_string_escape_chars(left_side_string);
                 let name = right_side_assignment.assigned_name();
                 if failures.is_some() || name.is_some() {
-                    let subject = self.value(operand, span)?;
+                    let subject = self.materialize(operand, span, ModelUse::Pattern)?;
                     let result = self.emit(span, |dst| {
                         Op::StripPrefix(dst, subject, prefix.to_string())
                     })?;
@@ -256,7 +256,7 @@ impl<'a> Emitter<'_, 'a> {
         span: SrcSpan,
         failures: &mut Option<Vec<usize>>,
     ) -> Result<()> {
-        let src = self.value(operand, span)?;
+        let src = self.materialize(operand, span, ModelUse::Pattern)?;
         let matches = self.emit(span, |dst| Op::Eq(dst, src, expected))?;
         self.test(matches, 1, span, failures)
     }

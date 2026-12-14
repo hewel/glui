@@ -15,6 +15,7 @@ mod bundle;
 mod dev;
 pub(super) use dev::compile;
 mod lower;
+mod report;
 mod view;
 
 type Result<T, E = (SrcSpan, &'static str)> = std::result::Result<T, E>;
@@ -88,9 +89,11 @@ fn lower(
         }
     };
     let ir = view::View::analyze(root, scoped, &modules).map_err(|e| diagnostic(entry, e))?;
-    let (template, slots) = ir.emit();
+    let destination = std::env::var("GLUI_REACTIVITY_REPORT").ok();
+    let mut report = destination.as_ref().map(|_| report::Report::default());
+    let (template, slots) = ir.emit(report.as_mut());
     let mut source = entry;
-    let program = lower::program(&modules, entry, view, &slots, &mut source)
+    let program = lower::program(&modules, entry, view, &slots, &mut source, report.as_mut())
         .map_err(|e| diagnostic(source, e))?;
     let window = window(entry).map_err(|e| diagnostic(entry, e))?;
     let package = Package {
@@ -105,6 +108,23 @@ fn lower(
     let bytes = package
         .encode()
         .map_err(|_| diagnostic(entry, (view.location, "Cannot encode native package.")))?;
+    if let (Some(destination), Some(report)) = (destination, report) {
+        let path = Utf8Path::new(&destination);
+        let json = report.json(entry, &package.template, &package.program.slots);
+        if destination == "-" || destination == "1" {
+            eprintln!("{json}");
+        } else if path.is_absolute() {
+            io.write(path, &json.to_string())?;
+        } else {
+            return Err(diagnostic(
+                entry,
+                (
+                    start,
+                    "GLUI_REACTIVITY_REPORT requires an absolute file path or - for stderr.",
+                ),
+            ));
+        }
+    }
     io.write_bytes(&out.join("application.glui"), &bytes)
 }
 

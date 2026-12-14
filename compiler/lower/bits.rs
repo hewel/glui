@@ -1,4 +1,4 @@
-use super::{Emitter, Op, Operand, Reg, Result, SrcSpan};
+use super::{Emitter, ModelUse, Op, Operand, Reg, Result, SrcSpan};
 use crate::{
     ast::{BitArrayOption, BitArraySegment, BitArraySize, Pattern, TypedPatternBitArraySegment},
     strings::convert_string_escape_chars,
@@ -35,7 +35,7 @@ impl<'a> Emitter<'_, 'a> {
         span: SrcSpan,
         failures: &mut Option<Vec<usize>>,
     ) -> Result<()> {
-        let mut remaining = self.value(operand, span)?;
+        let mut remaining = self.materialize(operand, span, ModelUse::Pattern)?;
         for segment in segments {
             let span = segment.location;
             let mut spec = bit_spec(segment, |size, unit| {
@@ -117,7 +117,7 @@ impl<'a> Emitter<'_, 'a> {
                 ..
             } => {
                 let operand = self.reference(&constructor.variant, name.as_str(), span)?;
-                self.value(operand, span)
+                self.materialize(operand, span, ModelUse::Pattern)
             }
             BitArraySize::Variable { .. } => Err((span, "Unresolved bit array size variable.")),
             BitArraySize::BinaryOperator {

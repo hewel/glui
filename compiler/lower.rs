@@ -1,4 +1,7 @@
-use super::Result;
+use super::{
+    Result,
+    report::{ModelUse, Report},
+};
 use crate::{
     ast::{TypedArg, TypedExpr as Expr, TypedFunction, TypedStatement},
     build::Module,
@@ -12,6 +15,8 @@ mod emit;
 mod opt;
 mod registers;
 mod scope;
+#[cfg(test)]
+mod tests;
 
 use contract::Contract;
 use emit::Emitter;
@@ -22,6 +27,7 @@ pub(super) fn program<'a>(
     view: &'a TypedFunction,
     slots: &[&'a Expr],
     error_module: &mut &'a Module,
+    mut report: Option<&mut Report<'a>>,
 ) -> Result<Program> {
     *error_module = entry;
     let mut work = Worklist::new(modules);
@@ -47,7 +53,7 @@ pub(super) fn program<'a>(
                         "Native functions need a Gleam body or a supported intrinsic.",
                     ));
                 }
-                let mut reads = None;
+                let mut reads = Ok(BTreeSet::new());
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
@@ -64,7 +70,7 @@ pub(super) fn program<'a>(
             }
             Job::Slot(expr) => {
                 *error_module = entry;
-                let mut reads = Some(BTreeSet::new());
+                let mut reads = Ok(BTreeSet::new());
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
@@ -95,10 +101,7 @@ pub(super) fn program<'a>(
                 }
                 let (function, _) =
                     emitter.finish(format!("view$slot{}", slot_entries.len()), expr.location())?;
-                slot_entries.push(Slot {
-                    function: id,
-                    reads: reads.map(|fields| fields.into_iter().collect()),
-                });
+                slot_entries.push(slot(id, reads, slot_entries.len(), report.as_deref_mut()));
                 function
             }
         };
@@ -127,7 +130,17 @@ pub(super) fn program<'a>(
 }
 
 type Name<'a> = (&'a str, &'a str);
-type Reads = Option<BTreeSet<u16>>;
+type Reads<'a> = Result<BTreeSet<u16>, (ModelUse<'a>, SrcSpan)>;
+
+fn slot<'a>(function: Id, reads: Reads<'a>, index: usize, report: Option<&mut Report<'a>>) -> Slot {
+    if let (Some(report), Err(reason)) = (report, &reads) {
+        report.degrade(index, *reason);
+    }
+    Slot {
+        function,
+        reads: reads.ok().map(|fields| fields.into_iter().collect()),
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Job<'a> {

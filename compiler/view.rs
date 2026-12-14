@@ -1,6 +1,9 @@
 use std::{collections::HashMap, rc::Rc};
 
-use super::Result;
+use super::{
+    Result,
+    report::{Fallback, Report},
+};
 use crate::{
     ast::{
         BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedConstant, TypedExpr as Expr,
@@ -33,26 +36,31 @@ enum Part<'a> {
         click: Option<&'a Expr>,
         input: Option<&'a Expr>,
     },
-    Fragment(&'a Expr),
+    Fragment(&'a Expr, Fallback<'a>),
 }
 
 fn call(expr: &Expr) -> Option<(&str, &str, &[CallArg<Expr>])> {
     let Expr::Call { fun, arguments, .. } = expr else {
         return None;
     };
+    let (module, name) = callee(fun)?;
+    Some((module, name, arguments))
+}
+
+pub(super) fn callee(fun: &Expr) -> Option<(&str, &str)> {
     if let Some((module, name)) = fun.module_function_name() {
-        return Some((module.as_str(), name.as_str(), arguments));
+        return Some((module.as_str(), name.as_str()));
     }
-    match fun.as_ref() {
+    match fun {
         Expr::ModuleSelect {
             module_name,
             label,
             constructor: ModuleValueConstructor::Record { .. },
             ..
-        } => Some((module_name.as_str(), label.as_str(), arguments)),
+        } => Some((module_name.as_str(), label.as_str())),
         Expr::Var { constructor, .. } => match &constructor.variant {
             ValueConstructorVariant::Record { module, name, .. } => {
-                Some((module.as_str(), name.as_str(), arguments))
+                Some((module.as_str(), name.as_str()))
             }
             _ => None,
         },
@@ -93,9 +101,9 @@ impl<'a> Layers<'a> {
         Some(())
     }
 
-    fn peel(&mut self, expr: &'a Expr, depth: usize) -> Option<&'a Expr> {
+    fn peel(&mut self, expr: &'a Expr, depth: usize) -> Result<&'a Expr, &'a Expr> {
         if depth == 64 {
-            return None;
+            return Err(expr);
         }
         if let Expr::Pipeline {
             first_value,
@@ -110,24 +118,24 @@ impl<'a> Layers<'a> {
                 .map(|(a, _)| a.value.as_ref())
                 .chain([finally.as_ref()])
             {
-                let (module, name, [input, arg]) = call(step)? else {
-                    return None;
+                let Some((module, name, [input, arg])) = call(step) else {
+                    return Err(step);
                 };
                 if input.implicit != Some(ImplicitCallArgOrigin::Pipe) {
-                    return None;
+                    return Err(step);
                 }
-                self.push(module, name, &arg.value)?;
+                self.push(module, name, &arg.value).ok_or(step)?;
             }
-            return Some(base);
+            return Ok(base);
         }
         if let Some((module, name, [base, arg])) = call(expr)
             && modifier(module, name)
         {
             let base = self.peel(&base.value, depth + 1)?;
-            self.push(module, name, &arg.value)?;
-            return Some(base);
+            self.push(module, name, &arg.value).ok_or(expr)?;
+            return Ok(base);
         }
-        Some(expr)
+        Ok(expr)
     }
 }
 
@@ -135,15 +143,22 @@ impl<'a> View<'a> {
     pub(super) fn analyze(root: &'a Expr, scoped: bool, modules: &[&'a Module]) -> Result<Self> {
         let mut view = Self::default();
         if scoped {
-            view.fragment(root, None);
+            view.fragment(root, None, "scoped_view", root);
         } else {
             view.visit(root, None, &Evaluator::new(modules), 0)?;
         }
         Ok(view)
     }
 
-    fn fragment(&mut self, expr: &'a Expr, parent: Option<usize>) {
-        self.sites.push((parent, Part::Fragment(expr)));
+    fn fragment(
+        &mut self,
+        expr: &'a Expr,
+        parent: Option<usize>,
+        reason: &'static str,
+        trigger: &'a Expr,
+    ) {
+        self.sites
+            .push((parent, Part::Fragment(expr, Fallback { reason, trigger })));
     }
 
     fn visit(
@@ -160,18 +175,19 @@ impl<'a> View<'a> {
         if depth >= UI_DEPTH_LIMIT {
             return Err((expr.location(), "UI nesting limit exceeded."));
         }
-        let Some(base) = layers.peel(expr, 0) else {
-            return Ok(self.fragment(expr, parent));
+        let base = match layers.peel(expr, 0) {
+            Ok(base) => base,
+            Err(step) => return Ok(self.fragment(expr, parent, "modifier_unsupported", step)),
         };
         let mut style = Style::default();
         for layer in layers.styles {
             let Some(value) = evaluator.evaluate(layer) else {
-                return Ok(self.fragment(expr, parent));
+                return Ok(self.fragment(expr, parent, "dynamic_style", layer));
             };
             if !apply_styles(&mut style, StyleRule::default(), &value, &mut 4096)
                 .map_err(|e| (layer.location(), e))?
             {
-                return Ok(self.fragment(expr, parent));
+                return Ok(self.fragment(expr, parent, "dynamic_style", layer));
             }
         }
         let mut click = layers.click;
@@ -182,7 +198,7 @@ impl<'a> View<'a> {
         let kind = match call(base) {
             Some(("glui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
                 let Some(items) = list(&arg.value) else {
-                    return Ok(self.fragment(expr, parent));
+                    return Ok(self.fragment(expr, parent, "dynamic_children", &arg.value));
                 };
                 children = items;
                 if matches!(name, "row" | "Row") {
@@ -201,7 +217,7 @@ impl<'a> View<'a> {
             }
             Some(("glui", "input" | "Input", [text, hint, change, submit])) if click.is_none() => {
                 let Some(Static::Text(value)) = evaluator.evaluate(&hint.value) else {
-                    return Ok(self.fragment(expr, parent));
+                    return Ok(self.fragment(expr, parent, "dynamic_hint", &hint.value));
                 };
                 placeholder = value.to_string();
                 label = Some(&text.value);
@@ -209,7 +225,13 @@ impl<'a> View<'a> {
                 click = Some(&submit.value);
                 Kind::Input
             }
-            _ => return Ok(self.fragment(expr, parent)),
+            Some(("glui", "Decorated" | "Handle" | "input" | "Input", _)) => {
+                return Ok(self.fragment(expr, parent, "modifier_unsupported", base));
+            }
+            _ if matches!(base, Expr::Call { .. }) => {
+                return Ok(self.fragment(expr, parent, "non_primitive_call", base));
+            }
+            _ => return Ok(self.fragment(expr, parent, "expression", base)),
         };
         if parent.is_none() && !matches!(kind, Kind::Column | Kind::Row) {
             return Err((expr.location(), "The window root must be a column or row."));
@@ -246,18 +268,23 @@ impl<'a> View<'a> {
         Ok(())
     }
 
-    pub(super) fn emit(self) -> (Template, Vec<&'a Expr>) {
+    pub(super) fn emit(self, mut report: Option<&mut Report<'a>>) -> (Template, Vec<&'a Expr>) {
         let mut template = Template::default();
         let mut styles = HashMap::new();
         let mut slots = Vec::new();
-        let mut bind = |expr: &'a Expr| {
-            let id = slots.len();
-            slots.push(expr);
-            id
-        };
-        for (parent, part) in self.sites {
+        for (site, (parent, part)) in self.sites.into_iter().enumerate() {
+            let mut bind = |expr: &'a Expr, kind, fallback| {
+                let id = slots.len();
+                slots.push(expr);
+                if let Some(report) = &mut report {
+                    report.bind(site, kind, expr, fallback);
+                }
+                id
+            };
             let content = match part {
-                Part::Fragment(expr) => Content::Fragment(bind(expr)),
+                Part::Fragment(expr, fallback) => {
+                    Content::Fragment(bind(expr, "fragment", Some(fallback)))
+                }
                 Part::Element {
                     kind,
                     style,
@@ -274,9 +301,9 @@ impl<'a> View<'a> {
                         style,
                         text,
                         placeholder,
-                        binding: label.map(&mut bind),
-                        click: click.map(&mut bind),
-                        input: input.map(&mut bind),
+                        binding: label.map(|e| bind(e, "label", None)),
+                        click: click.map(|e| bind(e, "click", None)),
+                        input: input.map(|e| bind(e, "input", None)),
                     }
                 }
             };
