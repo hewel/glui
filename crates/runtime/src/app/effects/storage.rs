@@ -13,7 +13,7 @@ use cap_std::fs::{Dir, DirBuilder, Metadata, OpenOptions};
 use cap_std::{ambient_authority, time::SystemTime};
 
 use super::MAX_TEXT;
-use super::workers::{Error, Outcome};
+use super::workers::{Cancellation, Error, Outcome, disconnected};
 
 const TEMP_PREFIX: &str = ".glui-tmp-";
 const HOST_STATE: &str = ".window-state";
@@ -215,6 +215,61 @@ impl Storage {
         write_bytes(&dir, name, text.as_bytes(), exclusive)
     }
 
+    pub(super) fn open_upload(&self, path: &str) -> Outcome<(cap_std::fs::File, u64)> {
+        let _lease = self.claim()?;
+        let (dir, name) = self.parent(false, path, false)?;
+        let (file, metadata) = open_regular(&dir, name)?;
+        validate_links(&dir, name, &metadata)?;
+        Ok((file, metadata.len()))
+    }
+
+    pub(super) fn check_download(&self, path: &str) -> Outcome<()> {
+        let _lease = self.claim()?;
+        match self
+            .parent(false, path, false)
+            .and_then(|(dir, name)| regular(&dir, name))
+        {
+            Ok(_) | Err(Error::NotFound) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn stage(&self) -> Outcome<(Staged, cap_std::fs::File)> {
+        let dir = self.directory(".transfers", true)?;
+        let (name, file) = temporary(&dir, &private_options())?;
+        Ok((Staged { dir, name }, file))
+    }
+
+    pub(super) fn publish(
+        &self,
+        staged: Staged,
+        path: &str,
+        replace: bool,
+        token: &Cancellation,
+    ) -> Outcome<()> {
+        // Recheck inside the same critical section as rename: a cancelled
+        // worker waiting for the disk cannot publish over its successor.
+        let _lease = self.claim()?;
+        if token.cancelled() {
+            return Err(disconnected());
+        }
+        let (dir, name) = self.parent(false, path, true)?;
+        writable(&dir, name, !replace)?;
+        if token.cancelled() {
+            return Err(disconnected());
+        }
+        if replace {
+            staged.dir.rename(&staged.name, &dir, name)?;
+            sync(&dir)?;
+        } else {
+            // Reuse the recoverable two-link protocol for no-clobber creation.
+            let temporary = exclusive_name(name);
+            staged.dir.rename(&staged.name, &dir, &temporary)?;
+            publish_exclusive(&dir, name, &temporary)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn open_database(&self, name: &str) -> Outcome<(cap_std::fs::File, DatabaseStamp)> {
         let dir = self.directory("database", false)?;
         let (file, metadata) = open_regular(&dir, name)?;
@@ -387,7 +442,18 @@ fn read_bytes(dir: &Dir, name: &str, limit: usize) -> Outcome<Vec<u8>> {
     Ok(bytes)
 }
 
-fn write_bytes(dir: &Dir, name: &str, bytes: &[u8], exclusive: bool) -> Outcome<()> {
+pub(super) struct Staged {
+    dir: Dir,
+    name: String,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = self.dir.remove_file(&self.name);
+    }
+}
+
+fn writable(dir: &Dir, name: &str, exclusive: bool) -> Outcome<()> {
     match regular(dir, name) {
         Ok(_) if exclusive => return Err(Error::AlreadyExists),
         // Atomic replacement only needs directory access on Unix. Respect
@@ -396,22 +462,36 @@ fn write_bytes(dir: &Dir, name: &str, bytes: &[u8], exclusive: bool) -> Outcome<
         Ok(_) | Err(Error::NotFound) => (),
         Err(error) => return Err(error),
     }
+    Ok(())
+}
+
+fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    if exclusive {
-        return create_exclusive(dir, name, bytes, &options);
-    }
-    let (temporary, mut file) = loop {
+    options
+}
+
+fn temporary(dir: &Dir, options: &OpenOptions) -> Outcome<(String, cap_std::fs::File)> {
+    loop {
         let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let temporary = format!("{TEMP_PREFIX}{}-{id}", std::process::id());
-        match dir.open_with(&temporary, &options) {
-            Ok(file) => break (temporary, file),
+        match dir.open_with(&temporary, options) {
+            Ok(file) => return Ok((temporary, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => (),
             Err(err) => return Err(err.into()),
         }
-    };
+    }
+}
+
+fn write_bytes(dir: &Dir, name: &str, bytes: &[u8], exclusive: bool) -> Outcome<()> {
+    writable(dir, name, exclusive)?;
+    let options = private_options();
+    if exclusive {
+        return create_exclusive(dir, name, bytes, &options);
+    }
+    let (temporary, mut file) = temporary(dir, &options)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -433,20 +513,27 @@ fn create_exclusive(dir: &Dir, name: &str, bytes: &[u8], options: &OpenOptions) 
         Err(err) => return Err(err.into()),
     }
     let mut file = dir.open_with(&temporary, options)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        let _ = dir.remove_file(&temporary);
+        return Err(error.into());
+    }
+    publish_exclusive(dir, name, &temporary)
+}
+
+fn publish_exclusive(dir: &Dir, name: &str, temporary: &str) -> Outcome<()> {
     let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
         // The final name is published only if unused and points to complete
         // data. If interrupted before the unlink, the known staging name lets
         // later access repair the two-link state without following other links.
-        dir.hard_link(&temporary, dir, name)?;
+        dir.hard_link(temporary, dir, name)?;
         sync(dir)?;
-        dir.remove_file(&temporary)?;
+        dir.remove_file(temporary)?;
         sync(dir)
     })();
     if result.is_err() {
-        let _ = dir.remove_file(&temporary);
+        let _ = dir.remove_file(temporary);
     }
     result.map_err(Into::into)
 }

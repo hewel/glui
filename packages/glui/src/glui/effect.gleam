@@ -47,6 +47,14 @@ pub type StreamEvent {
   StreamFailed(Error)
 }
 
+/// Progress counts file bytes. `total` is -1 when the server reports no
+/// reliable size, including when decoding changes the content length.
+pub type TransferEvent {
+  TransferProgress(transferred: Int, total: Int)
+  TransferCompleted(status: Int, headers: List(#(String, String)), bytes: Int)
+  TransferFailed(Error)
+}
+
 pub type Response {
   Response(status: Int, headers: List(#(String, String)), body: String)
 }
@@ -113,6 +121,8 @@ pub opaque type Effect(msg) {
   Sidecar(String, String, Int, fn(Result(String, Error)) -> msg)
   HttpWithRedirects(Request, RedirectPolicy, fn(Result(Response, Error)) -> msg)
   HttpStream(Request, RedirectPolicy, StreamFormat, fn(StreamEvent) -> msg)
+  Download(Request, RedirectPolicy, String, Bool, fn(TransferEvent) -> msg)
+  Upload(Request, RedirectPolicy, String, fn(TransferEvent) -> msg)
 }
 
 pub fn none() -> Effect(msg) {
@@ -195,6 +205,30 @@ pub fn http_stream(
   on_event: fn(StreamEvent) -> msg,
 ) -> Effect(msg) {
   HttpStream(request, redirects, format, on_event)
+}
+
+/// Save a 2xx response atomically under the app's files directory (256 MiB
+/// maximum). Requires `network` and `filesystem`. Progress is coalesced.
+pub fn download(
+  request: Request,
+  redirects: RedirectPolicy,
+  destination: String,
+  replace: Bool,
+  on_event: fn(TransferEvent) -> msg,
+) -> Effect(msg) {
+  Download(request, redirects, destination, replace, on_event)
+}
+
+/// Send an app file (up to 256 MiB) instead of the request body. Requires
+/// `network`, `filesystem`, and `Manual` redirects: files cannot be replayed.
+/// Completion reports the HTTP status, including redirects and errors.
+pub fn upload(
+  request: Request,
+  redirects: RedirectPolicy,
+  source: String,
+  on_event: fn(TransferEvent) -> msg,
+) -> Effect(msg) {
+  Upload(request, redirects, source, on_event)
 }
 
 pub fn read(
@@ -436,6 +470,12 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
       HttpStream(request, redirects, format, fn(event) {
         transform(then(event))
       })
+    Download(request, redirects, destination, replace, then) ->
+      Download(request, redirects, destination, replace, fn(event) {
+        transform(then(event))
+      })
+    Upload(request, redirects, source, then) ->
+      Upload(request, redirects, source, fn(event) { transform(then(event)) })
     Read(key, then) -> Read(key, fn(result) { transform(then(result)) })
     Persist(key, contents, then) ->
       Persist(key, contents, fn(result) { transform(then(result)) })

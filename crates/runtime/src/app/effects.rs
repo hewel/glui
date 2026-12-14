@@ -21,6 +21,7 @@ mod stream;
 mod subscriptions;
 #[cfg(test)]
 mod tests;
+mod transfer;
 mod workers;
 
 pub use host::HostRegistry;

@@ -641,6 +641,279 @@ fn all_slots_available() {
     let _slots: Vec<_> = (0..8).map(|_| stream::claim_slot().unwrap()).collect();
 }
 
+fn file_transfer(url: &str, path: &str, replace: Option<bool>, callback: &Value) -> Value {
+    let request = value(
+        abi::Request::Request as u16,
+        vec![
+            Value::string(if replace.is_some() { "GET" } else { "PUT" }),
+            Value::string(url),
+            Value::sequence(vec![]).unwrap(),
+            Value::string(""),
+            Value::Int(5000),
+        ],
+    );
+    let mut fields = vec![
+        request,
+        value(abi::RedirectPolicy::Manual as u16, vec![]),
+        Value::string(path),
+    ];
+    let tag = if let Some(replace) = replace {
+        fields.push(Value::Bool(replace));
+        abi::Effect::Download
+    } else {
+        abi::Effect::Upload
+    };
+    fields.push(callback.clone());
+    value(tag as u16, fields)
+}
+
+fn transfer_end(effects: &mut Effects, vm: &mut Vm, total: i64) -> Value {
+    let mut previous = 0;
+    loop {
+        let event = next(effects, vm);
+        let (tag, fields) = variant(&event).unwrap();
+        if tag != abi::TransferEvent::TransferProgress as u16 {
+            return event;
+        }
+        let bytes = fields[0].int().unwrap();
+        assert!(bytes > previous && (total < 0 || bytes <= total));
+        assert_eq!(fields[1].int().unwrap(), total);
+        previous = bytes;
+    }
+}
+
+fn transfer_failed(event: &Value, expected: abi::Error) {
+    let fields = event_fields(event, abi::TransferEvent::TransferFailed as u16);
+    event_fields(&fields[0], expected as u16);
+}
+
+#[test]
+fn chunked_download_is_private_until_complete() -> Result<()> {
+    use abi::TransferEvent::*;
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let root = tempfile::tempdir()?;
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::at("app", root.path())?;
+    let (listener, url) = loopback();
+    effects.submit(&group(
+        abi::Effect::Sequence as u16,
+        vec![
+            file_transfer(&url, "blob", Some(false), &callback),
+            send("after"),
+        ],
+    ))?;
+    let (mut socket, _, _) = receive_request(&listener);
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"
+    )?;
+    let first = next(&mut effects, &mut vm);
+    let fields = event_fields(&first, TransferProgress as u16);
+    assert_eq!((fields[0].int()?, fields[1].int()?), (3, -1));
+    let staging = root.path().join("app/.transfers");
+    assert_eq!(std::fs::read_dir(&staging)?.count(), 1);
+    effects.submit(&value(
+        abi::Effect::ListFiles as u16,
+        vec![Value::string(""), callback],
+    ))?;
+    assert_eq!(ok(&next(&mut effects, &mut vm)).list_iter()?.len(), 0);
+    let mut bytes = b"abc".to_vec();
+    for i in 0..=64 {
+        let chunk = [i; 16384];
+        socket.write_all(b"4000\r\n")?;
+        socket.write_all(&chunk)?;
+        socket.write_all(b"\r\n")?;
+        bytes.extend_from_slice(&chunk);
+    }
+    socket.write_all(b"0\r\n\r\n")?;
+    let event = transfer_end(&mut effects, &mut vm, -1);
+    let fields = event_fields(&event, TransferCompleted as u16);
+    assert_eq!(
+        (fields[0].int()?, fields[2].int()?),
+        (200, bytes.len() as i64)
+    );
+    assert_eq!(std::fs::read(root.path().join("app/files/blob"))?, bytes);
+    assert_eq!(std::fs::read_dir(staging)?.count(), 0);
+    assert_eq!(next(&mut effects, &mut vm).text()?, "after");
+    Ok(())
+}
+
+#[test]
+fn download_publish_protects_targets() -> Result<()> {
+    use std::fs;
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let root = tempfile::tempdir()?;
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::at("app", root.path())?;
+    let (listener, url) = loopback();
+    let dir = root.path().join("app/files");
+    fs::create_dir_all(&dir)?;
+    let target = dir.join("file");
+    fs::write(&target, "old")?;
+    for (path, status, replace, expected) in [
+        ("file", 200, false, Some(abi::Error::AlreadyExists)),
+        ("file", 404, true, Some(abi::Error::Network)),
+        ("missing", 500, true, Some(abi::Error::Network)),
+        ("file", 200, true, Some(abi::Error::PermissionDenied)),
+        ("file", 200, true, None),
+    ] {
+        let original = fs::metadata(&target)?.permissions();
+        if expected == Some(abi::Error::PermissionDenied) {
+            let mut readonly = original.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(&target, readonly)?;
+        }
+        effects.submit(&file_transfer(&url, path, Some(replace), &callback))?;
+        let (mut socket, _, _) = receive_request(&listener);
+        write!(
+            socket,
+            "HTTP/1.1 {status} Response\r\nContent-Length: 3\r\n\r\nnew"
+        )?;
+        let event = transfer_end(&mut effects, &mut vm, 3);
+        fs::set_permissions(&target, original)?;
+        if let Some(error) = expected {
+            transfer_failed(&event, error);
+            assert_eq!(fs::read(&target)?, b"old");
+            assert!(!dir.join("missing").exists());
+        } else {
+            event_fields(&event, abi::TransferEvent::TransferCompleted as u16);
+            assert_eq!(fs::read(&target)?, b"new");
+        }
+        assert_eq!(fs::read_dir(root.path().join("app/.transfers"))?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_download_removes_staging_and_releases_slot() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let root = tempfile::tempdir()?;
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::at("app", root.path())?;
+    let (listener, url) = loopback();
+    effects.storage().write(false, "file", "old").unwrap();
+    for scoped in [false, true] {
+        let job = named("get", file_transfer(&url, "file", Some(true), &callback));
+        let owner = Value::string("view");
+        if scoped {
+            effects.submit(&value(abi::Effect::Scope as u16, vec![owner.clone(), job]))?;
+        } else {
+            effects.submit(&job)?;
+        }
+        let (mut socket, _, _) = receive_request(&listener);
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")?;
+        event_fields(
+            &next(&mut effects, &mut vm),
+            abi::TransferEvent::TransferProgress as u16,
+        );
+        if scoped {
+            effects.submit(&value(abi::Effect::CancelScope as u16, vec![owner]))?;
+        } else {
+            effects.submit(&cancel("get"))?;
+        }
+        disconnected(&mut socket);
+        all_slots_available();
+        let until = Instant::now() + Duration::from_secs(2);
+        while std::fs::read_dir(root.path().join("app/.transfers"))?
+            .next()
+            .is_some()
+        {
+            assert!(Instant::now() < until, "staged file leaked");
+            thread::yield_now();
+        }
+        assert_eq!(effects.storage().read(false, "file").unwrap(), "old");
+        assert!(effects.poll(&mut vm)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn transfer_permissions_and_paths_precede_network_io() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let root = tempfile::tempdir()?;
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::at("app", root.path())?;
+    let (listener, url) = loopback();
+    for permission in ["network", "filesystem"] {
+        effects.set_permissions(&[permission.into()]);
+        for replace in [None, Some(true)] {
+            effects.submit(&file_transfer(&url, "file", replace, &callback))?;
+            transfer_failed(&next(&mut effects, &mut vm), abi::Error::PermissionDenied);
+        }
+    }
+    assert!(!root.path().join("app").exists());
+    effects.set_permissions(&["filesystem".into(), "network".into()]);
+    for replace in [None, Some(false)] {
+        effects.submit(&file_transfer(&url, "../outside", replace, &callback))?;
+        transfer_failed(&next(&mut effects, &mut vm), abi::Error::InvalidPath);
+    }
+    let dir = root.path().join("app/files");
+    std::fs::create_dir_all(dir.join("folder"))?;
+    std::fs::File::create(dir.join("large"))?.set_len(256 * 1024 * 1024 + 1)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("large", dir.join("link"))?;
+    for (path, error) in [
+        ("folder", abi::Error::InvalidPath),
+        #[cfg(unix)]
+        ("link", abi::Error::InvalidPath),
+        ("large", abi::Error::Io),
+    ] {
+        effects.submit(&file_transfer(&url, path, None, &callback))?;
+        transfer_failed(&next(&mut effects, &mut vm), error);
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn upload_sends_exact_file_and_reports_response_without_replay() -> Result<()> {
+    use abi::TransferEvent::*;
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let root = tempfile::tempdir()?;
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::at("app", root.path())?;
+    let (listener, url) = loopback();
+    let dir = root.path().join("app/files");
+    std::fs::create_dir_all(&dir)?;
+    let bytes: Vec<_> = (0..=255u8).cycle().take(300_001).collect();
+    std::fs::write(dir.join("file"), &bytes)?;
+    let job = file_transfer(&url, "file", None, &callback);
+    let (_, fields) = variant(&job)?;
+    let mut follow = fields.to_vec();
+    follow[1] = value(abi::RedirectPolicy::Follow as u16, vec![Value::Int(1)]);
+    effects.submit(&value(abi::Effect::Upload as u16, follow))?;
+    transfer_failed(&next(&mut effects, &mut vm), abi::Error::InvalidRequest);
+    for status in [201, 307, 308] {
+        effects.submit(&job)?;
+        let (mut socket, headers, body) = receive_request(&listener);
+        assert!(headers.starts_with("put "));
+        assert_eq!(body, bytes);
+        let first = next(&mut effects, &mut vm);
+        let fields = event_fields(&first, TransferProgress as u16);
+        assert!(fields[0].int()? > 0);
+        assert_eq!(fields[1].int()?, bytes.len() as i64);
+        write!(
+            socket,
+            "HTTP/1.1 {status} Response\r\nLocation: /other\r\nContent-Length: 2\r\n\r\nok"
+        )?;
+        let event = transfer_end(&mut effects, &mut vm, bytes.len() as i64);
+        let fields = event_fields(&event, TransferCompleted as u16);
+        assert_eq!(
+            (fields[0].int()?, fields[2].int()?),
+            (status, bytes.len() as i64)
+        );
+        assert!(
+            fields[1]
+                .list_iter()?
+                .any(|pair| pair.field(1).unwrap().text().unwrap() == "/other")
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn finite_post_stream_sequence_and_utf8_text() -> Result<()> {
     use abi::StreamEvent::*;

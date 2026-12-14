@@ -139,7 +139,11 @@ schema! {
         HttpWithRedirects(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
             reply!(Named("glui/effect", "Response", &[]))),
         HttpStream(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
-            Named("glui/effect", "StreamFormat", &[]), Function(&[Named("glui/effect", "StreamEvent", &[])], &MSG))
+            Named("glui/effect", "StreamFormat", &[]), Function(&[Named("glui/effect", "StreamEvent", &[])], &MSG)),
+        Download(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
+            STR, BOOL, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG)),
+        Upload(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
+            STR, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG))
     }
     RedirectPolicy: "glui/effect", "RedirectPolicy", 0 {
         Manual(), SameOrigin(INT), Follow(INT)
@@ -175,6 +179,10 @@ schema! {
     StreamEvent: "glui/effect", "StreamEvent", 0 {
         StreamConnected(@"status" INT, @"headers" HEADERS), StreamText(STR),
         ServerEvent(@"id" STR, @"event" STR, @"data" STR), StreamCompleted(), StreamFailed(ERROR)
+    }
+    TransferEvent: "glui/effect", "TransferEvent", 0 {
+        TransferProgress(@"transferred" INT, @"total" INT),
+        TransferCompleted(@"status" INT, @"headers" HEADERS, @"bytes" INT), TransferFailed(ERROR)
     }
     EventSource: "glui/subscription", "EventSource", 0 {
         EventSource(@"url" STR, @"headers" HEADERS, @"redirects" Named("glui/effect", "RedirectPolicy", &[]),
@@ -225,6 +233,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 1_204_680_303);
+        assert_eq!(fingerprint(), 3_691_511_378);
     }
 }

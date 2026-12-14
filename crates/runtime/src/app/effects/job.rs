@@ -41,8 +41,9 @@ pub(super) enum Job {
     Batch { children: Vec<Job>, next: usize },
     // The protocol supplies its own VM mapping; the scheduler only owns lifetime.
     StartStream(Outcome<Request>, abi::StreamFormat, Value),
+    StartTransfer(Outcome<super::transfer::Transfer>, Value),
     Stream(StreamRx, Box<dyn Fn(StreamItem) -> Delivery>),
-    StreamFailed(Error, Value),
+    StreamFailed(Delivery),
     Sequence(VecDeque<Job>),
     Owned(TaskIdentity, Box<Job>),
     Scoped(Arc<Cancellation>, Box<Job>),
@@ -169,6 +170,22 @@ impl Job {
                 message.clone(),
             ),
             (Effect::Focus, [id]) => Self::Focus(text(id)?),
+            (Effect::Download | Effect::Upload, [request, policy, file, options @ .., then])
+                if fields.len() == tag.descriptor().arity() =>
+            {
+                use super::transfer::Transfer;
+                let transfer = (|| {
+                    Transfer::authorize(permissions)?;
+                    let path = path(file)?;
+                    let request = decode_request(request, Some(policy), budget)?;
+                    match options {
+                        [Value::Bool(replace)] => Ok(Transfer::Download(request, path, *replace)),
+                        [] => Ok(Transfer::Upload(request, path)),
+                        _ => Err(Error::InvalidRequest("expected a replace flag".into())),
+                    }
+                })();
+                Self::StartTransfer(transfer, callback(then)?)
+            }
             (Effect::HttpStream, [request, policy, format, then]) => {
                 let (tag, fields) = variant(format)?;
                 let Some(format) = abi::StreamFormat::decode(tag, fields.len()) else {
@@ -461,6 +478,7 @@ impl Job {
             | Self::After(..)
             | Self::Post(..)
             | Self::StartStream(..)
+            | Self::StartTransfer(..)
             | Self::Request(..) => (),
             _ => return,
         }
@@ -497,6 +515,18 @@ impl Job {
                 Ok(pending) => Self::Waiting(pending, then),
                 Err(error) => Self::Respond(Err(error), then),
             },
+            Self::StartTransfer(transfer, then) => {
+                let rx = transfer.and_then(|transfer| {
+                    super::transfer::Transfer::authorize(actions.permissions)?;
+                    let storage = actions.workers.storage.clone();
+                    actions
+                        .workers
+                        .start_stream(scope, move |agent, tx, token| {
+                            transfer.run(&storage, agent, tx, token)
+                        })
+                });
+                Self::stream(rx, then, super::reply::transfer_value)
+            }
             Self::StartStream(request, format, then) => {
                 let rx = request.and_then(|request| {
                     if !actions.permissions.allows("network") {
@@ -506,20 +536,10 @@ impl Job {
                         .workers
                         .start_stream(scope, move |agent, tx, token| {
                             super::sse::receive(agent, tx, token, request, format, None)
+                                .map(|()| StreamItem::Terminal(Ok(())))
                         })
                 });
-                match rx {
-                    Ok(rx) => Self::Stream(
-                        rx,
-                        Box::new(move |item| {
-                            Delivery::Response(
-                                then.clone(),
-                                super::reply::stream_value(item, false),
-                            )
-                        }),
-                    ),
-                    Err(error) => Self::StreamFailed(error, then),
-                }
+                Self::stream(rx, then, |item| super::reply::stream_value(item, false))
             }
             Self::Request(_, then, _) if !actions.permissions.allows("network") => {
                 Self::Respond(Err(Error::PermissionDenied), then)
@@ -541,6 +561,14 @@ impl Job {
         };
     }
 
+    fn stream(rx: Outcome<StreamRx>, then: Value, encode: fn(StreamItem) -> Result<Value>) -> Self {
+        let deliver = move |item| Delivery::Response(then.clone(), encode(item));
+        match rx {
+            Ok(rx) => Self::Stream(rx, Box::new(deliver)),
+            Err(error) => Self::StreamFailed(deliver(StreamItem::Terminal(Err(error)))),
+        }
+    }
+
     pub(super) fn take(&mut self, now: Instant, budget: &mut StreamBudget) -> Option<Delivery> {
         let result = match self {
             Self::Batch { children, next } => {
@@ -557,7 +585,8 @@ impl Job {
             Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now, budget),
             Self::Stream(rx, deliver) => {
                 let item = rx.poll_next(budget)?;
-                let terminal = matches!(item, StreamItem::Terminal(_));
+                let terminal =
+                    matches!(item, StreamItem::Terminal(_) | StreamItem::Transferred(..));
                 let delivery = deliver(item);
                 if terminal {
                     *self = Self::Done;
@@ -582,10 +611,7 @@ impl Job {
         match std::mem::replace(self, Self::Done) {
             Self::Send(message) | Self::Timer(_, message) => Some(Delivery::Message(message)),
             Self::Respond(result, then) => Some(Delivery::response(then, result)),
-            Self::StreamFailed(error, then) => Some(Delivery::Response(
-                then,
-                super::reply::stream_value(StreamItem::Terminal(Err(error)), false),
-            )),
+            Self::StreamFailed(delivery) => Some(delivery),
             Self::Waiting(_, then) | Self::Http(_, then, _) => Some(Delivery::response(
                 then,
                 result.expect("worker returned a result"),

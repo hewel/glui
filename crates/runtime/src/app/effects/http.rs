@@ -136,6 +136,33 @@ pub(super) fn send_request(
     timeout: Timeout,
     scope: Option<&Cancellation>,
 ) -> Outcome<(ResponseBody, Url, Instant)> {
+    send(agent, request, timeout, scope, None)
+}
+
+pub(super) fn send_upload(
+    agent: &ureq::Agent,
+    request: Request,
+    token: &Cancellation,
+    reader: &mut dyn Read,
+    length: u64,
+) -> Outcome<ResponseBody> {
+    if request.redirects != Redirects::Manual {
+        return Err(Error::InvalidRequest(
+            "uploads require Manual redirects".into(),
+        ));
+    }
+    let timeout = Timeout::Total(Instant::now() + request.timeout);
+    send(agent, request, timeout, Some(token), Some((reader, length)))
+        .map(|(response, _, _)| response)
+}
+
+fn send(
+    agent: &ureq::Agent,
+    request: Request,
+    timeout: Timeout,
+    scope: Option<&Cancellation>,
+    mut upload: Option<(&mut dyn Read, u64)>,
+) -> Outcome<(ResponseBody, Url, Instant)> {
     let deadline = match timeout {
         Timeout::Total(until) => until,
         Timeout::Stream(_) => Instant::now() + request.timeout,
@@ -145,7 +172,16 @@ pub(super) fn send_request(
     let mut redirects = request.redirects;
     let mut builder = ureq::http::Request::builder().method(request.method.as_str());
     for (name, value) in request.headers {
+        if upload.is_some()
+            && (name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case("transfer-encoding"))
+        {
+            continue;
+        }
         builder = builder.header(name, value);
+    }
+    if let Some((_, length)) = &upload {
+        builder = builder.header(header::CONTENT_LENGTH, *length);
     }
     let invalid = || Error::InvalidRequest("invalid HTTP method, URL, or header".into());
     let mut template = builder.body(request.body.as_str()).map_err(|_| invalid())?;
@@ -176,7 +212,9 @@ pub(super) fn send_request(
                 .timeout_per_read(Some(idle)),
         }
         .build();
-        let response = if hop.body().is_empty() {
+        let response = if let Some((reader, _)) = upload.take() {
+            agent.run(hop.map(|_| ureq::SendBody::from_reader(reader)))
+        } else if hop.body().is_empty() {
             agent.run(hop.map(|_| ()))
         } else {
             agent.run(hop)

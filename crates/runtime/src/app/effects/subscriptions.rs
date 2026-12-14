@@ -110,6 +110,7 @@ impl EventSource {
                 glui_bytecode::abi::StreamFormat::Sse,
                 Some(resume),
             )
+            .map(|()| StreamItem::Terminal(Ok(())))
         });
         self.state = match rx {
             Ok(rx) => Connection::Live(rx),

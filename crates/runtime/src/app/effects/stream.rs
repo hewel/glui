@@ -33,7 +33,7 @@ pub(super) enum StreamItem {
         event: String,
         data: String,
     },
-    #[allow(dead_code)]
+    Transferred(u16, Vec<(String, String)>, u64),
     Progress {
         transferred: u64,
         total: Option<u64>,
@@ -44,7 +44,9 @@ pub(super) enum StreamItem {
 impl StreamItem {
     fn bytes(&self) -> usize {
         match self {
-            Self::Connected(_, headers) => headers.iter().map(|(k, v)| k.len() + v.len()).sum(),
+            Self::Connected(_, headers) | Self::Transferred(_, headers, _) => {
+                headers.iter().map(|(k, v)| k.len() + v.len()).sum()
+            }
             Self::Reconnect(resume, _) => resume.id.len(),
             Self::Text(text) => text.len(),
             Self::Event { id, event, data } => id.len() + event.len() + data.len(),
@@ -126,7 +128,7 @@ impl Workers {
     pub(super) fn start_stream(
         &self,
         scope: Option<&Arc<Cancellation>>,
-        run: impl FnOnce(&ureq::Agent, &StreamTx, &Cancellation) -> Outcome<()> + Send + 'static,
+        run: impl FnOnce(&ureq::Agent, &StreamTx, &Cancellation) -> Outcome<StreamItem> + Send + 'static,
     ) -> Outcome<StreamRx> {
         let slot = claim_slot()?;
         let lease = self.idle_http.lease()?;
@@ -139,7 +141,7 @@ impl Workers {
             .spawn(move || {
                 let result = run(&agent, &tx, &token);
                 tx.0.connection.lock().unwrap().take();
-                let _ = tx.send(StreamItem::Terminal(result));
+                let _ = tx.send(result.unwrap_or_else(|error| StreamItem::Terminal(Err(error))));
             })?;
         Ok(rx)
     }
@@ -233,6 +235,9 @@ impl StreamTx {
                 {
                     last.push_str(text);
                 } else {
+                    if matches!(item, StreamItem::Transferred(..)) {
+                        queue.closed = true;
+                    }
                     queue.items.push_back(item);
                 }
                 queue.bytes += bytes;

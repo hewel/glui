@@ -103,6 +103,31 @@ fn error_value(error: Error) -> Result<Value> {
     Value::variant(tag as u16, detail.into_iter().map(Value::string).collect())
 }
 
+pub(super) fn transfer_value(item: super::stream::StreamItem) -> Result<Value> {
+    use super::stream::StreamItem::*;
+    use abi::TransferEvent::*;
+    let (tag, fields) = match item {
+        Progress { transferred, total } => (
+            TransferProgress,
+            vec![
+                Value::Int(transferred as i64),
+                Value::Int(total.map_or(-1, |n| n as i64)),
+            ],
+        ),
+        Transferred(status, headers, bytes) => (
+            TransferCompleted,
+            vec![
+                Value::Int(status.into()),
+                header_value(headers)?,
+                Value::Int(bytes as i64),
+            ],
+        ),
+        Terminal(Err(error)) => (TransferFailed, vec![error_value(error)?]),
+        _ => unreachable!("unexpected file transfer event"),
+    };
+    Value::variant(tag as u16, fields)
+}
+
 pub(super) fn stream_value(item: super::stream::StreamItem, persistent: bool) -> Result<Value> {
     use super::stream::StreamItem::*;
     use abi::{SseEvent as S, StreamEvent as F};
@@ -137,7 +162,7 @@ pub(super) fn stream_value(item: super::stream::StreamItem, persistent: bool) ->
             },
             vec![error_value(error)?],
         ),
-        Progress { .. } => unreachable!("HTTP text streams do not emit transfer progress"),
+        Progress { .. } | Transferred(..) => unreachable!("unexpected file transfer event"),
     };
     Value::variant(tag, fields)
 }
