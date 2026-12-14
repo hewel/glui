@@ -49,30 +49,19 @@ fn module(name: &str, source: &str, deps: Vec<(&str, &str, &str)>) -> Module {
     }
 }
 
-fn emit<'a>(
-    entry: &'a Module,
-    scoped: &ScopedSlot<'a>,
-    project_model: bool,
-) -> (Function, Reads<'a>) {
+fn emit<'a>(entry: &'a Module, scoped: &ScopedSlot<'a>, project_model: bool) -> (Function, Slot) {
     let view = find_function(entry, "view").unwrap();
-    let mut work = Worklist::new(&[entry]);
-    let mut reads = Ok(BTreeSet::new());
-    let mut emitter = Emitter::new(
-        &mut work,
-        &mut reads,
+    let mut source = scoped.module;
+    let (mut functions, mut slots) = emit_jobs(
+        Worklist::new(&[entry]),
+        view,
+        std::slice::from_ref(scoped),
         project_model,
+        &mut source,
         None,
-        scoped.module,
-        &view.arguments,
-        view.location,
     )
     .unwrap();
-    let mut source = scoped.module;
-    emitter.slot(scoped, &mut source).unwrap();
-    let (function, _) = emitter
-        .finish("slot".into(), scoped.expr.location())
-        .unwrap();
-    (function, reads)
+    (functions.swap_remove(0), slots.pop().unwrap())
 }
 
 fn report(source: &str, project_model: bool) -> Value {
@@ -82,11 +71,15 @@ fn report(source: &str, project_model: bool) -> Value {
     let (template, scoped) = View::analyze(&entry, view, false, &[&entry])
         .unwrap()
         .emit(Some(&mut report));
-    let mut slots = Vec::new();
-    for expression in &scoped {
-        let (_, reads) = emit(&entry, expression, project_model);
-        slots.push(slot(0, reads, slots.len(), Some(&mut report)));
-    }
+    let (_, slots) = emit_jobs(
+        Worklist::new(&[&entry]),
+        view,
+        &scoped,
+        project_model,
+        &mut &entry,
+        Some(&mut report),
+    )
+    .unwrap();
     report.json(&entry, &template, &slots)
 }
 
@@ -133,12 +126,11 @@ pub fn view(m: Model) {
         expr,
         env: ScopeEnv::ScopedExpr { bindings },
     };
-    let (expected, block_reads) = emit(&entry, block, true);
-    let (actual, reads) = emit(&entry, &scoped, true);
+    let (expected, block_slot) = emit(&entry, block, true);
+    let (actual, slot) = emit(&entry, &scoped, true);
     assert_eq!(json!(actual), json!(expected));
-    let projected = slot(0, reads, 0, None).reads;
-    assert_eq!(projected, slot(0, block_reads, 0, None).reads);
-    assert_eq!(projected, Some(vec![1]));
+    assert_eq!(slot.reads, block_slot.reads);
+    assert_eq!(slot.reads, Some(vec![1]));
 }
 
 #[test]
@@ -169,12 +161,11 @@ pub fn view(m: Model) {{
                 panic!("expected root fragment")
             };
             assert!(matches!(root.env, ScopeEnv::Body(_)));
-            let (function, reads) = emit(&entry, root, true);
+            let (function, slot) = emit(&entry, root, true);
             assert_eq!(
                 matches!(function.code.last(), Some(Op::TailCall(..))),
                 tail_call
             );
-            let slot = slot(0, reads, 0, Some(&mut report));
             assert_eq!(slot.reads, Some(vec![0]));
             let result = report.json(&entry, &template, &[slot]);
             assert_eq!(
@@ -401,6 +392,99 @@ pub fn view(m: Model) {
         json!({"sites":13, "static_elements":4, "fragments":9, "slots":12,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false})
     );
+}
+
+#[test]
+fn direct_calls_project_fields_through_moves_branches_and_forwarders() {
+    let source = r#"import glui
+pub type Model { Model(name: String, email: String) }
+fn format_user(m: Model) { m.name }
+fn inner(_: String, m: Model) { m.name }
+fn outer(m: Model) { inner("", m) }
+fn choose(m: Model, flag) {
+  case flag { True -> m.email False -> m.name }
+}
+fn moved(m: Model, flag) {
+  let alias = case flag { True -> m False -> Model("", "") }
+  format_user(alias) <> "!"
+}
+fn ignore(_: Model) { "constant" }
+pub fn view(m: Model) {
+  glui.Column([
+    glui.Text(format_user(m)),
+    glui.Text(outer(m)),
+    glui.Text(choose(m, True)),
+    glui.Text(moved(m, False)),
+    glui.Text(ignore(m)),
+    glui.Text(format_user(m) <> m.email),
+  ])
+}"#;
+    let result = report(source, true);
+    for (slot, expected) in result["slots"].as_array().unwrap().iter().zip([
+        json!([0]),
+        json!([0]),
+        json!([0, 1]),
+        json!([0]),
+        json!([]),
+        json!([0, 1]),
+    ]) {
+        assert_eq!(slot["reads"], expected);
+        assert!(slot["whole_model_reason"].is_null());
+        assert!(slot["whole_model_callee"].is_null());
+        assert!(slot["whole_model_source"].is_null());
+    }
+    assert_eq!(result["summary"]["field_slots"], 5);
+    assert_eq!(result["summary"]["constant_slots"], 1);
+    assert_eq!(report(source, false)["summary"]["whole_model_slots"], 6);
+}
+
+#[test]
+fn escapes_and_recursive_calls_keep_the_first_whole_argument() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(name: String) }
+fn name(m: Model) { m.name }
+fn capture(m: Model) { fn() { m } }
+fn identity(m: Model) { m }
+fn wrap(m: Model) { [m] }
+fn compare(m: Model, other) { m == other }
+fn callback(m: Model, f) { f(m) }
+fn recur(m: Model) -> String { recur(m) }
+fn left(m: Model) -> String { right(m) }
+fn right(m: Model) -> String { left(m) }
+pub fn view(m: Model) {
+  glui.Column([
+    glui.Text(capture(m)().name),
+    glui.Text(name(m) <> identity(m).name),
+    glui.Text(case wrap(m) { [] -> "" _ -> "x" }),
+    glui.Text(case compare(m, Model("")) { True -> "y" False -> "n" }),
+    glui.Text(callback(m, name)),
+    glui.Text(recur(m)),
+    glui.Text(left(m)),
+    glui.Text({ let f = fn() { name(m) }
+                f() }),
+  ])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["whole_model_slots"], 8);
+    for (index, callee) in [
+        "capture", "identity", "wrap", "compare", "callback", "recur", "left", "name",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let slot = &result["slots"][index];
+        assert!(slot["reads"].is_null());
+        assert_eq!(slot["whole_model_reason"], "model_arg");
+        assert_eq!(slot["whole_model_callee"], format!("example.{callee}"));
+        assert!(
+            slot["whole_model_source"]
+                .as_str()
+                .unwrap()
+                .starts_with("example.gleam:")
+        );
+    }
 }
 
 #[test]

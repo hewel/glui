@@ -111,6 +111,7 @@ pub type Model { Model(a: Int, b: Int) }
 pub fn init() { Model(4_000_000_000, 4_000_000_000) }
 pub fn update(m, _: Nil) { m }
 fn fail(reason: String) -> String { panic as reason }
+fn ignore(_: Model) { "constant" }
 pub fn view(model: Model) -> glui.Node(Nil) {
   $3
 }
@@ -124,6 +125,11 @@ EOF
         grep -Fq "$2" "$dir/error"
     done
 }
+trap_pair unused_arg 'strict argument' 'let label = ignore({
+    let _ = fail("strict argument")
+    model
+  })
+  glui.text(label)'
 trap_pair unused boom 'let _ = panic as "boom"
   glui.column([])'
 trap_pair overflow 'integer multiplication overflow' 'let total = model.a * model.b
@@ -147,21 +153,30 @@ project "$work/clean"
 import glui
 import helper
 pub fn init() { helper.Model("first", "second") }
-pub fn update(m: helper.Model, _: Nil) { helper.Model(m.other, m.first) }
+pub fn update(m: helper.Model, swap: Bool) {
+  case swap {
+    True -> helper.Model(m.email, m.name)
+    False -> helper.Model(m.name, "unrelated")
+  }
+}
+fn outer(m: helper.Model) { helper.format_user(m) }
 pub fn view(m: helper.Model) {
   glui.column([
-    glui.text(helper.label(m)),
-    glui.button("swap") |> glui.on_click(Nil),
+    glui.text(helper.format_user(m)),
+    glui.text("outer:" <> outer(m)),
+    glui.button("swap") |> glui.on_click(True),
+    glui.button("email") |> glui.on_click(False),
   ])
 }
 EOF
     cat > src/helper.gleam <<'EOF'
-pub type Model { Model(first: String, other: String) }
-pub fn label(m: Model) { m.first }
+pub type Model { Model(name: String, email: String) }
+pub fn format_user(m: Model) { m.name }
 EOF
     touch -t 202001010000 src/helper.gleam
     mkfifo requests responses
-    GLUI_DEV=1 GLUI_ENTRY=main "$compiler" check < requests > responses &
+    GLUI_DEV=1 GLUI_ENTRY=main GLUI_REACTIVITY_REPORT="$PWD/report.json" \
+        "$compiler" check < requests > responses &
     pid=$!
     exec 3>requests 4<responses
     ready() {
@@ -175,18 +190,22 @@ EOF
     }
     ready
     cp application.glui before.glui
-    sed 's/m.first/m.other/' src/helper.gleam > edited
+    jq -e '[.slots[] | select(.kind == "label") | .reads] == [[0], [0]]' report.json >/dev/null
+    sed 's/m\.name/m.email/' src/helper.gleam > edited
     mv edited src/helper.gleam
     printf '\n' >&3
     exec 3>&-
     ready
     wait "$pid"
+    jq -e '[.slots[] | select(.kind == "label") | .reads] == [[1], [1]]' report.json >/dev/null
     cp src/*.gleam "$work/clean/src/"
 )
 compile "$work/clean" template
 cmp "$work/clean/application.glui" "$work/incremental/application.glui"
-"$vm" "$work/incremental/before.glui" --smoke > "$work/before"
-grep -qx first "$work/before"
+cmp "$work/clean/report.json" "$work/incremental/report.json"
+printf 'see first\nsee outer:first\nclick email\nsee outer:first\nclick swap\nsee outer:unrelated\n' > "$work/before.smoke"
+GLUI_SLOT_TRACE="$work/turns" "$vm" "$work/incremental/before.glui" --smoke "$work/before.smoke"
+jq -se '.[-2].executed_slots == [] and .[-1].executed_slots == [0, 1]' "$work/turns" >/dev/null
 printf 'see second\nabsent first\nclick swap\nsee first\nabsent second\n' > "$work/helper.smoke"
 smoke_pair "$work/clean/application.glui" "$work/incremental/application.glui" "$work/helper.smoke"
 echo 'Incremental helper edit and clean compilation agree'

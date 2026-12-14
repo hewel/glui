@@ -9,18 +9,20 @@ use crate::{
 };
 use glui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
 use src_span::SrcSpan;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 mod contract;
 mod emit;
 mod opt;
 mod registers;
 mod scope;
+mod summaries;
 #[cfg(test)]
 mod tests;
 
 use contract::Contract;
 use emit::Emitter;
+use summaries::Reads;
 
 pub(super) fn program<'a>(
     modules: &[&'a Module],
@@ -28,7 +30,7 @@ pub(super) fn program<'a>(
     view: &'a TypedFunction,
     slots: &[ScopedSlot<'a>],
     error_module: &mut &'a Module,
-    mut report: Option<&mut Report<'a>>,
+    report: Option<&mut Report<'a>>,
 ) -> Result<Program> {
     *error_module = entry;
     let mut work = Worklist::new(modules);
@@ -40,6 +42,35 @@ pub(super) fn program<'a>(
         .subscriptions
         .map(|function| work.named(entry.name.as_str(), "subscriptions", function.location))
         .transpose()?;
+    let (functions, slots) = emit_jobs(
+        work,
+        view,
+        slots,
+        contract.project_model,
+        error_module,
+        report,
+    )?;
+    let mut program = Program {
+        functions,
+        init,
+        update,
+        slots,
+        subscriptions,
+        effects: contract.effects,
+        model_schema: contract.model_schema,
+    };
+    opt::program(&mut program);
+    Ok(program)
+}
+
+fn emit_jobs<'a>(
+    mut work: Worklist<'a>,
+    view: &'a TypedFunction,
+    slots: &[ScopedSlot<'a>],
+    project_model: bool,
+    error_module: &mut &'a Module,
+    report: Option<&mut Report<'a>>,
+) -> Result<(Vec<Function>, Vec<Slot>)> {
     for (index, slot) in slots.iter().enumerate() {
         *error_module = slot.module;
         let _ = work.queue(Job::Slot(index), slot.expr.location())?;
@@ -55,7 +86,7 @@ pub(super) fn program<'a>(
                         "Native functions need a Gleam body or a supported intrinsic.",
                     ));
                 }
-                let mut reads = Ok(BTreeSet::new());
+                let mut reads = Reads::default();
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
@@ -73,11 +104,11 @@ pub(super) fn program<'a>(
             Job::Slot(index) => {
                 let scoped = &slots[index];
                 *error_module = scoped.module;
-                let mut reads = Ok(BTreeSet::new());
+                let mut reads = Reads::default();
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
-                    contract.project_model,
+                    project_model,
                     None,
                     scoped.module,
                     &view.arguments,
@@ -86,7 +117,7 @@ pub(super) fn program<'a>(
                 emitter.slot(scoped, error_module)?;
                 let (function, _) =
                     emitter.finish(format!("view$slot{index}"), scoped.expr.location())?;
-                slot_entries.push(slot(id, reads, index, report.as_deref_mut()));
+                slot_entries.push((id, reads));
                 function
             }
         };
@@ -96,36 +127,16 @@ pub(super) fn program<'a>(
         ))?;
         *place = Some(function);
     }
-    let functions = work
+    let mut functions = work
         .functions
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or((view.location, "A native bytecode function was not emitted."))?;
-    let mut program = Program {
-        functions,
-        init,
-        update,
-        slots: slot_entries,
-        subscriptions,
-        effects: contract.effects,
-        model_schema: contract.model_schema,
-    };
-    opt::program(&mut program);
-    Ok(program)
+    let slots = summaries::resolve(&mut functions, slot_entries, report);
+    Ok((functions, slots))
 }
 
 type Name<'a> = (&'a str, &'a str);
-type Reads<'a> = Result<BTreeSet<u16>, (ModelUse<'a>, &'a Module, SrcSpan)>;
-
-fn slot<'a>(function: Id, reads: Reads<'a>, index: usize, report: Option<&mut Report<'a>>) -> Slot {
-    if let (Some(report), Err(reason)) = (report, &reads) {
-        report.degrade(index, *reason);
-    }
-    Slot {
-        function,
-        reads: reads.ok().map(|fields| fields.into_iter().collect()),
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Job<'a> {

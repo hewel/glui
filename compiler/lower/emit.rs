@@ -12,7 +12,7 @@ use crate::{
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
-use glui_bytecode::{Binary, Function, Op, Reg};
+use glui_bytecode::{Binary, Function, Id, Op, Reg};
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
 
@@ -204,13 +204,13 @@ impl<'w, 'a> Emitter<'w, 'a> {
                         let id = self
                             .work
                             .named(module.as_str(), name.as_str(), fun.location())?;
-                        let args = self.arguments(fun, arguments)?;
+                        let args = self.arguments(fun, arguments, Some(id))?;
                         self.frame.push(*location, Op::TailCall(id, args));
                         return Ok(());
                     }
                 } else if record_constructor(fun).is_none() {
                     let callee = self.read(fun)?;
-                    let args = self.arguments(fun, arguments)?;
+                    let args = self.arguments(fun, arguments, None)?;
                     self.frame.push(*location, Op::TailApply(callee, args));
                     return Ok(());
                 }
@@ -444,9 +444,10 @@ impl<'w, 'a> Emitter<'w, 'a> {
             Operand::ModelField(index) => self.field(Operand::Model, index, span),
             Operand::Model => {
                 // Nested closures share this state. Keep the first loss of precision.
-                if self.reads.is_ok() {
-                    *self.reads = Err((reason, self.frame.source(), span));
-                }
+                let _ = self
+                    .reads
+                    .whole
+                    .get_or_insert((reason, self.frame.source(), span));
                 self.frame.model(span)
             }
         }
@@ -460,8 +461,8 @@ impl<'w, 'a> Emitter<'w, 'a> {
     fn field(&mut self, record: Operand, index: impl TryInto<u16>, span: SrcSpan) -> Result<Reg> {
         let index = narrow(index, span, "Field index is too large for bytecode.")?;
         if matches!(record, Operand::Model) && (!self.frame.is_closure() || self.project_model) {
-            if let Ok(reads) = self.reads.as_mut() {
-                let _ = reads.insert(index);
+            if self.reads.whole.is_none() {
+                let _ = self.reads.fields.insert(index);
             }
             return self.frame.model_field(index, span);
         }
@@ -484,13 +485,34 @@ impl<'w, 'a> Emitter<'w, 'a> {
         })
     }
 
-    fn arguments(&mut self, fun: &'a Expr, arguments: &'a [CallArg<Expr>]) -> Result<Vec<Reg>> {
+    fn arguments(
+        &mut self,
+        fun: &'a Expr,
+        arguments: &'a [CallArg<Expr>],
+        direct: Option<Id>,
+    ) -> Result<Vec<Reg>> {
         // Inference has already placed labelled arguments in declaration order.
         arguments
             .iter()
-            .map(|arg| {
+            .enumerate()
+            .map(|(index, arg)| {
                 let operand = self.expr(&arg.value)?;
-                self.materialize(operand, arg.value.location(), ModelUse::Arg(fun))
+                let span = arg.value.location();
+                // Inside a lambda, passing the model captures it even if the
+                // callee only projects fields. Never narrow that capture.
+                if let (Operand::Model, Some(id)) = (operand, direct)
+                    && self.project_model
+                    && !self.frame.is_closure()
+                    && self.reads.whole.is_none()
+                {
+                    self.reads.calls.push((
+                        id,
+                        index,
+                        (ModelUse::Arg(fun), self.frame.source(), span),
+                    ));
+                    return self.frame.model(span);
+                }
+                self.materialize(operand, span, ModelUse::Arg(fun))
             })
             .collect()
     }
@@ -511,11 +533,11 @@ impl<'w, 'a> Emitter<'w, 'a> {
             let id = self
                 .work
                 .named(module.as_str(), name.as_str(), fun.location())?;
-            let args = self.arguments(fun, arguments)?;
+            let args = self.arguments(fun, arguments, Some(id))?;
             return self.emit(span, |dst| Op::Call(dst, id, args));
         }
         let callee = self.read(fun)?;
-        let args = self.arguments(fun, arguments)?;
+        let args = self.arguments(fun, arguments, None)?;
         self.emit(span, |dst| Op::Apply(dst, callee, args))
     }
 
@@ -530,7 +552,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
         if usize::from(arity) != args.len() {
             return Err((span, "Native intrinsic arity does not match its call."));
         }
-        let args = self.arguments(fun, args)?;
+        let args = self.arguments(fun, args, None)?;
         self.emit_intrinsic(intrinsic, args, span)
     }
 
