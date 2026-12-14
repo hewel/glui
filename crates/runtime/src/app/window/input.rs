@@ -489,7 +489,7 @@ pub(in crate::app) fn activate(app: &mut App, id: NodeId, name: &str, data: &str
     Ok(())
 }
 
-fn prepare(app: &mut App, window: &dyn Window, active: bool) {
+pub(super) fn prepare(app: &mut App, window: &dyn Window, active: bool) {
     prepare_pointer(app, Some(window), active);
 }
 

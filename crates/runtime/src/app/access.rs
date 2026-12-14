@@ -5,6 +5,7 @@ use std::{
         atomic::{AtomicU8, Ordering},
         mpsc::{self, Receiver, Sender},
     },
+    time::{Duration, Instant},
 };
 
 use accesskit::{
@@ -72,8 +73,71 @@ pub(super) struct Bridge {
     native: platform::Platform,
     state: Arc<AtomicU8>,
     requests: Receiver<ActionRequest>,
-    published: HashMap<SemanticId, Semantic>,
+    published: Published,
     runs: text::Runs,
+}
+
+const LIVE_THROTTLE: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct Published {
+    nodes: HashMap<SemanticId, Semantic>,
+    polite_until: HashMap<SemanticId, Instant>,
+    pending_flush: Option<Instant>,
+}
+
+impl Published {
+    fn diff(&mut self, snapshot: Snapshot, initial: bool, now: Instant) -> TreeUpdate {
+        self.pending_flush = None;
+        let mut next = HashMap::with_capacity(snapshot.nodes.len());
+        let mut nodes = Vec::new();
+        let mut defer_runs = false;
+        for (id, node) in snapshot.nodes {
+            // build appends text runs directly after their editor. Publish its
+            // value, selection and runs together so offsets always agree.
+            defer_runs &= node.role() == Role::TextRun;
+            let previous = self.nodes.remove(&id);
+            if !initial && let Some(old) = previous {
+                if defer_runs || old == node {
+                    next.insert(id, old);
+                    continue;
+                }
+                // Never defer structural changes: an omitted child may now be private.
+                if node.live() == Some(Live::Polite)
+                    && old.live() == node.live()
+                    && old.role() == node.role()
+                    && old.is_live_atomic() == node.is_live_atomic()
+                    && old.children() == node.children()
+                    && old.is_disabled() == node.is_disabled()
+                    && (old.label() != node.label()
+                        || old.description() != node.description()
+                        || old.value() != node.value()
+                        || old.numeric_value() != node.numeric_value())
+                    && let Some(&due) = self.polite_until.get(&id)
+                    && now < due
+                {
+                    self.pending_flush = Some(self.pending_flush.map_or(due, |at| at.min(due)));
+                    defer_runs = true;
+                    next.insert(id, old);
+                    continue;
+                }
+            }
+            if node.live() == Some(Live::Polite) {
+                self.polite_until.insert(id, now + LIVE_THROTTLE);
+            }
+            next.insert(id, node.clone());
+            nodes.push((id, node));
+        }
+        self.polite_until
+            .retain(|id, _| next.get(id).and_then(Semantic::live) == Some(Live::Polite));
+        self.nodes = next;
+        TreeUpdate {
+            nodes,
+            tree: initial.then(tree_info),
+            tree_id: TreeId::ROOT,
+            focus: snapshot.focus,
+        }
+    }
 }
 
 pub(super) struct PendingAction {
@@ -97,7 +161,7 @@ impl Bridge {
             native,
             state,
             requests,
-            published: HashMap::new(),
+            published: Published::default(),
             runs: text::Runs::default(),
         };
         bridge.focused(window.has_focus());
@@ -115,16 +179,20 @@ impl Bridge {
     pub(super) fn needs_sync(&self) -> bool {
         match self.state.load(Ordering::Relaxed) {
             INITIAL => true,
-            INACTIVE => !self.published.is_empty(),
+            INACTIVE => !self.published.nodes.is_empty(),
             _ => false,
         }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.published.pending_flush
     }
 
     pub(super) fn sync(&mut self, app: &App, window: &dyn Window) {
         let size = window.surface_size();
         self.native.size(window, size);
         if self.state.load(Ordering::Relaxed) == INACTIVE {
-            self.published.clear();
+            self.published = Published::default();
             self.runs.reset();
             return;
         }
@@ -151,21 +219,7 @@ impl Bridge {
                 unit,
                 &mut self.runs,
             );
-            let mut next = HashMap::with_capacity(snapshot.nodes.len());
-            let mut nodes = Vec::new();
-            for (id, node) in snapshot.nodes {
-                if initial || self.published.get(&id) != Some(&node) {
-                    nodes.push((id, node.clone()));
-                }
-                next.insert(id, node);
-            }
-            self.published = next;
-            TreeUpdate {
-                nodes,
-                tree: initial.then(tree_info),
-                tree_id: TreeId::ROOT,
-                focus: snapshot.focus,
-            }
+            self.published.diff(snapshot, initial, Instant::now())
         });
     }
 
@@ -174,13 +228,13 @@ impl Bridge {
             if request.target_tree != TreeId::ROOT {
                 return None;
             }
-            let node = self.published.get(&request.target_node)?;
+            let node = self.published.nodes.get(&request.target_node)?;
             if !node.supports_action(request.action) {
                 return None;
             }
             let selection = if let Some(ActionData::SetTextSelection(selection)) = &request.data {
                 let (anchor, caret) =
-                    text::resolve(&self.published, request.target_node, *selection)?;
+                    text::resolve(&self.published.nodes, request.target_node, *selection)?;
                 Some((anchor, caret, node.value()?.to_owned()))
             } else {
                 None
@@ -293,6 +347,7 @@ fn build(
             let duplicate_label = view.kind == Kind::Text
                 && !view.selectable()
                 && attrs.role.is_empty()
+                && attrs.a11y_live.is_none()
                 && nodes[parent].1.label().is_some()
                 && named_control(nodes[parent].1.role());
             if !duplicate_label {
@@ -548,13 +603,18 @@ fn properties(view: &Node, role: Role) -> Semantic {
     if role == Role::ComboBox {
         node.set_has_popup(HasPopup::Listbox);
     }
-    if matches!(role, Role::Alert | Role::Status) {
-        node.set_live(if role == Role::Alert {
-            Live::Assertive
-        } else {
-            Live::Polite
-        });
-        node.set_live_atomic();
+    if role != Role::PasswordInput {
+        let implicit = match role {
+            Role::Alert => Some(Live::Assertive),
+            Role::Status => Some(Live::Polite),
+            _ => None,
+        };
+        if let Some(live) = attrs.a11y_live.or(implicit) {
+            node.set_live(live);
+        }
+        if attrs.a11y_atomic.unwrap_or(implicit.is_some()) {
+            node.set_live_atomic();
+        }
     }
     node
 }
@@ -791,6 +851,151 @@ mod tests {
     use crate::app::{Style, events::Attributes, fragment::Identity};
 
     #[test]
+    fn live_attributes_override_role_defaults_independently() -> Result<()> {
+        let mut view = crate::app::paint::tests::node(1, Kind::Text, None, &[]);
+        let mut budget = crate::app::budget::Budget::new(0, 0)?;
+        for (role, live) in [(Role::Alert, Live::Assertive), (Role::Status, Live::Polite)] {
+            let node = properties(&view, role);
+            assert_eq!(node.live(), Some(live));
+            assert!(node.is_live_atomic());
+        }
+        assert_eq!(properties(&view, Role::Label).live(), None);
+        view.attrs.set("a11y_live", "polite", &mut budget)?;
+        let generic = properties(&view, Role::Label);
+        assert_eq!(generic.live(), Some(Live::Polite));
+        assert!(!generic.is_live_atomic());
+        assert_eq!(properties(&view, Role::Alert).live(), Some(Live::Polite));
+        view.attrs.set("a11y_atomic", "true", &mut budget)?;
+        assert!(properties(&view, Role::Label).is_live_atomic());
+        view.attrs.set("a11y_live", "assertive", &mut budget)?;
+        view.attrs.set("a11y_atomic", "false", &mut budget)?;
+        let status = properties(&view, Role::Status);
+        assert_eq!(status.live(), Some(Live::Assertive));
+        assert!(!status.is_live_atomic());
+        view.attrs.set("a11y_live", "off", &mut budget)?;
+        for role in [Role::Alert, Role::Status] {
+            assert_eq!(properties(&view, role).live(), Some(Live::Off));
+        }
+        assert!(view.attrs.set("a11y_live", "urgent", &mut budget).is_err());
+        assert!(view.attrs.set("a11y_atomic", "yes", &mut budget).is_err());
+        Ok(())
+    }
+
+    fn live_snapshot(role: Role, live: Live, label: &str) -> Snapshot {
+        let mut node = Semantic::new(role);
+        node.set_live(live);
+        node.set_label(label);
+        Snapshot {
+            nodes: vec![(SemanticId(1), node)],
+            focus: ROOT,
+        }
+    }
+
+    #[test]
+    fn polite_updates_coalesce_until_deadline_and_transitions_are_immediate() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut published = Published::default();
+        let status = |label| live_snapshot(Role::Status, Live::Polite, label);
+        assert_eq!(published.diff(status("0%"), true, now).nodes.len(), 1);
+        assert!(published.diff(status("0%"), false, at(1)).nodes.is_empty());
+        assert_eq!(published.pending_flush, None);
+        for (ms, label) in [(16, "5%"), (32, "50%"), (249, "100%")] {
+            assert!(
+                published
+                    .diff(status(label), false, at(ms))
+                    .nodes
+                    .is_empty()
+            );
+            assert_eq!(published.pending_flush, Some(at(250)));
+            assert_eq!(published.nodes[&SemanticId(1)].label(), Some("0%"));
+        }
+        let flushed = published.diff(status("100%"), false, at(250));
+        assert_eq!(flushed.nodes[0].1.label(), Some("100%"));
+        assert_eq!(published.pending_flush, None);
+        assert!(
+            published
+                .diff(status("100%"), false, at(251))
+                .nodes
+                .is_empty()
+        );
+
+        let changed = live_snapshot(Role::Alert, Live::Polite, "Retry");
+        assert_eq!(published.diff(changed, false, at(252)).nodes.len(), 1);
+        for label in ["Failed", "Disconnected", "Offline"] {
+            let urgent = live_snapshot(Role::Alert, Live::Assertive, label);
+            let update = published.diff(urgent, false, at(253));
+            assert_eq!(update.nodes[0].1.label(), Some(label));
+            assert_eq!(published.pending_flush, None);
+        }
+    }
+
+    #[test]
+    fn removing_a_pending_region_cancels_its_flush() {
+        let now = Instant::now();
+        let mut published = Published::default();
+        let progress = |value| {
+            let mut snapshot = live_snapshot(Role::ProgressIndicator, Live::Polite, "Upload");
+            snapshot.nodes[0].1.set_numeric_value(value);
+            snapshot
+        };
+        published.diff(progress(0.), true, now);
+        assert!(published.diff(progress(50.), false, now).nodes.is_empty());
+        assert!(published.pending_flush.is_some());
+        published.diff(
+            Snapshot {
+                nodes: vec![],
+                focus: ROOT,
+            },
+            false,
+            now,
+        );
+        assert_eq!(published.pending_flush, None);
+        assert!(published.polite_until.is_empty());
+        assert_eq!(published.diff(progress(100.), false, now).nodes.len(), 1);
+    }
+
+    #[test]
+    fn private_hidden_and_password_subtrees_cannot_publish_live_content() {
+        use crate::app::paint::tests::node;
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Column, None, &[]),
+                node(2, Kind::Text, Some(0), &[]),
+            ],
+            ..Default::default()
+        };
+        scene.nodes[1].attrs.role = "alert".into();
+        scene.nodes[1].text = "secret".into();
+        scene.reindex();
+        let mut published = Published::default();
+        let now = Instant::now();
+        for key in ["a11y_hidden", "a11y_private", "password"] {
+            scene.nodes[0].attrs = Attributes {
+                a11y_hidden: key == "a11y_hidden",
+                a11y_private: key == "a11y_private",
+                mode: key.into(),
+                a11y_live: Some(Live::Assertive),
+                a11y_atomic: Some(true),
+                ..Default::default()
+            };
+            let tree = build(
+                &scene,
+                &Default::default(),
+                "Window",
+                None,
+                Rect::ZERO,
+                1.,
+                &mut text::Runs::default(),
+            );
+            let update = published.diff(tree, true, now);
+            assert!(update.nodes.iter().all(|(id, node)| {
+                id.0 != 2 && node.live().is_none() && !node.is_live_atomic()
+            }));
+        }
+    }
+
+    #[test]
     fn selectable_label_exposes_plain_runs_without_mutation_actions() {
         let view = Node {
             id: 1,
@@ -943,6 +1148,8 @@ mod tests {
             ],
             ..Scene::default()
         };
+        scene.nodes[1].attrs.role = "alert".into();
+        scene.nodes[4].attrs.role = "status".into();
         scene.reindex();
         let snapshot = build(
             &scene,

@@ -133,6 +133,16 @@ pub fn role(node: Node(msg), value: String) -> Node(msg) {
   attr(node, "role", value)
 }
 
+/// Set ARIA live region politeness: "off", "polite", or "assertive".
+pub fn a11y_live(node: Node(msg), politeness: String) -> Node(msg) {
+  attr(node, "a11y_live", politeness)
+}
+
+/// Control whether screen readers announce the whole live region atomically.
+pub fn a11y_atomic(node: Node(msg), atomic: Bool) -> Node(msg) {
+  flag(node, "a11y_atomic", atomic)
+}
+
 pub fn label(node: Node(msg), value: String) -> Node(msg) {
   attr(node, "label", value)
 }

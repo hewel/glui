@@ -1039,6 +1039,16 @@ impl Surface {
         if reopened || changed || (self.display.is_none() && !self.app.tools.paused()) {
             self.publish_display(wayland)?;
         }
+        if self
+            .access
+            .deadline()
+            .is_some_and(|at| at <= Instant::now())
+        {
+            // Rebuild from the current scene even if no more frames are requested.
+            let window = self.handle.as_ref().as_ref();
+            input::prepare(&mut self.app, window, self.input.active);
+            self.access.sync(&self.app, window);
+        }
         Ok(())
     }
 
@@ -1087,6 +1097,7 @@ impl Surface {
             .deadline()
             .into_iter()
             .chain(self.input.deadline().filter(|_| !self.app.tools.paused()))
+            .chain(self.access.deadline())
             .chain(self.placement.deadline())
             .chain(self.presentation.deadline)
             .min()

@@ -153,8 +153,17 @@ fn overlay_controls() {
     == overlay.Rect(8, 8, 84, 64)
 }
 
+fn live_regions() {
+  let node = glui.text("Saved")
+  let status = node |> glui.a11y_live("polite") |> glui.a11y_atomic(True)
+  expect_copy(copy(status), "a11y_live", ["polite"])
+  expect_copy(copy(status), "a11y_atomic", ["true"])
+  expect_copy(copy(glui.a11y_atomic(node, False)), "a11y_atomic", ["false"])
+}
+
 pub fn main() {
   system_accent()
+  live_regions()
   localization()
   anchors()
   overlay_controls()

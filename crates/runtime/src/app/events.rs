@@ -110,6 +110,17 @@ impl Anchor {
     }
 }
 
+pub(super) use accesskit::Live as LiveMode;
+
+pub(super) fn live_mode(value: &str) -> Result<LiveMode> {
+    match value {
+        "off" => Ok(LiveMode::Off),
+        "polite" => Ok(LiveMode::Polite),
+        "assertive" => Ok(LiveMode::Assertive),
+        _ => bail!("invalid a11y_live: expected off, polite, or assertive"),
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) struct Attributes {
     pub id: String,
@@ -140,6 +151,8 @@ pub(super) struct Attributes {
     pub gesture_scope: bool,
     pub a11y_level: Option<usize>,
     pub a11y_expanded: Option<bool>,
+    pub a11y_live: Option<LiveMode>,
+    pub a11y_atomic: Option<bool>,
     pub a11y_value: Option<f64>,
     pub a11y_min: Option<f64>,
     pub a11y_max: Option<f64>,
@@ -185,6 +198,8 @@ impl Default for Attributes {
             gesture_scope: false,
             a11y_level: None,
             a11y_expanded: None,
+            a11y_live: None,
+            a11y_atomic: None,
             a11y_value: None,
             a11y_min: None,
             a11y_max: None,
@@ -258,6 +273,8 @@ impl Attributes {
             "gesture_scope" => self.gesture_scope = value.parse()?,
             "a11y_level" => self.a11y_level = Some(value.parse()?),
             "a11y_expanded" => self.a11y_expanded = Some(value.parse()?),
+            "a11y_live" => self.a11y_live = Some(live_mode(value)?),
+            "a11y_atomic" => self.a11y_atomic = Some(value.parse()?),
             "a11y_value" | "a11y_min" | "a11y_max" => {
                 let number = value.parse::<f64>()?;
                 ensure!(number.is_finite(), "expected finite accessibility value");

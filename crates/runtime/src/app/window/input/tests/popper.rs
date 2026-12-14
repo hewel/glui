@@ -272,6 +272,7 @@ fn parent_popup_escapes_clip_and_scroll_updates_every_consumer() -> Result<()> {
         &mut Budget::new(0, 0)?,
     )?;
     app.scene.nodes[4].attrs.tab_index = 0;
+    app.scene.nodes[5].attrs.a11y_live = Some(accesskit::Live::Assertive);
     app.scene.nodes[0].attrs.direction = "ltr".into();
     app.scene.reindex();
     app.painter.structure_changed(&app.scene);
@@ -285,7 +286,12 @@ fn parent_popup_escapes_clip_and_scroll_updates_every_consumer() -> Result<()> {
     assert_eq!(app.painter.hit(40., 110.), Some(5));
     assert_eq!(pixel(&mut app), [255, 0, 0]);
     assert!(access::action_target(&app, 5, accesskit::Action::Click).is_some());
-    assert!(access::snapshot(&app).nodes.iter().any(|(id, _)| id.0 == 5));
+    assert!(
+        access::snapshot(&app)
+            .nodes
+            .iter()
+            .any(|(id, node)| { id.0 == 5 && node.live() == Some(accesskit::Live::Assertive) })
+    );
     let runs = app.painter.layout_runs;
     assert!(app.painter.access_scroll_by(1, Vec2::new(0., 10.75)));
     assert_eq!(app.painter.visible_rect(5).unwrap().y0, 87.);

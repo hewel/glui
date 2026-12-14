@@ -135,6 +135,8 @@ pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Res
             let mut expanded = None;
             let mut selected = None;
             let mut focused = None;
+            let mut live = None;
+            let mut atomic = None;
             let mut value = None;
             for field in fields {
                 let (key, data) = field.split_once('=').context("expected property=value")?;
@@ -143,6 +145,8 @@ pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Res
                     "expanded" => expanded = Some(data.parse::<bool>()?),
                     "selected" => selected = Some(data.parse::<bool>()?),
                     "focused" => focused = Some(data.parse::<bool>()?),
+                    "live" => live = Some(super::events::live_mode(data)?),
+                    "atomic" => atomic = Some(data.parse::<bool>()?),
                     "value" => value = Some(data.replace("\\n", "\n")),
                     _ => bail!("unknown accessibility property {key}"),
                 }
@@ -151,6 +155,8 @@ pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Res
                 (name == "*" || node.label().unwrap_or_default() == name)
                     && (action != "a11y_focused" || has_focus)
                     && focused.is_none_or(|v| has_focus == v)
+                    && live.is_none_or(|v| node.live().unwrap_or(accesskit::Live::Off) == v)
+                    && atomic.is_none_or(|v| node.is_live_atomic() == v)
                     && disabled.is_none_or(|v| node.is_disabled() == v)
                     && expanded.is_none_or(|v| node.is_expanded() == Some(v))
                     && selected.is_none_or(|v| node.is_selected() == Some(v))
