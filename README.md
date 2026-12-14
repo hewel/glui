@@ -80,6 +80,17 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 
 `glui test` 逐个执行 `test/<入口>.smoke`，每次使用隔离的数据目录；`restart` 在同一目录重新启动。示例见[计数器](examples/test/counter.smoke)、[数据库](examples/test/database.smoke)、[拖放](examples/test/kanban.smoke)。`snapshot PATH` 写入 PNG，`matches FILE` 与场景目录下的基准图逐像素比较；文字截图要固定字体和平台。
 
+`input_at body | hello` 替换全文，`key body | Enter` 在多行输入框中换行，在单行输入框中提交。`key` 也支持 `Shift+Tab`、`Ctrl+Z` 等组合键。可直接断言语义状态，无需截图：
+
+```text
+a11y Button | 保存 | disabled=false
+a11y_focused MultilineTextInput | 正文 | value=hello\n
+selection body | 6..6
+scroll_pos list | 0,40
+```
+
+角色使用 AccessKit 名称；角色或名称可用 `*` 匹配任意值。可追加 ` | expanded=true`、` | selected=false` 或 ` | focused=true` 等条件。选区为 UTF-8 字节偏移 `锚点..光标`，滚动位置为逻辑像素 `x,y`。
+
 用 `GLUI_PERF=1 ./glui run --entry grid` 打开真实窗口，滚动、点击或输入后正常关闭。终端显示实际使用的后端，每 120 帧、后端切换和关闭时按窗口输出本批 P50、P95。`frame_ms` 从准备绘制到渲染器返回；`input_ms` 从收到触发重绘的首个输入算到同一终点，每帧只采样一次，包含事件处理和等待重绘的时间。两者都不测屏幕实际亮起时间。`bench` 仅测预热后 15 帧的 CPU 离屏绘制。
 
 支持管线缓存的 Vulkan 设备会在用户缓存目录的 `glui/pipelines` 下保存编译结果，供下次启动复用。`GLUI_PERF=1` 会显示读取的缓存大小和管线初始化耗时。缓存可以删除；缺失、损坏或不可写不会禁用 GPU。

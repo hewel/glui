@@ -38,7 +38,7 @@ pub(in crate::app) struct Input {
     reveal: bool,
     ime: ImeState,
     editors: HashMap<NodeId, Editor>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: keyboard::Clipboard,
     size: Option<(u32, u32)>,
     playback: Option<PlaybackInput>,
     silent_hover: bool,
@@ -116,7 +116,7 @@ impl Input {
                 event,
                 is_synthetic: false,
                 ..
-            } => self.key(app, window, &event)?,
+            } => self.key(app, Some(window), &event)?,
             WindowEvent::Ime(event) => self.ime_event(app, event)?,
             event => return self.pointer_event(app, window, event),
         };
@@ -222,7 +222,14 @@ impl Input {
         }
         self.restore_playback(app, window);
         let cancelled = self.reconcile_pointer(app, window.scale_factor())?;
+        let changed = self.settle_focus(app, Some(window))?;
+        let previous_press = app.pressed;
+        self.update_pressed(app);
+        self.sync_ime(app, window);
+        Ok(cancelled || changed || previous_press != app.pressed)
+    }
 
+    fn settle_focus(&mut self, app: &mut App, window: Option<&dyn Window>) -> Result<bool> {
         let previous = self.announced_focus;
         let mut visited = Vec::new();
         loop {
@@ -236,7 +243,9 @@ impl Input {
                 if let Some(editor) = self.editors.get_mut(&old) {
                     editor.end_group();
                 }
-                self.ime.reset(app, window);
+                if let Some(window) = window {
+                    self.ime.reset(app, window);
+                }
                 app.dispatch(old, "blur", "")?;
             } else if let Some(id) = next {
                 if visited.contains(&id) {
@@ -253,10 +262,63 @@ impl Input {
         if let Some(id) = app.focused {
             self.sync_editor(app, id);
         }
-        let previous_press = app.pressed;
-        self.update_pressed(app);
-        self.sync_ime(app, window);
-        Ok(cancelled || previous != self.announced_focus || previous_press != app.pressed)
+        Ok(previous != self.announced_focus)
+    }
+
+    pub(in crate::app) fn headless() -> Self {
+        Self {
+            active: true,
+            clipboard: keyboard::Clipboard::Memory(None),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::app) fn settle_headless(&mut self, app: &mut App) -> Result<()> {
+        if !app.tools.paused() {
+            self.settle_focus(app, None)?;
+            if self.reveal {
+                prepare_pointer(app, None, true);
+                self.reveal_focus(app);
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::app) fn focus_headless(
+        &mut self,
+        app: &mut App,
+        target: Option<NodeId>,
+    ) -> Result<()> {
+        if let Some(id) = target
+            && !focus::can_focus(&app.scene, id)
+        {
+            bail!("focus target is not available");
+        }
+        self.request_focus(app, target);
+        self.settle_headless(app)
+    }
+
+    pub(in crate::app) fn selection(&self, app: &App, id: NodeId) -> Option<(usize, usize)> {
+        let node = app.scene.node(id)?;
+        node.input.as_ref()?;
+        if super::super::access::is_private(&app.scene, id) {
+            return None;
+        }
+        let end = node.text.len();
+        Some(
+            self.editors
+                .get(&id)
+                .filter(|e| e.text() == node.text)
+                .map_or((end, end), Editor::selection),
+        )
+    }
+
+    pub(in crate::app) fn fill(&mut self, app: &mut App, id: NodeId, value: &str) -> Result<()> {
+        if !app.scene.node(id).is_some_and(|node| node.input.is_some()) {
+            bail!("stale input target");
+        }
+        self.edit(app, id, |editor, mode| editor.fill(value, mode))?;
+        Ok(())
     }
 
     fn request_focus(&mut self, app: &mut App, target: Option<NodeId>) {
@@ -338,9 +400,8 @@ impl Input {
                 return false;
             }
             if all {
-                editor.select_all();
-            }
-            if value.is_empty() {
+                editor.fill(value, mode)
+            } else if value.is_empty() {
                 editor.cut_selection(mode)
             } else {
                 editor.insert(value, mode, Edit::Separate)

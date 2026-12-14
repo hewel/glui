@@ -2,19 +2,97 @@ use super::super::editor::{Edit, Editor, Mode, Move};
 use super::super::focus;
 use super::super::pointer::Position;
 use super::pointer::{context_menu, pointer_data};
-use super::{Input, activate, has_handler, prepare};
+use super::{Input, activate, has_handler, prepare_pointer};
 use crate::app::{App, NodeId, Scene};
 use anyhow::Result;
 use std::collections::HashMap;
 use winit::event::{ElementState, KeyEvent};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyLocation, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey};
 use winit::window::Window;
 
+#[derive(Default)]
+pub(super) enum Clipboard {
+    #[default]
+    Unopened,
+    System(arboard::Clipboard),
+    Memory(Option<String>),
+}
+
+impl Clipboard {
+    fn open(&mut self) -> &mut Self {
+        if matches!(self, Self::Unopened) {
+            match arboard::Clipboard::new() {
+                Ok(clipboard) => *self = Self::System(clipboard),
+                Err(error) => eprintln!("Clipboard unavailable: {error}"),
+            }
+        }
+        self
+    }
+
+    fn write(&mut self, text: String) -> bool {
+        match self.open() {
+            Self::System(clipboard) => clipboard.set_text(text).is_ok(),
+            Self::Memory(value) => {
+                *value = Some(text);
+                true
+            }
+            Self::Unopened => false,
+        }
+    }
+
+    fn read(&mut self) -> Option<String> {
+        match self.open() {
+            Self::System(clipboard) => clipboard.get_text().ok(),
+            Self::Memory(value) => value.clone(),
+            Self::Unopened => None,
+        }
+    }
+}
+
 impl Input {
+    pub(in crate::app) fn press(&mut self, app: &mut App, mut key: &str) -> Result<()> {
+        let mut modifiers = ModifiersState::empty();
+        while let Some((prefix, rest)) = key.split_once('+') {
+            modifiers |= match prefix {
+                "Ctrl" => ModifiersState::CONTROL,
+                "Alt" => ModifiersState::ALT,
+                "Shift" => ModifiersState::SHIFT,
+                "Meta" => ModifiersState::META,
+                _ => break,
+            };
+            key = rest;
+        }
+        let key = if key == "Space" { " " } else { key };
+        let logical_key: Key = key
+            .parse::<NamedKey>()
+            .map(Key::Named)
+            .unwrap_or_else(|_| Key::Character(key.into()));
+        let mut event = KeyEvent {
+            physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+            text: match &logical_key {
+                Key::Character(text) => Some(text.clone()),
+                _ => None,
+            },
+            key_without_modifiers: logical_key.clone(),
+            logical_key,
+            location: KeyLocation::Standard,
+            state: ElementState::Pressed,
+            repeat: false,
+            text_with_all_modifiers: None,
+        };
+        self.modifiers = modifiers;
+        self.key(app, None, &event)?;
+        self.settle_headless(app)?;
+        event.state = ElementState::Released;
+        self.key(app, None, &event)?;
+        self.modifiers = ModifiersState::empty();
+        self.settle_headless(app)
+    }
+
     pub(super) fn key(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
+        window: Option<&dyn Window>,
         event: &KeyEvent,
     ) -> Result<bool> {
         let (active, modifiers) = self
@@ -56,7 +134,7 @@ impl Input {
                 && (self.scrollbar_drag.is_some() || !self.pointer.pressed.is_empty())
             {
                 self.intercepted.push(event.physical_key);
-                self.cancel_pointer(app, window.scale_factor())?;
+                self.cancel_pointer(app, window.map_or(1.0, Window::scale_factor))?;
                 return Ok(true);
             }
             if matches!(
@@ -86,7 +164,13 @@ impl Input {
         Ok(true)
     }
 
-    fn default_key(&mut self, app: &mut App, window: &dyn Window, event: &KeyEvent) -> Result<()> {
+    fn default_key(
+        &mut self,
+        app: &mut App,
+        window: Option<&dyn Window>,
+        event: &KeyEvent,
+    ) -> Result<()> {
+        let scale = || window.map_or(1.0, Window::scale_factor);
         let key = event.logical_key.as_ref();
         if key == Key::Named(NamedKey::Tab)
             && !self.modifiers.control_key()
@@ -110,9 +194,9 @@ impl Input {
             && (key == Key::Named(NamedKey::ContextMenu)
                 || (key == Key::Named(NamedKey::F10) && self.modifiers.shift_key()))
         {
-            prepare(app, window, self.active);
+            prepare_pointer(app, window, self.active);
             let (x, y) = app.painter.center(id);
-            context_menu(app, id, Position::new(x, y), window.scale_factor())?;
+            context_menu(app, id, Position::new(x, y), scale())?;
             return Ok(());
         }
         if is_input {
@@ -133,13 +217,13 @@ impl Input {
             && !self.modifiers.alt_key()
             && !self.modifiers.meta_key()
         {
-            prepare(app, window, self.active);
+            prepare_pointer(app, window, self.active);
             let (x, y) = app.painter.center(id);
-            let data = pointer_data(app, id, Position::new(x, y), window.scale_factor());
+            let data = pointer_data(app, id, Position::new(x, y), scale());
             activate(app, id, "click", &data)?;
         } else {
-            let line = 40.0 * window.scale_factor();
-            let page = f64::from(window.surface_size().height) * 0.9;
+            let line = 40.0 * scale();
+            let page = f64::from(window.map_or(app.size.1, |w| w.surface_size().height)) * 0.9;
             let (dx, dy) = match key {
                 Key::Named(NamedKey::ArrowUp) => (0.0, -line),
                 Key::Named(NamedKey::ArrowDown) => (0.0, line),
@@ -149,7 +233,7 @@ impl Input {
                 Key::Named(NamedKey::PageDown) => (0.0, page),
                 _ => return Ok(()),
             };
-            prepare(app, window, self.active);
+            prepare_pointer(app, window, self.active);
             let Some(visible) = app.painter.visible_rect(id) else {
                 return Ok(());
             };
@@ -164,23 +248,20 @@ impl Input {
     fn editor_key(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
+        window: Option<&dyn Window>,
         id: NodeId,
         event: &KeyEvent,
     ) -> Result<()> {
         let modifiers = self.modifiers;
         let extend = modifiers.shift_key();
         let alt_graph = modifiers.control_key() && modifiers.alt_key() && !modifiers.meta_key();
-        let primary = if cfg!(target_os = "macos") {
+        let mac = cfg!(target_os = "macos") && window.is_some();
+        let primary = if mac {
             modifiers.meta_key()
         } else {
             modifiers.control_key() && !alt_graph
         };
-        let word = if cfg!(target_os = "macos") {
-            modifiers.alt_key()
-        } else {
-            primary
-        };
+        let word = if mac { modifiers.alt_key() } else { primary };
         let key = event.logical_key.as_ref();
         if primary {
             match event.key_without_modifiers.as_ref() {
@@ -203,9 +284,7 @@ impl Input {
                         })
                         .map(|(editor, _)| editor.selected_text().to_owned());
                     if let Some(selected) = selected
-                        && self
-                            .clipboard()
-                            .is_some_and(|clipboard| clipboard.set_text(selected).is_ok())
+                        && self.clipboard.write(selected)
                         && cut
                     {
                         self.edit(app, id, Editor::cut_selection)?;
@@ -213,10 +292,7 @@ impl Input {
                     return Ok(());
                 }
                 Key::Character("v" | "V") => {
-                    if let Some(text) = self
-                        .clipboard()
-                        .and_then(|clipboard| clipboard.get_text().ok())
-                    {
+                    if let Some(text) = self.clipboard.read() {
                         self.edit(app, id, |editor, mode| {
                             editor.insert(&text, mode, Edit::Separate)
                         })?;
@@ -236,12 +312,8 @@ impl Input {
             }
         }
         let movement = match key {
-            Key::Named(NamedKey::ArrowLeft) if primary && cfg!(target_os = "macos") => {
-                Some(Move::Start)
-            }
-            Key::Named(NamedKey::ArrowRight) if primary && cfg!(target_os = "macos") => {
-                Some(Move::End)
-            }
+            Key::Named(NamedKey::ArrowLeft) if primary && mac => Some(Move::Start),
+            Key::Named(NamedKey::ArrowRight) if primary && mac => Some(Move::End),
             Key::Named(NamedKey::ArrowLeft) => Some(if word {
                 Move::PreviousWord
             } else {
@@ -250,12 +322,8 @@ impl Input {
             Key::Named(NamedKey::ArrowRight) => {
                 Some(if word { Move::NextWord } else { Move::Next })
             }
-            Key::Named(NamedKey::ArrowUp) if primary && cfg!(target_os = "macos") => {
-                Some(Move::DocumentStart)
-            }
-            Key::Named(NamedKey::ArrowDown) if primary && cfg!(target_os = "macos") => {
-                Some(Move::DocumentEnd)
-            }
+            Key::Named(NamedKey::ArrowUp) if primary && mac => Some(Move::DocumentStart),
+            Key::Named(NamedKey::ArrowDown) if primary && mac => Some(Move::DocumentEnd),
             Key::Named(NamedKey::ArrowUp) => Some(Move::Line(-1)),
             Key::Named(NamedKey::ArrowDown) => Some(Move::Line(1)),
             Key::Named(NamedKey::Home) => Some(if primary {
@@ -274,7 +342,7 @@ impl Input {
             let visual = match movement {
                 Move::DocumentStart | Move::DocumentEnd => None,
                 _ => {
-                    prepare(app, window, self.active);
+                    prepare_pointer(app, window, self.active);
                     self.editors.get(&id).and_then(|editor| {
                         let (direction, word) = match movement {
                             Move::Line(lines) => {
@@ -316,16 +384,6 @@ impl Input {
             }
         }
         Ok(())
-    }
-
-    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
-        if self.clipboard.is_none() {
-            match arboard::Clipboard::new() {
-                Ok(clipboard) => self.clipboard = Some(clipboard),
-                Err(error) => eprintln!("Clipboard unavailable: {error}"),
-            }
-        }
-        self.clipboard.as_mut()
     }
 
     pub(super) fn edit(

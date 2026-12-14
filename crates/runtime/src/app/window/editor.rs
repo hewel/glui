@@ -201,6 +201,15 @@ impl Editor {
         self.set_selection(anchor, position);
     }
 
+    pub(super) fn fill(&mut self, value: &str, mode: Mode) -> bool {
+        self.select_all();
+        if value.is_empty() {
+            self.cut_selection(mode)
+        } else {
+            self.insert(value, mode, Edit::Separate)
+        }
+    }
+
     pub(super) fn insert(&mut self, value: &str, mode: Mode, edit: Edit) -> bool {
         let value = clean(value, mode);
         !value.is_empty() && self.replace(self.current.range(), &value, mode, edit)

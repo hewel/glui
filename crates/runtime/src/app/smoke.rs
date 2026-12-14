@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 
+use super::window::input::{Input, activate};
 use super::{App, Headless, Kind, NodeId, Scene, access};
 
 mod fixture;
@@ -86,28 +87,74 @@ fn named(app: &App, name: &str) -> Result<NodeId> {
         .with_context(|| format!("missing control #{name}"))
 }
 
-fn focus(app: &mut App, target: Option<NodeId>) -> Result<()> {
-    if target != app.focused {
-        if let Some(id) = app.focused.take() {
-            app.dispatch(id, "blur", "")?;
+pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Result<()> {
+    let (target, expected) = arg
+        .split_once(" | ")
+        .context("expected target | assertion")?;
+    match action {
+        "selection" => {
+            let (anchor, caret) = expected
+                .split_once("..")
+                .context("expected anchor..caret")?;
+            let actual = input
+                .selection(app, named(app, target)?)
+                .context("no public editor")?;
+            ensure!(
+                actual == (anchor.parse()?, caret.parse()?),
+                "#{target}: selection is {}..{}, expected {expected}",
+                actual.0,
+                actual.1
+            );
         }
-        if let Some(id) = target {
-            ensure!(!app.scene.blocked(id), "focus target is not available");
-            app.focused = Some(id);
-            app.dispatch(id, "focus", "")?;
+        "scroll_pos" => {
+            let (x, y) = expected.split_once(',').context("expected x,y")?;
+            let (actual, _) = app
+                .painter
+                .access_scroll(named(app, target)?)
+                .context("not scrollable")?;
+            ensure!(
+                (actual.x, actual.y) == (x.parse()?, y.parse()?),
+                "#{target}: scroll is {},{}, expected {expected}",
+                actual.x,
+                actual.y
+            );
         }
-    }
-    Ok(())
-}
-
-fn activate(app: &mut App, id: NodeId) -> Result<()> {
-    let name = if app.scene.node(id).is_some_and(|n| n.kind == Kind::Input) {
-        "submit"
-    } else {
-        "click"
-    };
-    if !app.dispatch(id, name, "")? && app.scene.node(id).is_some_and(|n| n.click.is_some()) {
-        app.activate(id)?;
+        _ => {
+            let tree = access::snapshot(app);
+            let mut fields = expected.split(" | ");
+            let name = fields.next().unwrap();
+            let mut disabled = None;
+            let mut expanded = None;
+            let mut selected = None;
+            let mut focused = None;
+            let mut value = None;
+            for field in fields {
+                let (key, data) = field.split_once('=').context("expected property=value")?;
+                match key {
+                    "disabled" => disabled = Some(data.parse::<bool>()?),
+                    "expanded" => expanded = Some(data.parse::<bool>()?),
+                    "selected" => selected = Some(data.parse::<bool>()?),
+                    "focused" => focused = Some(data.parse::<bool>()?),
+                    "value" => value = Some(data.replace("\\n", "\n")),
+                    _ => bail!("unknown accessibility property {key}"),
+                }
+            }
+            let found = access::query(&tree, |node, has_focus| {
+                (name == "*" || node.label().unwrap_or_default() == name)
+                    && (action != "a11y_focused" || has_focus)
+                    && focused.is_none_or(|v| has_focus == v)
+                    && disabled.is_none_or(|v| node.is_disabled() == v)
+                    && expanded.is_none_or(|v| node.is_expanded() == Some(v))
+                    && selected.is_none_or(|v| node.is_selected() == Some(v))
+                    && value.as_deref().is_none_or(|v| node.value() == Some(v))
+                    && (target == "*" || format!("{:?}", node.role()) == target)
+            })
+            .next();
+            ensure!(
+                found.is_some(),
+                "no matching accessible node: {action} {arg}"
+            );
+        }
     }
     Ok(())
 }
@@ -171,6 +218,10 @@ pub(super) fn run(
     app.event("open", "")?;
     step_frame(&mut app, &mut elapsed)?;
     settled(&mut app, false)?;
+    let mut input = Input::headless();
+    if matches!(mode, Headless::Smoke(Some(_))) {
+        input.settle_headless(&mut app)?;
+    }
     let mut renderer = VelloCpuImageRenderer::new(app.size.0, app.size.1);
     renderer.set_glyph_caching(true);
     let mut pixels = Vec::new();
@@ -257,6 +308,8 @@ pub(super) fn run(
             app.event("open", "")?;
             step_frame(&mut app, &mut elapsed)?;
             settled(&mut app, false)?;
+            input = Input::headless();
+            input.settle_headless(&mut app)?;
             renderer.resize(app.size.0, app.size.1);
             paint(&mut app, &mut renderer, &mut pixels);
             println!("{step}");
@@ -321,7 +374,7 @@ pub(super) fn run(
                     for _ in 0..count {
                         let id = named(&app, name)?;
                         ensure!(!app.scene.blocked(id), "blocked control");
-                        activate(&mut app, id)?;
+                        activate(&mut app, id, "click", "")?;
                     }
                 }
                 "rewind" => app.rewind(arg.parse()?)?,
@@ -330,7 +383,7 @@ pub(super) fn run(
                 "recover" => {
                     let (name, reason) = arg.split_once(" | ").context("expected ID | reason")?;
                     let id = named(&app, name)?;
-                    let error = activate(&mut app, id)
+                    let error = activate(&mut app, id, "click", "")
                         .err()
                         .context("expected runtime error")?;
                     ensure!(
@@ -354,6 +407,9 @@ pub(super) fn run(
                     );
                     return Ok(());
                 }
+                "a11y" | "a11y_focused" | "selection" | "scroll_pos" => {
+                    return semantic(&app, &input, action, arg);
+                }
                 "focused" => {
                     ensure!(app.focused == Some(named(&app, arg)?), "wrong focus target");
                     return Ok(());
@@ -361,16 +417,16 @@ pub(super) fn run(
                 "focus" | "blur" => {
                     let id = named(&app, arg)?;
                     if action == "focus" {
-                        focus(&mut app, Some(id))?;
+                        input.focus_headless(&mut app, Some(id))?;
                     } else {
                         ensure!(app.focused == Some(id), "not focused");
-                        focus(&mut app, None)?;
+                        input.focus_headless(&mut app, None)?;
                     }
                 }
                 "click_id" => {
                     let id = named(&app, arg)?;
                     hit(&mut app, id)?;
-                    activate(&mut app, id)?;
+                    activate(&mut app, id, "click", "")?;
                 }
                 "key" | "input_at" | "event" | "platform" => {
                     let (name, value) = arg.split_once(" | ").context("expected name | value")?;
@@ -380,17 +436,11 @@ pub(super) fn run(
                         app.event(name, value)?;
                     } else {
                         let id = named(&app, name)?;
-                        focus(&mut app, Some(id))?;
+                        input.focus_headless(&mut app, Some(id))?;
                         if action == "input_at" {
-                            app.input(id, value.to_owned())?;
+                            input.fill(&mut app, id, value)?;
                         } else {
-                            if !app.dispatch(id, "key_down", value)? {
-                                app.event("key", value)?;
-                                if matches!(value, "Enter" | "Space") && !app.scene.blocked(id) {
-                                    activate(&mut app, id)?;
-                                }
-                            }
-                            app.dispatch(id, "key_up", value)?;
+                            input.press(&mut app, value)?;
                         }
                     }
                 }
@@ -403,7 +453,7 @@ pub(super) fn run(
                         .with_context(|| format!("missing button: {arg}"))?
                         .id;
                     hit(&mut app, id)?;
-                    activate(&mut app, id)?;
+                    activate(&mut app, id, "click", "")?;
                 }
                 "input" | "submit" => {
                     let id = app
@@ -415,9 +465,9 @@ pub(super) fn run(
                         .id;
                     hit(&mut app, id)?;
                     if action == "input" {
-                        app.input(id, arg.to_owned())?;
+                        input.fill(&mut app, id, arg)?;
                     } else {
-                        activate(&mut app, id)?;
+                        activate(&mut app, id, "submit", "")?;
                     }
                 }
                 "image" => {
@@ -480,6 +530,7 @@ pub(super) fn run(
             if !matches!(action, "wait" | "await_idle") {
                 step_frame(&mut app, &mut elapsed)?;
             }
+            input.settle_headless(&mut app)?;
             paint(&mut app, &mut renderer, &mut pixels);
             Ok(())
         };

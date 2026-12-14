@@ -43,7 +43,7 @@ impl Input {
                 is_synthetic: false,
                 ..
             } => {
-                let changed = self.key(app, window, &event)?;
+                let changed = self.key(app, Some(window), &event)?;
                 if !app.tools.paused() {
                     self.restore_playback(app, window);
                 }

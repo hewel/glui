@@ -162,12 +162,7 @@ impl Bridge {
             self.published = next;
             TreeUpdate {
                 nodes,
-                tree: initial.then(|| {
-                    let mut tree = TreeInfo::new(ROOT);
-                    tree.toolkit_name = Some("Glui".into());
-                    tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
-                    tree
-                }),
+                tree: initial.then(tree_info),
                 tree_id: TreeId::ROOT,
                 focus: snapshot.focus,
             }
@@ -193,6 +188,41 @@ impl Bridge {
             Some(PendingAction { request, selection })
         })
     }
+}
+
+fn tree_info() -> TreeInfo {
+    let mut tree = TreeInfo::new(ROOT);
+    tree.toolkit_name = Some("Glui".into());
+    tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
+    tree
+}
+
+/// Full logical-pixel tree for a prepared headless frame, without a native bridge.
+pub(super) fn snapshot(app: &App) -> TreeUpdate {
+    let snapshot = build(
+        &app.scene,
+        &app.painter,
+        &app.title,
+        app.focused,
+        Rect::new(0., 0., app.size.0.into(), app.size.1.into()),
+        1.,
+        &mut text::Runs::default(),
+    );
+    TreeUpdate {
+        nodes: snapshot.nodes,
+        tree: Some(tree_info()),
+        tree_id: TreeId::ROOT,
+        focus: snapshot.focus,
+    }
+}
+
+pub(super) fn query(
+    tree: &TreeUpdate,
+    matches: impl Fn(&Semantic, bool) -> bool,
+) -> impl Iterator<Item = (SemanticId, &Semantic)> {
+    tree.nodes
+        .iter()
+        .filter_map(move |(id, node)| matches(node, *id == tree.focus).then_some((*id, node)))
 }
 
 struct Snapshot {

@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(next, 0);
     }
 
-    fn editor_package() -> Package {
+    pub(super) fn editor_package() -> Package {
         let function = |name: &str, arity, code| Function {
             name: name.into(),
             arity,
