@@ -2,16 +2,17 @@
 //// print submitted URLs, header values or bodies.
 
 import api/response
-import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
-import glui/style as s
-import glui/theme
-import glui/subscription
 import glui
 import glui/components as c
+import glui/effect.{type Effect}
+import glui/i18n
+import glui/style as s
+import glui/subscription
+import glui/theme
 
 /// Initial HTTP workbench window.
 pub const window = #("HTTP 客户端", 1100, 740)
@@ -368,7 +369,15 @@ fn request_view(model: Model) -> glui.Node(Msg) {
     c.row([
       c.column([
         c.label("方法"),
-        c.select("method", "HTTP 方法", methods(), model.method, False, SetMethod),
+        c.select_localized(
+          i18n.chinese(),
+          "method",
+          "HTTP 方法",
+          methods(),
+          model.method,
+          False,
+          SetMethod,
+        ),
       ])
         |> glui.style([s.w(27), s.gap(1)]),
       c.column([
@@ -486,8 +495,17 @@ fn response_view(state: RequestState) -> glui.Node(Msg) {
   let children = case state {
     Ready -> [muted("发送请求后，这里会显示状态码和响应正文。")]
     Running(_, _) -> [c.badge("正在等待响应…", c.Info) |> glui.role("status")]
-    Cancelled -> [c.alert(c.Neutral, "已取消等待", "服务器可能已经收到请求。可修改请求并再次发送。")]
-    Failed(title, help) -> [c.alert(c.Danger, title, help)]
+    Cancelled -> [
+      c.alert_localized(
+        i18n.chinese(),
+        c.Neutral,
+        "已取消等待",
+        "服务器可能已经收到请求。可修改请求并再次发送。",
+      ),
+    ]
+    Failed(title, help) -> [
+      c.alert_localized(i18n.chinese(), c.Danger, title, help),
+    ]
     Finished(code, body) -> {
       let #(status, failure) = response.status(code)
       [

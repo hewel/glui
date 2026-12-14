@@ -1,14 +1,15 @@
-import glui/effect.{type Effect}
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import glui/style as s
-import glui/theme
-import glui/subscription
 import glui
 import glui/components as c
+import glui/effect.{type Effect}
+import glui/i18n
 import glui/native
+import glui/style as s
+import glui/subscription
+import glui/theme
 import glui/window as desktop
 
 pub const window = #("桌面工作台", 860, 730)
@@ -78,13 +79,13 @@ pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
   subscription.batch([
     desktop.on_id(WindowId),
     desktop.on_opened(Opened),
-    desktop.on_display(Display),
-    desktop.on_displays(Displays),
-    desktop.on_file_drop(Dropped),
+    desktop.on_display_localized(i18n.chinese(), Display),
+    desktop.on_displays_localized(i18n.chinese(), Displays),
+    desktop.on_file_drop_localized(i18n.chinese(), Dropped),
     desktop.on_menu(Action),
     desktop.on_tray(Action),
     desktop.on_shortcut(ShortcutUsed),
-    desktop.on_shortcut_registered(ShortcutRegistered),
+    desktop.on_shortcut_registered_localized(i18n.chinese(), ShortcutRegistered),
     desktop.on_error(Failed),
     subscription.platform("shortcut_unregistered", ShortcutReleased),
     subscription.platform("menu_set", fn(_) { Report("系统菜单已安装。") }),
@@ -165,7 +166,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Picked(Error(error))
     | Copied(Error(error))
     | Pasted(Error(error))
-    | NativeDone(_, Error(error)) -> failed(model, effect.error_message(error))
+    | NativeDone(_, Error(error)) ->
+      failed(model, effect.error_message_localized(i18n.chinese(), error))
     Copy ->
       case model.files {
         [first, ..] -> #(model, effect.write_clipboard(first, Copied))

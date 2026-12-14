@@ -1,12 +1,13 @@
 //// Native window chrome, display information and desktop integration.
 
-import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import glui/subscription.{type Subscription}
 import glui
+import glui/effect.{type Effect}
+import glui/i18n
 import glui/json
+import glui/subscription.{type Subscription}
 
 /// A native action. IDs are unique within a menu or tray and use the same characters as window IDs.
 pub type MenuItem {
@@ -85,11 +86,13 @@ pub fn open(id: String) -> Effect(msg) {
 pub fn send(target: String, channel: String, payload: String) -> Effect(msg) {
   effect.window(
     "send",
-    json.encode(json.Array([
-      json.String(target),
-      json.String(channel),
-      json.String(payload),
-    ])),
+    json.encode(
+      json.Array([
+        json.String(target),
+        json.String(channel),
+        json.String(payload),
+      ]),
+    ),
   )
 }
 
@@ -223,8 +226,15 @@ pub fn on_opened(callback: fn(String) -> msg) -> Subscription(msg) {
 pub fn on_display(
   callback: fn(Result(Display, String)) -> msg,
 ) -> Subscription(msg) {
+  on_display_localized(i18n.english(), callback)
+}
+
+pub fn on_display_localized(
+  labels: i18n.Labels,
+  callback: fn(Result(Display, String)) -> msg,
+) -> Subscription(msg) {
   subscription.platform("display", fn(data) {
-    callback(parse(data, parse_display))
+    callback(parse(labels, data, parse_display))
   })
 }
 
@@ -232,8 +242,15 @@ pub fn on_display(
 pub fn on_displays(
   callback: fn(Result(List(Monitor), String)) -> msg,
 ) -> Subscription(msg) {
+  on_displays_localized(i18n.english(), callback)
+}
+
+pub fn on_displays_localized(
+  labels: i18n.Labels,
+  callback: fn(Result(List(Monitor), String)) -> msg,
+) -> Subscription(msg) {
   subscription.platform("displays", fn(data) {
-    callback(parse(data, decode_monitors))
+    callback(parse(labels, data, decode_monitors))
   })
 }
 
@@ -242,8 +259,15 @@ pub fn on_displays(
 pub fn on_file_drop(
   callback: fn(Result(List(String), String)) -> msg,
 ) -> Subscription(msg) {
+  on_file_drop_localized(i18n.english(), callback)
+}
+
+pub fn on_file_drop_localized(
+  labels: i18n.Labels,
+  callback: fn(Result(List(String), String)) -> msg,
+) -> Subscription(msg) {
   subscription.platform("file_drop", fn(data) {
-    callback(parse(data, decode_paths))
+    callback(parse(labels, data, decode_paths))
   })
 }
 
@@ -266,8 +290,15 @@ pub fn on_shortcut(callback: fn(String) -> msg) -> Subscription(msg) {
 pub fn on_shortcut_registered(
   callback: fn(Result(Shortcut, String)) -> msg,
 ) -> Subscription(msg) {
+  on_shortcut_registered_localized(i18n.english(), callback)
+}
+
+pub fn on_shortcut_registered_localized(
+  labels: i18n.Labels,
+  callback: fn(Result(Shortcut, String)) -> msg,
+) -> Subscription(msg) {
   subscription.platform("shortcut_registered", fn(data) {
-    callback(parse(data, parse_shortcut))
+    callback(parse(labels, data, parse_shortcut))
   })
 }
 
@@ -302,6 +333,7 @@ fn flag(value: Bool) -> String {
 }
 
 fn parse(
+  labels: i18n.Labels,
   data: String,
   decode: fn(json.Value) -> Result(a, Nil),
 ) -> Result(a, String) {
@@ -309,7 +341,7 @@ fn parse(
     Ok(value) ->
       case decode(value) {
         Ok(result) -> Ok(result)
-        Error(_) -> Error("Invalid native desktop response")
+        Error(_) -> Error(labels.invalid_desktop_response)
       }
     Error(message) -> Error(message)
   }

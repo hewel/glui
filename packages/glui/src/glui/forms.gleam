@@ -4,10 +4,11 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui/style as s
 import glui
 import glui/components as c
+import glui/i18n
 import glui/overlay/choices
+import glui/style as s
 
 /// A validation rule names the control to focus when its check fails.
 pub type Rule(model) {
@@ -171,7 +172,42 @@ pub fn combo_box(
   actions: LookupActions(value, msg),
   invalid invalid: Bool,
 ) -> glui.Node(msg) {
-  lookup_view(id, title, hint, empty, state, options, actions, invalid, True)
+  combo_box_localized(
+    i18n.english(),
+    id,
+    title,
+    hint,
+    empty,
+    state,
+    options,
+    actions,
+    invalid: invalid,
+  )
+}
+
+pub fn combo_box_localized(
+  labels: i18n.Labels,
+  id: String,
+  title: String,
+  hint: String,
+  empty: String,
+  state: Lookup,
+  options: List(c.Choice(value)),
+  actions: LookupActions(value, msg),
+  invalid invalid: Bool,
+) -> glui.Node(msg) {
+  lookup_view(
+    labels,
+    id,
+    title,
+    hint,
+    empty,
+    state,
+    options,
+    actions,
+    invalid,
+    True,
+  )
 }
 
 /// Render an AutoComplete. Enter commits a suggestion only after arrow navigation
@@ -186,10 +222,46 @@ pub fn auto_complete(
   actions: LookupActions(value, msg),
   invalid invalid: Bool,
 ) -> glui.Node(msg) {
-  lookup_view(id, title, hint, empty, state, options, actions, invalid, False)
+  auto_complete_localized(
+    i18n.english(),
+    id,
+    title,
+    hint,
+    empty,
+    state,
+    options,
+    actions,
+    invalid: invalid,
+  )
+}
+
+pub fn auto_complete_localized(
+  labels: i18n.Labels,
+  id: String,
+  title: String,
+  hint: String,
+  empty: String,
+  state: Lookup,
+  options: List(c.Choice(value)),
+  actions: LookupActions(value, msg),
+  invalid invalid: Bool,
+) -> glui.Node(msg) {
+  lookup_view(
+    labels,
+    id,
+    title,
+    hint,
+    empty,
+    state,
+    options,
+    actions,
+    invalid,
+    False,
+  )
 }
 
 fn lookup_view(
+  labels: i18n.Labels,
   id: String,
   title: String,
   hint: String,
@@ -259,13 +331,14 @@ fn lookup_view(
       |> glui.style([s.text_token("muted"), s.px(2), s.py(1), s.text_wrap()]),
     ]
     True, [_, ..] -> [
-      lookup_options(id, title, matches, highlight, state, actions),
+      lookup_options(labels, id, title, matches, highlight, state, actions),
     ]
   }
   c.column([editor, ..results]) |> glui.style([s.gap(1)])
 }
 
 fn lookup_options(
+  labels: i18n.Labels,
   id: String,
   title: String,
   options: List(c.Choice(value)),
@@ -283,7 +356,7 @@ fn lookup_options(
       c.row([
         c.compact_button(
           id <> "-previous",
-          "上一组",
+          labels.previous_group,
           c.Quiet,
           page == 0,
           lookup_page(options, state, page - 4, actions),
@@ -305,7 +378,7 @@ fn lookup_options(
           ]),
         c.compact_button(
           id <> "-next",
-          "下一组",
+          labels.next_group,
           c.Quiet,
           page + 4 >= count,
           lookup_page(options, state, page + 4, actions),

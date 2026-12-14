@@ -1,12 +1,123 @@
 import gleam/int
 import gleam/list
 import gleam/string
-import glui/subscription
 import glui
+import glui/subscription
 
 /// A locale tag; use `locale` to construct one from user or host preferences.
 pub opaque type Locale {
   Locale(tag: String, language: String, script: String)
+}
+
+/// Built-in widget text and accessible names. Pass to `*_localized` functions;
+/// `apply` sets language and direction but does not rewrite rendered strings.
+/// Override individual fields with `Labels(..english(), no_records: "No items")`.
+/// Templates use `format`: `{title}` for surfaces and columns, `{title}` and
+/// `{value}` for controls, and `{title}` and `{message}` for notifications.
+pub type Labels {
+  Labels(
+    select_placeholder: String,
+    control_value: String,
+    breadcrumb: String,
+    notification: String,
+    close_notification: String,
+    close_surface: String,
+    previous_group: String,
+    next_group: String,
+    no_records: String,
+    data_rows: String,
+    select: String,
+    sort: String,
+    sort_ascending: String,
+    sort_descending: String,
+    resize_column: String,
+    pagination: String,
+    first_page: String,
+    previous_page: String,
+    next_page: String,
+    last_page: String,
+    empty_tree: String,
+    not_found: String,
+    invalid_path: String,
+    permission_denied: String,
+    timeout: String,
+    already_exists: String,
+    invalid_desktop_response: String,
+  )
+}
+
+/// The default catalog for widgets and errors.
+pub fn english() -> Labels {
+  Labels(
+    select_placeholder: "Please select",
+    control_value: "{title}: {value}",
+    breadcrumb: "Breadcrumb navigation",
+    notification: "{title}. {message}",
+    close_notification: "Close notification",
+    close_surface: "Close {title}",
+    previous_group: "Previous group",
+    next_group: "Next group",
+    no_records: "No records",
+    data_rows: "Data rows",
+    select: "Select",
+    sort: "{title}, toggle sort",
+    sort_ascending: "{title}, ascending, toggle sort",
+    sort_descending: "{title}, descending, toggle sort",
+    resize_column: "Resize {title} column using the left and right arrow keys",
+    pagination: "Pagination",
+    first_page: "First page",
+    previous_page: "Previous page",
+    next_page: "Next page",
+    last_page: "Last page",
+    empty_tree: "No folders",
+    not_found: "Not found",
+    invalid_path: "Invalid path",
+    permission_denied: "Permission denied",
+    timeout: "Request timed out",
+    already_exists: "Already exists",
+    invalid_desktop_response: "Invalid native desktop response",
+  )
+}
+
+/// Simplified Chinese widget and error messages.
+pub fn chinese() -> Labels {
+  Labels(
+    select_placeholder: "请选择",
+    control_value: "{title}：{value}",
+    breadcrumb: "面包屑导航",
+    notification: "{title}。{message}",
+    close_notification: "关闭通知",
+    close_surface: "关闭 {title}",
+    previous_group: "上一组",
+    next_group: "下一组",
+    no_records: "没有记录",
+    data_rows: "数据行",
+    select: "选择",
+    sort: "{title}，切换排序",
+    sort_ascending: "{title}，升序，切换排序",
+    sort_descending: "{title}，降序，切换排序",
+    resize_column: "调整{title}列宽；使用左右方向键",
+    pagination: "分页",
+    first_page: "首页",
+    previous_page: "上一页",
+    next_page: "下一页",
+    last_page: "末页",
+    empty_tree: "没有目录",
+    not_found: "未找到",
+    invalid_path: "路径无效",
+    permission_denied: "权限不足",
+    timeout: "请求超时",
+    already_exists: "已存在",
+    invalid_desktop_response: "原生桌面响应无效",
+  )
+}
+
+/// Match the primary language, falling back to English for unsupported locales.
+pub fn labels(value: Locale) -> Labels {
+  case value.language {
+    "zh" -> chinese()
+    _ -> english()
+  }
 }
 
 /// Logical reading and layout direction.
@@ -96,7 +207,10 @@ pub fn apply(node: glui.Node(msg), value: Locale) -> glui.Node(msg) {
 }
 
 /// Override the reading direction of a subtree independently of its language.
-pub fn with_direction(node: glui.Node(msg), value: Direction) -> glui.Node(msg) {
+pub fn with_direction(
+  node: glui.Node(msg),
+  value: Direction,
+) -> glui.Node(msg) {
   glui.attr(node, "direction", case value {
     LeftToRight -> "ltr"
     RightToLeft -> "rtl"

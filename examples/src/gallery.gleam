@@ -1,4 +1,3 @@
-import glui/effect
 import gallery/forms.{muted}
 import gallery/specimens
 import gallery/state.{
@@ -7,10 +6,12 @@ import gallery/state.{
 }
 import gallery/workbench
 import gleam/option.{None, Some}
-import glui/style as s
-import glui/theme
 import glui
 import glui/components as c
+import glui/effect
+import glui/i18n
+import glui/style as s
+import glui/theme
 
 pub const window = #("组件库 · 评审工作台", 1168, 792)
 
@@ -44,7 +45,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     None -> [shell]
     Some(notice) -> [
       shell,
-      c.toast(
+      c.toast_localized(
+        i18n.chinese(),
         notice.tone,
         notice.title,
         notice.body,
@@ -114,7 +116,8 @@ fn page(model: Model) -> glui.Node(Msg) {
   c.column(case model.page {
     Workbench -> sections
     _ -> [
-      c.breadcrumb(
+      c.breadcrumb_localized(
+        i18n.chinese(),
         [#("breadcrumb-workbench", "评审工作台", Navigate(Workbench))],
         title,
       ),

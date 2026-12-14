@@ -1,17 +1,18 @@
-import glui/effect.{type Effect, type FileEntry}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import gleam/string
-import glui/style as s
-import glui/theme
-import glui/subscription
 import glui
 import glui/components as c
 import glui/data
+import glui/effect.{type Effect, type FileEntry}
+import glui/i18n
 import glui/native
+import glui/style as s
+import glui/subscription
+import glui/theme
 
 /// Native window title and initial size in logical pixels.
 pub const window = #("文件管理器", 1080, 720)
@@ -206,7 +207,7 @@ fn failure(
     effect.PermissionDenied -> "没有权限，请检查此应用的文件访问权限。"
     effect.NotFound -> "项目不存在，请刷新目录。"
     effect.AlreadyExists -> "同名项目已存在，原有内容没有更改。"
-    _ -> effect.error_message(error)
+    _ -> effect.error_message_localized(i18n.chinese(), error)
   }
   idle(Model(..model, status: Failed(operation <> "：" <> detail)))
 }

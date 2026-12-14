@@ -3,13 +3,14 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
-import grid/catalog.{type Record}
-import glui/style as s
-import glui/theme
-import glui/subscription
 import glui
 import glui/components as c
 import glui/data
+import glui/i18n
+import glui/style as s
+import glui/subscription
+import glui/theme
+import grid/catalog.{type Record}
 
 pub const window = #("组件库 · 城市档案", 1032, 724)
 
@@ -381,23 +382,26 @@ fn toolbar(model: Model) -> glui.Node(Msg) {
 fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
   case model.mode {
     DataGrid ->
-      data.data_grid(data.Grid(
-        id: "archive-grid",
-        window: windowed,
-        columns: columns(model),
-        sortable: ["number", "batch"],
-        sort: model.sort,
-        cursor: model.cursor,
-        focus: model.focus_rows,
-        load: fn(rank) {
-          let record = catalog.at(rank, model.sort)
-          data.GridRow(
-            data.Row(record.code, record),
-            set.contains(model.selected, record.index),
-          )
-        },
-        on_action: GridEvent,
-      ))
+      data.data_grid_localized(
+        i18n.chinese(),
+        data.Grid(
+          id: "archive-grid",
+          window: windowed,
+          columns: columns(model),
+          sortable: ["number", "batch"],
+          sort: model.sort,
+          cursor: model.cursor,
+          focus: model.focus_rows,
+          load: fn(rank) {
+            let record = catalog.at(rank, model.sort)
+            data.GridRow(
+              data.Row(record.code, record),
+              set.contains(model.selected, record.index),
+            )
+          },
+          on_action: GridEvent,
+        ),
+      )
       |> glui.label("档案数据网格")
     Table -> {
       let page = data.page(catalog.total, model.table_page, table_size)
@@ -406,7 +410,13 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
           let record = catalog.at(rank, model.sort)
           data.Row(record.code, record)
         })
-      data.table("archive-table", columns(model), rows) |> glui.label("档案分页表格")
+      data.table_localized(
+        i18n.chinese(),
+        "archive-table",
+        columns(model),
+        rows,
+      )
+      |> glui.label("档案分页表格")
     }
     List ->
       data.virtual_list(
@@ -427,7 +437,8 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       )
       |> browse_view(model, "档案卡片网格")
     Tree ->
-      data.tree_view(
+      data.tree_view_localized(
+        i18n.chinese(),
         "archive-tree",
         tree_roots(),
         set.contains(model.expanded, _),
@@ -608,7 +619,12 @@ fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       let page = data.page(catalog.total, model.table_page, table_size)
       #(
         range_label(page.start, page.end),
-        data.pagination("archive-page", page, OpenPage),
+        data.pagination_localized(
+          i18n.chinese(),
+          "archive-page",
+          page,
+          OpenPage,
+        ),
       )
     }
     Tree -> #(

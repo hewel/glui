@@ -1,16 +1,17 @@
-import glui/effect.{type Effect}
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui/style as s
-import glui/theme
-import glui/subscription
 import glui
 import glui/components as c
 import glui/data
+import glui/effect.{type Effect}
+import glui/i18n
 import glui/native
+import glui/style as s
+import glui/subscription
+import glui/theme
 
 /// Native window title and initial size in logical pixels.
 pub const window = #("SQLite 工作台", 1100, 760)
@@ -125,7 +126,7 @@ fn failure(
     effect.InvalidPath -> "请使用不包含目录的数据库名称。"
     effect.PermissionDenied -> "没有权限，请检查此应用的数据库访问权限或语句。"
     effect.Timeout -> "执行超时，请缩小查询范围后重试。"
-    _ -> effect.error_message(error)
+    _ -> effect.error_message_localized(i18n.chinese(), error)
   }
   idle(Model(..model, status: Failed(operation <> "：" <> reason)))
 }
@@ -518,7 +519,7 @@ fn result_table(model: Model, results: Results) -> glui.Node(Msg) {
     list.index_map(results.page.rows, fn(row, position) {
       data.Row(int.to_string(results.offset + position), row)
     })
-  data.table("db-results", columns, rows)
+  data.table_localized(i18n.chinese(), "db-results", columns, rows)
   |> glui.label("SQLite 查询结果表")
   |> glui.style([s.h_px(int.max(124, model.height - 464))])
 }

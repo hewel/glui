@@ -2,8 +2,9 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui/style as s
 import glui
+import glui/i18n
+import glui/style as s
 
 /// Logical pixels, relative to the associated node unless stated otherwise.
 pub type Point {
@@ -44,7 +45,9 @@ pub fn capture(
   node
   |> glui.attr("gesture_scope", "true")
   |> glui.on("drag_start", fn(data) { change(Began(sample(data))) })
-  |> glui.listen("drag", False, fn(data) { #(change(Moved(sample(data))), True) })
+  |> glui.listen("drag", False, fn(data) {
+    #(change(Moved(sample(data))), True)
+  })
   |> glui.on("drag_end", fn(data) { change(Ended(sample(data))) })
   |> glui.on("drag_cancel", fn(data) { change(Cancelled(sample(data))) })
 }
@@ -266,6 +269,26 @@ pub fn resize_handle(
   limits: Limits,
   change: fn(Resize) -> msg,
 ) -> glui.Node(msg) {
+  resize_handle_localized(
+    i18n.english(),
+    id,
+    label,
+    axis,
+    state,
+    limits,
+    change,
+  )
+}
+
+pub fn resize_handle_localized(
+  labels: i18n.Labels,
+  id: String,
+  label: String,
+  axis: Axis,
+  state: Resize,
+  limits: Limits,
+  change: fn(Resize) -> msg,
+) -> glui.Node(msg) {
   let #(area, grip) = case axis {
     Horizontal -> #([s.w(10), s.min_h(10)], [s.w_px(2), s.h(6)])
     Vertical -> #([s.h(10), s.min_w(10)], [s.w(6), s.h_px(2)])
@@ -278,7 +301,12 @@ pub fn resize_handle(
   ])
   |> glui.id(id)
   |> glui.role("separator")
-  |> glui.label(label <> "：" <> int.to_string(bounded.size))
+  |> glui.label(
+    i18n.format(labels.control_value, [
+      #("title", label),
+      #("value", int.to_string(bounded.size)),
+    ]),
+  )
   |> glui.tab_index(0)
   |> glui.style([
     s.center(),
@@ -350,9 +378,34 @@ pub fn split_pane(
   second: glui.Node(msg),
   change: fn(Resize) -> msg,
 ) -> glui.Node(msg) {
+  split_pane_localized(
+    i18n.english(),
+    id,
+    label,
+    axis,
+    state,
+    limits,
+    first,
+    second,
+    change,
+  )
+}
+
+pub fn split_pane_localized(
+  labels: i18n.Labels,
+  id: String,
+  label: String,
+  axis: Axis,
+  state: Resize,
+  limits: Limits,
+  first: glui.Node(msg),
+  second: glui.Node(msg),
+  change: fn(Resize) -> msg,
+) -> glui.Node(msg) {
   let low = int.max(0, limits.min)
   let pixels = int.clamp(state.size, low, int.max(low, limits.max))
-  let handle = resize_handle(id, label, axis, state, limits, change)
+  let handle =
+    resize_handle_localized(labels, id, label, axis, state, limits, change)
   let flexible =
     second |> glui.style([s.grow(), s.basis_px(0), s.min_w(0), s.min_h(0)])
   case axis {
@@ -425,7 +478,10 @@ pub type PanZoomEvent {
 
 /// Consume native two-finger pinch zoom when the platform delivers it.
 /// The change is in percentage points, positive for magnification.
-pub fn pinch_zoom(node: glui.Node(msg), change: fn(Int) -> msg) -> glui.Node(msg) {
+pub fn pinch_zoom(
+  node: glui.Node(msg),
+  change: fn(Int) -> msg,
+) -> glui.Node(msg) {
   glui.listen(node, "zoom", False, fn(data) {
     let assert Ok(step) = int.parse(data)
     #(change(step), True)

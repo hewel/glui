@@ -1,19 +1,20 @@
-import glui/effect
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import glui
+import glui/components as c
+import glui/effect
+import glui/forms
+import glui/forms/pickers as p
+import glui/i18n
+import glui/overlay as o
 import glui/style as s
+import glui/subscription
 import glui/theme
 import studio/state.{
   Accent, Calendar, Clock, Command, Context, Drawer, Help, Menu, Reset, Review,
 }
-import glui/subscription
-import glui
-import glui/components as c
-import glui/forms
-import glui/forms/pickers as p
-import glui/overlay as o
 
 pub const window = #("发布工作室", 1080, 780)
 
@@ -167,7 +168,8 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
     forms.field(
       "负责人",
       "从策展团队中选择。",
-      forms.combo_box(
+      forms.combo_box_localized(
+        i18n.chinese(),
         "studio-owner",
         "负责人",
         "搜索姓名",
@@ -188,7 +190,8 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
     forms.field(
       "地点",
       "可直接填写其他地点。",
-      forms.auto_complete(
+      forms.auto_complete_localized(
+        i18n.chinese(),
         "studio-venue",
         "地点",
         "搜索或填写地点",
@@ -275,7 +278,10 @@ fn picker_button(
   )
 }
 
-fn agenda(draft: state.Draft, issues: List(forms.Issue)) -> glui.Node(state.Msg) {
+fn agenda(
+  draft: state.Draft,
+  issues: List(forms.Issue),
+) -> glui.Node(state.Msg) {
   let add =
     c.compact_button(
       "studio-add-agenda",
@@ -434,7 +440,8 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
   let dismiss = o.Dismiss(state.Dismiss, Some(state.Dismiss), state.Ignore)
   case panel {
     Help ->
-      o.popover(
+      o.popover_localized(
+        i18n.chinese(),
         viewport,
         toolbar_anchor(toolbar_left, help_width),
         surface,
@@ -446,7 +453,8 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ],
       )
     Menu ->
-      o.dropdown_menu(
+      o.dropdown_menu_localized(
+        i18n.chinese(),
         viewport,
         toolbar_anchor(toolbar_left + help_width + toolbar_gap, ops_width),
         surface,
@@ -456,7 +464,8 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         state.Run,
       )
     Context(x, y) ->
-      o.context_menu(
+      o.context_menu_localized(
+        i18n.chinese(),
         viewport,
         x,
         y,
@@ -467,7 +476,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         state.Run,
       )
     Drawer ->
-      o.drawer(viewport, surface, dismiss, [
+      o.drawer_localized(i18n.chinese(), viewport, surface, dismiss, [
         c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
         muted(state.schedule(model.draft)),
         facts(model.draft),
@@ -476,7 +485,8 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ..list.map(forms.items(model.draft.agenda), fn(row) { muted(row.value) })
       ])
     Command ->
-      o.command_palette(
+      o.command_palette_localized(
+        i18n.chinese(),
         viewport,
         surface,
         dismiss,
@@ -492,7 +502,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ),
       )
     Calendar ->
-      o.dialog(viewport, surface, dismiss, [
+      o.dialog_localized(i18n.chinese(), viewport, surface, dismiss, [
         p.date_picker(
           "studio-day",
           p.CalendarLabels("发布日历", "上月", "下月", [
@@ -512,7 +522,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ),
       ])
     Clock ->
-      o.dialog(viewport, surface, dismiss, [
+      o.dialog_localized(i18n.chinese(), viewport, surface, dismiss, [
         p.time_picker(
           "studio-clock",
           p.ClockLabels("小时", "分钟", "请输入 0–23。", "请输入 0–59。"),
@@ -531,7 +541,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
           |> glui.style([s.start()]),
       ])
     Accent ->
-      o.dialog(viewport, surface, dismiss, [
+      o.dialog_localized(i18n.chinese(), viewport, surface, dismiss, [
         p.color_picker(
           "studio-color-value",
           "十六进制颜色",
@@ -551,17 +561,29 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
           |> glui.style([s.start()]),
       ])
     Review ->
-      o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
-        c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
-        muted(state.schedule(model.draft)),
-        facts(model.draft),
-        dialog_actions("studio-confirm", "确认应用", state.Confirm),
-      ])
+      o.dialog_localized(
+        i18n.chinese(),
+        viewport,
+        surface,
+        o.Dismiss(state.Dismiss, None, state.Ignore),
+        [
+          c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
+          muted(state.schedule(model.draft)),
+          facts(model.draft),
+          dialog_actions("studio-confirm", "确认应用", state.Confirm),
+        ],
+      )
     Reset ->
-      o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
-        muted("此操作会清空草稿修改，不会替换已应用的计划。"),
-        dialog_actions("studio-confirm-reset", "恢复默认", state.ConfirmReset),
-      ])
+      o.dialog_localized(
+        i18n.chinese(),
+        viewport,
+        surface,
+        o.Dismiss(state.Dismiss, None, state.Ignore),
+        [
+          muted("此操作会清空草稿修改，不会替换已应用的计划。"),
+          dialog_actions("studio-confirm-reset", "恢复默认", state.ConfirmReset),
+        ],
+      )
   }
 }
 

@@ -5,9 +5,10 @@ import gallery/state.{
 }
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import glui/style as s
 import glui
 import glui/components as c
+import glui/i18n
+import glui/style as s
 
 pub fn muted(value: String) -> glui.Node(msg) {
   c.text(value)
@@ -55,7 +56,8 @@ pub fn room(draft: Draft) -> glui.Node(Msg) {
   field(
     "会议地点",
     "按方向键浏览选项，按 Enter 确认。",
-    c.select(
+    c.select_localized(
+      i18n.chinese(),
       "review-room",
       "会议地点",
       [

@@ -1,8 +1,17 @@
+import gleam/bit_array
 import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
 import glui
+import glui/components as c
 import glui/data
+import glui/effect
+import glui/forms
+import glui/i18n
+import glui/overlay
 
 pub fn main() {
+  localization()
   let rows = [#("a", 10), #("b", 20), #("c", 30)]
   let window = data.variable_viewport(rows, 13, 17)
   // b is clipped by three pixels; c starts exactly at the bottom edge.
@@ -43,6 +52,175 @@ pub fn main() {
     == ["001", "1"]
   assert keys(data.variable_virtual_list("list", prepended, render, wheel))
     == ["b"]
+}
+
+fn localization() {
+  let en = i18n.english()
+  let zh = i18n.chinese()
+  list.each(["", "en-US", "fr"], fn(tag) {
+    assert i18n.labels(i18n.locale(tag)) == en
+  })
+  list.each(["zh", "zh-CN", "zh-Hans"], fn(tag) {
+    assert i18n.labels(i18n.locale(tag)) == zh
+  })
+  let custom =
+    i18n.Labels(
+      ..en,
+      select_placeholder: "Choose",
+      control_value: "{value} ({title})",
+    )
+  let state = c.select_state(0)
+  let select =
+    c.select_localized(custom, "s", "Color", [], state, False, fn(_) { Nil })
+  assert list.contains(copy(select), #("label", "Choose (Color)"))
+  assert effect.error_message(effect.Timeout) == "Request timed out"
+  assert effect.error_message_for(i18n.locale("zh-CN"), effect.Timeout)
+    == "请求超时"
+  assert effect.error_message_for(i18n.locale("zh"), effect.Io("detail"))
+    == "detail"
+
+  let grid =
+    data.Grid(
+      "g",
+      data.viewport(0, 0, 40, 20),
+      [data.Column("name", "Name", 160, glui.text)],
+      ["name"],
+      Some(data.Sort("name", data.Ascending)),
+      0,
+      False,
+      fn(_) { data.GridRow(data.Row("a", "A"), False) },
+      fn(_) { Nil },
+    )
+  let page = data.page(25, 1, 10)
+  let viewport = overlay.Viewport(640, 480)
+  let surface = overlay.Surface("d", "Settings", 300, 200)
+  let dismiss = overlay.Dismiss(Nil, None, Nil)
+  let options =
+    list.map(["A", "B", "C", "D", "E"], fn(id) { c.Choice(id, id, id, False) })
+  let actions = forms.LookupActions(fn(_) { Nil }, fn(_) { Nil }, Nil, Nil)
+  let lookup = forms.lookup("", True)
+  let defaults =
+    copy(
+      glui.column([
+        data.data_grid(grid),
+        data.pagination("p", page, ignore),
+        data.tree_view("t", [], fn(_) { False }, None, ignore),
+        c.breadcrumb([], "Home"),
+        c.toast(c.Info, "Saved", "Done", "close", Nil),
+        overlay.dialog(viewport, surface, dismiss, []),
+        c.select("s", "Color", [], state, False, ignore),
+        forms.repeat(forms.rows(["Item"]), fn(row) { glui.text(row.value) }),
+        forms.combo_box(
+          "b",
+          "Find",
+          "",
+          "",
+          lookup,
+          options,
+          actions,
+          invalid: False,
+        ),
+      ]),
+    )
+  list.each(defaults, fn(item) {
+    let text = string.replace(item.1, "–", "-")
+    assert bit_array.byte_size(bit_array.from_string(text)) == string.length(text)
+  })
+  expect_copy(defaults, "label", [
+    "Select",
+    "Name, ascending, toggle sort",
+    "Resize Name column using the left and right arrow keys",
+    "Data rows",
+    "Pagination",
+    "Breadcrumb navigation",
+    "Saved. Done",
+    "Close notification",
+    "Close Settings",
+    "Color: Please select",
+  ])
+  expect_copy(defaults, "text", [
+    "No records",
+    "No folders",
+    "Please select",
+    "Item",
+  ])
+  expect_copy(defaults, "button", [
+    "First page",
+    "Previous page",
+    "Next page",
+    "Last page",
+    "Previous group",
+    "Next group",
+  ])
+
+  let localized =
+    copy(
+      glui.column([
+        data.data_grid_localized(
+          zh,
+          data.Grid(..grid, sort: Some(data.Sort("name", data.Descending))),
+        ),
+        data.pagination_localized(zh, "p", page, ignore),
+        data.tree_view_localized(zh, "t", [], fn(_) { False }, None, ignore),
+        c.breadcrumb_localized(zh, [], "Home"),
+        c.toast_localized(zh, c.Info, "Saved", "Done", "close", Nil),
+        overlay.dialog_localized(zh, viewport, surface, dismiss, []),
+        c.select_localized(zh, "s", "Color", [], state, False, ignore),
+        forms.auto_complete_localized(
+          zh,
+          "b",
+          "Find",
+          "",
+          "",
+          lookup,
+          options,
+          actions,
+          invalid: False,
+        ),
+      ]),
+    )
+  expect_copy(localized, "label", [
+    "选择",
+    "Name，降序，切换排序",
+    "调整Name列宽；使用左右方向键",
+    "数据行",
+    "分页",
+    "面包屑导航",
+    "Saved。Done",
+    "关闭通知",
+    "关闭 Settings",
+    "Color：请选择",
+  ])
+  expect_copy(localized, "text", ["没有记录", "没有目录", "请选择"])
+  expect_copy(localized, "button", ["首页", "上一页", "下一页", "末页", "上一组", "下一组"])
+}
+
+fn ignore(_: a) -> Nil {
+  Nil
+}
+
+fn expect_copy(actual, kind, expected) {
+  list.each(expected, fn(value) {
+    assert list.contains(actual, #(kind, value))
+  })
+}
+
+fn copy(node: glui.Node(msg)) -> List(#(String, String)) {
+  case node {
+    glui.Text(value) -> [#("text", value)]
+    glui.Button(value) -> [#("button", value)]
+    glui.Input(_, _, _, _) -> []
+    glui.Decorated(child, glui.Attribute("label", value)) -> [
+      #("label", value),
+      ..copy(child)
+    ]
+    glui.Decorated(child, _)
+    | glui.Styled(child, _)
+    | glui.OnClick(child, _)
+    | glui.Handle(child, _, _, _) -> copy(child)
+    glui.Column(children) | glui.Row(children) -> list.flat_map(children, copy)
+    glui.Keyed(items) -> list.flat_map(items, fn(item) { copy(item.1()) })
+  }
 }
 
 // Look through presentation and event wrappers to observe the mounted row keys.

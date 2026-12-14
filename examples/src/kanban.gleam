@@ -1,13 +1,14 @@
-import glui/effect
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import glui/style as s
-import glui/theme
-import glui/subscription
 import glui
 import glui/components as c
+import glui/effect
 import glui/gestures as g
+import glui/i18n
+import glui/style as s
+import glui/subscription
+import glui/theme
 
 /// Title and initial size of the independent Kanban example.
 pub const window = #("任务看板", 1180, 720)
@@ -295,7 +296,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   let content = case model.width < 1000 {
     True -> c.column([board, inspector(model)])
     False ->
-      g.split_pane(
+      g.split_pane_localized(
+        i18n.chinese(),
         "layout-splitter",
         "看板宽度",
         g.Horizontal,

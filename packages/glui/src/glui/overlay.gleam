@@ -4,11 +4,12 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui/style as s
 import glui
 import glui/components as c
 import glui/forms
+import glui/i18n
 import glui/overlay/choices
+import glui/style as s
 
 /// Logical pixels relative to the root portal, not to the event's target node.
 pub type Rect {
@@ -101,7 +102,27 @@ pub fn dialog(
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
-  floating(viewport, Center, surface, "dialog", True, False, dismiss, body)
+  dialog_localized(i18n.english(), viewport, surface, dismiss, body)
+}
+
+pub fn dialog_localized(
+  labels: i18n.Labels,
+  viewport: Viewport,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  body: List(glui.Node(msg)),
+) -> glui.Node(msg) {
+  floating(
+    labels,
+    viewport,
+    Center,
+    surface,
+    "dialog",
+    True,
+    False,
+    dismiss,
+    body,
+  )
 }
 
 /// A right-edge modal drawer with scrollable contents and the same focus and
@@ -112,7 +133,27 @@ pub fn drawer(
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
-  floating(viewport, RightEdge, surface, "dialog", True, False, dismiss, body)
+  drawer_localized(i18n.english(), viewport, surface, dismiss, body)
+}
+
+pub fn drawer_localized(
+  labels: i18n.Labels,
+  viewport: Viewport,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  body: List(glui.Node(msg)),
+) -> glui.Node(msg) {
+  floating(
+    labels,
+    viewport,
+    RightEdge,
+    surface,
+    "dialog",
+    True,
+    False,
+    dismiss,
+    body,
+  )
 }
 
 /// A nonmodal surface. Use `effect.focus` to enter and restore the opener on
@@ -124,7 +165,19 @@ pub fn popover(
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
+  popover_localized(i18n.english(), viewport, anchor, surface, dismiss, body)
+}
+
+pub fn popover_localized(
+  labels: i18n.Labels,
+  viewport: Viewport,
+  anchor: Rect,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  body: List(glui.Node(msg)),
+) -> glui.Node(msg) {
   floating(
+    labels,
     viewport,
     Below(anchor),
     surface,
@@ -166,7 +219,29 @@ pub fn dropdown_menu(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(viewport, Below(anchor), surface, dismiss, items, focus, choose)
+  dropdown_menu_localized(
+    i18n.english(),
+    viewport,
+    anchor,
+    surface,
+    dismiss,
+    items,
+    focus,
+    choose,
+  )
+}
+
+pub fn dropdown_menu_localized(
+  labels: i18n.Labels,
+  viewport: Viewport,
+  anchor: Rect,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  items: List(c.Choice(value)),
+  focus: fn(String) -> msg,
+  choose: fn(value) -> msg,
+) -> glui.Node(msg) {
+  menu(labels, viewport, Below(anchor), surface, dismiss, items, focus, choose)
 }
 
 /// A context menu at the point received by `context_trigger`.
@@ -180,7 +255,31 @@ pub fn context_menu(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(viewport, At(x, y), surface, dismiss, items, focus, choose)
+  context_menu_localized(
+    i18n.english(),
+    viewport,
+    x,
+    y,
+    surface,
+    dismiss,
+    items,
+    focus,
+    choose,
+  )
+}
+
+pub fn context_menu_localized(
+  labels: i18n.Labels,
+  viewport: Viewport,
+  x: Int,
+  y: Int,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  items: List(c.Choice(value)),
+  focus: fn(String) -> msg,
+  choose: fn(value) -> msg,
+) -> glui.Node(msg) {
+  menu(labels, viewport, At(x, y), surface, dismiss, items, focus, choose)
 }
 
 /// Focus the first enabled item, the menu itself if all are disabled, or
@@ -207,6 +306,7 @@ fn menu_item_id(surface: Surface, id: String) -> String {
 }
 
 fn menu(
+  labels: i18n.Labels,
   viewport: Viewport,
   position: Position,
   surface: Surface,
@@ -237,7 +337,17 @@ fn menu(
         }
       })
     })
-  floating(viewport, position, surface, "menu", False, True, dismiss, actions)
+  floating(
+    labels,
+    viewport,
+    position,
+    surface,
+    "menu",
+    False,
+    True,
+    dismiss,
+    actions,
+  )
 }
 
 /// A searchable modal action picker. Use `palette_input_id` for initial focus.
@@ -252,8 +362,33 @@ pub fn command_palette(
   actions: List(c.Choice(value)),
   lookup_actions: forms.LookupActions(value, msg),
 ) -> glui.Node(msg) {
+  command_palette_localized(
+    i18n.english(),
+    viewport,
+    surface,
+    dismiss,
+    hint,
+    empty,
+    state,
+    actions,
+    lookup_actions,
+  )
+}
+
+pub fn command_palette_localized(
+  labels: i18n.Labels,
+  viewport: Viewport,
+  surface: Surface,
+  dismiss: Dismiss(msg),
+  hint: String,
+  empty: String,
+  state: forms.Lookup,
+  actions: List(c.Choice(value)),
+  lookup_actions: forms.LookupActions(value, msg),
+) -> glui.Node(msg) {
   let input =
-    forms.combo_box(
+    forms.combo_box_localized(
+      labels,
       palette_input_id(surface),
       surface.title,
       hint,
@@ -263,7 +398,9 @@ pub fn command_palette(
       lookup_actions,
       invalid: False,
     )
-  floating(viewport, Center, surface, "dialog", True, False, dismiss, [input])
+  floating(labels, viewport, Center, surface, "dialog", True, False, dismiss, [
+    input,
+  ])
 }
 
 /// The command palette's search control ID.
@@ -272,6 +409,7 @@ pub fn palette_input_id(surface: Surface) -> String {
 }
 
 fn floating(
+  labels: i18n.Labels,
   viewport: Viewport,
   position: Position,
   surface: Surface,
@@ -311,7 +449,7 @@ fn floating(
           c.icon_button(
             close_id(surface),
             "close",
-            "关闭 " <> surface.title,
+            i18n.format(labels.close_surface, [#("title", surface.title)]),
             False,
             dismiss.escape,
           ),

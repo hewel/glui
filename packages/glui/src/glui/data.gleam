@@ -9,6 +9,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
 import glui/components as c
+import glui/i18n
 import glui/style as s
 
 /// A fixed-height viewport over a zero-based index space.
@@ -506,6 +507,15 @@ pub fn table(
   columns: List(Column(row, msg)),
   rows: List(Row(row)),
 ) -> glui.Node(msg) {
+  table_localized(i18n.english(), id, columns, rows)
+}
+
+pub fn table_localized(
+  labels: i18n.Labels,
+  id: String,
+  columns: List(Column(row, msg)),
+  rows: List(Row(row)),
+) -> glui.Node(msg) {
   let header =
     header_line(
       list.map(columns, fn(column) {
@@ -514,7 +524,7 @@ pub fn table(
       }),
     )
   let body = case rows {
-    [] -> [empty_rows("没有记录")]
+    [] -> [empty_rows(labels.no_records)]
     _ ->
       list.map(rows, fn(row) {
         glui.row(row_cells(columns, row.value, "cell"))
@@ -602,15 +612,22 @@ pub type Grid(row, msg) {
 /// Render an interactive table with sticky headers, sortable controls,
 /// keyboard and pointer resize handles, and independently selected rows.
 pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
+  data_grid_localized(i18n.english(), grid)
+}
+
+pub fn data_grid_localized(
+  labels: i18n.Labels,
+  grid: Grid(row, msg),
+) -> glui.Node(msg) {
   let send = grid.on_action
   let header =
     header_line([
-      selection_gutter(),
-      ..list.map(grid.columns, fn(column) { grid_header(grid, column) })
+      selection_gutter(labels),
+      ..list.map(grid.columns, fn(column) { grid_header(labels, grid, column) })
     ])
   let #(first, last) = visible(grid.window)
   let rows = case grid.window.total {
-    0 -> glui.column([empty_rows("没有记录")])
+    0 -> glui.column([empty_rows(labels.no_records)])
     _ ->
       glui.keyed_list_by(
         items: generate(first, last, fn(i) { #(i, grid.load(i)) }),
@@ -623,7 +640,7 @@ pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
       send(Scroll(delta))
     })
     |> glui.role("group")
-    |> glui.label("数据行")
+    |> glui.label(labels.data_rows)
     |> glui.focus(grid.focus)
     |> glui.on("blur", fn(_) { send(BodyBlur) })
     |> on_browse(fn(action) { send(Browse(action)) })
@@ -634,6 +651,7 @@ pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
 }
 
 fn grid_header(
+  labels: i18n.Labels,
   grid: Grid(row, msg),
   column: Column(row, msg),
 ) -> glui.Node(msg) {
@@ -642,21 +660,21 @@ fn grid_header(
   let #(sort_label, indicator) = case grid.sort {
     Some(Sort(id, direction)) if id == column.id -> {
       let #(label, glyph) = case direction {
-        Ascending -> #("升序", "chevron_up")
-        Descending -> #("降序", "chevron_down")
+        Ascending -> #(labels.sort_ascending, "chevron_up")
+        Descending -> #(labels.sort_descending, "chevron_down")
       }
-      #(column.title <> "，" <> label, [
+      #(label, [
         c.icon(glyph, "")
         |> glui.style([s.w(4), s.h(4), s.text_token("accent")]),
       ])
     }
-    _ -> #(column.title, [])
+    _ -> #(labels.sort, [])
   }
   let title = case list.contains(grid.sortable, column.id) {
     True ->
       glui.row([header_text(column.title), ..indicator])
       |> glui.id(grid.id <> "-sort-" <> column.id)
-      |> glui.label(sort_label <> "，切换排序")
+      |> glui.label(i18n.format(sort_label, [#("title", column.title)]))
       |> glui.role("button")
       |> glui.tab_index(0)
       |> glui.on("click", fn(_) { send(SortBy(key)) })
@@ -674,7 +692,12 @@ fn grid_header(
   }
   glui.row([
     title |> glui.style([s.grow(), s.shrink(), s.min_w(0)]),
-    resize_handle(grid.id <> "-resize-" <> key, key, column.title, send),
+    resize_handle(
+      grid.id <> "-resize-" <> key,
+      key,
+      i18n.format(labels.resize_column, [#("title", column.title)]),
+      send,
+    ),
   ])
   |> glui.role("columnheader")
   |> glui.style([
@@ -697,7 +720,7 @@ fn resize_handle(
     glui.column([]) |> glui.style([s.w_px(1), s.h(5), s.bg_token("border")]),
   ])
   |> glui.id(id)
-  |> glui.label("调整" <> title <> "列宽；使用左右方向键")
+  |> glui.label(title)
   |> glui.attr("cursor", "col-resize")
   |> glui.role("separator")
   |> glui.tab_index(0)
@@ -780,10 +803,10 @@ fn gutter_style(node: glui.Node(msg)) -> glui.Node(msg) {
   node |> glui.style([s.w(12), s.h_percent(100), s.center(), s.items_center()])
 }
 
-fn selection_gutter() -> glui.Node(msg) {
+fn selection_gutter(labels: i18n.Labels) -> glui.Node(msg) {
   glui.row([])
   |> glui.role("columnheader")
-  |> glui.label("选择")
+  |> glui.label(labels.select)
   |> gutter_style()
 }
 
@@ -894,6 +917,15 @@ pub fn pagination(
   page: Page,
   on_page: fn(Int) -> msg,
 ) -> glui.Node(msg) {
+  pagination_localized(i18n.english(), id, page, on_page)
+}
+
+pub fn pagination_localized(
+  labels: i18n.Labels,
+  id: String,
+  page: Page,
+  on_page: fn(Int) -> msg,
+) -> glui.Node(msg) {
   let first = page.index == 0
   let last = page.index + 1 >= page.count
   let current = case page.count {
@@ -901,10 +933,16 @@ pub fn pagination(
     _ -> page.index + 1
   }
   c.row([
-    c.compact_button(id <> "-first", "首页", c.Quiet, first, on_page(0)),
+    c.compact_button(
+      id <> "-first",
+      labels.first_page,
+      c.Quiet,
+      first,
+      on_page(0),
+    ),
     c.compact_button(
       id <> "-previous",
-      "上一页",
+      labels.previous_page,
       c.Quiet,
       first,
       on_page(page.index - 1),
@@ -913,14 +951,14 @@ pub fn pagination(
       |> glui.style([s.tabular_nums(), s.px(2), s.nowrap()]),
     c.compact_button(
       id <> "-next",
-      "下一页",
+      labels.next_page,
       c.Quiet,
       last,
       on_page(page.index + 1),
     ),
     c.compact_button(
       id <> "-last",
-      "末页",
+      labels.last_page,
       c.Quiet,
       last,
       on_page(page.count - 1),
@@ -928,7 +966,7 @@ pub fn pagination(
   ])
   |> glui.id(id)
   |> glui.role("navigation")
-  |> glui.label("分页")
+  |> glui.label(labels.pagination)
   |> glui.style([s.gap(1), s.wrap()])
 }
 
@@ -959,9 +997,20 @@ pub fn tree_view(
   active: Option(String),
   on_action: fn(TreeAction) -> msg,
 ) -> glui.Node(msg) {
+  tree_view_localized(i18n.english(), id, roots, expanded, active, on_action)
+}
+
+pub fn tree_view_localized(
+  labels: i18n.Labels,
+  id: String,
+  roots: List(TreeItem),
+  expanded: fn(String) -> Bool,
+  active: Option(String),
+  on_action: fn(TreeAction) -> msg,
+) -> glui.Node(msg) {
   let branches = collect_branches(roots, expanded, 0, None, []) |> list.reverse
   let nodes = case branches {
-    [] -> [empty_rows("没有目录")]
+    [] -> [empty_rows(labels.empty_tree)]
     [first, ..] -> {
       let current = case active {
         Some(item) ->
