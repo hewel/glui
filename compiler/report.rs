@@ -1,4 +1,4 @@
-use super::view::callee;
+use super::view::{ScopedSlot, callee};
 use crate::{ast::TypedExpr as Expr, build::Module};
 use glui_bytecode::{Slot, Template};
 use serde_json::{Value, json};
@@ -28,19 +28,20 @@ impl ModelUse<'_> {
     }
 }
 
-struct Binding<'a> {
+struct SlotReport<'a> {
+    module: &'a Module,
     site: usize,
     kind: &'static str,
     span: SrcSpan,
     fallback: Option<Fallback<'a>>,
-    whole: Option<(ModelUse<'a>, SrcSpan)>,
+    whole: Option<(ModelUse<'a>, &'a Module, SrcSpan)>,
 }
 
 // Parallel to the emitted slots, never part of the package. Resolve source
 // positions and names only for a requested report, after successful lowering.
 #[derive(Default)]
 pub(super) struct Report<'a> {
-    bindings: Vec<Binding<'a>>,
+    bindings: Vec<SlotReport<'a>>,
 }
 
 fn name(fun: &Expr) -> Option<String> {
@@ -52,30 +53,31 @@ impl<'a> Report<'a> {
         &mut self,
         site: usize,
         kind: &'static str,
-        expr: &'a Expr,
+        slot: &ScopedSlot<'a>,
         fallback: Option<Fallback<'a>>,
     ) {
-        self.bindings.push(Binding {
+        self.bindings.push(SlotReport {
+            module: slot.module,
             site,
             kind,
-            span: expr.location(),
+            span: slot.expr.location(),
             fallback,
             whole: None,
         });
     }
 
-    pub fn degrade(&mut self, slot: usize, reason: (ModelUse<'a>, SrcSpan)) {
+    pub fn degrade(&mut self, slot: usize, reason: (ModelUse<'a>, &'a Module, SrcSpan)) {
         self.bindings[slot].whole = Some(reason);
     }
 
     pub fn json(self, entry: &Module, template: &Template, slots: &[Slot]) -> Value {
-        let source = |span: SrcSpan| {
-            let pos = entry
+        let source = |module: &Module, span: SrcSpan| {
+            let pos = module
                 .ast
                 .type_info
                 .line_numbers
                 .line_and_utf16_column_number(span.start);
-            format!("{}.gleam:{}:{}", entry.name, pos.line, pos.column)
+            format!("{}.gleam:{}:{}", module.name, pos.line, pos.column)
         };
         let mut constant = 0;
         let mut fields = 0;
@@ -104,19 +106,19 @@ impl<'a> Report<'a> {
                 }
                 fallbacks.push(json!({
                     "slot": slot, "site": site, "parent": parent, "root": parent.is_none(),
-                    "reason": fallback.reason, "callee": callee, "source": source(fallback.trigger.location()),
+                    "reason": fallback.reason, "callee": callee, "source": source(binding.module, fallback.trigger.location()),
                 }));
             }
             let model_callee = match binding.whole {
-                Some((ModelUse::Arg(fun), _)) => name(fun),
+                Some((ModelUse::Arg(fun), ..)) => name(fun),
                 _ => None,
             };
             details.push(json!({
                 "slot": slot, "site": site, "kind": binding.kind, "reads": reads,
-                "source": source(binding.span), "callee": callee.as_ref().or(model_callee.as_ref()),
+                "source": source(binding.module, binding.span), "callee": callee.as_ref().or(model_callee.as_ref()),
                 "fallback_reason": binding.fallback.map(|f| f.reason),
-                "whole_model_reason": binding.whole.map(|(usage, _)| usage.reason()),
-                "whole_model_source": binding.whole.map(|(_, span)| source(span)),
+                "whole_model_reason": binding.whole.map(|(usage, ..)| usage.reason()),
+                "whole_model_source": binding.whole.map(|(_, module, span)| source(module, span)),
                 "whole_model_callee": model_callee,
             }));
         }

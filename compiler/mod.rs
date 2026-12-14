@@ -1,6 +1,6 @@
 use crate::{
     Error,
-    ast::{TypedConstant as Constant, TypedStatement},
+    ast::TypedConstant as Constant,
     build::Module,
     diagnostic::{Diagnostic, Label, Level, Location},
     io::FileSystemWriter,
@@ -77,23 +77,9 @@ fn lower(
             f.name.as_ref().is_some_and(|(_, name)| name == "view") && f.publicity.is_public()
         })
         .ok_or_else(|| diagnostic(entry, (start, "Export a view(model) function.")))?;
-    let (root, scoped) = match view.body.last() {
-        Some(TypedStatement::Expression(root)) => (root, view.body.len() > 1),
-        Some(TypedStatement::Use(use_)) => (&*use_.call, true),
-        Some(TypedStatement::Assignment(a)) => (&a.value, true),
-        _ => {
-            return Err(diagnostic(
-                entry,
-                (view.location, "view must end with a UI expression."),
-            ));
-        }
-    };
-    let fallback = if std::env::var_os("GLUI_FORCE_FRAGMENT").is_some_and(|v| v == "1") {
-        Some("forced_fragment")
-    } else {
-        scoped.then_some("scoped_view")
-    };
-    let ir = view::View::analyze(root, fallback, &modules).map_err(|e| diagnostic(entry, e))?;
+    let forced = std::env::var_os("GLUI_FORCE_FRAGMENT").is_some_and(|v| v == "1");
+    let ir =
+        view::View::analyze(entry, view, forced, &modules).map_err(|e| diagnostic(entry, e))?;
     let destination = std::env::var("GLUI_REACTIVITY_REPORT").ok();
     let mut report = destination.as_ref().map(|_| report::Report::default());
     let (template, slots) = ir.emit(report.as_mut());

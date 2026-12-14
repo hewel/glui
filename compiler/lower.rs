@@ -1,9 +1,10 @@
 use super::{
     Result,
     report::{ModelUse, Report},
+    view::{Binding, ScopeEnv, ScopedSlot},
 };
 use crate::{
-    ast::{TypedArg, TypedExpr as Expr, TypedFunction, TypedStatement},
+    ast::{TypedArg, TypedFunction},
     build::Module,
 };
 use glui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
@@ -25,7 +26,7 @@ pub(super) fn program<'a>(
     modules: &[&'a Module],
     entry: &'a Module,
     view: &'a TypedFunction,
-    slots: &[&'a Expr],
+    slots: &[ScopedSlot<'a>],
     error_module: &mut &'a Module,
     mut report: Option<&mut Report<'a>>,
 ) -> Result<Program> {
@@ -39,8 +40,9 @@ pub(super) fn program<'a>(
         .subscriptions
         .map(|function| work.named(entry.name.as_str(), "subscriptions", function.location))
         .transpose()?;
-    for &expr in slots {
-        let _ = work.queue(Job::Slot(expr), expr.location())?;
+    for (index, slot) in slots.iter().enumerate() {
+        *error_module = slot.module;
+        let _ = work.queue(Job::Slot(index), slot.expr.location())?;
     }
     let mut slot_entries = Vec::with_capacity(slots.len());
     while let Some((id, job)) = work.pending.pop_front() {
@@ -68,40 +70,23 @@ pub(super) fn program<'a>(
                     .finish(format!("{}.{name}", module.name), function.location)?
                     .0
             }
-            Job::Slot(expr) => {
-                *error_module = entry;
+            Job::Slot(index) => {
+                let scoped = &slots[index];
+                *error_module = scoped.module;
                 let mut reads = Ok(BTreeSet::new());
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
                     contract.project_model,
                     None,
-                    entry,
+                    scoped.module,
                     &view.arguments,
                     view.location,
                 )?;
-                emitter.bind_model();
-                let replay_body = slots.len() == 1
-                    && match view.body.last() {
-                        Some(TypedStatement::Expression(root)) => {
-                            view.body.len() > 1 && std::ptr::eq(root, expr)
-                        }
-                        Some(TypedStatement::Use(use_)) => {
-                            view.body.len() > 1 && std::ptr::eq(use_.call.as_ref(), expr)
-                        }
-                        Some(TypedStatement::Assignment(assignment)) => {
-                            std::ptr::eq(&assignment.value, expr)
-                        }
-                        _ => false,
-                    };
-                if replay_body {
-                    emitter.function_body(view.body.iter(), view.location)?;
-                } else {
-                    emitter.return_expr(expr)?;
-                }
+                emitter.slot(scoped, error_module)?;
                 let (function, _) =
-                    emitter.finish(format!("view$slot{}", slot_entries.len()), expr.location())?;
-                slot_entries.push(slot(id, reads, slot_entries.len(), report.as_deref_mut()));
+                    emitter.finish(format!("view$slot{index}"), scoped.expr.location())?;
+                slot_entries.push(slot(id, reads, index, report.as_deref_mut()));
                 function
             }
         };
@@ -130,7 +115,7 @@ pub(super) fn program<'a>(
 }
 
 type Name<'a> = (&'a str, &'a str);
-type Reads<'a> = Result<BTreeSet<u16>, (ModelUse<'a>, SrcSpan)>;
+type Reads<'a> = Result<BTreeSet<u16>, (ModelUse<'a>, &'a Module, SrcSpan)>;
 
 fn slot<'a>(function: Id, reads: Reads<'a>, index: usize, report: Option<&mut Report<'a>>) -> Slot {
     if let (Some(report), Err(reason)) = (report, &reads) {
@@ -145,7 +130,7 @@ fn slot<'a>(function: Id, reads: Reads<'a>, index: usize, report: Option<&mut Re
 #[derive(Clone, Copy)]
 enum Job<'a> {
     Named(&'a Module, &'a str, &'a TypedFunction),
-    Slot(&'a Expr),
+    Slot(usize),
 }
 
 struct Worklist<'a> {

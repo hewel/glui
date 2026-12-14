@@ -35,7 +35,7 @@ pub(super) struct Frame<'p, 'a> {
     pub(super) locals: Vec<(&'a str, Operand)>,
     pub(super) code: Vec<Op>,
     source: &'a Module,
-    locations: Vec<(u16, u32)>,
+    locations: Vec<(u16, &'a Module, u32)>,
     arity: u16,
     registers: u16,
 }
@@ -71,15 +71,17 @@ impl<'p, 'a> Frame<'p, 'a> {
         self.source
     }
 
+    pub(super) fn set_source(&mut self, source: &'a Module) {
+        self.source = source;
+    }
+
     pub(super) fn push(&mut self, span: SrcSpan, op: Op) {
         let line = source_line(self.source, span);
-        if self
-            .locations
-            .last()
-            .is_none_or(|&(_, previous)| previous != line)
-            && let Ok(pc) = self.code.len().try_into()
+        if self.locations.last().is_none_or(|&(_, module, previous)| {
+            previous != line || !std::ptr::eq(module, self.source)
+        }) && let Ok(pc) = self.code.len().try_into()
         {
-            self.locations.push((pc, line));
+            self.locations.push((pc, self.source, line));
         }
         self.code.push(op);
     }
@@ -146,7 +148,7 @@ impl<'p, 'a> Frame<'p, 'a> {
             locations: self
                 .locations
                 .into_iter()
-                .map(|(pc, line)| (pc, source_location(self.source, line)))
+                .map(|(pc, module, line)| (pc, source_location(module, line)))
                 .collect(),
         };
         Ok((

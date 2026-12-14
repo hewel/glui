@@ -1,5 +1,7 @@
 use super::scope::{CaptureSource, Frame, Operand};
-use super::{Intrinsic, ModelUse, Name, Reads, Result, Worklist, narrow};
+use super::{
+    Binding, Intrinsic, ModelUse, Name, Reads, Result, ScopeEnv, ScopedSlot, Worklist, narrow,
+};
 use crate::{
     ast::{
         AssignmentKind, BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedArg, TypedClause,
@@ -44,10 +46,27 @@ impl<'w, 'a> Emitter<'w, 'a> {
         })
     }
 
-    pub(super) fn bind_model(&mut self) {
+    pub(super) fn slot(
+        &mut self,
+        slot: &ScopedSlot<'a>,
+        error_module: &mut &'a Module,
+    ) -> Result<()> {
         // A discarded argument has no entry in the lexical environment.
         if let Some((_, operand)) = self.frame.locals.first_mut() {
             *operand = Operand::Model;
+        }
+        match &slot.env {
+            ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
+            ScopeEnv::ScopedExpr { bindings } => {
+                for binding in bindings {
+                    *error_module = binding.module;
+                    self.frame.set_source(binding.module);
+                    let _ = self.assignment(binding)?;
+                }
+                *error_module = slot.module;
+                self.frame.set_source(slot.module);
+                self.return_expr(slot.expr)
+            }
         }
     }
 
@@ -113,33 +132,10 @@ impl<'w, 'a> Emitter<'w, 'a> {
         match statement {
             TypedStatement::Expression(expr) => self.expr(expr),
             TypedStatement::Use(use_) => self.expr(&use_.call),
-            TypedStatement::Assignment(assignment) => {
-                let value = self.expr(&assignment.value)?;
-                if let AssignmentKind::Assert { message, .. } = &assignment.kind {
-                    let scope = self.frame.locals.len();
-                    let mut failures = Some(Vec::new());
-                    self.pattern(&assignment.pattern, value, &mut failures)?;
-                    let failures = failures.unwrap_or_default();
-                    if !failures.is_empty() {
-                        // The assertion message is typed outside of the pattern's scope.
-                        let bindings = if message.is_some() {
-                            self.frame.locals.split_off(scope)
-                        } else {
-                            Vec::new()
-                        };
-                        self.assertion_failure(
-                            &failures,
-                            message.as_ref(),
-                            assignment.location,
-                            "let assert pattern did not match",
-                        )?;
-                        self.frame.locals.extend(bindings);
-                    }
-                } else {
-                    self.pattern(&assignment.pattern, value, &mut None)?;
-                }
-                Ok(value)
-            }
+            TypedStatement::Assignment(assignment) => self.assignment(&Binding {
+                module: self.frame.source(),
+                assignment,
+            }),
             TypedStatement::Assert(assert) => {
                 let value = self.read(&assert.value)?;
                 let test = self.check_tag(value, 1, assert.location)?;
@@ -155,7 +151,36 @@ impl<'w, 'a> Emitter<'w, 'a> {
         }
     }
 
-    pub(super) fn return_expr(&mut self, expr: &'a Expr) -> Result<()> {
+    fn assignment(&mut self, binding: &Binding<'a>) -> Result<Operand> {
+        let assignment = binding.assignment;
+        let value = self.expr(&assignment.value)?;
+        if let AssignmentKind::Assert { message, .. } = &assignment.kind {
+            let scope = self.frame.locals.len();
+            let mut failures = Some(Vec::new());
+            self.pattern(&assignment.pattern, value, &mut failures)?;
+            let failures = failures.unwrap_or_default();
+            if !failures.is_empty() {
+                // The assertion message is typed outside of the pattern's scope.
+                let bindings = if message.is_some() {
+                    self.frame.locals.split_off(scope)
+                } else {
+                    Vec::new()
+                };
+                self.assertion_failure(
+                    &failures,
+                    message.as_ref(),
+                    binding.id().span,
+                    "let assert pattern did not match",
+                )?;
+                self.frame.locals.extend(bindings);
+            }
+        } else {
+            self.pattern(&assignment.pattern, value, &mut None)?;
+        }
+        Ok(value)
+    }
+
+    fn return_expr(&mut self, expr: &'a Expr) -> Result<()> {
         match expr {
             Expr::Block {
                 statements,
@@ -419,7 +444,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
             Operand::Model => {
                 // Nested closures share this state. Keep the first loss of precision.
                 if self.reads.is_ok() {
-                    *self.reads = Err((reason, span));
+                    *self.reads = Err((reason, self.frame.source(), span));
                 }
                 self.frame.model(span)
             }

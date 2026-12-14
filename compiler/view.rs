@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{
     ast::{
-        BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedConstant, TypedExpr as Expr,
-        TypedFunction, TypedStatement,
+        BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedAssignment, TypedConstant,
+        TypedExpr as Expr, TypedFunction, TypedStatement,
     },
     build::Module,
     strings::convert_string_escape_chars,
@@ -19,10 +19,56 @@ use glui_bytecode::{
 };
 use num_traits::ToPrimitive;
 
+/// A definition is identified by its source, not by the names its pattern binds.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct BindingId<'a> {
+    module: &'a str,
+    pub span: src_span::SrcSpan,
+}
+
+pub(super) struct Binding<'a> {
+    pub module: &'a Module,
+    // Borrow the whole assignment so the RHS, pattern and assertion stay together.
+    pub assignment: &'a TypedAssignment,
+}
+
+impl<'a> Binding<'a> {
+    pub fn id(&self) -> BindingId<'a> {
+        BindingId {
+            module: self.module.name.as_str(),
+            span: self.assignment.location,
+        }
+    }
+}
+
+pub(super) enum ScopeEnv<'a> {
+    Body(&'a [TypedStatement]),
+    ScopedExpr { bindings: Vec<Binding<'a>> },
+}
+
+pub(super) struct ScopedSlot<'a> {
+    pub module: &'a Module,
+    // Also the report anchor when the entire body supplies the value.
+    pub expr: &'a Expr,
+    pub env: ScopeEnv<'a>,
+}
+
+impl<'a> ScopedSlot<'a> {
+    fn expression(module: &'a Module, expr: &'a Expr) -> Self {
+        Self {
+            module,
+            expr,
+            env: ScopeEnv::ScopedExpr {
+                bindings: Vec::new(),
+            },
+        }
+    }
+}
+
 /// Partial evaluation is an optimization, not a grammar for application code.
 /// Keep expressions with lexical scope (including a view with lets) intact.
-#[derive(Default)]
 pub(super) struct View<'a> {
+    module: &'a Module,
     sites: Vec<(Option<usize>, Part<'a>)>,
 }
 
@@ -36,7 +82,7 @@ enum Part<'a> {
         click: Option<&'a Expr>,
         input: Option<&'a Expr>,
     },
-    Fragment(&'a Expr, Fallback<'a>),
+    Fragment(ScopedSlot<'a>, Fallback<'a>),
 }
 
 fn call(expr: &Expr) -> Option<(&str, &str, &[CallArg<Expr>])> {
@@ -141,13 +187,45 @@ impl<'a> Layers<'a> {
 
 impl<'a> View<'a> {
     pub(super) fn analyze(
-        root: &'a Expr,
-        fallback: Option<&'static str>,
+        module: &'a Module,
+        function: &'a TypedFunction,
+        forced: bool,
         modules: &[&'a Module],
     ) -> Result<Self> {
-        let mut view = Self::default();
-        if let Some(reason) = fallback {
-            view.fragment(root, None, reason, root);
+        let body = function.body.as_slice();
+        let root = match body.last() {
+            Some(TypedStatement::Expression(expr)) => expr,
+            Some(TypedStatement::Use(use_)) => &use_.call,
+            Some(TypedStatement::Assignment(assignment)) => &assignment.value,
+            _ => return Err((function.location, "view must end with a UI expression.")),
+        };
+        let mut view = Self {
+            module,
+            sites: Vec::new(),
+        };
+        if !matches!(body, [TypedStatement::Expression(_)]) {
+            let reason = if forced {
+                "forced_fragment"
+            } else {
+                "scoped_view"
+            };
+            let slot = ScopedSlot {
+                module,
+                expr: root,
+                env: ScopeEnv::Body(body),
+            };
+            view.sites.push((
+                None,
+                Part::Fragment(
+                    slot,
+                    Fallback {
+                        reason,
+                        trigger: root,
+                    },
+                ),
+            ));
+        } else if forced {
+            view.fragment(root, None, "forced_fragment", root);
         } else {
             view.visit(root, None, &Evaluator::new(modules), 0)?;
         }
@@ -161,8 +239,9 @@ impl<'a> View<'a> {
         reason: &'static str,
         trigger: &'a Expr,
     ) {
+        let slot = ScopedSlot::expression(self.module, expr);
         self.sites
-            .push((parent, Part::Fragment(expr, Fallback { reason, trigger })));
+            .push((parent, Part::Fragment(slot, Fallback { reason, trigger })));
     }
 
     fn visit(
@@ -272,22 +351,25 @@ impl<'a> View<'a> {
         Ok(())
     }
 
-    pub(super) fn emit(self, mut report: Option<&mut Report<'a>>) -> (Template, Vec<&'a Expr>) {
+    pub(super) fn emit(
+        self,
+        mut report: Option<&mut Report<'a>>,
+    ) -> (Template, Vec<ScopedSlot<'a>>) {
         let mut template = Template::default();
         let mut styles = HashMap::new();
         let mut slots = Vec::new();
         for (site, (parent, part)) in self.sites.into_iter().enumerate() {
-            let mut bind = |expr: &'a Expr, kind, fallback| {
+            let mut bind = |slot: ScopedSlot<'a>, kind, fallback| {
                 let id = slots.len();
-                slots.push(expr);
                 if let Some(report) = &mut report {
-                    report.bind(site, kind, expr, fallback);
+                    report.bind(site, kind, &slot, fallback);
                 }
+                slots.push(slot);
                 id
             };
             let content = match part {
-                Part::Fragment(expr, fallback) => {
-                    Content::Fragment(bind(expr, "fragment", Some(fallback)))
+                Part::Fragment(slot, fallback) => {
+                    Content::Fragment(bind(slot, "fragment", Some(fallback)))
                 }
                 Part::Element {
                     kind,
@@ -298,6 +380,8 @@ impl<'a> View<'a> {
                     click,
                     input,
                 } => {
+                    let mut dynamic =
+                        |expr, kind| bind(ScopedSlot::expression(self.module, expr), kind, None);
                     let next = styles.len();
                     let style = *styles.entry(style).or_insert(next);
                     Content::Element {
@@ -306,9 +390,9 @@ impl<'a> View<'a> {
                         text,
                         placeholder,
                         // Refresh runs in slot order: input's change precedes submit.
-                        binding: label.map(|e| bind(e, "label", None)),
-                        input: input.map(|e| bind(e, "input", None)),
-                        click: click.map(|e| bind(e, "click", None)),
+                        binding: label.map(|e| dynamic(e, "label")),
+                        input: input.map(|e| dynamic(e, "input")),
+                        click: click.map(|e| dynamic(e, "click")),
                     }
                 }
             };

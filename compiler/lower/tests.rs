@@ -1,5 +1,9 @@
 use super::{super::view::View, *};
-use crate::{build::Origin, type_::tests::compile_module};
+use crate::{
+    ast::{TypedExpr as Expr, TypedStatement},
+    build::Origin,
+    type_::tests::compile_module,
+};
 use serde_json::{Value, json};
 
 const UI: &str = r#"
@@ -15,10 +19,10 @@ pub type Node {
 }
 "#;
 
-fn report(source: &str, project_model: bool) -> Value {
+fn example(source: &str) -> Module {
     let ast = compile_module("example", source, None, vec![("glui", "glui", UI)])
         .expect("the test app itself must type check");
-    let entry = Module {
+    Module {
         name: ast.name.clone(),
         code: source.into(),
         mtime: std::time::SystemTime::UNIX_EPOCH,
@@ -27,41 +31,148 @@ fn report(source: &str, project_model: bool) -> Value {
         ast,
         extra: Default::default(),
         dependencies: Vec::new(),
-    };
+    }
+}
+
+fn emit<'a>(
+    entry: &'a Module,
+    scoped: &ScopedSlot<'a>,
+    project_model: bool,
+) -> (Function, Reads<'a>) {
+    let view = find_function(entry, "view").unwrap();
+    let mut work = Worklist::new(&[entry]);
+    let mut reads = Ok(BTreeSet::new());
+    let mut emitter = Emitter::new(
+        &mut work,
+        &mut reads,
+        project_model,
+        None,
+        scoped.module,
+        &view.arguments,
+        view.location,
+    )
+    .unwrap();
+    let mut source = scoped.module;
+    emitter.slot(scoped, &mut source).unwrap();
+    let (function, _) = emitter
+        .finish("slot".into(), scoped.expr.location())
+        .unwrap();
+    (function, reads)
+}
+
+fn report(source: &str, project_model: bool) -> Value {
+    let entry = example(source);
     let view = find_function(&entry, "view").unwrap();
-    let Some(TypedStatement::Expression(root)) = view.body.last() else {
-        panic!("expected a final expression");
-    };
     let mut report = Report::default();
-    let scoped = view.body.len() > 1;
-    let (template, expressions) = View::analyze(root, scoped.then_some("scoped_view"), &[&entry])
+    let (template, scoped) = View::analyze(&entry, view, false, &[&entry])
         .unwrap()
         .emit(Some(&mut report));
-    let mut work = Worklist::new(&[&entry]);
     let mut slots = Vec::new();
-    for expr in expressions {
-        let mut reads = Ok(BTreeSet::new());
-        let mut emitter = Emitter::new(
-            &mut work,
-            &mut reads,
-            project_model,
-            None,
-            &entry,
-            &view.arguments,
-            view.location,
-        )
-        .unwrap();
-        emitter.bind_model();
-        if scoped {
-            emitter
-                .function_body(view.body.iter(), view.location)
-                .unwrap();
-        } else {
-            emitter.return_expr(expr).unwrap();
-        }
+    for expression in &scoped {
+        let (_, reads) = emit(&entry, expression, project_model);
         slots.push(slot(0, reads, slots.len(), Some(&mut report)));
     }
     report.json(&entry, &template, &slots)
+}
+
+#[test]
+fn scoped_bindings_preserve_shadowing_and_block_projection() {
+    let entry = example(
+        r#"
+import glui
+pub type Model { Model(unused: String, text: String) }
+pub fn view(m: Model) {
+  glui.Column([glui.Text({
+    let x = m
+    let x = x.text
+    x
+  })])
+}"#,
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let (_, slots) = View::analyze(&entry, view, false, &[&entry])
+        .unwrap()
+        .emit(None);
+    let [block] = slots.as_slice() else {
+        panic!("expected one label")
+    };
+    let Expr::Block { statements, .. } = block.expr else {
+        panic!("expected block")
+    };
+    let mut bindings = Vec::new();
+    for statement in statements.iter().take(2) {
+        let TypedStatement::Assignment(assignment) = statement else {
+            panic!("expected let")
+        };
+        bindings.push(Binding {
+            module: &entry,
+            assignment,
+        });
+    }
+    assert_ne!(bindings[0].id(), bindings[1].id());
+    let TypedStatement::Expression(expr) = statements.last() else {
+        panic!("expected x")
+    };
+    let scoped = ScopedSlot {
+        module: &entry,
+        expr,
+        env: ScopeEnv::ScopedExpr { bindings },
+    };
+    let (expected, block_reads) = emit(&entry, block, true);
+    let (actual, reads) = emit(&entry, &scoped, true);
+    assert_eq!(json!(actual), json!(expected));
+    let projected = slot(0, reads, 0, None).reads;
+    assert_eq!(projected, slot(0, block_reads, 0, None).reads);
+    assert_eq!(projected, Some(vec![1]));
+}
+
+#[test]
+fn scoped_roots_execute_the_entire_body_even_when_forced() {
+    for (body, tail_call) in [
+        ("use x <- with_value(m.text)\n  glui.Text(x)", true),
+        ("let _ = glui.Text(m.text)", false),
+        ("let alias = m\n  glui.Text(alias.text)", false),
+    ] {
+        let entry = example(&format!(
+            r#"import glui
+pub type Model {{ Model(text: String) }}
+fn with_value(value, render) {{ render(value) }}
+pub fn view(m: Model) {{
+  {body}
+}}"#
+        ));
+        let view = find_function(&entry, "view").unwrap();
+        for forced in [false, true] {
+            let mut report = Report::default();
+            let (template, slots) = View::analyze(&entry, view, forced, &[&entry])
+                .unwrap()
+                .emit(Some(&mut report));
+            let [root] = slots.as_slice() else {
+                panic!("expected root fragment")
+            };
+            assert!(matches!(root.env, ScopeEnv::Body(_)));
+            let (function, reads) = emit(&entry, root, true);
+            assert_eq!(
+                matches!(function.code.last(), Some(Op::TailCall(..))),
+                tail_call
+            );
+            let slot = slot(0, reads, 0, Some(&mut report));
+            assert_eq!(slot.reads, Some(vec![0]));
+            let result = report.json(&entry, &template, &[slot]);
+            assert_eq!(
+                result["fallbacks"][0]["reason"],
+                if forced {
+                    "forced_fragment"
+                } else {
+                    "scoped_view"
+                }
+            );
+            assert_eq!(
+                result["fallbacks"][0]["source"],
+                result["slots"][0]["source"]
+            );
+        }
+    }
 }
 
 #[test]
