@@ -396,72 +396,7 @@ mod tests {
         assert_eq!(error.to_string(), "UI nesting limit exceeded");
     }
 
-    #[test]
-    fn incremental_fragments_match_fresh_mounts() {
-        use crate::app::{Scene, paint::Painter};
-        let (mut vm, renderer) = runtime();
-        let mut scene = Scene::default();
-        let mut painter = Painter::default();
-        let mut id = 1;
-        for keys in [&["a", "b"][..], &["b", "c", "a"], &["c"], &[], &["a", "c"]] {
-            let rows = keys
-                .iter()
-                .map(|key| {
-                    variant(
-                        glui_bytecode::abi::TUPLE,
-                        vec![Value::string(*key), renderer.clone()],
-                    )
-                })
-                .collect();
-            let mut children = vec![variant(ViewTag::Keyed as u16, vec![list(rows)])];
-            for key in keys {
-                let text = variant(ViewTag::Text as u16, vec![Value::string(*key)]);
-                let style = variant(Utility::Gap as u16, vec![Value::Int(keys.len() as i64)]);
-                children.push(variant(
-                    ViewTag::Styled as u16,
-                    vec![text, list(vec![style])],
-                ));
-            }
-            let value = variant(ViewTag::Column as u16, vec![list(children)]);
-            let plan = Fragment::plan(
-                &mut vm,
-                &mut id,
-                &scene.nodes,
-                0..scene.nodes.len(),
-                None,
-                &value,
-                &mut Budget::new(0, 0).unwrap(),
-            )
-            .unwrap();
-            if scene.nodes.is_empty() {
-                plan.mount(&mut scene.nodes);
-                scene.offsets = vec![0, scene.nodes.len()];
-            } else {
-                plan.commit(0, &mut scene, &mut painter);
-            }
-            scene.reindex();
-            let mut fresh = vec![];
-            Fragment::plan(
-                &mut vm,
-                &mut 1,
-                &[],
-                0..0,
-                None,
-                &value,
-                &mut Budget::new(0, 0).unwrap(),
-            )
-            .unwrap()
-            .mount(&mut fresh);
-            assert_eq!(scene.nodes.len(), fresh.len());
-            for (a, b) in scene.nodes.iter().zip(fresh) {
-                assert_eq!(
-                    (a.parent, a.kind, &a.identity, &a.text),
-                    (b.parent, b.kind, &b.identity, &b.text)
-                );
-                assert!(a.style == b.style && a.attrs == b.attrs);
-            }
-        }
-    }
+    mod differential;
 
     #[test]
     fn repeated_style_rule_subtrees_share_the_work_budget_between_bindings() {

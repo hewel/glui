@@ -652,11 +652,13 @@ fn host_scope_signals_running_handler_and_discards_its_reply() -> Result<()> {
     };
     effects.submit(&value(29, vec![Value::string("owner"), call("old")]))?;
     let worker = running.recv_timeout(Duration::from_secs(2))?;
+    let mut next_window = effects.replacement("host-test")?;
+    next_window.submit(&value(29, vec![Value::string("owner"), call("new")]))?;
     effects.submit(&value(30, vec![Value::string("owner")]))?;
+    effects.submit(&value(29, vec![Value::string("owner"), call("current")]))?;
     worker.send(())?;
     assert!(cancelled.recv_timeout(Duration::from_secs(2))?);
-    let mut next_window = effects.replacement("host-test")?;
-    next_window.submit(&call("new"))?;
+    assert_eq!(ok(&next(&mut effects, &mut vm)).text()?, "current");
     assert_eq!(ok(&next(&mut next_window, &mut vm)).text()?, "new");
     assert!(effects.poll(&mut vm)?.is_none());
     Ok(())
@@ -740,6 +742,95 @@ fn database_page(
             Value::Int(size),
         ],
     )
+}
+
+#[test]
+fn sqlite_image_faults_invalidate_cached_reads_and_preserve_failed_writes() -> Result<()> {
+    use glui_bytecode::abi::Error as ErrorTag;
+    use std::fs;
+
+    let root = tempfile::tempdir()?;
+    let mut effects = Effects::at("faults", root.path())?;
+    effects.set_permissions(&["database".into()]);
+    let (mut vm, callback) = runtime();
+    let mut request = |name: &str, tag, sql: &str| {
+        effect_reply(
+            &mut effects,
+            &mut vm,
+            &callback,
+            tag,
+            vec![
+                Value::string(name),
+                Value::string(sql),
+                Value::sequence(vec![]).unwrap(),
+            ],
+        )
+    };
+    let name = "test.sqlite";
+    let path = root.path().join("faults/database").join(name);
+    let query = "SELECT n FROM notes";
+    let read = |reply: Value| {
+        ok(&reply).list().unwrap()[0].list().unwrap()[0]
+            .field(0)
+            .unwrap()
+            .int()
+            .unwrap()
+    };
+    ok(&request(name, 22, "CREATE TABLE notes AS SELECT 1 AS n"));
+    let original = fs::read(&path)?;
+    ok(&request(name, 22, "UPDATE notes SET n = 2"));
+    assert_eq!(read(request(name, 23, query)), 2);
+    let replacement = path.with_extension("new");
+    fs::write(&replacement, &original)?;
+    fs::rename(&replacement, &path)?;
+    assert_eq!(read(request(name, 23, query)), 1);
+    fs::remove_file(&path)?;
+    assert_eq!(error(&request(name, 23, query)), ErrorTag::Database as u16);
+
+    let mut header = original.clone();
+    header[0] ^= 0xff;
+    let mut page = original.clone();
+    page[100] = 0xff; // invalid sqlite_schema b-tree page type
+    for bytes in [header, page, vec![]] {
+        // Change the file identity even on filesystems with coarse timestamps.
+        fs::write(&replacement, &bytes)?;
+        fs::rename(&replacement, &path)?;
+        for tag in [23, 22] {
+            let sql = if tag == 23 {
+                query
+            } else {
+                "DELETE FROM notes"
+            };
+            assert_eq!(error(&request(name, tag, sql)), ErrorTag::Database as u16);
+        }
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::write(&path, &original)?;
+        assert_eq!(read(request(name, 23, query)), 1);
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len((16 << 20) + 1)?;
+    assert_eq!(error(&request(name, 23, query)), ErrorTag::Io as u16);
+    fs::write(&path, &original)?;
+    let permissions = fs::metadata(&path)?.permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly)?;
+    let denied = request(name, 22, "DELETE FROM notes");
+    fs::set_permissions(&path, permissions)?;
+    assert_eq!(error(&denied), ErrorTag::PermissionDenied as u16);
+    for invalid in ["", "../test.sqlite", "a/b", "a\\b", "/tmp/x", "NUL.sqlite"] {
+        assert_eq!(
+            error(&request(invalid, 22, "DELETE FROM notes")),
+            ErrorTag::InvalidPath as u16
+        );
+    }
+    assert_eq!(fs::read(&path)?, original);
+    assert_eq!(read(request(name, 23, query)), 1);
+    ok(&request(name, 22, "UPDATE notes SET n = 3"));
+    assert_eq!(read(request(name, 23, query)), 3);
+    Ok(())
 }
 
 #[test]

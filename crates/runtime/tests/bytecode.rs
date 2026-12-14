@@ -1,6 +1,10 @@
 use glui_bytecode::{Function, Op, Package, Program, Template, Window};
 use glui_vm::Vm;
 
+#[path = "../../test_seed.rs"]
+mod test_seed;
+use test_seed::Seed;
+
 fn fixture() -> Package {
     Package {
         namespace: "examples.mutation".into(),
@@ -223,15 +227,69 @@ fn rejects_truncations_and_bit_flips_in_code_metadata_and_resources() {
 }
 
 #[test]
+fn fuzz_package_payloads_and_verification_limits() {
+    let mut seed = Seed(0x79cb_25ad);
+    let mut package = fixture();
+    package.assets.clear();
+    let original = package.encode().unwrap();
+    let start = glui_bytecode::HEADER.len() + 4;
+    for i in 0..768 {
+        let mut bytes = original.clone();
+        let at = start + seed.below(bytes.len() - start);
+        match i % 6 {
+            0 => {
+                bytes.resize(seed.below(512), 0);
+                bytes.iter_mut().for_each(|b| *b = seed.below(256) as u8);
+            }
+            1 => bytes.truncate(at),
+            2 => bytes[at] ^= 1 << seed.below(8),
+            3 => {
+                // A bincode varint length of u64::MAX.
+                bytes.splice(at..=at, [253, 255, 255, 255, 255, 255, 255, 255, 255]);
+            }
+            _ => {
+                let op = match seed.below(4) {
+                    0 => Op::Jump(u16::MAX),
+                    1 => Op::SwitchTag(0, vec![(1, 3), (1, 2)], None),
+                    2 => Op::Closure(0, u16::MAX, vec![1]),
+                    _ => Op::Return(2 + seed.below(60000) as u16),
+                };
+                package.program.functions[0].code[2] = op;
+                bytes = package.encode().unwrap();
+            }
+        }
+        // Exercise the payload reader rather than stopping at the checksum.
+        #[cfg(feature = "gpu")]
+        if i % 6 != 0 {
+            let crc = crc32fast::hash(&bytes[start..]).to_le_bytes();
+            bytes[glui_bytecode::HEADER.len()..start].copy_from_slice(&crc);
+        }
+        let result = Package::decode(&bytes).map(|p| Vm::new(p.program));
+        if i % 6 >= 4 {
+            assert!(result.unwrap().is_err(), "case {i}");
+        }
+    }
+
+    // Each back edge intersects a different register mask with the entry mask.
+    let init = &mut package.program.functions[0];
+    init.registers = u16::MAX;
+    init.code = vec![
+        Op::Bool(0, true),
+        Op::SwitchTag(0, (0..32000).map(|tag| (tag, 0)).collect(), None),
+    ];
+    let decoded = Package::decode(&package.encode().unwrap()).unwrap();
+    let error = Vm::new(decoded.program).err().unwrap();
+    assert!(format!("{error:#}").contains("verification budget exceeded"));
+}
+
+#[test]
 fn fuzz_decoded_register_operands_against_integer_semantics() {
     // Send well-formed, checksummed programs through the real decoder and
     // verifier; compare accepted arithmetic to a separate two-register oracle.
     let mut package = fixture();
-    let mut state = 0x38d5_1131u32;
+    let mut seed = Seed(0x38d5_1131);
     let mut register = || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
+        let state = seed.next();
         if state & 7 == 7 {
             (state >> 16) as u16
         } else {

@@ -19,7 +19,7 @@ pub(super) enum PresentStatus {
 
 #[cfg(feature = "gpu")]
 impl PresentStatus {
-    fn or_cpu(self, fallback: impl FnOnce() -> Result<()>) -> Result<Self> {
+    pub(super) fn or_cpu(self, fallback: impl FnOnce() -> Result<()>) -> Result<Self> {
         match self {
             Self::DeviceLost => fallback().map(|()| Self::Presented),
             Self::Presented | Self::SkippedRetry => Ok(self),

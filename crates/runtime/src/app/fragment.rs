@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     rc::Rc,
 };
@@ -33,6 +33,24 @@ pub(super) struct Row {
     renderer: Value,
     len: usize,
     bytes: usize,
+}
+
+#[cfg(test)]
+impl Row {
+    pub(super) fn assert_range(&self, nodes: &[Node]) {
+        assert_eq!(self.len, nodes.len());
+        let bytes = nodes
+            .iter()
+            .map(|node| {
+                retained_bytes(node)
+                    + match &node.identity {
+                        Identity::StringKey(key) => key.len(),
+                        _ => 0,
+                    }
+            })
+            .sum::<usize>();
+        assert_eq!(self.bytes, bytes);
+    }
 }
 
 pub(super) fn retained_size(mut nodes: &[Node]) -> usize {
@@ -71,8 +89,14 @@ struct Reconciler<'a> {
     nodes: &'a [Node],
     old: Range<usize>,
     children: HashMap<(usize, Identity), usize>,
-    named: HashMap<usize, HashMap<&'a str, usize>>,
+    named: HashMap<usize, HashMap<&'a str, NamedSiblings>>,
     plan: Fragment,
+}
+
+// Duplicate IDs match in sibling order. Unique IDs need no queue allocation.
+struct NamedSiblings {
+    first: usize,
+    rest: VecDeque<usize>,
 }
 
 impl Fragment {
@@ -182,7 +206,12 @@ impl Reconciler<'_> {
                 self.named
                     .entry(parent)
                     .or_default()
-                    .insert(&node.attrs.id, i);
+                    .entry(&node.attrs.id)
+                    .and_modify(|siblings| siblings.rest.push_back(i))
+                    .or_insert_with(|| NamedSiblings {
+                        first: i,
+                        rest: VecDeque::new(),
+                    });
             } else {
                 self.children.insert((parent, node.identity.clone()), i);
             }
@@ -299,7 +328,15 @@ impl Reconciler<'_> {
                 if attrs.id.is_empty() {
                     self.children.remove(&(p, identity.clone()))
                 } else {
-                    self.named.get_mut(&p)?.remove(attrs.id.as_str())
+                    let named = self.named.get_mut(&p)?;
+                    let siblings = named.get_mut(attrs.id.as_str())?;
+                    let first = siblings.first;
+                    if let Some(next) = siblings.rest.pop_front() {
+                        siblings.first = next;
+                    } else {
+                        named.remove(attrs.id.as_str());
+                    }
+                    Some(first)
                 }
             }),
             _ => previous,

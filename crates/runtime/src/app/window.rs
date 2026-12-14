@@ -1301,6 +1301,27 @@ mod tests {
         assert_eq!(parent.model.text()?, "unsaved");
         assert_eq!(std::rc::Rc::strong_count(&parent.windows), 2);
 
+        for (target, closing) in [("missing", false), ("draft", true)] {
+            let (id, event, data) = route_message(
+                0,
+                "caller",
+                &serde_json::to_string(&[target, "chat", "pending"])?,
+                [(0, "caller", false), (1, "draft", closing)].into_iter(),
+            );
+            assert_eq!((id, event), (0, "window_error"));
+            caller.platform(event, &data)?;
+            assert!(caller.model.text()?.starts_with("send: "));
+            assert!(
+                open_secondary(&mut caller, "retry", |_| -> Result<()> {
+                    bail!("surface unavailable")
+                })
+                .is_none()
+            );
+            assert_eq!(caller.model.text()?, "open retry: surface unavailable");
+            assert_eq!(parent.model.text()?, "unsaved");
+            assert_eq!(std::rc::Rc::strong_count(&parent.windows), 2);
+        }
+
         caller.size.0 = 0;
         assert!(
             open_secondary(&mut caller, "draft", |_| -> Result<()> {

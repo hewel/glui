@@ -390,6 +390,9 @@ fn read_bytes(dir: &Dir, name: &str, limit: usize) -> Outcome<Vec<u8>> {
 fn write_bytes(dir: &Dir, name: &str, bytes: &[u8], exclusive: bool) -> Outcome<()> {
     match regular(dir, name) {
         Ok(_) if exclusive => return Err(Error::AlreadyExists),
+        // Atomic replacement only needs directory access on Unix. Respect
+        // read-only images even when rename would bypass their mode bits.
+        Ok(metadata) if metadata.permissions().readonly() => return Err(Error::PermissionDenied),
         Ok(_) | Err(Error::NotFound) => (),
         Err(error) => return Err(error),
     }

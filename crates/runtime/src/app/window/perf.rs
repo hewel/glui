@@ -158,6 +158,54 @@ mod tests {
         assert!(state.deadline.unwrap() < now + frame + delay);
     }
 
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn scripted_gpu_faults_only_finish_after_successful_repaint() {
+        use super::super::{PresentStatus::*, Presentation};
+
+        for (skips, last, fail) in [
+            (12, Presented, false),
+            (1, DeviceLost, false),
+            (0, DeviceLost, true),
+        ] {
+            let mut metrics = Metrics::new(WindowId::from_raw(1));
+            let mut state = Presentation::default();
+            let start = Instant::now();
+            let mut now = start;
+            let mut repaints = 0;
+            for i in 0..=skips {
+                metrics.queue_input(now);
+                let end = now + Duration::from_millis(2);
+                let status = if i == skips { last } else { SkippedRetry };
+                let result = status.or_cpu(|| {
+                    repaints += 1;
+                    anyhow::ensure!(!fail, "CPU surface unavailable");
+                    Ok(())
+                });
+                if status == DeviceLost && fail {
+                    assert_eq!(result.unwrap_err().to_string(), "CPU surface unavailable");
+                    assert!(metrics.frames.is_empty() && metrics.inputs.is_empty());
+                    assert_eq!(metrics.pending, Some(start));
+                    break;
+                }
+                let presented =
+                    state.finish(result.unwrap(), Some(&mut metrics), repaints == 0, now, end);
+                assert_eq!(presented, i == skips);
+                if presented {
+                    assert_eq!(metrics.inputs, [end - start]);
+                    assert_eq!(metrics.frames, [end - now]);
+                    assert!(state.deadline.is_none());
+                } else {
+                    now = end + Duration::from_millis(16 << i.min(5));
+                    assert!(!state.retry_due(now - Duration::from_nanos(1)));
+                    assert!(state.retry_due(now));
+                    assert_eq!(metrics.pending, Some(start));
+                }
+            }
+            assert_eq!(repaints, usize::from(last == DeviceLost));
+        }
+    }
+
     #[test]
     fn nearest_rank_p95_excludes_the_slowest_of_twenty_frames() {
         let mut frames: Vec<_> = (1..=20).rev().map(Duration::from_millis).collect();

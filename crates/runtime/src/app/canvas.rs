@@ -456,6 +456,40 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_display_lists_and_geometry_limits() {
+        let mut seed = crate::app::test_seed::Seed(0xcafe_42de);
+        let fill = "fill nonzero linear 0 0 4 0 2 0 255 1 65535 M 0 0 Q 1 2 3 4 C 5 6 7 8 9 0 Z";
+        let tokens: Vec<_> = fill.split_ascii_whitespace().collect();
+        let bad = ["NaN", "inf", "-Inf", "1e999", "-1000001", "界", "?", "\0"];
+        for _ in 0..384 {
+            let mut words = tokens.clone();
+            let at = seed.below(words.len());
+            words[at] = bad[seed.below(bad.len())];
+            assert!(Canvas::parse(&format!("v1 logical\n{}", words.join(" "))).is_err());
+        }
+
+        let clip = "clip evenodd M 0 0 L 2 2\n";
+        let transform = "transform 1 0 0 1 0 0\n";
+        let mut nested = String::from("v1 logical\n");
+        for depth in 1..=MAX_DEPTH + 1 {
+            nested.push_str(if seed.below(2) == 0 { clip } else { transform });
+            let source = format!("{nested}{fill}\n{}", "end\n".repeat(depth));
+            assert_eq!(Canvas::parse(&source).is_ok(), depth <= MAX_DEPTH);
+        }
+        for extra in 0..=1 {
+            let commands = "fill nonzero solid 0 M 0 0 L 1 1\n".repeat(MAX_COMMANDS + extra);
+            let lines = " L 1 1".repeat(MAX_POINTS - 1 + extra);
+            let points = format!("fill nonzero solid 0 M 0 0{lines}");
+            for body in [commands, points] {
+                assert_eq!(
+                    Canvas::parse(&format!("v1 logical\n{body}")).is_ok(),
+                    extra == 0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rejects_invalid_geometry_without_poisoning_future_frames() {
         for source in [
             "v1 logical\nfill nonzero solid 255 L 10 10",

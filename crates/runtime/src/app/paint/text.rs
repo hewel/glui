@@ -769,6 +769,35 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_span_mutations_only_emit_complete_utf8_ranges() {
+        let mut seed = crate::app::test_seed::Seed(0x42de_11af);
+        let text = "界\u{1f680}e\u{301}語".repeat(5);
+        for i in 0..512 {
+            let cut = seed.below(text.len() + 1);
+            let tail = text.len() - cut;
+            let (length, valid) = match i % 8 {
+                0 => ("-1".into(), false),
+                1 => ("4294967296".into(), false),
+                2 => ("18446744073709551616".into(), false),
+                3 => ("界".into(), false),
+                _ => (cut.to_string(), text.is_char_boundary(cut)),
+            };
+            let empty = seed.below(270);
+            let encoded = format!("v1;{length},b;{tail},@accent{}", ";0,i".repeat(empty));
+            let mut end = 0;
+            let result = decode_spans(&text, &encoded, None, |span| {
+                assert_eq!(span.range.start, end);
+                assert!(!text.get(span.range.clone()).unwrap().is_empty());
+                end = span.range.end;
+            });
+            assert_eq!(result.is_ok(), valid && empty <= 254, "{encoded}");
+            if result.is_ok() {
+                assert_eq!(end, text.len());
+            }
+        }
+    }
+
+    #[test]
     fn rich_paragraph_preserves_ranges_across_wrap_and_truncation() {
         let mut shaper = Shaper::default();
         let mut label = TextBlock::default();

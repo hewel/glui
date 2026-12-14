@@ -19,6 +19,9 @@ mod paint;
 mod renderer;
 mod smoke;
 mod style;
+#[cfg(test)]
+#[path = "../../test_seed.rs"]
+mod test_seed;
 mod tools;
 mod window;
 
