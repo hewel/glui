@@ -1,10 +1,11 @@
 use super::super::focus;
-use super::super::pointer::{Drag, Position, Press};
+use super::super::pointer::{Drag, Position, Press, Wheel};
 use super::keyboard::editor;
 use super::{Input, activate, has_handler, prepare, prepare_pointer};
 use crate::app::paint::ScrollbarHit;
 use crate::app::{App, NodeId, Scene};
 use anyhow::{Result, ensure};
+use kurbo::Vec2;
 use std::time::Instant;
 use winit::cursor::CursorIcon;
 use winit::event::{
@@ -109,9 +110,10 @@ impl Input {
                 prepare(app, window, self.active);
                 self.pointer_button(app, Some(window), button, position, state, finger)?
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            // All sources, including OS momentum, already carry the movement to apply.
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 prepare(app, window, self.active);
-                self.wheel(app, delta, window.scale_factor())?
+                self.wheel(app, delta, phase, window.scale_factor())?
             }
             WindowEvent::PinchGesture {
                 delta,
@@ -197,6 +199,14 @@ impl Input {
             .pointer
             .hit
             .map(|id| Self::event_target(&app.scene, id));
+        if self
+            .pointer
+            .wheel
+            .as_ref()
+            .is_some_and(|wheel| Some(wheel.target) != self.pointer.hover)
+        {
+            self.pointer.wheel = None;
+        }
         app.hovered = self.pointer.hover;
     }
 
@@ -521,6 +531,7 @@ impl Input {
     }
 
     pub(super) fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
+        self.pointer.wheel = None;
         self.clear_scrollbar(app);
         let mut pressed = std::mem::take(&mut self.pointer.pressed);
         self.pointer.reset_click();
@@ -549,36 +560,68 @@ impl Input {
         app.pressed = app.painter.set_pressed(&app.scene, target);
     }
 
-    fn wheel(&mut self, app: &mut App, delta: MouseScrollDelta, scale: f64) -> Result<bool> {
+    pub(super) fn wheel(
+        &mut self,
+        app: &mut App,
+        delta: MouseScrollDelta,
+        phase: TouchPhase,
+        scale: f64,
+    ) -> Result<bool> {
+        let previous = self.pointer.wheel.take();
+        if phase == TouchPhase::Cancelled {
+            return Ok(false);
+        }
         let Some(point) = self.pointer.position else {
             return Ok(false);
         };
-        let (dx, dy) = match delta {
+        let (logical, mut physical) = match delta {
             MouseScrollDelta::LineDelta(x, y) => {
-                (f64::from(x) * 40.0 * scale, f64::from(y) * 40.0 * scale)
+                let logical = Vec2::new(-f64::from(x), -f64::from(y)) * 40.0;
+                (logical, logical * scale)
             }
-            MouseScrollDelta::PixelDelta(point) => (point.x, point.y),
+            MouseScrollDelta::PixelDelta(point) => {
+                let physical = Vec2::new(-point.x, -point.y);
+                (physical / scale, physical)
+            }
             _ => return Ok(false),
         };
+        if !logical.is_finite() || !physical.is_finite() {
+            return Ok(false);
+        }
         let Some(id) = Self::pointer_target(app, point) else {
             return Ok(false);
         };
-        let handler = has_handler(&app.scene, id, "wheel");
-        if handler
-            && app.dispatch(
-                id,
-                "wheel",
-                &format!("{},{}", logical(-dx, scale), logical(-dy, scale)),
-            )?
-        {
-            return Ok(true);
+        let mut dispatched = false;
+        if has_handler(&app.scene, id, "wheel") {
+            let mut wheel = previous
+                .filter(|wheel| wheel.target == id && phase != TouchPhase::Started)
+                .unwrap_or_else(|| Wheel::new(id));
+            let (x, y) = wheel.step(logical);
+            dispatched = (x, y) != (0, 0);
+            // Until a listener declines, hold skipped samples for its next decision.
+            // Once bubbling, pass even subpixel samples straight through to Painter.
+            if dispatched {
+                wheel.bubbling = !app.dispatch(id, "wheel", &format!("{x},{y}"))?;
+                physical += std::mem::take(&mut wheel.pending);
+            } else if !wheel.bubbling {
+                wheel.pending += physical;
+            }
+            let bubble = wheel.bubbling;
+            if phase != TouchPhase::Ended {
+                self.pointer.wheel = Some(wheel);
+            }
+            if !bubble {
+                return Ok(dispatched);
+            }
         }
-        let moved = app.painter.scroll_xy_at(point.x, point.y, -dx, -dy);
+        let moved = app
+            .painter
+            .scroll_xy_at(point.x, point.y, physical.x, physical.y);
         if moved {
             self.reveal = false;
             self.update_hover(app, Some(point), scale)?;
         }
-        Ok(handler || moved)
+        Ok(dispatched || moved)
     }
 }
 

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use kurbo::Vec2;
 use winit::cursor::CursorIcon;
 use winit::dpi::PhysicalPosition;
 use winit::event::{FingerId, MouseButton};
@@ -68,7 +69,57 @@ impl Press {
 }
 
 #[derive(Default)]
+struct WheelAxis {
+    remainder: f64,
+    negative: bool,
+}
+
+impl WheelAxis {
+    fn step(&mut self, delta: f64, pending: &mut f64) -> i64 {
+        if delta == 0.0 {
+            return 0;
+        }
+        // Rounding can leave a remainder opposite to the direction of travel.
+        if self.negative != delta.is_sign_negative() {
+            self.remainder = 0.0;
+            *pending = 0.0;
+            self.negative = delta.is_sign_negative();
+        }
+        let total = self.remainder + delta;
+        let pixels = total.round();
+        self.remainder = total - pixels;
+        pixels as i64
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Wheel {
+    pub(super) target: NodeId,
+    x: WheelAxis,
+    y: WheelAxis,
+    pub(super) pending: Vec2,
+    pub(super) bubbling: bool,
+}
+
+impl Wheel {
+    pub(super) fn new(target: NodeId) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn step(&mut self, delta: Vec2) -> (i64, i64) {
+        (
+            self.x.step(delta.x, &mut self.pending.x),
+            self.y.step(delta.y, &mut self.pending.y),
+        )
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Pointer {
+    pub(super) wheel: Option<Wheel>,
     pub(super) position: Option<Position>,
     pub(super) hit: Option<NodeId>,
     pub(super) hover: Option<NodeId>,
@@ -81,6 +132,7 @@ impl Pointer {
         let live = |id: &NodeId| scene.index.contains_key(id);
         self.hit = self.hit.filter(live);
         self.hover = self.hover.filter(live);
+        self.wheel = self.wheel.take().filter(|wheel| live(&wheel.target));
         self.last_click = self.last_click.filter(|(id, ..)| live(id));
     }
 

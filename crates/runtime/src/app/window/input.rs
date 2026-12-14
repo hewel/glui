@@ -56,6 +56,7 @@ impl Input {
         self.ime.reset(app, window);
         self.clear_scrollbar(app);
         self.pointer.pressed.clear();
+        self.pointer.wheel = None;
         self.pointer.reset_click();
         self.pointer.hover = None;
         self.pointer.hit = None;
@@ -145,6 +146,7 @@ impl Input {
                 playback.lost_focus = true;
                 playback.position = None;
                 playback.modifiers = ModifiersState::empty();
+                self.pointer.wheel = None;
                 self.intercepted.clear();
             }
             return Ok(true);

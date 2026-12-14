@@ -1,4 +1,4 @@
-use winit::event::{ElementState, MouseButton};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::ImeSurroundingText;
 
 use super::super::pointer::Position;
@@ -460,8 +460,7 @@ a11y_focused MultilineTextInput | Body | value=submitted
     smoke::run(app, None, dir.path(), Headless::Smoke(Some(&script)))
 }
 
-#[test]
-fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
+fn scroll_app(storage: &std::path::Path, stop: bool) -> Result<App> {
     use glui_bytecode::{Content, Function, Op, Package, Program, Site, Style, Template};
     let site = |parent, style| Site {
         parent,
@@ -516,6 +515,24 @@ fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
                     code: vec![Op::Return(1)],
                     locations: vec![],
                 },
+                Function {
+                    name: "wheel".into(),
+                    arity: 1,
+                    registers: 3,
+                    code: vec![
+                        Op::Bool(1, stop),
+                        Op::MakeVariant(2, 0, vec![0, 1]),
+                        Op::Return(2),
+                    ],
+                    locations: vec![],
+                },
+                Function {
+                    name: "listener".into(),
+                    arity: 0,
+                    registers: 1,
+                    code: vec![Op::Closure(0, 2, vec![]), Op::Return(0)],
+                    locations: vec![],
+                },
             ],
             init: 0,
             update: 1,
@@ -525,9 +542,124 @@ fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
             model_schema: String::new(),
         },
     };
+    let effects = crate::app::Effects::at("scroll", storage)?;
+    App::new(package, None, 1, effects, "test")
+}
+
+fn wheel_app(storage: &std::path::Path, stop: bool) -> Result<(App, Input)> {
+    let mut app = scroll_app(storage, stop)?;
+    let handler = crate::app::events::Handler {
+        name: "wheel".into(),
+        capture: false,
+        callback: app.vm.call(3, &[])?,
+    };
+    app.scene.nodes[1].attrs.handlers.push(handler);
+    prepare_pointer(&mut app, None, true);
+    let mut input = Input::headless();
+    input.hit_hover(&mut app, Some(Position::new(20., 20.)));
+    Ok((app, input))
+}
+
+fn pixels(x: f64, y: f64) -> MouseScrollDelta {
+    MouseScrollDelta::PixelDelta(Position::new(-x, -y))
+}
+
+#[test]
+fn wheel_tracks_logical_pixels_and_lines_across_dpi() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let effects = crate::app::Effects::at("scroll", dir.path())?;
-    let mut app = App::new(package, None, 1, effects, "test")?;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let (mut app, mut input) = wheel_app(dir.path(), true)?;
+        let mut sum = 0;
+        for _ in 0..576 {
+            let delta = pixels(0., (800. / 576.) * scale);
+            assert!(input.wheel(&mut app, delta, TouchPhase::Moved, scale)?);
+            let payload = app.model.text()?;
+            sum += payload.strip_prefix("0,").unwrap().parse::<i64>()?;
+        }
+        assert!((sum - 800).abs() <= 1);
+        assert!((0.99..=1.01).contains(&(sum as f64 / 800.)));
+        let lines = MouseScrollDelta::LineDelta(-0.5, 1.);
+        input.wheel(&mut app, lines, TouchPhase::Moved, scale)?;
+        assert_eq!(app.model.text()?, "20,-40");
+    }
+    Ok(())
+}
+
+#[test]
+fn wheel_microsteps_skip_empty_messages_and_bubble_only_if_declined() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for stop in [true, false] {
+        let (mut app, mut input) = wheel_app(dir.path(), stop)?;
+        let mut messages = 0;
+        for _ in 0..40 {
+            let changed = input.wheel(&mut app, pixels(0., 0.25), TouchPhase::Moved, 1.)?;
+            if stop && changed {
+                messages += 1;
+            }
+            if let Ok(payload) = app.model.text() {
+                assert_eq!(payload, "0,1");
+            }
+        }
+        let offset = |app: &App| app.painter.access_scroll(1).unwrap().0.y;
+        if stop {
+            assert_eq!(messages, 10);
+            assert_eq!(offset(&app), 0.);
+        } else {
+            assert_eq!(offset(&app), 10.);
+            input.wheel(&mut app, pixels(0., 1.375), TouchPhase::Moved, 1.)?;
+            assert_eq!(offset(&app), 11.375);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wheel_resets_on_gesture_boundaries_blur_invalid_input_and_unmount() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut app, mut input) = wheel_app(dir.path(), true)?;
+    let step = |input: &mut Input, app: &mut App| {
+        input.wheel(app, pixels(0., 0.375), TouchPhase::Moved, 1.)
+    };
+    for phase in [TouchPhase::Ended, TouchPhase::Cancelled] {
+        assert!(!step(&mut input, &mut app)?);
+        assert!(!input.wheel(&mut app, pixels(0., 0.), phase, 1.)?);
+    }
+    assert!(!step(&mut input, &mut app)?);
+    input.cancel_pointer(&mut app, 1.)?;
+    assert!(!step(&mut input, &mut app)?);
+    for invalid in [f64::NAN, f64::INFINITY] {
+        assert!(!input.wheel(&mut app, pixels(invalid, 1.), TouchPhase::Moved, 1.)?);
+        assert!(!step(&mut input, &mut app)?);
+    }
+    let id = app.scene.nodes[1].id;
+    let index = app.scene.index.remove(&id).unwrap();
+    input.pointer.prune(&app.scene);
+    app.scene.index.insert(id, index);
+    assert!(!step(&mut input, &mut app)?);
+    let handlers = std::mem::take(&mut app.scene.nodes[1].attrs.handlers);
+    app.scene.nodes[0].attrs.handlers = handlers;
+    assert!(!step(&mut input, &mut app)?);
+    assert!(step(&mut input, &mut app)?);
+    assert_eq!(app.model.text()?, "0,1");
+    Ok(())
+}
+
+#[test]
+fn wheel_reversal_discards_only_the_reversing_axis() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut app, mut input) = wheel_app(dir.path(), true)?;
+    assert!(!input.wheel(&mut app, pixels(0.4, 0.4), TouchPhase::Started, 1.)?);
+    input.wheel(&mut app, pixels(-0.7, 0.4), TouchPhase::Moved, 1.)?;
+    assert_eq!(app.model.text()?, "-1,1");
+    input.wheel(&mut app, pixels(-0.7, -0.7), TouchPhase::Ended, 1.)?;
+    assert_eq!(app.model.text()?, "0,-1");
+    Ok(())
+}
+
+#[test]
+fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = scroll_app(dir.path(), false)?;
     app.scene.nodes[1].click = Some(glui_vm::Value::Int(1));
     app.focused = Some(1);
     prepare_pointer(&mut app, None, true);
