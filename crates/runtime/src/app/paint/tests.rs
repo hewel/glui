@@ -477,6 +477,276 @@ fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
     assert_eq!(painter.hit(x, y), None);
 }
 
+fn check_resize(painter: &mut Painter, scene: &Scene, size: (u32, u32), scale: f64, styled: u64) {
+    use parley::PositionedLayoutItem;
+
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    painter.prepare(scene, size, scale);
+    assert_eq!(profile.take().nodes_styled, styled, "{size:?} at {scale}");
+
+    let mut fresh = Painter::default();
+    fresh.set_system_dark(painter.system_dark);
+    fresh.prepare(scene, size, scale);
+    assert_eq!(painter.visible, fresh.visible);
+    for &id in &fresh.order {
+        let (a, b) = (&painter.nodes[&id], &fresh.nodes[&id]);
+        assert_eq!(a.style, b.style, "style of {id}");
+        assert_eq!(a.state_mask, b.state_mask);
+        assert_eq!(a.rect, b.rect);
+        assert_eq!(a.location, b.location);
+        assert_eq!(a.subtree_bounds, b.subtree_bounds);
+        assert_eq!(a.clip, b.clip);
+        assert_eq!(painter.rect(id), fresh.rect(id));
+        assert_eq!((a.scroll_min, a.scroll_max), (b.scroll_min, b.scroll_max));
+        let text = |label: &TextBlock| {
+            let layout = label.visible();
+            let mut glyphs = Vec::new();
+            for line in layout.lines() {
+                for entry in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(run) = entry {
+                        glyphs.extend(run.positioned_glyphs().map(|g| (g.id, g.x, g.y)));
+                    }
+                }
+            }
+            (
+                label.offset,
+                layout.len(),
+                layout.full_width(),
+                layout.height(),
+                glyphs,
+            )
+        };
+        assert_eq!(a.label.as_deref().map(text), b.label.as_deref().map(text));
+    }
+}
+
+#[test]
+fn height_resize_reflows_percentage_and_flex_children_without_styling() {
+    let mut half = node(2, Kind::Column, Some(0), &[]);
+    let mut style = glui_bytecode::Style::default();
+    style
+        .property(StyleRule::default(), "height", [50, 1, 0, 0])
+        .unwrap();
+    half.style = style.into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            half,
+            node(
+                3,
+                Kind::Column,
+                Some(0),
+                &[("height", 100), ("grow", 1), ("shrink", 1)],
+            ),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (300, 200), 1.);
+    for height in [400, 120] {
+        check_resize(&mut painter, &scene, (300, height), 1., 0);
+        for id in [2, 3] {
+            assert_eq!(painter.rect(id).unwrap().height(), f64::from(height / 2));
+        }
+    }
+}
+
+#[test]
+fn width_resize_refits_text_and_preserves_fixed_fragments() {
+    let base = StyleRule::default();
+    let label = |id, wrap| {
+        let mut label = node(id, Kind::Text, Some(0), &[]);
+        let mut style = glui_bytecode::Style::default();
+        style.property(base, "width", [75, 1, 0, 0]).unwrap();
+        style.property(base, "text_wrap", [wrap, 0, 0, 0]).unwrap();
+        style
+            .property(
+                base.and("min_width", 160).unwrap(),
+                "text_size",
+                [16, 0, 0, 0],
+            )
+            .unwrap();
+        label.text = "A long caption with several words to wrap or truncate".into();
+        label.style = style.into();
+        label
+    };
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[("start", 0)]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("border", 2), ("width", 40), ("height", 40)],
+            ),
+            label(3, 1),
+            label(4, 2),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.paint(
+        &scene,
+        &mut PaintFragment::new(),
+        (800, 500),
+        1.,
+        None,
+        None,
+        None,
+    );
+    let lines = |p: &Painter| p.nodes[&3].label.as_ref().unwrap().visible().len();
+    let width = |p: &Painter| p.nodes[&4].label.as_ref().unwrap().visible().full_width();
+    let original = (lines(&painter), width(&painter));
+    assert!(painter.nodes[&2].fragment.borrow().is_some());
+    check_resize(&mut painter, &scene, (160, 500), 1., 0);
+    assert_eq!(painter.rect(3).unwrap().width(), 120.);
+    assert!(lines(&painter) > original.0 && width(&painter) < original.1);
+    assert!(painter.nodes[&2].fragment.borrow().is_some());
+    check_resize(&mut painter, &scene, (800, 500), 1., 0);
+    assert_eq!((lines(&painter), width(&painter)), original);
+}
+
+#[test]
+fn fractional_breakpoints_only_restyle_crossings_and_changed_inheritance() {
+    let base = StyleRule::default();
+    let wide = base.and("min_width", 200).unwrap();
+    let mut parent = node(2, Kind::Column, Some(0), &[]);
+    parent.attrs.direction = "rtl".into();
+    let mut style = glui_bytecode::Style::default();
+    style.token(base, "accent", 0x112233).unwrap();
+    style.token(wide, "accent", 0x440033).unwrap();
+    style.property(wide, "text_size", [24, 0, 0, 0]).unwrap();
+    style
+        .property(base.and("max_width", 200).unwrap(), "padding", [8, 0, 0, 0])
+        .unwrap();
+    parent.style = style.into();
+    let mut label = node(4, Kind::Text, Some(2), &[]);
+    let mut style = glui_bytecode::Style::default();
+    style.color_token(base, "text_color", "accent").unwrap();
+    label.style = style.into();
+    label.text = "caption".into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            parent,
+            node(3, Kind::Column, Some(1), &[]),
+            label,
+            node(5, Kind::Button, Some(0), &[("height", 40)]),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (399, 400), 2.);
+    let ink = painter.nodes[&4].style.ink;
+    check_resize(&mut painter, &scene, (400, 400), 2., 3);
+    assert_ne!(painter.nodes[&4].style.ink, ink);
+    assert!(painter.nodes[&4].style.rtl);
+    // Just above the inclusive maximum only padding changes.
+    for (width, styled) in [(401, 1), (420, 0), (400, 1), (399, 3)] {
+        check_resize(&mut painter, &scene, (width, 400), 2., styled);
+    }
+}
+
+#[test]
+fn dpi_resize_upgrades_visible_svg_pixels_without_changing_logical_size() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let mut image = node(2, Kind::Column, Some(0), &[("width", 48), ("height", 48)]);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>"#;
+    image.attrs.image = format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), image],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    for (scale, pixels) in [(1., 64), (2., 128)] {
+        painter.prepare(&scene, (200, 200), scale);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while painter.asset_deadline().is_some() {
+            assert!(Instant::now() < deadline, "SVG decoding timed out");
+            painter.poll_assets();
+            std::thread::yield_now();
+        }
+        painter.paint(
+            &scene,
+            &mut PaintFragment::new(),
+            (200, 200),
+            scale,
+            None,
+            None,
+            None,
+        );
+        let item = &painter.nodes[&2];
+        let slot = item.asset.as_ref().unwrap();
+        let asset = slot.ready().unwrap();
+        let Asset::Raster(brush, size) = &*asset else {
+            panic!()
+        };
+        assert_eq!(brush.image.width, pixels);
+        assert_eq!(size.width, 16.);
+        assert_eq!(item.rect.width(), 48. * scale);
+        assert_eq!(
+            item.fragment.borrow().as_ref().unwrap().1,
+            slot.revision.get()
+        );
+    }
+}
+
+#[test]
+fn dpi_theme_and_contrast_refresh_inherited_styles_and_scaled_content() {
+    let mut root = node(1, Kind::Column, None, &[]);
+    root.attrs.contrast = "normal".into();
+    let mut style = glui_bytecode::Style::default();
+    let base = StyleRule::default();
+    style.property(base, "theme", [0; 4]).unwrap();
+    style.color_token(base, "background", "surface").unwrap();
+    style.color_token(base, "text_color", "muted").unwrap();
+    root.style = style.into();
+    let mut label = node(2, Kind::Text, Some(0), &[("border", 2)]);
+    label.text = "Scaled caption".into();
+    let mut scene = Scene {
+        nodes: vec![
+            root,
+            label,
+            node(
+                3,
+                Kind::Column,
+                Some(0),
+                &[("border", -1), ("width", 48), ("height", 48)],
+            ),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.paint(
+        &scene,
+        &mut PaintFragment::new(),
+        (320, 200),
+        1.,
+        None,
+        None,
+        None,
+    );
+    assert!(painter.nodes[&3].fragment.borrow().is_some());
+    check_resize(&mut painter, &scene, (640, 400), 2., 3);
+    assert!(painter.nodes[&3].fragment.borrow().is_none());
+    assert_eq!(content_rect(&painter.nodes[&3], 2.).width(), 94.);
+    let light = painter.nodes[&2].style.ink;
+    painter.set_system_dark(true);
+    check_resize(&mut painter, &scene, (640, 400), 2., 3);
+    assert_ne!(painter.nodes[&2].style.ink, light);
+    scene.nodes[0].attrs.contrast = "high".into();
+    painter.invalidate(1);
+    check_resize(&mut painter, &scene, (641, 400), 2., 3);
+    assert!(painter.nodes[&2].style.high_contrast);
+}
+
 #[test]
 fn responsive_grid_uses_logical_width_and_transformed_hit_geometry() {
     let child = |id| node(id, Kind::Button, Some(0), &[("width", 32), ("height", 20)]);

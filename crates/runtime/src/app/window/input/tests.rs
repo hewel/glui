@@ -169,7 +169,7 @@ fn profile_counts_keyed_work_and_only_shapes_invalidated_text() -> Result<()> {
     assert!(work.us(Layout) >= work.us(Style) + work.us(Taffy) + work.us(Geometry));
     assert!(work.us(Update) + work.us(Layout) <= start.elapsed().as_micros() as u64);
 
-    // A viewport width change resolves all styles but changes no values.
+    // No responsive rules: resizing only changes layout.
     let resized = (app.size.0 + 1, app.size.1);
     app.painter.prepare(&app.scene, resized, 1.);
     let resize = profile.take();
@@ -179,7 +179,7 @@ fn profile_counts_keyed_work_and_only_shapes_invalidated_text() -> Result<()> {
             resize.nodes_style_changed,
             resize.text_shaped
         ),
-        (5, 0, 0)
+        (0, 0, 0)
     );
     let node = &mut app.scene.nodes[4];
     node.attrs.direction = "rtl".into();

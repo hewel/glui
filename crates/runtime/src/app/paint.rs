@@ -199,6 +199,8 @@ pub(crate) struct Painter {
     structure_dirty: bool,
     refresh_all: bool,
     invalidated: Vec<usize>,
+    // Sparse by stable ID so reordering the scene doesn't move breakpoints.
+    responsive: HashMap<NodeId, std::ops::RangeInclusive<f64>>,
     editor_dirty: bool,
     interaction: Interaction,
     styled_interaction: Interaction,
@@ -226,6 +228,7 @@ impl Default for Painter {
             structure_dirty: false,
             refresh_all: false,
             invalidated: Vec::new(),
+            responsive: HashMap::new(),
             editor_dirty: false,
             interaction: Interaction::default(),
             styled_interaction: Interaction::default(),

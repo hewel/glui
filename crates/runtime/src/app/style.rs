@@ -21,6 +21,7 @@ struct InternedStyle {
     raw: glui_bytecode::Style,
     text_bytes: usize,
     state_mask: u8,
+    responsive: bool,
 }
 
 #[derive(Default)]
@@ -47,12 +48,17 @@ fn intern(raw: Cow<'_, glui_bytecode::Style>) -> Style {
         {
             return Style(item);
         }
+        let mut state_mask = 0;
+        let mut responsive = false;
+        for declaration in &raw.declarations {
+            let rule = declaration.rule;
+            state_mask |= rule.states;
+            responsive |= rule.min_width != 0 || rule.max_width.is_some();
+        }
         let item = Rc::new(InternedStyle {
             text_bytes: retained_text_bytes(&raw),
-            state_mask: raw
-                .declarations
-                .iter()
-                .fold(0, |mask, d| mask | d.rule.states),
+            state_mask,
+            responsive,
             raw: raw.into_owned(),
         });
         bucket.push(Rc::downgrade(&item));
@@ -521,22 +527,33 @@ impl Style {
         self.0.text_bytes
     }
 
-    /// Pseudo-states with declarations that can match at this viewport width.
-    pub(super) fn state_mask(&self, width: f64) -> u8 {
-        let all = self.0.state_mask;
-        if all == 0 {
-            return 0;
+    /// Active pseudo-state mask and the inclusive interval where every width
+    /// predicate stays unchanged. None covers all widths.
+    pub(super) fn viewport_rules(&self, width: f64) -> (u8, Option<std::ops::RangeInclusive<f64>>) {
+        if !self.0.responsive {
+            return (self.0.state_mask, None);
         }
+        let (mut low, mut high) = (0.0_f64, f64::INFINITY);
         let mut mask = 0;
         for declaration in &self.0.raw.declarations {
-            if declaration.rule.states != 0 && declaration.rule.matches(all, width) {
-                mask |= declaration.rule.states;
-                if mask == all {
-                    break;
-                }
+            let rule = declaration.rule;
+            let min = f64::from(rule.min_width);
+            let max = rule.max_width.map_or(f64::INFINITY, f64::from);
+            // Logical widths can be fractional at non-unit DPI. The first
+            // value outside an inclusive bound is not a whole pixel away.
+            if min > max {
+                continue;
+            } else if width < min {
+                high = high.min(min.next_down());
+            } else if width > max {
+                low = low.max(max.next_up());
+            } else {
+                low = low.max(min);
+                high = high.min(max);
+                mask |= rule.states;
             }
         }
-        mask
+        (mask, Some(low..=high))
     }
 
     pub fn resolve(

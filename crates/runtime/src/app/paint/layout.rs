@@ -116,10 +116,11 @@ impl Painter {
                 changed = true;
             }
         }
-        self.nodes.retain(|_, item| {
+        self.nodes.retain(|id, item| {
             if std::mem::take(&mut item.seen) {
                 true
             } else {
+                self.responsive.remove(id);
                 self.tree.remove(item.taffy).unwrap();
                 false
             }
@@ -141,14 +142,10 @@ impl Painter {
             std::mem::take(&mut self.structure_dirty) || self.viewport.is_none();
         let viewport_changed = self.viewport != Some((size, scale));
         let logical_width = f64::from(size.0) / scale;
-        let resolve_all = self
-            .viewport
-            .is_none_or(|(size, scale)| f64::from(size.0) / scale != logical_width)
+        let resolve_all = self.viewport.is_none_or(|(_, old)| old != scale)
             || self.system_dark != self.resolved_dark;
-        let refresh_all = std::mem::take(&mut self.refresh_all)
-            || structure_changed
-            || viewport_changed
-            || resolve_all;
+        let refresh_all = std::mem::take(&mut self.refresh_all) || structure_changed || resolve_all;
+        let width_changed = self.viewport.is_some_and(|(old, _)| old.0 != size.0);
         let previous = std::mem::replace(&mut self.styled_interaction, self.interaction);
         self.resolved_dark = self.system_dark;
         let tree_changed = structure_changed && self.sync_tree(scene);
@@ -186,12 +183,19 @@ impl Painter {
         };
         if refresh_all {
             for node in &scene.nodes {
-                let inherited = node
-                    .parent
-                    .is_some_and(|p| self.nodes[&scene.nodes[p].id].inherited_changed);
-                self.refresh_node(node, &mut pass, inherited);
+                self.refresh_node(node, &mut pass, true);
             }
         } else {
+            if viewport_changed {
+                self.invalidated.push(0);
+            }
+            if width_changed {
+                for (id, interval) in &self.responsive {
+                    if !interval.contains(&logical_width) {
+                        self.invalidated.push(self.nodes[id].index);
+                    }
+                }
+            }
             self.apply_changes(scene, &mut pass, previous);
         }
         drop(style_pass);
@@ -324,7 +328,7 @@ impl Painter {
         self.invalidated = indices;
     }
 
-    fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, inherited: bool) -> bool {
+    fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, visited_parent: bool) -> bool {
         let old = &self.nodes[&node.id];
         let parent = old.parent.map(|id| &self.nodes[&id]);
         let parent_style = parent.map(|item| &item.style);
@@ -340,8 +344,19 @@ impl Painter {
         } else {
             (old.disabled, old.blocked)
         };
-        let state_mask = if pass.resolve_all || old.dirty {
-            node.style.state_mask(pass.logical_width)
+        let crossed = pass.viewport_changed
+            && self
+                .responsive
+                .get(&node.id)
+                .is_some_and(|range| !range.contains(&pass.logical_width));
+        let state_mask = if old.dirty || crossed {
+            let (mask, interval) = node.style.viewport_rules(pass.logical_width);
+            if let Some(interval) = interval {
+                self.responsive.insert(node.id, interval);
+            } else {
+                self.responsive.remove(&node.id);
+            }
+            mask
         } else {
             old.state_mask
         };
@@ -359,11 +374,12 @@ impl Painter {
                 & state_mask
         };
         let resolve = pass.resolve_all
+            || crossed
             || old.dirty
             || old.kind != Some(node.kind)
             || old.states != states
             || old.parent_changed
-            || inherited;
+            || (visited_parent && parent.is_some_and(|item| item.inherited_changed));
         let asset_completed = old.asset.as_ref().is_some_and(|slot| slot.completed());
         let root_resized = node.id == pass.root && pass.viewport_changed;
         if !resolve
@@ -396,11 +412,10 @@ impl Painter {
                 c.nodes_style_changed += u64::from(style_changed);
             });
         }
-        // Stacking also changes the placement of direct children, even when
-        // the inherited text and palette are unchanged.
-        item.inherited_changed = disabled != item.disabled
-            || (style_changed
-                && (!item.style.inherits_like(style) || item.style.stack != style.stack));
+        // Stacking changes direct children's placement, not their inherited styles.
+        let stack_changed = item.style.stack != style.stack;
+        item.inherited_changed =
+            disabled != item.disabled || (style_changed && !item.style.inherits_like(style));
         item.states = states;
         item.state_mask = state_mask;
         let needs_flex = parent_changed
@@ -526,7 +541,7 @@ impl Painter {
         if needs_rebuild && !pass.layout_changed {
             item.fit_label(node, &mut self.shaper, self.viewport.unwrap().1);
         }
-        let propagate = item.inherited_changed;
+        let propagate = item.inherited_changed || stack_changed;
         if geometry_changed && !pass.layout_changed {
             let _geometry = self.profile().enter(Stage::Geometry);
             pass.geometry_changed = true;
