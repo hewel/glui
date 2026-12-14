@@ -15,7 +15,7 @@ use winit::{
 };
 
 use super::{
-    App, Stage, access,
+    App, Stage, access, inspector,
     renderer::{PresentStatus, Renderer},
 };
 pub(super) use desktop::valid_key;
@@ -25,13 +25,13 @@ mod desktop;
 mod editor;
 pub(super) mod focus;
 pub(super) mod input;
-mod perf;
+pub(super) mod perf;
 mod pointer;
 
 const PRIMARY: &str = "main";
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
-pub(super) fn run(app: App) -> Result<()> {
+pub(super) fn run(app: App, options: crate::RunOptions) -> Result<()> {
     let mut event_loop = EventLoop::new().context("creating native event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let (notices, receiver) = desktop::SendNotice::install(event_loop.create_proxy());
@@ -40,6 +40,14 @@ pub(super) fn run(app: App) -> Result<()> {
         sender.send(Notice::Preferences(prefs));
     });
     let mut driver = Driver {
+        secondary_incarnation: 0,
+        inspector: options
+            .inspector
+            .map(|config| {
+                let proxy = event_loop.create_proxy();
+                inspector::InspectorHost::start(config, move || proxy.wake_up())
+            })
+            .transpose()?,
         initial: Some(app),
         windows: HashMap::new(),
         ready: Vec::new(),
@@ -59,6 +67,8 @@ pub(super) fn run(app: App) -> Result<()> {
 }
 
 struct Driver {
+    secondary_incarnation: u64,
+    inspector: Option<inspector::InspectorHost>,
     initial: Option<App>,
     windows: HashMap<WindowId, Surface>,
     ready: Vec<WindowId>,
@@ -344,6 +354,28 @@ impl ApplicationHandler for Driver {
         } else {
             self.windows.values().filter_map(Surface::deadline).min()
         };
+        // Also runs after proxy wakeups, after scene changes and closing windows settle.
+        let deadline = if let Some(host) = &mut self.inspector {
+            let windows = self
+                .windows
+                .values()
+                .filter(|s| s.closing.is_none())
+                .map(|s| {
+                    let scale = s.handle.scale_factor();
+                    let size = s.handle.surface_size().to_logical::<u32>(scale);
+                    inspector::Window {
+                        key: &s.key,
+                        app: &s.app,
+                        scale,
+                        size: (size.width, size.height),
+                        focused: s.input.active,
+                        perf: s.perf.as_ref(),
+                    }
+                });
+            deadline.into_iter().chain(host.tick(windows)).min()
+        } else {
+            deadline
+        };
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -466,6 +498,11 @@ impl Driver {
         let perf = perf::Metrics::from_env(window.id());
         if let Some(metrics) = &perf {
             app.painter.set_profile(metrics.profile.clone());
+        }
+        // Reopening a secondary key must not revive the old VM's node refs.
+        if key != PRIMARY {
+            self.secondary_incarnation += 1;
+            app.vm_incarnation = self.secondary_incarnation;
         }
         let opened = input.open(&mut app, window);
         access.focused(input.active);

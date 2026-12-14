@@ -43,7 +43,7 @@ pub(super) struct Tools {
     pub(super) pending_preferences: Option<super::SystemPreferences>,
     history: VecDeque<Frame>,
     bytes: usize,
-    last_frame: Duration,
+    pub(super) last_frame: Duration,
     diagnostic: bool,
     damage: Vec<NodeId>,
 }
@@ -279,6 +279,7 @@ impl App {
             self.tools.cursor = None;
             self.model = live.model;
             self.scene = live.scene;
+            self.scene_revision += 1;
             self.painter = live.painter;
             self.hovered = live.hovered;
             self.focused = live.focused;

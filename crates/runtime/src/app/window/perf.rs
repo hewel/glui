@@ -49,9 +49,9 @@ fn stats(values: &mut [u64]) -> Option<Stats> {
 
 const BATCH: usize = 120;
 
-pub(super) struct Metrics {
+pub(in crate::app) struct Metrics {
     window: WindowId,
-    backend: Option<&'static str>,
+    pub(in crate::app) backend: Option<&'static str>,
     pending: Option<Instant>,
     pub(super) profile: FrameProfile,
     json: bool,
@@ -193,7 +193,7 @@ impl Metrics {
         self.batch.clear();
     }
 
-    fn summary(&self, backend: &str) -> Value {
+    pub(in crate::app) fn summary(&self, backend: &str) -> Value {
         let mut values: Vec<_> = self
             .steady
             .iter()

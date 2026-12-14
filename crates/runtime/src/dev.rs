@@ -247,6 +247,7 @@ pub(crate) fn run(
     project: PathBuf,
     entry: String,
     hosts: crate::HostRegistry,
+    options: crate::RunOptions,
 ) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let (out, results) = mpsc::sync_channel(1);
@@ -321,5 +322,5 @@ pub(crate) fn run(
             Err(error) => eprintln!("{error:#}\nGlui: waiting for a source change"),
         }
     };
-    app::run(package, Some(updates), hosts)
+    app::run(package, Some(updates), hosts, options)
 }

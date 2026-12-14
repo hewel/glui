@@ -16,6 +16,7 @@ mod canvas;
 pub(crate) mod effects;
 mod events;
 mod fragment;
+mod inspector;
 mod paint;
 mod profile;
 mod renderer;
@@ -216,6 +217,8 @@ struct ScrollDiagnostic {
 }
 
 struct App {
+    vm_incarnation: u64,
+    scene_revision: u64,
     namespace: String,
     permissions: Vec<String>,
     symbols: glui_bytecode::Symbols,
@@ -251,6 +254,7 @@ pub(super) fn run(
     package: Package,
     dev: Option<crate::dev::Updates>,
     hosts: crate::HostRegistry,
+    options: crate::RunOptions,
 ) -> Result<()> {
     let effects = Effects::new(&package.namespace)?.with_hosts(hosts);
     let mut app = App::new(package, None, 1, effects, "main", SlotTrace::from_env())?;
@@ -258,7 +262,7 @@ pub(super) fn run(
         app.enable_tools();
     }
     app.dev = dev;
-    window::run(app)
+    window::run(app, options)
 }
 
 pub(super) enum Headless<'a> {
@@ -361,6 +365,8 @@ impl App {
         };
         let template = Rc::new(package.template);
         let mut app = Self {
+            vm_incarnation: 1,
+            scene_revision: 0,
             namespace: package.namespace,
             permissions: package.permissions,
             symbols: package.symbols,
@@ -635,6 +641,7 @@ impl App {
         self.scene.bytes = budget.bytes();
         self.scene.offsets.push(self.scene.nodes.len());
         self.scene.reindex();
+        self.scene_revision += 1;
         Ok(())
     }
 
@@ -770,6 +777,7 @@ impl App {
     }
 
     fn publish(&mut self, next: Value, observer: &mut impl Observer) {
+        self.scene_revision += 1;
         let _commit = self.painter.profile().enter(Stage::SceneCommit);
         self.model = next;
         self.scene.bytes = self.pending_bytes;
@@ -989,79 +997,82 @@ impl App {
                     return Ok(true);
                 }
             };
-            let reload: Result<()> = (|| {
-                let schema = &self.vm.program().model_schema;
-                let same_authority = package.namespace == self.namespace
-                    && package.permissions.len() == self.permissions.len()
-                    && self
-                        .permissions
-                        .iter()
-                        .all(|p| package.permissions.contains(p));
-                ensure!(
-                    same_authority || Rc::strong_count(&self.windows) == 1,
-                    "Close secondary windows before reloading a change to application identity or permissions."
-                );
-                let compatible = same_authority
-                    && !schema.is_empty()
-                    && schema == &package.program.model_schema
-                    && !self.model.contains_closure()
-                    && self.effects.is_idle();
-                ensure!(
-                    compatible || !self.scene.prevent_close(),
-                    "Save or discard changes before resetting the model."
-                );
-                let previous = compatible.then(|| self.model.clone());
-                let effects = self.effects.replacement(&package.namespace)?;
-                let trace = self.slot_trace.as_ref().map(|trace| trace.window("main"));
-                let mut next = Self::new_in(
-                    package,
-                    previous,
-                    self.next_id,
-                    effects,
-                    "main",
-                    trace,
-                    Rc::clone(&self.windows),
-                )?;
-                next.painter.set_profile(self.painter.profile().clone());
-                next.enable_tools();
-                next.tools.inherit(&self.tools);
-                next.dev = self.dev.take();
-                next.remount = Some(if compatible {
-                    Remount::Preserve
-                } else {
-                    Remount::Reopen
-                });
-                if compatible {
-                    next.effects.inherit_lifecycle(&self.effects);
-                }
-                if compatible && let Some(node) = self.focused.and_then(|id| self.scene.node(id)) {
-                    let name = &node.attrs.id;
-                    if !name.is_empty() {
-                        next.focused = next
-                            .scene
-                            .nodes
-                            .iter()
-                            .find(|n| &n.attrs.id == name)
-                            .map(|n| n.id);
-                    }
-                }
-                *self = next;
-                eprintln!(
-                    "Glui: reloaded ({})",
-                    if compatible {
-                        "model preserved"
-                    } else {
-                        "new model"
-                    }
-                );
-                Ok(())
-            })();
-            if let Err(error) = reload {
+            if let Err(error) = self.reload(package) {
                 self.handle_error(error);
             }
             changed = true;
         }
         Ok(changed)
+    }
+
+    fn reload(&mut self, package: Package) -> Result<()> {
+        let schema = &self.vm.program().model_schema;
+        let same_authority = package.namespace == self.namespace
+            && package.permissions.len() == self.permissions.len()
+            && self
+                .permissions
+                .iter()
+                .all(|p| package.permissions.contains(p));
+        ensure!(
+            same_authority || Rc::strong_count(&self.windows) == 1,
+            "Close secondary windows before reloading a change to application identity or permissions."
+        );
+        let compatible = same_authority
+            && !schema.is_empty()
+            && schema == &package.program.model_schema
+            && !self.model.contains_closure()
+            && self.effects.is_idle();
+        ensure!(
+            compatible || !self.scene.prevent_close(),
+            "Save or discard changes before resetting the model."
+        );
+        let previous = compatible.then(|| self.model.clone());
+        let effects = self.effects.replacement(&package.namespace)?;
+        let trace = self.slot_trace.as_ref().map(|trace| trace.window("main"));
+        let mut next = Self::new_in(
+            package,
+            previous,
+            self.next_id,
+            effects,
+            "main",
+            trace,
+            Rc::clone(&self.windows),
+        )?;
+        next.painter.set_profile(self.painter.profile().clone());
+        next.enable_tools();
+        next.tools.inherit(&self.tools);
+        next.dev = self.dev.take();
+        next.remount = Some(if compatible {
+            Remount::Preserve
+        } else {
+            Remount::Reopen
+        });
+        if compatible {
+            next.effects.inherit_lifecycle(&self.effects);
+        }
+        if compatible && let Some(node) = self.focused.and_then(|id| self.scene.node(id)) {
+            let name = &node.attrs.id;
+            if !name.is_empty() {
+                next.focused = next
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|n| &n.attrs.id == name)
+                    .map(|n| n.id);
+            }
+        }
+        next.vm_incarnation = self.vm_incarnation + 1;
+        next.scene_revision += self.scene_revision;
+        *self = next;
+        eprintln!(
+            "Glui: reloaded ({})",
+            if compatible {
+                "model preserved"
+            } else {
+                "new model"
+            }
+        );
+        Ok(())
     }
 }
 

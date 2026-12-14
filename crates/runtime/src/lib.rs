@@ -1,4 +1,7 @@
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 pub use app::effects::{HostCancellation, HostError, HostRegistry};
@@ -81,12 +84,57 @@ fn application(path: Option<&Path>) -> Result<Package> {
     load(&sibling)
 }
 
-const USAGE: &str = "usage: glui FILE.glui [--smoke [SCENARIO] | --dump | --inspect | --snapshot PNG | --bench | --diagnostics]";
+const USAGE: &str = "usage: glui FILE.glui [--inspector-socket PATH --inspector-token-file PATH | --smoke [SCENARIO] | --dump | --inspect | --snapshot PNG | --bench | --diagnostics]";
+
+/// Host-only access to the local, read-only inspector. Use a trusted private directory.
+pub struct InspectorConfig {
+    /// Unused Unix socket path or local Windows pipe name.
+    pub endpoint: PathBuf,
+    /// New private file for this session's random token. Removed on shutdown.
+    pub token_file: PathBuf,
+}
+
+#[derive(Default)]
+pub struct RunOptions {
+    pub inspector: Option<InspectorConfig>,
+}
+
+fn inspector_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<RunOptions> {
+    let (mut socket, mut file) = (None, None);
+    while let Some(flag) = args.next() {
+        let dest = match flag.to_str() {
+            Some("--inspector-socket") => &mut socket,
+            Some("--inspector-token-file") => &mut file,
+            _ => bail!(USAGE),
+        };
+        let path = args.next().context(USAGE)?;
+        ensure!(
+            dest.is_none() && !path.is_empty() && !path.as_encoded_bytes().starts_with(b"--"),
+            USAGE
+        );
+        *dest = Some(PathBuf::from(path));
+    }
+    Ok(RunOptions {
+        inspector: match (socket, file) {
+            (None, None) => None,
+            (Some(endpoint), Some(token_file)) => Some(InspectorConfig {
+                endpoint,
+                token_file,
+            }),
+            _ => bail!(USAGE),
+        },
+    })
+}
 
 /// Run a decoded package on the desktop main thread. Secondary windows share
 /// the same operations, subject to the package's explicit permissions.
 pub fn run(package: Package, hosts: HostRegistry) -> Result<()> {
-    app::run(package, None, hosts)
+    run_with_options(package, hosts, RunOptions::default())
+}
+
+/// Run a desktop application with explicit host options.
+pub fn run_with_options(package: Package, hosts: HostRegistry, options: RunOptions) -> Result<()> {
+    app::run(package, None, hosts, options)
 }
 
 /// Run a `.glui` file headlessly with a smoke scenario. Use `await_idle` in
@@ -124,11 +172,27 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
             .next()
             .and_then(|s| s.into_string().ok())
             .context(USAGE)?;
-        ensure!(args.next().is_none(), USAGE);
-        return dev::run(binary.into(), project.into(), entry, hosts);
+        return dev::run(
+            binary.into(),
+            project.into(),
+            entry,
+            hosts,
+            inspector_args(args)?,
+        );
     }
     let source = args.next_if(|s| embedded.is_none() && !s.as_encoded_bytes().starts_with(b"--"));
     let path = source.as_deref().map(Path::new);
+    if args
+        .peek()
+        .is_some_and(|s| s.as_encoded_bytes().starts_with(b"--inspector"))
+    {
+        let options = inspector_args(args)?;
+        let package = match embedded {
+            Some(bytes) => Package::decode(&bytes).map_err(anyhow::Error::msg)?,
+            None => application(path)?,
+        };
+        return run_with_options(package, hosts, options);
+    }
     let mode = args.next();
     let arg = args.next();
     ensure!(args.next().is_none(), USAGE);

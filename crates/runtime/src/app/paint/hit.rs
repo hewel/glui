@@ -59,9 +59,14 @@ impl Painter {
             .map(|(_, anchor, caret)| (anchor, caret))
     }
 
-    pub(crate) fn access_scroll(&self, id: NodeId) -> Option<(Vec2, Vec2)> {
+    pub(in crate::app) fn scroll_range(&self, id: NodeId) -> Option<(Vec2, Vec2, Vec2)> {
         let item = self.nodes.get(&id).filter(|item| item.scroll_enabled)?;
-        Some((item.scroll, item.scroll_max + item.scroll_min))
+        Some((item.scroll, item.scroll_min, item.scroll_max))
+    }
+
+    pub(crate) fn access_scroll(&self, id: NodeId) -> Option<(Vec2, Vec2)> {
+        let (offset, min, max) = self.scroll_range(id)?;
+        Some((offset, max + min))
     }
 
     pub(in crate::app) fn scroll_to(&mut self, id: NodeId, x: i64, y: i64) -> bool {

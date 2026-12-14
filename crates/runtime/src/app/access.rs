@@ -449,7 +449,7 @@ pub(super) fn is_private(scene: &Scene, id: NodeId) -> bool {
     ancestry(scene, id).any(|node| node.attrs.a11y_private || is_password(node))
 }
 
-fn role(view: &Node, scrollable: bool) -> Role {
+pub(super) fn role(view: &Node, scrollable: bool) -> Role {
     let attrs = &view.attrs;
     // An input's secure mode takes precedence over a custom role.
     if is_password(view) {
@@ -524,6 +524,18 @@ fn role(view: &Node, scrollable: bool) -> Role {
             _ => Role::GenericContainer,
         },
     }
+}
+
+pub(super) fn live_properties(view: &Node, role: Role) -> (Option<Live>, bool) {
+    let implicit = match role {
+        Role::Alert => Some(Live::Assertive),
+        Role::Status => Some(Live::Polite),
+        _ => None,
+    };
+    (
+        view.attrs.a11y_live.or(implicit),
+        view.attrs.a11y_atomic.unwrap_or(implicit.is_some()),
+    )
 }
 
 fn properties(view: &Node, role: Role) -> Semantic {
@@ -604,15 +616,11 @@ fn properties(view: &Node, role: Role) -> Semantic {
         node.set_has_popup(HasPopup::Listbox);
     }
     if role != Role::PasswordInput {
-        let implicit = match role {
-            Role::Alert => Some(Live::Assertive),
-            Role::Status => Some(Live::Polite),
-            _ => None,
-        };
-        if let Some(live) = attrs.a11y_live.or(implicit) {
+        let (live, atomic) = live_properties(view, role);
+        if let Some(live) = live {
             node.set_live(live);
         }
-        if attrs.a11y_atomic.unwrap_or(implicit.is_some()) {
+        if atomic {
             node.set_live_atomic();
         }
     }
