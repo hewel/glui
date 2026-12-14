@@ -1,15 +1,14 @@
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/json
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/json
 
-pub const window = #("Gleam UI · 调试器", 1040, 720)
+pub const window = #("Glui · 调试器", 1040, 720)
 
 pub const permissions = ["filesystem", "clipboard"]
 
@@ -103,7 +102,7 @@ fn show(model: Model, source: String) -> Model {
             _, _ -> Model(..model, notice: "节点缺少类型或编号")
           }
         }
-        _, _, _, _, _ -> Model(..model, notice: "需要 Gleam UI 第一版调试快照")
+        _, _, _, _, _ -> Model(..model, notice: "需要 Glui 第一版调试快照")
       }
     Error("JSON exceeds the decoding budget") ->
       Model(..model, notice: "快照超出解析预算，请缩小检查范围")
@@ -162,7 +161,7 @@ fn node_button(node: json.Value, selected: String) {
     False,
     Inspect(node),
   )
-  |> lusx.inline([s.h(9), s.w_percent(100), s.align_left(), s.clip()])
+  |> glui.style([s.h(9), s.w_percent(100), s.align_left(), s.clip()])
 }
 
 fn outline(model: Model) {
@@ -172,11 +171,11 @@ fn outline(model: Model) {
   let selected = field(model.selected, "id")
   c.column([
     c.row([
-      c.heading("节点树", 2) |> lusx.inline(fill()),
+      c.heading("节点树", 2) |> glui.style(fill()),
       c.label(int.to_string(total) <> " 个节点"),
     ]),
     c.column(list.map(visible, fn(n) { node_button(n, selected) }))
-      |> lusx.inline([s.gap(0)]),
+      |> glui.style([s.gap(0)]),
     c.row([
       c.button("back", "上一页", c.Quiet, model.page == 0, Page(model.page - 1)),
       c.text(
@@ -193,7 +192,7 @@ fn outline(model: Model) {
       ),
     ]),
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.w_px(326),
     s.max_w_percent(100),
     s.bg_token("panel"),
@@ -210,9 +209,9 @@ fn detail(title: String, value: String) {
       "" -> "—"
       _ -> value
     })
-      |> lusx.inline([s.text_wrap()]),
+      |> glui.style([s.text_wrap()]),
   ])
-  |> lusx.inline([s.gap(1)])
+  |> glui.style([s.gap(1)])
 }
 
 fn details(model: Model) {
@@ -232,7 +231,7 @@ fn details(model: Model) {
     c.column([
       c.row([
         c.heading(field(node, "kind") <> "  #" <> field(node, "id"), 2)
-          |> lusx.inline(fill()),
+          |> glui.style(fill()),
         c.label(case parent {
           "" -> "根节点"
           _ -> "父节点 #" <> parent
@@ -247,10 +246,10 @@ fn details(model: Model) {
       c.heading("消息与副作用", 2),
       c.column(events),
     ])
-    |> lusx.inline([s.gap(4), s.p(5), s.bg_token("panel"), s.rounded_px(12)])
+    |> glui.style([s.gap(4), s.p(5), s.bg_token("panel"), s.rounded_px(12)])
   case model.narrow {
     True -> panel
-    False -> panel |> lusx.inline(fill())
+    False -> panel |> glui.style(fill())
   }
 }
 
@@ -263,13 +262,13 @@ fn content(model: Model) {
           "trace",
           "调试快照 JSON",
           model.draft,
-          placeholder: "粘贴 gleam-ui inspect 的输出",
+          placeholder: "粘贴 glui inspect 的输出",
           disabled: False,
           invalid: model.notice != "",
           change: Edit,
           submit: Import,
         )
-          |> lusx.inline([s.h(64)]),
+          |> glui.style([s.h(64)]),
         c.row([
           c.button("parse", "查看快照", c.Primary, model.draft == "", Import),
           c.button("cancel", "取消", c.Quiet, False, Toggle),
@@ -278,7 +277,7 @@ fn content(model: Model) {
     False, [] ->
       c.column([
         c.heading("连接正在调试的应用", 2),
-        c.text("运行 gleam-ui inspect，将输出的 JSON 粘贴到这里。"),
+        c.text("运行 glui inspect，将输出的 JSON 粘贴到这里。"),
         c.row([
           c.button("paste", "从剪贴板导入", c.Primary, False, Clipboard),
           c.button("manual", "手动输入", c.Secondary, False, Toggle),
@@ -286,24 +285,24 @@ fn content(model: Model) {
         c.divider(),
         c.heading("自动更新", 2),
         c.text(
-          "将 GLEAM_UI_TRACE_FILE 指向调试器数据目录下的 files/trace.json。在开发窗口按 F11 导出快照，本页会自动刷新。",
+          "将 GLUI_TRACE_FILE 指向调试器数据目录下的 files/trace.json。在开发窗口按 F11 导出快照，本页会自动刷新。",
         )
-          |> lusx.inline([s.text_wrap()]),
+          |> glui.style([s.text_wrap()]),
       ])
-      |> lusx.inline([s.p(6), s.gap(5), s.bg_token("panel"), s.rounded_px(12)])
+      |> glui.style([s.p(6), s.gap(5), s.bg_token("panel"), s.rounded_px(12)])
     False, _ -> {
       let panes = [outline(model), details(model)]
       case model.narrow {
         True -> c.column(panes)
-        False -> c.row(panes) |> lusx.inline([s.items_start(), s.gap(4)])
+        False -> c.row(panes) |> glui.style([s.items_start(), s.gap(4)])
       }
     }
   }
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let label = case model.application {
-    "" -> "Gleam UI"
+    "" -> "Glui"
     name -> name <> "   /   " <> int.to_string(model.frame) <> " µs"
   }
   let actions =
@@ -314,7 +313,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   let title = c.column([c.heading("界面调试器", 1), c.label(label)])
   let header = case model.narrow {
     True -> c.column([title, actions])
-    False -> c.row([title |> lusx.inline(fill()), actions])
+    False -> c.row([title |> glui.style(fill()), actions])
   }
   c.column([
     header,
@@ -323,7 +322,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       _ -> [c.label(model.notice), content(model)]
     }
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
     s.p(6),

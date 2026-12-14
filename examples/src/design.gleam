@@ -1,19 +1,18 @@
 import design/art
 import design/chart
-import effect
+import glui/effect
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/canvas
-import ui/components as c
-import ui/gestures
-import ui/motion
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/canvas
+import glui/components as c
+import glui/gestures
+import glui/motion
 
 /// Default window for the vector design workbench.
 pub const window = #("设计工作台 · 潮汐海报", 1120, 748)
@@ -305,19 +304,19 @@ fn mark_peak(plot: Plot, reduced: Bool) -> Plot {
 }
 
 /// Compose a responsive, keyboard-accessible artboard and its live chart.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     heading(model),
     c.row([artboard(model), analytics(model.plot)])
-      |> lusx.inline([
+      |> glui.style([
         s.w_percent(100),
         s.items_start(),
         s.gap(5),
         s.at_max_width(870, [s.flex_column(), s.stretch()]),
       ]),
   ])
-  |> ui.role("main")
-  |> lusx.inline([
+  |> glui.role("main")
+  |> glui.style([
     theme.light(),
     s.bg_token("surface"),
     s.w_percent(100),
@@ -330,10 +329,10 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn heading(model: Model) -> ui.Node(Msg) {
+fn heading(model: Model) -> glui.Node(Msg) {
   c.row([
     c.column([c.heading("设计工作台", 1), muted("编辑潮汐海报的画板，并查看示例修订数据。")])
-      |> lusx.inline([s.gap(1), s.min_w(0)]),
+      |> glui.style([s.gap(1), s.min_w(0)]),
     c.switch(
       "motion-reduced",
       "减少动态",
@@ -342,10 +341,10 @@ fn heading(model: Model) -> ui.Node(Msg) {
       Reduced,
     ),
   ])
-  |> lusx.inline([s.between(), s.wrap(), s.gap(3)])
+  |> glui.style([s.between(), s.wrap(), s.gap(3)])
 }
 
-fn artboard(model: Model) -> ui.Node(Msg) {
+fn artboard(model: Model) -> glui.Node(Msg) {
   let Camera(x_track, y_track, zoom_track) = model.camera
   let x = motion.value(x_track)
   let y = motion.value(y_track)
@@ -353,7 +352,7 @@ fn artboard(model: Model) -> ui.Node(Msg) {
   let portrait = motion.target(model.proportions) == 1.0
   c.section([
     c.row([c.heading("潮汐海报", 2), c.badge("矢量画板", c.Neutral)])
-      |> lusx.inline([s.between(), s.wrap()]),
+      |> glui.style([s.between(), s.wrap()]),
     c.row([
       choice("layout-landscape", "横向", !portrait, Portrait(False)),
       choice("layout-portrait", "纵向", portrait, Portrait(True)),
@@ -365,22 +364,22 @@ fn artboard(model: Model) -> ui.Node(Msg) {
         Guides,
       ),
     ])
-      |> lusx.inline([s.wrap(), s.gap(2)]),
-    ui.column([])
+      |> glui.style([s.wrap(), s.gap(2)]),
+    glui.column([])
       |> canvas.draw(
         canvas.Centered,
         art.drawings(x, y, scale /. 100.0, model.proportions, model.guides),
       )
-      |> ui.id("poster-canvas")
-      |> ui.attr("cursor", "grab")
-      |> ui.role("region")
-      |> ui.label("潮汐海报画板，方向键移动，+ 和 - 缩放，Home 重置")
-      |> ui.tab_index(0)
+      |> glui.id("poster-canvas")
+      |> glui.attr("cursor", "grab")
+      |> glui.role("region")
+      |> glui.label("潮汐海报画板，方向键移动，+ 和 - 缩放，Home 重置")
+      |> glui.tab_index(0)
       |> gestures.capture(Drag)
       |> gestures.wheel(Wheel)
       |> gestures.pinch_zoom(Zoom)
-      |> ui.listen("key_down", False, canvas_key)
-      |> lusx.inline([
+      |> glui.listen("key_down", False, canvas_key)
+      |> glui.style([
         s.w_percent(100),
         s.h_px(294),
         s.bg_token("subtle"),
@@ -390,11 +389,11 @@ fn artboard(model: Model) -> ui.Node(Msg) {
     c.row([
       c.button("zoom-out", "缩小", c.Secondary, scale <=. 50.0, Zoom(-10)),
       c.label(int.to_string(float.round(scale)) <> "%")
-        |> lusx.inline([s.w_px(46), s.align_center()]),
+        |> glui.style([s.w_px(46), s.align_center()]),
       c.button("zoom-in", "放大", c.Secondary, scale >=. 200.0, Zoom(10)),
       c.button("zoom-reset", "重置视图", c.Quiet, False, Reset),
     ])
-      |> lusx.inline([s.wrap(), s.gap(2)]),
+      |> glui.style([s.wrap(), s.gap(2)]),
     muted(
       "偏移 "
       <> int.to_string(float.round(x))
@@ -403,7 +402,7 @@ fn artboard(model: Model) -> ui.Node(Msg) {
     ),
     muted("拖动画板，或用方向键移动。滚轮缩放。"),
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(55),
     s.min_w(0),
     s.shrink(),
@@ -424,14 +423,14 @@ fn canvas_key(key: String) -> #(Msg, Bool) {
   }
 }
 
-fn analytics(plot: Plot) -> ui.Node(Msg) {
+fn analytics(plot: Plot) -> glui.Node(Msg) {
   let counts = chart.counts(plot.period)
   let total = list.fold(counts, 0, fn(total, count) { total + count })
   let peak = list.fold(counts, 0, int.max)
   let marked = motion.target(plot.marker) == 1.0
   c.section([
     c.row([c.heading("修订趋势", 2), c.badge("示例数据", c.Neutral)])
-      |> lusx.inline([s.between(), s.wrap()]),
+      |> glui.style([s.between(), s.wrap()]),
     muted("逐日修订 · 纵轴范围为 0–100 次"),
     c.row([
       choice(
@@ -447,8 +446,8 @@ fn analytics(plot: Plot) -> ui.Node(Msg) {
         SelectPeriod(chart.LastWeek),
       ),
     ])
-      |> lusx.inline([s.gap(2)]),
-    ui.column([])
+      |> glui.style([s.gap(2)]),
+    glui.column([])
       |> canvas.draw(
         canvas.Stretch(360.0, 160.0),
         chart.drawings(
@@ -457,9 +456,9 @@ fn analytics(plot: Plot) -> ui.Node(Msg) {
           plot.pulse,
         ),
       )
-      |> ui.role("image")
-      |> ui.label("修订次数折线图，逐日数据见下方")
-      |> lusx.inline([
+      |> glui.role("image")
+      |> glui.label("修订次数折线图，逐日数据见下方")
+      |> glui.style([
         s.w_percent(100),
         s.h_px(160),
         s.rounded_px(8),
@@ -469,14 +468,14 @@ fn analytics(plot: Plot) -> ui.Node(Msg) {
       6,
       list.map(list.zip(["周一", "周二", "周三", "周四", "周五", "周六"], counts), fn(day) {
         c.column([
-          muted(day.0) |> lusx.inline([s.text_px(12), s.align_center()]),
-          c.label(int.to_string(day.1)) |> lusx.inline([s.align_center()]),
+          muted(day.0) |> glui.style([s.text_px(12), s.align_center()]),
+          c.label(int.to_string(day.1)) |> glui.style([s.align_center()]),
         ])
-        |> ui.label(day.0 <> " " <> int.to_string(day.1) <> " 次")
-        |> lusx.inline([s.gap(1)])
+        |> glui.label(day.0 <> " " <> int.to_string(day.1) <> " 次")
+        |> glui.style([s.gap(1)])
       }),
     )
-      |> lusx.inline([s.gap(1)]),
+      |> glui.style([s.gap(1)]),
     c.divider(),
     c.row([
       c.label("合计 " <> int.to_string(total) <> " 次"),
@@ -491,7 +490,7 @@ fn analytics(plot: Plot) -> ui.Node(Msg) {
         MarkPeak,
       ),
     ])
-      |> lusx.inline([s.between(), s.wrap(), s.gap(2)]),
+      |> glui.style([s.between(), s.wrap(), s.gap(2)]),
     muted(case marked {
       True -> "单日峰值 " <> int.to_string(peak) <> " 次"
       False -> "选择不同周次比较逐日趋势。"
@@ -501,7 +500,7 @@ fn analytics(plot: Plot) -> ui.Node(Msg) {
       False -> "趋势已更新"
     }),
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(45),
     s.min_w(0),
     s.shrink(),
@@ -514,7 +513,7 @@ fn choice(
   title: String,
   selected: Bool,
   message: Msg,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   c.button(
     id,
     title,
@@ -525,10 +524,10 @@ fn choice(
     False,
     message,
   )
-  |> ui.selected(selected)
+  |> glui.selected(selected)
 }
 
-fn muted(text: String) -> ui.Node(msg) {
+fn muted(text: String) -> glui.Node(msg) {
   c.text(text)
-  |> lusx.inline([s.text_px(14), s.text_token("muted"), s.text_wrap()])
+  |> glui.style([s.text_px(14), s.text_token("muted"), s.text_wrap()])
 }

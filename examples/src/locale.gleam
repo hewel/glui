@@ -1,14 +1,13 @@
-import effect
+import glui/effect
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/i18n
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/i18n
 
 pub const window = #("语言与可访问性 · 评审工作台", 826, 696)
 
@@ -80,7 +79,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, effect.Effect(Msg)) {
   #(next, command)
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let locale = active_locale(model)
   let copy = copy_for(locale)
   let rtl = i18n.direction(locale) == i18n.RightToLeft
@@ -96,7 +95,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   let content =
     c.column([
       c.column([c.heading(copy.heading, 1), muted(copy.intro)])
-        |> lusx.inline([s.gap(2)]),
+        |> glui.style([s.gap(2)]),
       c.column([
         c.heading(copy.language, 3),
         c.button_group(copy.language, [
@@ -111,7 +110,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
             rtl,
           ),
         ])
-          |> ui.attr("role", "radiogroup"),
+          |> glui.attr("role", "radiogroup"),
         c.row([
           c.checkbox(
             "locale-contrast",
@@ -128,16 +127,16 @@ pub fn view(model: Model) -> ui.Node(Msg) {
             FollowContrast,
           ),
         ])
-          |> lusx.inline([s.wrap(), s.gap(2)]),
+          |> glui.style([s.wrap(), s.gap(2)]),
       ])
-        |> lusx.inline([s.gap(2)]),
+        |> glui.style([s.gap(2)]),
       c.card([
         c.heading(copy.preview, 2),
         c.panel([
           c.heading(show_title, 3),
           c.text(count)
-            |> ui.attr("role", "status")
-            |> lusx.inline([s.text_px(18)]),
+            |> glui.attr("role", "status")
+            |> glui.style([s.text_px(18)]),
         ]),
         c.button_group(copy.guests, [
           c.button(
@@ -163,7 +162,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           ),
         ]),
       ])
-        |> lusx.inline([s.gap(3)]),
+        |> glui.style([s.gap(3)]),
       c.column([
         c.label(copy.title),
         c.input(
@@ -176,7 +175,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           change: EditTitle,
           submit: ConfirmTitle,
         )
-          |> ui.attr("description", copy.title_help),
+          |> glui.attr("description", copy.title_help),
         c.label(copy.pin),
         c.password_input(
           "locale-pin",
@@ -188,13 +187,13 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           change: EditPin,
           submit: ClearPin,
         )
-          |> ui.attr("description", copy.pin_help),
+          |> glui.attr("description", copy.pin_help),
         muted(copy.pin_help),
       ])
-        |> lusx.inline([s.gap(2)]),
+        |> glui.style([s.gap(2)]),
     ])
-    |> ui.attr("role", "main")
-    |> lusx.inline([
+    |> glui.attr("role", "main")
+    |> glui.style([
       s.w_percent(100),
       s.h_percent(100),
       s.scroll(),
@@ -247,7 +246,7 @@ fn language_button(
   language: Language,
   current: Language,
   rtl: Bool,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   let emphasis = case language == current {
     True -> c.Primary
     False -> c.Secondary
@@ -259,13 +258,13 @@ fn language_button(
     False,
     LanguageChanged(language),
   )
-  |> ui.attr("role", "radio")
-  |> ui.attr("tab_index", case language == current {
+  |> glui.attr("role", "radio")
+  |> glui.attr("tab_index", case language == current {
     True -> "0"
     False -> "-1"
   })
-  |> ui.checked(language == current)
-  |> ui.listen("key_down", False, fn(key) {
+  |> glui.checked(language == current)
+  |> glui.listen("key_down", False, fn(key) {
     case key {
       "ArrowRight" -> #(LanguageChanged(adjacent(language, !rtl)), True)
       "ArrowLeft" -> #(LanguageChanged(adjacent(language, rtl)), True)
@@ -280,8 +279,8 @@ fn language_button(
   |> i18n.apply(i18n.locale(locale))
 }
 
-fn muted(text: String) -> ui.Node(msg) {
-  c.text(text) |> lusx.inline([s.text_token("muted")])
+fn muted(text: String) -> glui.Node(msg) {
+  c.text(text) |> glui.style([s.text_token("muted")])
 }
 
 fn count_text(locale: i18n.Locale, count: Int) -> String {

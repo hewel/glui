@@ -5,32 +5,31 @@ import gallery/state.{
 }
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import lusx
-import lusx/style as s
-import ui
-import ui/components as c
+import glui/style as s
+import glui
+import glui/components as c
 
-pub fn muted(value: String) -> ui.Node(msg) {
+pub fn muted(value: String) -> glui.Node(msg) {
   c.text(value)
-  |> lusx.inline([s.text_px(13), s.text_token("muted"), s.text_wrap()])
+  |> glui.style([s.text_px(13), s.text_token("muted"), s.text_wrap()])
 }
 
 pub fn field(
   title: String,
   hint: String,
-  editor: ui.Node(msg),
+  editor: glui.Node(msg),
   error: Option(String),
-) -> ui.Node(msg) {
+) -> glui.Node(msg) {
   let detail = case error {
     Some(message) ->
       c.text(message)
-      |> lusx.inline([s.text_px(13), s.text_token("danger"), s.text_wrap()])
+      |> glui.style([s.text_px(13), s.text_token("danger"), s.text_wrap()])
     None -> muted(hint)
   }
-  c.column([c.label(title), editor, detail]) |> lusx.inline([s.gap(1)])
+  c.column([c.label(title), editor, detail]) |> glui.style([s.gap(1)])
 }
 
-pub fn name(draft: Draft, show_errors: Bool, submit: Msg) -> ui.Node(Msg) {
+pub fn name(draft: Draft, show_errors: Bool, submit: Msg) -> glui.Node(Msg) {
   let invalid = show_errors && state.missing_name(draft)
   field(
     "评审名称",
@@ -52,7 +51,7 @@ pub fn name(draft: Draft, show_errors: Bool, submit: Msg) -> ui.Node(Msg) {
   )
 }
 
-pub fn room(draft: Draft) -> ui.Node(Msg) {
+pub fn room(draft: Draft) -> glui.Node(Msg) {
   field(
     "会议地点",
     "按方向键浏览选项，按 Enter 确认。",
@@ -68,22 +67,22 @@ pub fn room(draft: Draft) -> ui.Node(Msg) {
       False,
       ChooseRoom,
     )
-      |> lusx.inline([s.margin_sides(0, 0, 4, 0)]),
+      |> glui.style([s.margin_sides(0, 0, 4, 0)]),
     None,
   )
 }
 
-pub fn preferences(draft: Draft) -> ui.Node(Msg) {
+pub fn preferences(draft: Draft) -> glui.Node(Msg) {
   c.row([
     c.checkbox("review-caption", "包含字幕", draft.captions, False, Caption),
     c.switch("review-reminder", "显示提醒", draft.reminder, False, Remind),
   ])
-  |> ui.attr("role", "group")
-  |> ui.label("预览选项")
-  |> lusx.inline([s.wrap()])
+  |> glui.attr("role", "group")
+  |> glui.label("预览选项")
+  |> glui.style([s.wrap()])
 }
 
-fn format(draft: Draft) -> ui.Node(Msg) {
+fn format(draft: Draft) -> glui.Node(Msg) {
   let choices = [#("format-room", InPerson), #("format-remote", Remote)]
   let buttons =
     list.map(choices, fn(choice) {
@@ -94,11 +93,11 @@ fn format(draft: Draft) -> ui.Node(Msg) {
         False,
         ChooseFormat(choice.1, choice.0),
       )
-      |> ui.attr("tab_index", case draft.format == choice.1 {
+      |> glui.attr("tab_index", case draft.format == choice.1 {
         True -> "0"
         False -> "-1"
       })
-      |> ui.listen("key_down", False, fn(key) {
+      |> glui.listen("key_down", False, fn(key) {
         case key {
           "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" ->
             case draft.format {
@@ -112,14 +111,14 @@ fn format(draft: Draft) -> ui.Node(Msg) {
   c.column([
     c.label("评审方式"),
     c.row(buttons)
-      |> ui.attr("role", "radiogroup")
-      |> ui.label("评审方式")
-      |> lusx.inline([s.wrap()]),
+      |> glui.attr("role", "radiogroup")
+      |> glui.label("评审方式")
+      |> glui.style([s.wrap()]),
   ])
-  |> lusx.inline([s.gap(1)])
+  |> glui.style([s.gap(1)])
 }
 
-fn details(model: Model) -> ui.Node(Msg) {
+fn details(model: Model) -> glui.Node(Msg) {
   let draft = model.draft
   let guests_invalid = case state.guest_count(draft) {
     Error(_) -> model.show_errors
@@ -171,10 +170,10 @@ fn details(model: Model) -> ui.Node(Msg) {
     c.divider(),
     preferences(draft),
   ])
-  |> lusx.inline([s.gap(4)])
+  |> glui.style([s.gap(4)])
 }
 
-fn agenda(model: Model) -> ui.Node(Msg) {
+fn agenda(model: Model) -> glui.Node(Msg) {
   c.card([
     c.heading("基本信息", 2),
     name(model.draft, model.show_errors, Apply),
@@ -195,17 +194,17 @@ fn agenda(model: Model) -> ui.Node(Msg) {
       None,
     ),
   ])
-  |> lusx.inline([s.gap(4)])
+  |> glui.style([s.gap(4)])
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     c.grid(2, [agenda(model), details(model)])
-      |> lusx.inline([s.gap(5), s.at_max_width(860, [s.grid(1)])]),
+      |> glui.style([s.gap(5), s.at_max_width(860, [s.grid(1)])]),
     c.button_group("设置操作", [
       c.button("forms-apply", "应用到工作台", c.Primary, False, Apply),
       c.button("forms-reset", "恢复默认设置", c.Secondary, False, Reset),
     ]),
   ])
-  |> lusx.inline([s.gap(5)])
+  |> glui.style([s.gap(5)])
 }

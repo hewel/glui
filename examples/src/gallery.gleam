@@ -1,4 +1,4 @@
-import effect
+import glui/effect
 import gallery/forms.{muted}
 import gallery/specimens
 import gallery/state.{
@@ -7,11 +7,10 @@ import gallery/state.{
 }
 import gallery/workbench
 import gleam/option.{None, Some}
-import lusx
-import lusx/style as s
-import lusx/theme
-import ui
-import ui/components as c
+import glui/style as s
+import glui/theme
+import glui
+import glui/components as c
 
 pub const window = #("组件库 · 评审工作台", 1168, 792)
 
@@ -23,16 +22,16 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
   state.update(model, msg)
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let shell =
     c.row([
       navigation(model.page),
-      ui.keyed_list(
+      glui.keyed_list(
         items: [model],
         key: fn(item) { state.page_key(item.page) },
         render: page,
       )
-        |> lusx.inline([
+        |> glui.style([
           s.h_percent(100),
           s.basis_px(0),
           s.grow(),
@@ -40,7 +39,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           s.stretch(),
         ]),
     ])
-    |> lusx.inline([s.w_percent(100), s.h_percent(100), s.gap(0), s.stretch()])
+    |> glui.style([s.w_percent(100), s.h_percent(100), s.gap(0), s.stretch()])
   let layers = case model.notice {
     None -> [shell]
     Some(notice) -> [
@@ -52,7 +51,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         "dismiss-notice",
         DismissNotice,
       )
-        |> lusx.inline([
+        |> glui.style([
           s.w(96),
           s.max_w(96),
           s.margin(6),
@@ -61,7 +60,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     ]
   }
   c.stack(layers)
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
     s.items_end(),
@@ -72,14 +71,14 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn navigation(current: Page) -> ui.Node(Msg) {
+fn navigation(current: Page) -> glui.Node(Msg) {
   c.sidebar(
     "组件库页面",
     c.column([
       c.heading("组件库", 2),
       muted("桌面交互示例"),
     ])
-      |> lusx.inline([s.px(2), s.py(2), s.gap(1)]),
+      |> glui.style([s.px(2), s.py(2), s.gap(1)]),
     [
       #("nav-workbench", state.page_title(Workbench), Workbench),
       #("nav-forms", state.page_title(Forms), Forms),
@@ -89,16 +88,16 @@ fn navigation(current: Page) -> ui.Node(Msg) {
     ],
     current,
     Navigate,
-    c.column([c.divider(), muted("本机工作区")]) |> lusx.inline([s.px(2), s.gap(3)]),
+    c.column([c.divider(), muted("本机工作区")]) |> glui.style([s.px(2), s.gap(3)]),
   )
-  |> lusx.inline([
+  |> glui.style([
     s.w(46),
     s.h_percent(100),
     s.at_max_width(760, [s.w(38), s.p(2)]),
   ])
 }
 
-fn page(model: Model) -> ui.Node(Msg) {
+fn page(model: Model) -> glui.Node(Msg) {
   let title = state.page_title(model.page)
   let #(description, content) = case model.page {
     Workbench -> #("设置评审环境、生成预览，并导出可分享的摘要。", workbench.view(model))
@@ -109,7 +108,7 @@ fn page(model: Model) -> ui.Node(Msg) {
   }
   let sections = [
     c.column([c.heading(title, 1), muted(description)])
-      |> lusx.inline([s.gap(2)]),
+      |> glui.style([s.gap(2)]),
     content,
   ]
   c.column(case model.page {
@@ -122,8 +121,8 @@ fn page(model: Model) -> ui.Node(Msg) {
       ..sections
     ]
   })
-  |> ui.attr("role", "main")
-  |> lusx.inline([
+  |> glui.attr("role", "main")
+  |> glui.style([
     s.h_percent(100),
     s.w_percent(100),
     s.scroll(),

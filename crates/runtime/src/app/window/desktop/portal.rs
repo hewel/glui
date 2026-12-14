@@ -30,7 +30,7 @@ pub(super) fn register(
     let id = id.to_owned();
     let (cancel, canceled) = async_channel::bounded(1);
     std::thread::Builder::new()
-        .name("gleam-ui-global-shortcut".into())
+        .name("glui-global-shortcut".into())
         .spawn(move || {
             let emit = |event| notices.send(Notice::Portal(token, event));
             if let Err(error) = future::block_on(run(id, description, trigger, canceled, &emit)) {

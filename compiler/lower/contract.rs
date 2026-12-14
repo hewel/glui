@@ -56,9 +56,9 @@ impl<'a> Contract<'a> {
         types.vars.clear();
         let view_model_type = types.instantiate(&view_model.type_);
         let view_result = types.instantiate(&view.return_type);
-        let view_message = parameter(&view_result, "ui", "Node").ok_or((
+        let view_message = parameter(&view_result, "glui", "Node").ok_or((
             view.location,
-            "Expected view(model) to return ui.Node(message).",
+            "Expected view(model) to return glui.Node(message).",
         ))?;
 
         let (init_model, init_message) = result_shape(&init_result);
@@ -72,7 +72,7 @@ impl<'a> Contract<'a> {
         }
         if effects {
             for (name, abi) in EFFECT_TYPES {
-                verify_abi(work, "effect", name, abi, init.location)?;
+                verify_abi(work, "glui/effect", name, abi, init.location)?;
             }
         }
         for (other, location) in [
@@ -113,13 +113,13 @@ impl<'a> Contract<'a> {
             let input = types.instantiate(&arg.type_);
             let output = types.instantiate(&function.return_type);
             let subscription_message =
-                parameter(&output, "subscription", "Subscription").ok_or((
+                parameter(&output, "glui/subscription", "Subscription").ok_or((
                     function.location,
                     "Expected subscriptions(model) to return subscription.Subscription(message).",
                 ))?;
             verify_abi(
                 work,
-                "subscription",
+                "glui/subscription",
                 "Subscription",
                 SUBSCRIPTION_ABI,
                 function.location,
@@ -181,7 +181,7 @@ fn parameter<'a>(ty: &'a Type, module: &str, name: &str) -> Option<&'a Arc<Type>
 fn result_shape(ty: &Arc<Type>) -> (&Arc<Type>, Option<&Arc<Type>>) {
     if let Type::Tuple { elements } = ty.as_ref()
         && let [model, effect] = elements.as_slice()
-        && let Some(message) = parameter(effect, "effect", "Effect")
+        && let Some(message) = parameter(effect, "glui/effect", "Effect")
     {
         return (model, Some(message));
     }
@@ -300,7 +300,7 @@ fn verify_abi(
     } else {
         Err((
             location,
-            "This app requires matching gleam_ui effect and subscription types.",
+            "This app requires matching glui effect and subscription types.",
         ))
     }
 }
@@ -486,7 +486,7 @@ mod tests {
     const UI: &str = "pub type Node(message) {\n  Text(String)\n  Button(message)\n}";
 
     fn check(source: &str) -> Result<String> {
-        let ast = compile_module("example", source, None, vec![("gleam_ui", "ui", UI)])
+        let ast = compile_module("example", source, None, vec![("glui", "glui", UI)])
             .expect("the test app itself must type check");
         let entry = Module {
             name: ast.name.clone(),
@@ -506,10 +506,10 @@ mod tests {
     #[test]
     fn refuses_an_update_whose_model_constraints_conflict_with_init() {
         let app = r#"
-            import ui
+            import glui
             pub fn init() { #(1, "separate types") }
             pub fn update(model: #(item, item), _message) { model }
-            pub fn view(_model) { ui.Text("ready") }
+            pub fn view(_model) { glui.Text("ready") }
         "#;
         assert_eq!(
             check(app)
@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn refuses_incompatible_view_and_update_messages() {
         let app = r#"
-            import ui
+            import glui
             pub fn init() { 0 }
             pub fn update(model, message: String) {
                 case message {
@@ -530,7 +530,7 @@ mod tests {
                     _ -> model
                 }
             }
-            pub fn view(_model) { ui.Button(1) }
+            pub fn view(_model) { glui.Button(1) }
         "#;
         assert_eq!(
             check(app).expect_err("button produces Int, not String").1,
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn preserves_shape_across_code_edits_but_not_nested_variant_reordering() {
         const APP: &str = r#"
-            import ui
+            import glui
             pub type Model { Model(forest: Forest(Int)) }
             pub type Forest(item) {
                 Empty
@@ -549,7 +549,7 @@ mod tests {
             }
             pub fn init() { Model(Tree(1, [Empty])) }
             pub fn update(model, _message) { model }
-            pub fn view(_model) { ui.Text("ready") }
+            pub fn view(_model) { glui.Text("ready") }
         "#;
         let original = check(APP).expect("a recursive generic model type");
         assert!(!original.is_empty());
@@ -568,11 +568,11 @@ mod tests {
     #[test]
     fn does_not_preserve_a_closure_hidden_in_a_model_record() {
         let app = r#"
-            import ui
+            import glui
             pub type Model { Model(fn() -> Int) }
             pub fn init() { Model(fn() { 1 }) }
             pub fn update(model, _message) { model }
-            pub fn view(_model) { ui.Text("ready") }
+            pub fn view(_model) { glui.Text("ready") }
         "#;
         assert_eq!(check(app).expect("closures are allowed as model data"), "");
     }

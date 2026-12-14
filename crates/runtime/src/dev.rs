@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use gleam_ui_bytecode::Package;
+use glui_bytecode::Package;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tempfile::TempDir;
 
@@ -115,7 +115,7 @@ fn watch(project: &Path, source_only: bool, tx: Sender<Change>) -> Result<Recomm
             Ok(event) if !matches!(event.kind, EventKind::Access(_)) => event,
             Ok(_) => return,
             Err(error) => {
-                eprintln!("Gleam UI watcher: {error}");
+                eprintln!("Glui watcher: {error}");
                 return;
             }
         };
@@ -195,9 +195,9 @@ impl Compiler {
         let mut child = Command::new(binary)
             .arg("check")
             .current_dir(dir)
-            .env("GLEAM_UI_ENTRY", entry)
-            .env("GLEAM_UI_DEV", "1")
-            .env("GLEAM_UI_PRIV_DIR", project.join("priv"))
+            .env("GLUI_ENTRY", entry)
+            .env("GLUI_DEV", "1")
+            .env("GLUI_PRIV_DIR", project.join("priv"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -223,8 +223,8 @@ impl Compiler {
                 bail!("Gleam compiler exited before delivering a package");
             }
             match line.trim() {
-                "@gleam-ui:ready" => return load(&self.stage.path().join("application.gui")),
-                "@gleam-ui:error" => {
+                "@glui:ready" => return load(&self.stage.path().join("application.glui")),
+                "@glui:error" => {
                     let dir = self.stage.path();
                     let diagnostic = fs::read_to_string(dir.join("diagnostic.txt"))?;
                     return Err(anyhow::Error::msg(
@@ -313,7 +313,7 @@ pub(crate) fn run(binary: PathBuf, project: PathBuf, entry: String) -> Result<()
             .context("compiler worker stopped")?
         {
             Ok(package) => break package,
-            Err(error) => eprintln!("{error:#}\nGleam UI: waiting for a source change"),
+            Err(error) => eprintln!("{error:#}\nGlui: waiting for a source change"),
         }
     };
     app::run(package, Some(updates))

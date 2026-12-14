@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_vm::Value;
+use glui_vm::Value;
 use winit::cursor::CursorIcon;
 
 use super::{App, NodeId, Scene, budget::Budget};

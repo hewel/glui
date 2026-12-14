@@ -1,6 +1,6 @@
 import gleam/list
 import gleam/string
-import ui/json
+import glui/json
 
 pub type Task {
   Task(id: Int, title: String, done: Bool)

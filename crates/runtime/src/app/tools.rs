@@ -4,7 +4,7 @@ use std::{collections::VecDeque, fmt::Write as _, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use anyrender::{AntiAliasing, PaintScene};
-use gleam_ui_vm::Value;
+use glui_vm::Value;
 use kurbo::{Affine, Rect, Stroke};
 use peniko::{Color, Fill};
 use serde_json::json;
@@ -297,8 +297,8 @@ impl App {
             }
             "F11" => {
                 // Explicit local export: never copy application data to a system clipboard.
-                let path = std::env::var_os("GLEAM_UI_TRACE_FILE").context(
-                    "Set GLEAM_UI_TRACE_FILE to the DevTools trace.json path before starting dev.",
+                let path = std::env::var_os("GLUI_TRACE_FILE").context(
+                    "Set GLUI_TRACE_FILE to the DevTools trace.json path before starting dev.",
                 )?;
                 let path = std::path::Path::new(&path);
                 ensure!(
@@ -313,7 +313,7 @@ impl App {
                 let temp = tempfile::NamedTempFile::new_in(dir)?;
                 serde_json::to_writer(temp.as_file(), &self.inspect())?;
                 temp.persist(path)?;
-                eprintln!("Gleam UI: exported {}", path.display());
+                eprintln!("Glui: exported {}", path.display());
             }
             "F10" => {
                 self.tools.panel = true;

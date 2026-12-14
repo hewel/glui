@@ -1,7 +1,7 @@
 use super::{Execution, Value, error_nil, ok, target};
 use crate::exec::Comparison;
 use anyhow::{Result, bail, ensure};
-use gleam_ui_bytecode::{Native, Program};
+use glui_bytecode::{Native, Program};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 

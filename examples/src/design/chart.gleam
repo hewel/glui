@@ -1,8 +1,8 @@
 import gleam/float
 import gleam/int
 import gleam/list
-import ui/canvas as c
-import ui/motion
+import glui/canvas as c
+import glui/motion
 
 /// Week selectors for the demonstration's synthetic revision counts.
 pub type Period {

@@ -3,7 +3,7 @@
 import gleam/int
 import gleam/list
 import gleam/string
-import ui/json
+import glui/json
 
 /// Display-ready response body. `note` explains limits and JSON decode failures.
 pub type Body {

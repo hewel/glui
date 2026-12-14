@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
-use gleam_ui_vm::Value;
+use glui_vm::Value;
 
 use super::workers::{self, Cancellation, Error, Http, Outcome, Pending, Reply, Request, Task};
 use super::{

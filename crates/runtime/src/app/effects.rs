@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
-use gleam_ui_vm::{Value, Vm};
+use glui_vm::{Value, Vm};
 
 mod database;
 mod job;

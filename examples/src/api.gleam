@@ -2,17 +2,16 @@
 //// print submitted URLs, header values or bodies.
 
 import api/response
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
 
 /// Initial HTTP workbench window.
 pub const window = #("HTTP 客户端", 1100, 740)
@@ -330,29 +329,29 @@ fn active(model: Model) -> Bool {
 
 /// Renders the request builder and the latest response without exposing secrets
 /// in labels, status messages, or accessibility values.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     c.column([
       c.heading("HTTP 客户端", 1),
       muted("编辑并发送 HTTP 请求，在右侧检查状态和响应正文。"),
     ])
-      |> lusx.inline([s.gap(1)]),
+      |> glui.style([s.gap(1)]),
     c.row([request_view(model), response_view(model.result)])
-      |> lusx.inline([
+      |> glui.style([
         s.w_percent(100),
         s.stretch(),
         s.gap(5),
         s.at_max_width(770, [s.flex_column()]),
       ]),
   ])
-  |> ui.listen("key_down", True, fn(key) {
+  |> glui.listen("key_down", True, fn(key) {
     case key {
       "Ctrl+Enter" | "Meta+Enter" -> #(Send, True)
       "Escape" -> #(Cancel, active(model))
       _ -> #(Ignore, False)
     }
   })
-  |> lusx.inline([
+  |> glui.style([
     theme.light(),
     s.p(6),
     s.gap(5),
@@ -363,7 +362,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn request_view(model: Model) -> ui.Node(Msg) {
+fn request_view(model: Model) -> glui.Node(Msg) {
   c.card([
     c.heading("请求", 2),
     c.row([
@@ -371,7 +370,7 @@ fn request_view(model: Model) -> ui.Node(Msg) {
         c.label("方法"),
         c.select("method", "HTTP 方法", methods(), model.method, False, SetMethod),
       ])
-        |> lusx.inline([s.w(27), s.gap(1)]),
+        |> glui.style([s.w(27), s.gap(1)]),
       c.column([
         c.label("网址"),
         c.input(
@@ -386,9 +385,9 @@ fn request_view(model: Model) -> ui.Node(Msg) {
         )
           |> private_value,
       ])
-        |> lusx.inline([s.basis_px(0), s.grow(), s.min_w(0), s.gap(1)]),
+        |> glui.style([s.basis_px(0), s.grow(), s.min_w(0), s.gap(1)]),
     ])
-      |> lusx.inline([s.items_start()]),
+      |> glui.style([s.items_start()]),
     c.divider(),
     c.column([
       c.row([
@@ -401,16 +400,16 @@ fn request_view(model: Model) -> ui.Node(Msg) {
           AddHeader,
         ),
       ])
-        |> lusx.inline([s.between(), s.wrap()]),
-      ui.keyed_list(
+        |> glui.style([s.between(), s.wrap()]),
+      glui.keyed_list(
         items: model.headers,
         key: fn(header) { header.id },
         render: header_view,
       )
-        |> lusx.inline([s.gap(2), s.stretch()]),
+        |> glui.style([s.gap(2), s.stretch()]),
       muted("标头值在编辑时遮盖，不写入磁盘。"),
     ])
-      |> lusx.inline([s.gap(2)]),
+      |> glui.style([s.gap(2)]),
     c.column([
       c.label("请求正文"),
       c.textarea(
@@ -424,20 +423,20 @@ fn request_view(model: Model) -> ui.Node(Msg) {
         submit: Ignore,
       )
         |> private_value
-        |> lusx.inline([s.h(28), s.p(3)]),
+        |> glui.style([s.h(28), s.p(3)]),
     ])
-      |> lusx.inline([s.gap(1)]),
+      |> glui.style([s.gap(1)]),
     c.row([
       c.button("send", "发送请求", c.Primary, active(model), Send),
       c.button("cancel", "取消", c.Secondary, !active(model), Cancel),
       muted("Ctrl/⌘ + Enter"),
     ])
-      |> lusx.inline([s.wrap()]),
+      |> glui.style([s.wrap()]),
   ])
-  |> lusx.inline(pane_style())
+  |> glui.style(pane_style())
 }
 
-fn header_view(header: Header) -> ui.Node(Msg) {
+fn header_view(header: Header) -> glui.Node(Msg) {
   let id = header_id(header.id)
   c.row([
     c.input(
@@ -450,7 +449,7 @@ fn header_view(header: Header) -> ui.Node(Msg) {
       change: fn(name) { SetHeaderName(header.id, name) },
       submit: Ignore,
     )
-      |> lusx.inline(field_style()),
+      |> glui.style(field_style()),
     c.password_input(
       id <> "-value",
       "标头值",
@@ -462,18 +461,18 @@ fn header_view(header: Header) -> ui.Node(Msg) {
       submit: Ignore,
     )
       |> private_value
-      |> lusx.inline(field_style()),
+      |> glui.style(field_style()),
     c.button(id <> "-remove", "移除", c.Quiet, False, RemoveHeader(header.id)),
   ])
-  |> lusx.inline([s.gap(2), s.w_percent(100)])
+  |> glui.style([s.gap(2), s.w_percent(100)])
 }
 
 fn header_id(id: Int) -> String {
   "header-" <> int.to_string(id)
 }
 
-fn private_value(node: ui.Node(msg)) -> ui.Node(msg) {
-  ui.attr(node, "a11y_private", "true")
+fn private_value(node: glui.Node(msg)) -> glui.Node(msg) {
+  glui.attr(node, "a11y_private", "true")
 }
 
 fn methods() -> List(c.Choice(String)) {
@@ -483,10 +482,10 @@ fn methods() -> List(c.Choice(String)) {
   )
 }
 
-fn response_view(state: RequestState) -> ui.Node(Msg) {
+fn response_view(state: RequestState) -> glui.Node(Msg) {
   let children = case state {
     Ready -> [muted("发送请求后，这里会显示状态码和响应正文。")]
-    Running(_, _) -> [c.badge("正在等待响应…", c.Info) |> ui.role("status")]
+    Running(_, _) -> [c.badge("正在等待响应…", c.Info) |> glui.role("status")]
     Cancelled -> [c.alert(c.Neutral, "已取消等待", "服务器可能已经收到请求。可修改请求并再次发送。")]
     Failed(title, help) -> [c.alert(c.Danger, title, help)]
     Finished(code, body) -> {
@@ -497,18 +496,18 @@ fn response_view(state: RequestState) -> ui.Node(Msg) {
             True -> c.Danger
             False -> c.Success
           })
-            |> ui.role("status"),
+            |> glui.role("status"),
           c.badge(body.kind, c.Neutral),
         ])
-          |> lusx.inline([s.wrap()]),
+          |> glui.style([s.wrap()]),
         ..body_contents(body)
       ]
     }
   }
-  c.card([c.heading("响应", 2), ..children]) |> lusx.inline(pane_style())
+  c.card([c.heading("响应", 2), ..children]) |> glui.style(pane_style())
 }
 
-fn body_contents(body: response.Body) -> List(ui.Node(Msg)) {
+fn body_contents(body: response.Body) -> List(glui.Node(Msg)) {
   let notes = case body.note {
     "" -> []
     note -> [muted(note)]
@@ -522,11 +521,11 @@ fn body_contents(body: response.Body) -> List(ui.Node(Msg)) {
           420,
           list.map(lines, fn(line) {
             c.text(line)
-            |> ui.attr("font", "monospace")
-            |> lusx.inline([s.text_px(14), s.text_wrap()])
+            |> glui.attr("font", "monospace")
+            |> glui.style([s.text_px(14), s.text_wrap()])
           }),
         )
-        |> lusx.inline([
+        |> glui.style([
           s.gap(0),
           s.p(3),
           s.bg_token("subtle"),
@@ -537,9 +536,9 @@ fn body_contents(body: response.Body) -> List(ui.Node(Msg)) {
   }
 }
 
-fn muted(value: String) -> ui.Node(msg) {
+fn muted(value: String) -> glui.Node(msg) {
   c.text(value)
-  |> lusx.inline([s.text_px(13), s.text_token("muted"), s.text_wrap()])
+  |> glui.style([s.text_px(13), s.text_token("muted"), s.text_wrap()])
 }
 
 fn pane_style() -> List(s.Style) {

@@ -1,20 +1,19 @@
-import effect
+import glui/effect
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
+import glui/style as s
+import glui/theme
 import studio/state.{
   Accent, Calendar, Clock, Command, Context, Drawer, Help, Menu, Reset, Review,
 }
-import subscription
-import ui
-import ui/components as c
-import ui/forms
-import ui/forms/pickers as p
-import ui/overlay as o
+import glui/subscription
+import glui
+import glui/components as c
+import glui/forms
+import glui/forms/pickers as p
+import glui/overlay as o
 
 pub const window = #("发布工作室", 1080, 780)
 
@@ -66,7 +65,7 @@ fn toolbar_anchor(x: Int, width: Int) -> o.Rect {
 }
 
 /// Render the release studio and its top-level portal host.
-pub fn view(model: state.Model) -> ui.Node(state.Msg) {
+pub fn view(model: state.Model) -> glui.Node(state.Msg) {
   let content =
     c.column([
       toolbar(),
@@ -75,16 +74,16 @@ pub fn view(model: state.Model) -> ui.Node(state.Msg) {
           c.heading("发布工作室", 1),
           muted("安排展览发布，核对时间、负责人和现场议程。"),
         ])
-          |> lusx.inline([s.gap(1)]),
+          |> glui.style([s.gap(1)]),
         c.grid(2, [editor(model), preview(model)])
-          |> lusx.inline([
+          |> glui.style([
             s.gap(5),
             s.items_start(),
             s.at_max_width(860, [s.grid(1)]),
           ]),
       ])
-        |> ui.role("main")
-        |> lusx.inline([
+        |> glui.role("main")
+        |> glui.style([
           s.basis_px(0),
           s.grow(),
           s.min_h(0),
@@ -95,29 +94,29 @@ pub fn view(model: state.Model) -> ui.Node(state.Msg) {
           s.at_max_width(680, [s.px(3)]),
         ]),
     ])
-    |> lusx.inline([s.w_percent(100), s.h_percent(100), s.gap(0)])
+    |> glui.style([s.w_percent(100), s.h_percent(100), s.gap(0)])
   let layers = case model.layer {
     None -> []
     Some(layer) -> [floating(model, layer.panel)]
   }
   o.portal(content, layers)
-  |> lusx.inline([
+  |> glui.style([
     theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
   ])
 }
 
-fn toolbar() -> ui.Node(state.Msg) {
+fn toolbar() -> glui.Node(state.Msg) {
   c.row([
     toolbar_button("studio-guide", "使用指南", state.Help, help_width),
     toolbar_button("studio-ops", "计划操作", state.Menu, ops_width),
     toolbar_button("studio-commands", "命令", state.Command, 72),
     toolbar_button("studio-inspect", "发布摘要", state.Drawer, 80),
   ])
-  |> ui.role("toolbar")
-  |> ui.label("发布工作室操作")
-  |> lusx.inline([
+  |> glui.role("toolbar")
+  |> glui.label("发布工作室操作")
+  |> glui.style([
     s.h_px(toolbar_height),
     s.gap_x(toolbar_gap / 4),
     s.padding(0, toolbar_left, 0, toolbar_left),
@@ -132,16 +131,16 @@ fn toolbar_button(
   title: String,
   panel: state.Panel,
   width: Int,
-) -> ui.Node(state.Msg) {
+) -> glui.Node(state.Msg) {
   c.compact_button(id, title, c.Quiet, False, state.Open(panel, id))
-  |> lusx.inline([s.w_px(width), s.h_px(toolbar_button_height), s.px(1)])
+  |> glui.style([s.w_px(width), s.h_px(toolbar_button_height), s.px(1)])
 }
 
-fn muted(value: String) -> ui.Node(msg) {
-  c.muted(value) |> lusx.inline([s.text_wrap()])
+fn muted(value: String) -> glui.Node(msg) {
+  c.muted(value) |> glui.style([s.text_wrap()])
 }
 
-fn editor(model: state.Model) -> ui.Node(state.Msg) {
+fn editor(model: state.Model) -> glui.Node(state.Msg) {
   let draft = model.draft
   let issues = case model.attempted {
     True -> state.issues(draft)
@@ -232,7 +231,7 @@ fn editor(model: state.Model) -> ui.Node(state.Msg) {
     c.heading("发布设置", 2),
     title,
     c.grid(2, [owner, venue])
-      |> lusx.inline([s.at_max_width(480, [s.grid(1)])]),
+      |> glui.style([s.at_max_width(480, [s.grid(1)])]),
     picker_triggers(draft),
     mode,
     ..list.append(remote, [
@@ -241,10 +240,10 @@ fn editor(model: state.Model) -> ui.Node(state.Msg) {
       footer(model.status),
     ])
   ])
-  |> lusx.inline([s.w_percent(100), s.min_w(0), s.gap(4)])
+  |> glui.style([s.w_percent(100), s.min_w(0), s.gap(4)])
 }
 
-fn picker_triggers(draft: state.Draft) -> ui.Node(state.Msg) {
+fn picker_triggers(draft: state.Draft) -> glui.Node(state.Msg) {
   let date =
     picker_button("studio-date", "日期", p.date_text(draft.date), state.Calendar)
   let time =
@@ -257,7 +256,7 @@ fn picker_triggers(draft: state.Draft) -> ui.Node(state.Msg) {
       state.Accent,
     )
   c.grid(3, [date, time, color])
-  |> lusx.inline([s.gap(2), s.at_max_width(460, [s.grid(1)])])
+  |> glui.style([s.gap(2), s.at_max_width(460, [s.grid(1)])])
 }
 
 fn picker_button(
@@ -265,18 +264,18 @@ fn picker_button(
   label: String,
   text: String,
   panel: state.Panel,
-) -> ui.Node(state.Msg) {
+) -> glui.Node(state.Msg) {
   forms.field(
     label,
     "",
     c.button(id, text, c.Secondary, False, state.Open(panel, id))
-      |> ui.label(label <> "：" <> text)
-      |> lusx.inline([s.align_left(), s.truncate()]),
+      |> glui.label(label <> "：" <> text)
+      |> glui.style([s.align_left(), s.truncate()]),
     None,
   )
 }
 
-fn agenda(draft: state.Draft, issues: List(forms.Issue)) -> ui.Node(state.Msg) {
+fn agenda(draft: state.Draft, issues: List(forms.Issue)) -> glui.Node(state.Msg) {
   let add =
     c.compact_button(
       "studio-add-agenda",
@@ -287,22 +286,22 @@ fn agenda(draft: state.Draft, issues: List(forms.Issue)) -> ui.Node(state.Msg) {
     )
   c.column([
     c.row([c.heading("现场议程", 3), c.spacer(), add])
-      |> lusx.inline([s.wrap(), s.gap(2)]),
+      |> glui.style([s.wrap(), s.gap(2)]),
     case forms.error_for(issues, "studio-add-agenda") {
       Some(message) ->
         c.text(message)
-        |> ui.role("status")
-        |> lusx.inline([s.text_token("danger"), s.text_wrap()])
+        |> glui.role("status")
+        |> glui.style([s.text_token("danger"), s.text_wrap()])
       None -> forms.repeat(draft.agenda, fn(row) { agenda_row(row, issues) })
     },
   ])
-  |> lusx.inline([s.gap(2)])
+  |> glui.style([s.gap(2)])
 }
 
 fn agenda_row(
   row: forms.Row(String),
   issues: List(forms.Issue),
-) -> ui.Node(state.Msg) {
+) -> glui.Node(state.Msg) {
   let id = state.agenda_id(row.key)
   let error = forms.error_for(issues, id)
   let input =
@@ -316,7 +315,7 @@ fn agenda_row(
       change: fn(value) { state.EditAgenda(row.key, value) },
       submit: state.Apply,
     )
-    |> lusx.inline([s.basis_px(0), s.grow(), s.min_w(0), s.h_px(34), s.py(1)])
+    |> glui.style([s.basis_px(0), s.grow(), s.min_w(0), s.h_px(34), s.py(1)])
   let remove =
     c.icon_button(
       id <> "-remove",
@@ -328,24 +327,24 @@ fn agenda_row(
   let detail = case error {
     Some(message) -> [
       c.text(message)
-      |> ui.role("status")
-      |> lusx.inline([s.text_px(13), s.text_token("danger"), s.text_wrap()]),
+      |> glui.role("status")
+      |> glui.style([s.text_px(13), s.text_token("danger"), s.text_wrap()]),
     ]
     None -> []
   }
-  c.column([c.row([input, remove]) |> lusx.inline([s.gap(1)]), ..detail])
-  |> lusx.inline([s.gap(1)])
+  c.column([c.row([input, remove]) |> glui.style([s.gap(1)]), ..detail])
+  |> glui.style([s.gap(1)])
 }
 
-fn footer(status: String) -> ui.Node(state.Msg) {
+fn footer(status: String) -> glui.Node(state.Msg) {
   c.row([
     c.button("studio-apply", "核对并应用", c.Primary, False, state.Apply),
-    muted(status) |> ui.role("status"),
+    muted(status) |> glui.role("status"),
   ])
-  |> lusx.inline([s.wrap(), s.gap(2)])
+  |> glui.style([s.wrap(), s.gap(2)])
 }
 
-fn preview(model: state.Model) -> ui.Node(state.Msg) {
+fn preview(model: state.Model) -> glui.Node(state.Msg) {
   let draft = model.draft
   let context_id = "studio-preview-actions"
   let menu_button =
@@ -363,19 +362,19 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
   let panel =
     c.section([
       c.row([c.heading("发布预览", 2), c.spacer(), menu_button])
-        |> lusx.inline([s.wrap(), s.gap(2)]),
+        |> glui.style([s.wrap(), s.gap(2)]),
       c.panel([
         c.box([])
-          |> lusx.inline([
+          |> glui.style([
             s.w(12),
             s.h(1),
             s.rounded_px(2),
             s.bg(p.rgb(draft.color)),
           ]),
-        c.heading(title, 2) |> lusx.inline([s.text_wrap()]),
-        c.label(state.schedule(draft)) |> lusx.inline([s.tabular_nums()]),
+        c.heading(title, 2) |> glui.style([s.text_wrap()]),
+        c.label(state.schedule(draft)) |> glui.style([s.tabular_nums()]),
       ])
-        |> lusx.inline([
+        |> glui.style([
           s.gap(2),
           s.bg_token("elevated"),
           s.shadow_md(),
@@ -383,12 +382,12 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
         ]),
       facts(draft),
       case draft.pinned {
-        True -> c.badge("已固定摘要", c.Info) |> lusx.inline([s.start()])
+        True -> c.badge("已固定摘要", c.Info) |> glui.style([s.start()])
         False -> muted("可右键打开预览操作，或在预览选项上按 Shift+F10。")
       },
       ..published_panel(model.published)
     ])
-    |> lusx.inline([s.w_percent(100), s.min_w(0), s.gap(4)])
+    |> glui.style([s.w_percent(100), s.min_w(0), s.gap(4)])
   o.context_trigger(
     panel,
     fn(x, y) { state.Open(state.Context(x, y), context_id) },
@@ -396,7 +395,7 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
   )
 }
 
-fn facts(draft: state.Draft) -> ui.Node(state.Msg) {
+fn facts(draft: state.Draft) -> glui.Node(state.Msg) {
   let owner = case draft.owner {
     Some(name) -> name
     None -> "未选择"
@@ -406,22 +405,22 @@ fn facts(draft: state.Draft) -> ui.Node(state.Msg) {
     venue -> venue
   }
   c.grid(2, [fact("负责人", owner), fact("地点", venue)])
-  |> lusx.inline([s.items_start()])
+  |> glui.style([s.items_start()])
 }
 
-fn fact(label: String, value: String) -> ui.Node(msg) {
-  c.column([muted(label), c.label(value) |> lusx.inline([s.text_wrap()])])
-  |> lusx.inline([s.gap(1)])
+fn fact(label: String, value: String) -> glui.Node(msg) {
+  c.column([muted(label), c.label(value) |> glui.style([s.text_wrap()])])
+  |> glui.style([s.gap(1)])
 }
 
 fn published_panel(
   published: Option(state.Published),
-) -> List(ui.Node(state.Msg)) {
+) -> List(glui.Node(state.Msg)) {
   case published {
     None -> []
     Some(snapshot) -> [
       c.divider(),
-      c.label("当前已应用：" <> snapshot.title) |> lusx.inline([s.text_wrap()]),
+      c.label("当前已应用：" <> snapshot.title) |> glui.style([s.text_wrap()]),
       muted(
         snapshot.schedule <> " · " <> int.to_string(snapshot.entries) <> " 项议程",
       ),
@@ -429,7 +428,7 @@ fn published_panel(
   }
 }
 
-fn floating(model: state.Model, panel: state.Panel) -> ui.Node(state.Msg) {
+fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
   let viewport = model.viewport
   let surface = state.surface(panel)
   let dismiss = o.Dismiss(state.Dismiss, Some(state.Dismiss), state.Ignore)
@@ -469,7 +468,7 @@ fn floating(model: state.Model, panel: state.Panel) -> ui.Node(state.Msg) {
       )
     Drawer ->
       o.drawer(viewport, surface, dismiss, [
-        c.heading(model.draft.title, 2) |> lusx.inline([s.text_wrap()]),
+        c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
         muted(state.schedule(model.draft)),
         facts(model.draft),
         c.divider(),
@@ -529,7 +528,7 @@ fn floating(model: state.Model, panel: state.Panel) -> ui.Node(state.Msg) {
           False,
           state.AcceptClock,
         )
-          |> lusx.inline([s.start()]),
+          |> glui.style([s.start()]),
       ])
     Accent ->
       o.dialog(viewport, surface, dismiss, [
@@ -549,11 +548,11 @@ fn floating(model: state.Model, panel: state.Panel) -> ui.Node(state.Msg) {
           False,
           state.AcceptColor,
         )
-          |> lusx.inline([s.start()]),
+          |> glui.style([s.start()]),
       ])
     Review ->
       o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
-        c.heading(model.draft.title, 2) |> lusx.inline([s.text_wrap()]),
+        c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
         muted(state.schedule(model.draft)),
         facts(model.draft),
         dialog_actions("studio-confirm", "确认应用", state.Confirm),
@@ -570,12 +569,12 @@ fn dialog_actions(
   id: String,
   title: String,
   confirm: state.Msg,
-) -> ui.Node(state.Msg) {
+) -> glui.Node(state.Msg) {
   c.button_group("确认操作", [
     c.button(id <> "-cancel", "返回草稿", c.Secondary, False, state.Dismiss),
     c.button(id, title, c.Primary, False, confirm),
   ])
-  |> lusx.inline([s.end()])
+  |> glui.style([s.end()])
 }
 
 fn times() -> List(c.Choice(p.Time)) {

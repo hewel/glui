@@ -1,12 +1,12 @@
-import effect
+import glui/effect
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import ui/components as c
-import ui/forms
-import ui/forms/pickers as p
-import ui/overlay as o
+import glui/components as c
+import glui/forms
+import glui/forms/pickers as p
+import glui/overlay as o
 
 /// The studio's mutually exclusive floating surfaces.
 pub type Panel {
@@ -266,15 +266,15 @@ fn open(
     Command -> Model(..model, query: forms.lookup("", True))
     _ -> model
   }
-  let ui = surface(panel)
+  let panel_surface = surface(panel)
   let first = case panel {
-    Menu -> o.menu_focus(ui, menu_actions(draft))
-    Context(_, _) -> o.menu_focus(ui, context_actions(draft))
-    Command -> o.palette_input_id(ui)
+    Menu -> o.menu_focus(panel_surface, menu_actions(draft))
+    Context(_, _) -> o.menu_focus(panel_surface, context_actions(draft))
+    Command -> o.palette_input_id(panel_surface)
     Calendar -> p.day_id("studio-day", draft.date)
     Clock -> "studio-clock-hour"
     Accent -> "studio-color-value"
-    _ -> o.close_id(ui)
+    _ -> o.close_id(panel_surface)
   }
   #(
     Model(

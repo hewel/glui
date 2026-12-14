@@ -16,7 +16,7 @@ where
     IO: CommandExecutor + FileSystemWriter + FileSystemReader + BeamCompilerIO + Clone,
 {
     let root = compiler.paths.root().to_path_buf();
-    if std::env::var_os("GLEAM_UI_DEV").is_none() {
+    if std::env::var_os("GLUI_DEV").is_none() {
         let package = compiler.compile_root_package().into_result()?;
         super::lower(entry, &package.modules, dependencies, &root, &compiler.io)?;
         return Ok(package);
@@ -33,7 +33,7 @@ where
                 let cached: HashSet<_> = package.cached_module_names.iter().collect();
                 retained.retain(|m| cached.contains(&m.name));
                 eprintln!(
-                    "Gleam UI: compiled {} module(s), reused {}",
+                    "Glui: compiled {} module(s), reused {}",
                     package.modules.len(),
                     retained.len()
                 );
@@ -47,12 +47,12 @@ where
                 compiler
                     .io
                     .write(&root.join("diagnostic.txt"), &error.pretty_string())?;
-                println!("@gleam-ui:error");
+                println!("@glui:error");
                 return Err(error);
             }
         };
         // The reader owns the staged package until its next request.
-        println!("@gleam-ui:ready");
+        println!("@glui:ready");
         if !matches!(requests.next(), Some(Ok(_))) {
             return Ok(package);
         }

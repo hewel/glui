@@ -8,13 +8,12 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/set
 import gleam/string
-import lusx
-import lusx/style as s
-import ui
-import ui/iterator
-import ui/json
+import glui/style as s
+import glui
+import glui/iterator
+import glui/json
 
-pub const window = #("Gleam · Standard library", 680, 520)
+pub const window = #("Glui · Standard library", 680, 520)
 
 pub type Model {
   Model(lines: List(String), runs: Int)
@@ -53,16 +52,16 @@ pub fn update(model: Model, message: Msg) -> Model {
   }
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
-  ui.column([
-    ui.text("Standard library probe") |> lusx.inline([s.text_px(28)]),
-    ui.text("Runs: " <> int.to_string(model.runs)),
-    ui.column(list.map(model.lines, ui.text)) |> lusx.inline([s.gap(2)]),
-    ui.button("Run again")
-      |> ui.on_click(RunAgain)
-      |> lusx.inline([s.h(9), s.w(28), s.bg(0xd0e8e2)]),
+pub fn view(model: Model) -> glui.Node(Msg) {
+  glui.column([
+    glui.text("Standard library probe") |> glui.style([s.text_px(28)]),
+    glui.text("Runs: " <> int.to_string(model.runs)),
+    glui.column(list.map(model.lines, glui.text)) |> glui.style([s.gap(2)]),
+    glui.button("Run again")
+      |> glui.on_click(RunAgain)
+      |> glui.style([s.h(9), s.w(28), s.bg(0xd0e8e2)]),
   ])
-  |> lusx.inline([s.p(6), s.gap(4), s.bg(0xf5f4ec), s.text_color(0x193933)])
+  |> glui.style([s.p(6), s.gap(4), s.bg(0xf5f4ec), s.text_color(0x193933)])
 }
 
 fn run(runs: Int) -> Model {

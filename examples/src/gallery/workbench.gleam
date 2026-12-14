@@ -6,12 +6,11 @@ import gallery/state.{
 }
 import gleam/int
 import gleam/list
-import lusx
-import lusx/style as s
-import ui
-import ui/components as c
+import glui/style as s
+import glui
+import glui/components as c
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     c.tabs(
       "preview-tab",
@@ -27,17 +26,17 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       Plan -> plan(model)
       History -> history(model.history)
     }
-      |> ui.attr("role", "tabpanel"),
+      |> glui.attr("role", "tabpanel"),
   ])
-  |> lusx.inline([s.gap(5)])
+  |> glui.style([s.gap(5)])
 }
 
-fn plan(model: Model) -> ui.Node(Msg) {
+fn plan(model: Model) -> glui.Node(Msg) {
   c.grid(2, [settings(model), preview(model)])
-  |> lusx.inline([s.gap(5), s.at_max_width(1072, [s.grid(1)])])
+  |> glui.style([s.gap(5), s.at_max_width(1072, [s.grid(1)])])
 }
 
-fn settings(model: Model) -> ui.Node(Msg) {
+fn settings(model: Model) -> glui.Node(Msg) {
   let running = case model.job {
     Running(_, _) -> True
     _ -> False
@@ -49,7 +48,7 @@ fn settings(model: Model) -> ui.Node(Msg) {
   c.section(list.append(
     [
       c.column([c.heading("评审设置", 2), muted("修改设置时，右侧预览会同步更新。")])
-        |> lusx.inline([s.gap(1)]),
+        |> glui.style([s.gap(1)]),
       forms.name(model.draft, model.show_errors, StartPreview),
       forms.room(model.draft),
       c.divider(),
@@ -69,14 +68,14 @@ fn settings(model: Model) -> ui.Node(Msg) {
         },
       ]),
       c.link("more-settings", "编辑参与者和议程", Navigate(Forms))
-        |> lusx.inline([s.start()]),
+        |> glui.style([s.start()]),
     ],
     validation,
   ))
-  |> lusx.inline([s.gap(4)])
+  |> glui.style([s.gap(4)])
 }
 
-fn preview(model: Model) -> ui.Node(Msg) {
+fn preview(model: Model) -> glui.Node(Msg) {
   let draft = model.draft
   let guests = case state.guest_count(draft) {
     Ok(count) -> int.to_string(count) <> " 人"
@@ -111,10 +110,10 @@ fn preview(model: Model) -> ui.Node(Msg) {
     }),
     c.progress("预览生成进度", progress.1),
   ])
-  |> lusx.inline([s.gap(3)])
+  |> glui.style([s.gap(3)])
 }
 
-fn projection(draft: Draft) -> ui.Node(Msg) {
+fn projection(draft: Draft) -> glui.Node(Msg) {
   let title = case state.missing_name(draft) {
     True -> "未命名评审"
     False -> draft.name
@@ -122,7 +121,7 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
   c.column([
     c.column([
       c.heading(title, 2)
-        |> lusx.inline([
+        |> glui.style([
           s.text_px(12 + draft.zoom / 8),
           s.text_token("on_accent"),
           s.truncate(),
@@ -131,15 +130,15 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
       case draft.captions {
         True ->
           c.text("评审环境预览")
-          |> lusx.inline([
+          |> glui.style([
             s.text_px(13),
             s.text_token_alpha("on_accent", 88),
             s.align_center(),
           ])
-        False -> c.box([]) |> lusx.inline([s.h(4)])
+        False -> c.box([]) |> glui.style([s.h(4)])
       },
     ])
-      |> lusx.inline([
+      |> glui.style([
         s.w_percent(draft.zoom),
         s.h(25),
         s.p(3),
@@ -155,7 +154,7 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
       False -> c.box([])
     },
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.h(42),
     s.p(4),
     s.rounded_px(10),
@@ -166,18 +165,18 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
   ])
 }
 
-fn fact(title: String, value: String) -> ui.Node(msg) {
-  c.column([muted(title), c.label(value)]) |> lusx.inline([s.gap(1)])
+fn fact(title: String, value: String) -> glui.Node(msg) {
+  c.column([muted(title), c.label(value)]) |> glui.style([s.gap(1)])
 }
 
-fn history(snapshots: List(Snapshot)) -> ui.Node(Msg) {
+fn history(snapshots: List(Snapshot)) -> glui.Node(Msg) {
   case snapshots {
     [] ->
       c.panel([
         c.heading("还没有预览记录", 2),
         muted("在评审计划中生成预览，摘要会显示在这里。"),
         c.link("history-plan", "返回评审计划", ShowTab(Plan, "preview-tab-plan"))
-          |> lusx.inline([s.start()]),
+          |> glui.style([s.start()]),
       ])
     _ ->
       c.column([
@@ -188,11 +187,11 @@ fn history(snapshots: List(Snapshot)) -> ui.Node(Msg) {
   }
 }
 
-fn history_item(snapshot: Snapshot, index: Int) -> ui.Node(Msg) {
+fn history_item(snapshot: Snapshot, index: Int) -> glui.Node(Msg) {
   c.card([
     c.row([
       c.column([
-        c.heading(snapshot.name, 3) |> lusx.inline([s.truncate()]),
+        c.heading(snapshot.name, 3) |> glui.style([s.truncate()]),
         muted(
           state.format_name(snapshot.format)
           <> " · "
@@ -202,7 +201,7 @@ fn history_item(snapshot: Snapshot, index: Int) -> ui.Node(Msg) {
           <> " 人",
         ),
       ])
-        |> lusx.inline([s.gap(1), s.grow(), s.min_w(0)]),
+        |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
       c.button(
         "history-save-" <> int.to_string(index),
         "保存摘要",
@@ -212,5 +211,5 @@ fn history_item(snapshot: Snapshot, index: Int) -> ui.Node(Msg) {
       ),
     ]),
   ])
-  |> lusx.inline([s.p(4)])
+  |> glui.style([s.p(4)])
 }

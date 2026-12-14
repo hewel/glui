@@ -4,7 +4,7 @@ use crate::{
     strings::convert_string_escape_chars,
     type_::Type,
 };
-use gleam_ui_bytecode::{BitKind, BitSegment, BitSize, BitSpec, Endian};
+use glui_bytecode::{BitKind, BitSegment, BitSize, BitSpec, Endian};
 use num_traits::ToPrimitive;
 use std::sync::Arc;
 

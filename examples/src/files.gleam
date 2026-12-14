@@ -1,18 +1,17 @@
-import effect.{type Effect, type FileEntry}
+import glui/effect.{type Effect, type FileEntry}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/data
-import ui/native
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/data
+import glui/native
 
 /// Native window title and initial size in logical pixels.
 pub const window = #("文件管理器", 1080, 720)
@@ -505,13 +504,13 @@ fn valid_name(name: String) -> Bool {
 }
 
 /// Render the directory browser, editing pane, and inline creation/deletion prompts.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     c.column([
       c.heading("文件管理器", 1),
       muted("此应用的沙箱 · 可创建文件夹和编辑 UTF-8 文本"),
     ])
-      |> lusx.inline([s.gap(1)]),
+      |> glui.style([s.gap(1)]),
     c.button_group("目录操作", [
       c.button(
         "files-up",
@@ -539,11 +538,11 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     ]),
     status_view(model),
     c.row([browser(model), editor(model)])
-      |> lusx.inline([s.stretch(), s.gap(4), s.grow(), s.min_h(0)]),
+      |> glui.style([s.stretch(), s.gap(4), s.grow(), s.min_h(0)]),
   ])
-  |> ui.role("main")
-  |> ui.prevent_close(dirty(model) || busy(model))
-  |> lusx.inline([
+  |> glui.role("main")
+  |> glui.prevent_close(dirty(model) || busy(model))
+  |> glui.style([
     theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
@@ -556,14 +555,14 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn browser(model: Model) -> ui.Node(Msg) {
+fn browser(model: Model) -> glui.Node(Msg) {
   let delta = list_height(model) - row_height
   c.card([
     c.column([
       c.heading("目录", 3),
-      c.text(path_label(model.directory)) |> lusx.inline([s.truncate()]),
+      c.text(path_label(model.directory)) |> glui.style([s.truncate()]),
     ])
-      |> lusx.inline([s.gap(1)]),
+      |> glui.style([s.gap(1)]),
     c.button_group("浏览方式", [
       mode_button(model, DirectoryList, "mode-list", "列表"),
       mode_button(model, FolderTree, "mode-tree", "目录树"),
@@ -586,9 +585,9 @@ fn browser(model: Model) -> ui.Node(Msg) {
       ),
     ]),
   ])
-  |> ui.role("navigation")
-  |> ui.label("沙箱目录浏览")
-  |> lusx.inline([s.w(75), s.p(3), s.gap(2), s.at_max_width(760, [s.w(55)])])
+  |> glui.role("navigation")
+  |> glui.label("沙箱目录浏览")
+  |> glui.style([s.w(75), s.p(3), s.gap(2), s.at_max_width(760, [s.w(55)])])
 }
 
 fn mode_button(
@@ -596,17 +595,17 @@ fn mode_button(
   mode: Mode,
   id: String,
   label: String,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   c.button(id, label, c.Quiet, blocked(model), Switch(mode))
-  |> ui.selected(model.mode == mode)
-  |> lusx.inline([s.selected([s.bg_token("selection"), s.text_token("accent")])])
+  |> glui.selected(model.mode == mode)
+  |> glui.style([s.selected([s.bg_token("selection"), s.text_token("accent")])])
 }
 
-fn directory_view(model: Model) -> ui.Node(Msg) {
+fn directory_view(model: Model) -> glui.Node(Msg) {
   case model.mode, dict.size(model.entries), busy(model) {
     DirectoryList, 0, False ->
       c.column([muted("此文件夹为空")])
-      |> lusx.inline([s.h_px(list_height(model)), s.py(2)])
+      |> glui.style([s.h_px(list_height(model)), s.py(2)])
     _, _, _ ->
       data.virtual_list(
         "file-viewport",
@@ -616,20 +615,20 @@ fn directory_view(model: Model) -> ui.Node(Msg) {
             DirectoryList ->
               case dict.get(model.entries, position) {
                 Ok(entry) -> file_row(model, entry)
-                Error(_) -> ui.row([])
+                Error(_) -> glui.row([])
               }
             FolderTree ->
               case dict.get(model.branches, position) {
                 Ok(branch) -> tree_row(model, branch)
-                Error(_) -> ui.row([])
+                Error(_) -> glui.row([])
               }
           }
         },
         Scroll,
       )
-      |> ui.label("可滚动的目录项目")
-      |> ui.tab_index(0)
-      |> ui.listen("key_down", False, fn(key) {
+      |> glui.label("可滚动的目录项目")
+      |> glui.tab_index(0)
+      |> glui.listen("key_down", False, fn(key) {
         let page = list_height(model) - row_height
         let delta = case key {
           "PageUp" -> -page
@@ -643,7 +642,7 @@ fn directory_view(model: Model) -> ui.Node(Msg) {
   }
 }
 
-fn file_row(model: Model, entry: Entry) -> ui.Node(Msg) {
+fn file_row(model: Model, entry: Entry) -> glui.Node(Msg) {
   let selected = case model.document {
     Some(doc) -> doc.path == entry.path
     None -> False
@@ -668,12 +667,12 @@ fn file_row(model: Model, entry: Entry) -> ui.Node(Msg) {
       blocked(model),
       StartDelete(entry),
     )
-      |> ui.label("删除 " <> entry.name),
+      |> glui.label("删除 " <> entry.name),
   ])
-  |> lusx.inline([s.gap(1), s.h_px(row_height), s.clip()])
+  |> glui.style([s.gap(1), s.h_px(row_height), s.clip()])
 }
 
-fn tree_row(model: Model, branch: Branch) -> ui.Node(Msg) {
+fn tree_row(model: Model, branch: Branch) -> glui.Node(Msg) {
   let entry = branch.entry
   let open = set.contains(model.expanded, entry.path)
   c.row([
@@ -685,7 +684,7 @@ fn tree_row(model: Model, branch: Branch) -> ui.Node(Msg) {
       Go(entry.path),
     ),
     case entry.path {
-      "" -> ui.row([])
+      "" -> glui.row([])
       _ ->
         c.button(
           "tree-toggle:" <> entry.path,
@@ -700,7 +699,7 @@ fn tree_row(model: Model, branch: Branch) -> ui.Node(Msg) {
             False -> Go(entry.path)
           },
         )
-        |> ui.label(
+        |> glui.label(
           case open {
             True -> "收起 "
             False -> "展开 "
@@ -709,7 +708,7 @@ fn tree_row(model: Model, branch: Branch) -> ui.Node(Msg) {
         )
     },
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.h_px(row_height),
     s.gap(1),
     s.padding(0, 0, 0, 12 * int.min(branch.depth, 5)),
@@ -723,10 +722,10 @@ fn row_button(
   selected: Bool,
   disabled: Bool,
   msg: Msg,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   c.button(id, title, c.Quiet, disabled, msg)
-  |> ui.selected(selected)
-  |> lusx.inline([
+  |> glui.selected(selected)
+  |> glui.style([
     s.start(),
     s.px(2),
     s.basis_px(0),
@@ -737,17 +736,17 @@ fn row_button(
   ])
 }
 
-fn editor(model: Model) -> ui.Node(Msg) {
+fn editor(model: Model) -> glui.Node(Msg) {
   let body = case model.document {
     None ->
       c.column([
         c.heading("文本编辑器", 2),
         muted("从列表选择文件，或新建一个空白文本文件。"),
       ])
-      |> lusx.inline([s.gap(2)])
+      |> glui.style([s.gap(2)])
     Some(doc) ->
       c.column([
-        c.heading(path_label(doc.path), 2) |> lusx.inline([s.truncate()]),
+        c.heading(path_label(doc.path), 2) |> glui.style([s.truncate()]),
         c.textarea(
           "file-editor",
           "文本内容",
@@ -758,7 +757,7 @@ fn editor(model: Model) -> ui.Node(Msg) {
           change: Edit,
           submit: Save,
         )
-          |> lusx.inline([s.grow(), s.shrink(), s.min_h(24)]),
+          |> glui.style([s.grow(), s.shrink(), s.min_h(24)]),
         c.button_group("文件编辑", [
           c.button(
             "file-save",
@@ -780,16 +779,16 @@ fn editor(model: Model) -> ui.Node(Msg) {
           }),
         ]),
       ])
-      |> lusx.inline([s.grow(), s.min_h(24)])
+      |> glui.style([s.grow(), s.min_h(24)])
   }
   let content = case model.prompt {
     NoPrompt -> [body]
     _ -> [prompt(model), body]
   }
-  c.card(content) |> lusx.inline([s.min_w(0), s.basis_px(0), s.grow(), s.p(4)])
+  c.card(content) |> glui.style([s.min_w(0), s.basis_px(0), s.grow(), s.p(4)])
 }
 
-fn prompt(model: Model) -> ui.Node(Msg) {
+fn prompt(model: Model) -> glui.Node(Msg) {
   case model.prompt {
     Creating(folder, name) ->
       c.panel([
@@ -815,40 +814,40 @@ fn prompt(model: Model) -> ui.Node(Msg) {
     Deleting(entry) ->
       c.panel([
         c.heading("确认删除", 3),
-        c.text(path_label(entry.path)) |> lusx.inline([s.text_wrap()]),
+        c.text(path_label(entry.path)) |> glui.style([s.text_wrap()]),
         muted(case entry.folder {
           True -> "只能删除空文件夹，此操作无法撤销。"
           False -> "文件将被永久删除，此操作无法撤销。"
         }),
         prompt_actions(model, "确认删除"),
       ])
-    NoPrompt -> ui.column([])
+    NoPrompt -> glui.column([])
   }
 }
 
-fn prompt_actions(model: Model, title: String) -> ui.Node(Msg) {
+fn prompt_actions(model: Model, title: String) -> glui.Node(Msg) {
   c.button_group("确认操作", [
     c.button("file-cancel", "取消", c.Secondary, busy(model), Cancel),
     c.button("file-confirm", title, c.Primary, busy(model), Confirm),
   ])
 }
 
-fn status_view(model: Model) -> ui.Node(Msg) {
+fn status_view(model: Model) -> glui.Node(Msg) {
   case model.status {
     Ready("") ->
       muted(int.to_string(dict.size(model.entries)) <> " 个项目")
-      |> ui.role("status")
-    Ready(text) | Busy(text) -> muted(text) |> ui.role("status")
+      |> glui.role("status")
+    Ready(text) | Busy(text) -> muted(text) |> glui.role("status")
     Failed(text) ->
       c.row([
-        c.label("操作失败") |> lusx.inline([s.text_token("danger")]),
-        c.text(text) |> lusx.inline([s.min_w(0), s.grow(), s.text_wrap()]),
+        c.label("操作失败") |> glui.style([s.text_token("danger")]),
+        c.text(text) |> glui.style([s.min_w(0), s.grow(), s.text_wrap()]),
       ])
-      |> ui.role("alert")
-      |> lusx.inline([s.items_start()])
+      |> glui.role("alert")
+      |> glui.style([s.items_start()])
   }
 }
 
-fn muted(text: String) -> ui.Node(msg) {
-  c.text(text) |> lusx.inline([s.text_px(13), s.text_token("muted")])
+fn muted(text: String) -> glui.Node(msg) {
+  c.text(text) |> glui.style([s.text_px(13), s.text_token("muted")])
 }

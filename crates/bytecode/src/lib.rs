@@ -9,9 +9,9 @@ mod view;
 pub use native::Native;
 pub use view::*;
 
-pub const HEADER: &[u8] = b"GGUI\x04";
+pub const HEADER: &[u8] = b"GLUI\x04";
 pub const PACKAGE_BYTES_LIMIT: usize = 64 * 1024 * 1024;
-const PACKAGE_SIZE_ERROR: &str = "GGUI package exceeds the bytecode size limit";
+const PACKAGE_SIZE_ERROR: &str = "GLUI package exceeds the bytecode size limit";
 pub type Reg = u16;
 pub type Id = u16;
 
@@ -61,7 +61,7 @@ impl Package {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let payload = bytes
             .strip_prefix(HEADER)
-            .ok_or("expected GGUI v4; rebuild the application")?;
+            .ok_or("expected GLUI v4; rebuild the application")?;
         if payload.len() > PACKAGE_BYTES_LIMIT {
             return Err(PACKAGE_SIZE_ERROR.into());
         }
@@ -69,11 +69,11 @@ impl Package {
         // Integrity against deliberate replacement requires a signed executable.
         let (checksum, payload) = payload
             .split_first_chunk::<4>()
-            .ok_or("truncated GGUI package")?;
+            .ok_or("truncated GLUI package")?;
         if u32::from_le_bytes(*checksum) != crc32fast::hash(payload) {
-            return Err("GGUI checksum mismatch; rebuild the application".into());
+            return Err("GLUI checksum mismatch; rebuild the application".into());
         }
-        decode::package(payload).map_err(|e| format!("decoding GGUI package: {e}"))
+        decode::package(payload).map_err(|e| format!("decoding GLUI package: {e}"))
     }
 }
 

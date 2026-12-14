@@ -180,7 +180,7 @@ fn mac_bundle(
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleIdentifier</key><string>dev.gleam-ui.{id}</string>
+<key>CFBundleIdentifier</key><string>dev.glui.{id}</string>
 <key>CFBundleExecutable</key><string>{id}</string>
 <key>CFBundleName</key><string>{name}</string>
 <key>CFBundleDisplayName</key><string>{name}</string>
@@ -214,13 +214,13 @@ fn windows_sign(path: &Path, identity: &str) -> Result<()> {
         identity.len() == 40 && identity.bytes().all(|b| b.is_ascii_hexdigit()),
         "Windows signing requires the 40-character certificate thumbprint from the certificate store"
     );
-    let mut sign = tool("GLEAM_UI_SIGNTOOL", "signtool.exe");
+    let mut sign = tool("GLUI_SIGNTOOL", "signtool.exe");
     sign.args(["sign", "/fd", "SHA256", "/sha1", identity]);
-    if let Some(url) = env::var_os("GLEAM_UI_TIMESTAMP_URL") {
+    if let Some(url) = env::var_os("GLUI_TIMESTAMP_URL") {
         sign.arg("/tr").arg(url).args(["/td", "SHA256"]);
     }
     run(sign.arg(path))?;
-    run(tool("GLEAM_UI_SIGNTOOL", "signtool.exe")
+    run(tool("GLUI_SIGNTOOL", "signtool.exe")
         .args(["verify", "/pa"])
         .arg(path))
 }
@@ -242,7 +242,7 @@ fn windows_installer(stage: &Path, data: &Metadata<'_>) -> Result<()> {
         stage.join("setup.iss"),
         format!(
             r#"[Setup]
-AppId=dev.gleam-ui.{id}
+AppId=dev.glui.{id}
 AppName={name}
 AppVersion={version}
 VersionInfoVersion={version}.0
@@ -268,7 +268,7 @@ Name: "{{autoprograms}}\{name}"; Filename: "{{app}}\{id}.exe"
             version = data.version
         ),
     )?;
-    let mut compiler = tool("GLEAM_UI_ISCC", "ISCC.exe");
+    let mut compiler = tool("GLUI_ISCC", "ISCC.exe");
     run(compiler
         .current_dir(stage)
         .arg("/Qp")
@@ -399,7 +399,7 @@ fn appimage(stage: &Path, payload: &Path, artifact: &Path, data: &Metadata<'_>) 
         "x86" => "i686",
         arch => arch,
     };
-    run(tool("GLEAM_UI_APPIMAGETOOL", "appimagetool")
+    run(tool("GLUI_APPIMAGETOOL", "appimagetool")
         .env("ARCH", arch)
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
         .arg(root)

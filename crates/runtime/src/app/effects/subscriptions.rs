@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_vm::{Value, Vm};
+use glui_vm::{Value, Vm};
 
 use super::storage::{self, Stamp};
 use super::workers::{Outcome, Workers};

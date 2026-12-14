@@ -10,25 +10,25 @@ use anyhow::{Context, Result, ensure};
 
 mod sdk;
 
-const MARKER: [u8; 16] = *b"GleamUI.Embed.v1";
+const MARKER: [u8; 16] = *b"Glui.Embed.v1\0\0\0";
 const RECORD: u64 = 24;
 const MAX_PACKAGE: u64 =
-    (gleam_ui_bytecode::PACKAGE_BYTES_LIMIT + gleam_ui_bytecode::HEADER.len()) as u64;
+    (glui_bytecode::PACKAGE_BYTES_LIMIT + glui_bytecode::HEADER.len()) as u64;
 
 // Keep the macOS payload inside a real, signed Mach-O section. Appending an
 // overlay beyond __LINKEDIT prevents codesign from processing the binary.
 // GNU/LLVM assembly emits the reservation directly without a Rust allocation.
 #[cfg(target_os = "macos")]
 core::arch::global_asm!(
-    ".section __DATA_CONST,__ggui",
-    ".globl _ggui_reservation",
-    ".no_dead_strip _ggui_reservation",
-    "_ggui_reservation:",
+    ".section __DATA_CONST,__glui",
+    ".globl _glui_reservation",
+    ".no_dead_strip _glui_reservation",
+    "_glui_reservation:",
     ".space {capacity}",
     capacity = const MAX_PACKAGE + RECORD,
 );
 
-/// Return the GGUI payload of this running executable, if it is packaged.
+/// Return the GLUI payload of this running executable, if it is packaged.
 pub(crate) fn embedded() -> Result<Option<Vec<u8>>> {
     let mut file = File::open(std::env::current_exe().context("finding the current executable")?)?;
     let Some((offset, len)) = payload(&mut file)? else {
@@ -37,11 +37,11 @@ pub(crate) fn embedded() -> Result<Option<Vec<u8>>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = vec![0; len as usize];
     file.read_exact(&mut bytes)
-        .context("reading embedded GGUI")?;
+        .context("reading embedded GLUI")?;
     Ok(Some(bytes))
 }
 
-/// Build a self-contained application from a native runtime and compiled GGUI.
+/// Build a self-contained application from a native runtime and compiled GLUI.
 /// Neither input is modified. On macOS the output receives a fresh ad-hoc seal.
 pub(crate) fn embed(runtime: &Path, package: &Path, output: &Path) -> Result<()> {
     if let Ok(existing) = output.canonicalize() {
@@ -59,14 +59,14 @@ pub(crate) fn embed(runtime: &Path, package: &Path, output: &Path) -> Result<()>
         "runtime and bytecode must be regular files"
     );
     let size = meta.len();
-    ensure!(size <= MAX_PACKAGE, "GGUI package is too large");
-    let mut magic = [0; gleam_ui_bytecode::HEADER.len()];
+    ensure!(size <= MAX_PACKAGE, "GLUI package is too large");
+    let mut magic = [0; glui_bytecode::HEADER.len()];
     bytecode
         .read_exact(&mut magic)
-        .context("reading GGUI header")?;
+        .context("reading GLUI header")?;
     ensure!(
-        magic == gleam_ui_bytecode::HEADER,
-        "expected current GGUI bytecode; rebuild the application"
+        magic == glui_bytecode::HEADER,
+        "expected current GLUI bytecode; rebuild the application"
     );
     bytecode.rewind()?;
     ensure!(
@@ -97,12 +97,12 @@ pub(crate) fn embed(runtime: &Path, package: &Path, output: &Path) -> Result<()>
     {
         ensure!(
             size + RECORD <= capacity,
-            "GGUI payload exceeds the Mach-O section"
+            "GLUI payload exceeds the Mach-O section"
         );
         write_record(pending.as_file_mut(), size)?;
     }
     let copied = io::copy(&mut bytecode.take(size + 1), pending.as_file_mut())?;
-    ensure!(copied == size, "GGUI package changed during embedding");
+    ensure!(copied == size, "GLUI package changed during embedding");
     #[cfg(not(target_os = "macos"))]
     write_record(pending.as_file_mut(), size)?;
     pending.as_file_mut().flush()?;
@@ -137,8 +137,8 @@ fn record(file: &mut File, offset: u64) -> Result<Option<u64>> {
     }
     let length = u64::from_le_bytes(record[16..].try_into().unwrap());
     ensure!(
-        (gleam_ui_bytecode::HEADER.len() as u64..=MAX_PACKAGE).contains(&length),
-        "invalid embedded GGUI length"
+        (glui_bytecode::HEADER.len() as u64..=MAX_PACKAGE).contains(&length),
+        "invalid embedded GLUI length"
     );
     Ok(Some(length))
 }
@@ -155,7 +155,7 @@ fn payload(file: &mut File) -> Result<Option<(u64, u64)>> {
         if let Some(len) = record(file, footer)? {
             let offset = footer
                 .checked_sub(len)
-                .context("embedded GGUI extends before the file")?;
+                .context("embedded GLUI extends before the file")?;
             return Ok(Some((offset, len)));
         }
     }
@@ -212,7 +212,7 @@ fn payload(file: &mut File) -> Result<Option<(u64, u64)>> {
     };
     ensure!(
         len + RECORD <= capacity,
-        "embedded GGUI exceeds its Mach-O section"
+        "embedded GLUI exceeds its Mach-O section"
     );
     Ok(Some((section + RECORD, len)))
 }
@@ -251,12 +251,12 @@ fn macho_section(file: &mut File) -> Result<(u64, u64)> {
             for _ in 0..sections {
                 let mut section = [0; 80];
                 file.read_exact(&mut section)?;
-                if &section[..16] == b"__ggui\0\0\0\0\0\0\0\0\0\0" {
+                if &section[..16] == b"__glui\0\0\0\0\0\0\0\0\0\0" {
                     let capacity = u64::from_le_bytes(section[40..48].try_into().unwrap());
                     let start = u64::from(u32_at(&section, 48));
                     ensure!(
                         capacity >= RECORD && start != 0 && start <= end && capacity <= end - start,
-                        "invalid Mach-O GGUI section"
+                        "invalid Mach-O GLUI section"
                     );
                     return Ok((start, capacity));
                 }
@@ -264,7 +264,7 @@ fn macho_section(file: &mut File) -> Result<(u64, u64)> {
         }
         offset += size;
     }
-    bail!("missing Mach-O GGUI reservation; use the matching SDK runtime")
+    bail!("missing Mach-O GLUI reservation; use the matching SDK runtime")
 }
 
 /// Dispatch executable-level SDK commands, leaving runtime options untouched.
@@ -279,24 +279,24 @@ pub(crate) fn command() -> Option<Result<()>> {
                 .collect::<Vec<_>>()
                 .try_into()
                 .ok()
-                .context("usage: gleam-ui --embed RUNTIME FILE.gui OUTPUT")?;
+                .context("usage: glui --embed RUNTIME FILE.glui OUTPUT")?;
             embed(Path::new(&runtime), Path::new(&package), Path::new(&output))
         })()),
         Some("--dev") => None,
         _ if first
             .as_ref()
-            .is_some_and(|arg| Path::new(arg).extension().is_some_and(|ext| ext == "gui")) =>
+            .is_some_and(|arg| Path::new(arg).extension().is_some_and(|ext| ext == "glui")) =>
         {
             None
         }
         _ if Path::new(&executable)
             .file_stem()
-            .is_some_and(|name| name.eq_ignore_ascii_case("gleam-ui")) =>
+            .is_some_and(|name| name.eq_ignore_ascii_case("glui")) =>
         {
             Some(sdk::command(first.into_iter().chain(args).collect()))
         }
         Some("--version") if args.len() == 0 => {
-            println!("gleam-ui {}", env!("CARGO_PKG_VERSION"));
+            println!("glui {}", env!("CARGO_PKG_VERSION"));
             Some(Ok(()))
         }
         _ => None,
@@ -310,9 +310,9 @@ mod tests {
     #[test]
     fn embedded_bytes_are_independent_of_the_input_files() -> Result<()> {
         let work = tempfile::tempdir()?;
-        let input = work.path().join("program.gui");
+        let input = work.path().join("program.glui");
         let app = work.path().join("app");
-        let bytes = [gleam_ui_bytecode::HEADER, b"payload"].concat();
+        let bytes = [glui_bytecode::HEADER, b"payload"].concat();
         std::fs::write(&input, &bytes)?;
         embed(&std::env::current_exe()?, &input, &app)?;
         std::fs::remove_file(input)?;

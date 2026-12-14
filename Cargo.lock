@@ -1311,83 +1311,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gleam-ui"
-version = "0.2.0"
-dependencies = [
- "accesskit",
- "accesskit_macos",
- "accesskit_unix",
- "accesskit_windows",
- "anyhow",
- "anyrender",
- "anyrender_vello",
- "anyrender_vello_cpu",
- "arboard",
- "ashpd",
- "async-channel",
- "base64 0.22.1",
- "bytemuck",
- "cap-fs-ext",
- "cap-std",
- "crc32fast",
- "futures-lite",
- "gleam-ui-bytecode",
- "gleam-ui-vm",
- "global-hotkey",
- "image",
- "junction",
- "kurbo",
- "libc",
- "muda",
- "notify",
- "notify-rust",
- "open",
- "parley",
- "peniko",
- "pollster 1.0.3",
- "pulldown-cmark",
- "raw-window-handle",
- "resvg",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "softbuffer",
- "sys-locale",
- "taffy",
- "tempfile",
- "toml",
- "tray-icon",
- "unicode-segmentation",
- "ureq",
- "url",
- "vello",
- "wgpu_context",
- "winit",
-]
-
-[[package]]
-name = "gleam-ui-bytecode"
-version = "0.2.0"
-dependencies = [
- "bincode",
- "crc32fast",
- "serde",
-]
-
-[[package]]
-name = "gleam-ui-vm"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "gleam-ui-bytecode",
- "serde_json",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "glifo"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1431,6 +1354,83 @@ dependencies = [
  "slotmap",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "glui"
+version = "0.2.0"
+dependencies = [
+ "accesskit",
+ "accesskit_macos",
+ "accesskit_unix",
+ "accesskit_windows",
+ "anyhow",
+ "anyrender",
+ "anyrender_vello",
+ "anyrender_vello_cpu",
+ "arboard",
+ "ashpd",
+ "async-channel",
+ "base64 0.22.1",
+ "bytemuck",
+ "cap-fs-ext",
+ "cap-std",
+ "crc32fast",
+ "futures-lite",
+ "global-hotkey",
+ "glui-bytecode",
+ "glui-vm",
+ "image",
+ "junction",
+ "kurbo",
+ "libc",
+ "muda",
+ "notify",
+ "notify-rust",
+ "open",
+ "parley",
+ "peniko",
+ "pollster 1.0.3",
+ "pulldown-cmark",
+ "raw-window-handle",
+ "resvg",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "softbuffer",
+ "sys-locale",
+ "taffy",
+ "tempfile",
+ "toml",
+ "tray-icon",
+ "unicode-segmentation",
+ "ureq",
+ "url",
+ "vello",
+ "wgpu_context",
+ "winit",
+]
+
+[[package]]
+name = "glui-bytecode"
+version = "0.2.0"
+dependencies = [
+ "bincode",
+ "crc32fast",
+ "serde",
+]
+
+[[package]]
+name = "glui-vm"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "glui-bytecode",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

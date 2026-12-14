@@ -451,6 +451,6 @@ pub(super) fn run(
     }
     app.event("close", "")?;
     wait_until(&mut app, |app| !app.effects.pending_io())?;
-    println!("Gleam native smoke OK: {}", app.title);
+    println!("Glui native smoke OK: {}", app.title);
     Ok(())
 }

@@ -1,5 +1,5 @@
 use super::{Value, Vm};
-use gleam_ui_bytecode::*;
+use glui_bytecode::*;
 
 mod bits_and_scalars;
 mod calls_and_budgets;

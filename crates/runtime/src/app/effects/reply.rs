@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gleam_ui_vm::{Value, Vm};
+use glui_vm::{Value, Vm};
 use rusqlite::types::Value as SqlValue;
 
 use super::workers::{Error, Outcome, Reply};

@@ -13,14 +13,14 @@ use crate::staging::{self, read_toml};
 
 mod installer;
 
-const HELP: &str = "usage: gleam-ui new DIR
-       gleam-ui {dev|preview|run|check|test|build|dump|inspect|bench|diagnostics} [--project DIR] [--entry MODULE]
-       gleam-ui snapshot FILE [--project DIR] [--entry MODULE]
-       gleam-ui package [--project DIR] [--entry MODULE] [--format bin|exe|app|appimage|deb|rpm] [--output PATH] [--sign IDENTITY]
-       gleam-ui lsp [GLEAM LSP OPTIONS]
-       gleam-ui hex-tarball --license SPDX [--license-file FILE] [--output FILE]
-       gleam-ui toolchain {install SDK_DIRECTORY|list|current|use VERSION|remove VERSION}
-       gleam-ui --version";
+const HELP: &str = "usage: glui new DIR
+       glui {dev|preview|run|check|test|build|dump|inspect|bench|diagnostics} [--project DIR] [--entry MODULE]
+       glui snapshot FILE [--project DIR] [--entry MODULE]
+       glui package [--project DIR] [--entry MODULE] [--format bin|exe|app|appimage|deb|rpm] [--output PATH] [--sign IDENTITY]
+       glui lsp [GLEAM LSP OPTIONS]
+       glui hex-tarball --license SPDX [--license-file FILE] [--output FILE]
+       glui toolchain {install SDK_DIRECTORY|list|current|use VERSION|remove VERSION}
+       glui --version";
 
 #[derive(Default)]
 struct Options {
@@ -75,14 +75,14 @@ struct Sdk {
 impl Sdk {
     fn locate() -> Result<Self> {
         let exe = env::current_exe()?;
-        if let Some(root) = env::var_os("GLEAM_UI_REPO") {
+        if let Some(root) = env::var_os("GLUI_REPO") {
             let root = PathBuf::from(root);
-            let compiler = env::var_os("GLEAM_UI_COMPILER")
-                .context("GLEAM_UI_REPO requires GLEAM_UI_COMPILER")?;
+            let compiler = env::var_os("GLUI_COMPILER")
+                .context("GLUI_REPO requires GLUI_COMPILER")?;
             return Ok(Self {
                 compiler: PathBuf::from(compiler).canonicalize()?,
                 runtime: exe,
-                library: root.join("packages/ui"),
+                library: root.join("packages/glui"),
                 templates: root.join("templates/starter"),
             });
         }
@@ -94,15 +94,15 @@ impl Sdk {
         } else {
             let home = home()?;
             let active = active_version(&home)?.context(
-                "no active SDK; unpack an SDK and run `gleam-ui toolchain install SDK_DIRECTORY`",
+                "no active SDK; unpack an SDK and run `glui toolchain install SDK_DIRECTORY`",
             )?;
             home.join("versions").join(active)
         };
         sdk_version(&root)?;
         Ok(Self {
-            compiler: root.join(binary("gleamc-ui")),
-            runtime: root.join(binary("gleam-ui")),
-            library: root.join("packages/ui"),
+            compiler: root.join(binary("gluic")),
+            runtime: root.join(binary("glui")),
+            library: root.join("packages/glui"),
             templates: root.join("templates/starter"),
         })
     }
@@ -114,7 +114,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
     let command = command.to_str().context("command is not UTF-8")?;
     // Keep the stable PATH launcher independent of a particular SDK release.
     // Management stays local; all app commands use the selected version's CLI.
-    if command != "toolchain" && env::var_os("GLEAM_UI_REPO").is_none() {
+    if command != "toolchain" && env::var_os("GLUI_REPO").is_none() {
         let exe = env::current_exe()?;
         let directory = exe
             .parent()
@@ -127,7 +127,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             {
                 let root = home.join("versions").join(active);
                 sdk_version(&root)?;
-                return run(Command::new(root.join(binary("gleam-ui")))
+                return run(Command::new(root.join(binary("glui")))
                     .arg(command)
                     .args(args));
             }
@@ -139,7 +139,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             return Ok(());
         }
         "version" | "--version" if args.len() == 0 => {
-            println!("gleam-ui {}", env!("CARGO_PKG_VERSION"));
+            println!("glui {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         "toolchain" => return toolchain(args.collect()),
@@ -173,7 +173,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             .arg(entry));
     }
     let config = staging::config(&project)?;
-    let build = env::var_os("GLEAM_UI_BUILD_OUTPUT")
+    let build = env::var_os("GLUI_BUILD_OUTPUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| project.join("build/native"));
     if command == "test" && options.entry.is_none() {
@@ -288,22 +288,22 @@ fn compile(
     compiler
         .arg("check")
         .current_dir(dir)
-        .env("GLEAM_UI_ENTRY", entry)
-        .env("GLEAM_UI_PRIV_DIR", project.join("priv"))
-        .env_remove("GLEAM_UI_DEV");
+        .env("GLUI_ENTRY", entry)
+        .env("GLUI_PRIV_DIR", project.join("priv"))
+        .env_remove("GLUI_DEV");
     if diagnostics {
-        compiler.env("GLEAM_UI_DIAGNOSTICS", "1");
+        compiler.env("GLUI_DIAGNOSTICS", "1");
     }
     run(&mut compiler)?;
     if check {
         return Ok(None);
     }
-    let output = build.join(entry).with_extension("gui");
+    let output = build.join(entry).with_extension("glui");
     let parent = output.parent().context("output has no directory")?;
     fs::create_dir_all(parent)?;
     let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     std::io::copy(
-        &mut fs::File::open(dir.join("application.gui"))?,
+        &mut fs::File::open(dir.join("application.glui"))?,
         &mut pending,
     )?;
     pending.persist(&output)?;
@@ -356,8 +356,8 @@ fn hex_tarball(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     run(Command::new(&sdk.compiler)
         .args(["export", "hex-tarball"])
         .current_dir(stage)
-        .env_remove("GLEAM_UI_ENTRY")
-        .env_remove("GLEAM_UI_DEV"))?;
+        .env_remove("GLUI_ENTRY")
+        .env_remove("GLUI_DEV"))?;
     let output = output.unwrap_or_else(|| PathBuf::from(&filename));
     let parent = output
         .parent()
@@ -446,7 +446,7 @@ fn scaffold(sdk: &Sdk, project: &Path) -> Result<()> {
         .get_mut("dependencies")
         .and_then(toml::Value::as_table_mut)
         .unwrap()
-        .insert("gleam_ui".into(), path.into());
+        .insert("glui".into(), path.into());
     fs::create_dir(project)
         .with_context(|| format!("creating {} (must not already exist)", project.display()))?;
     fs::create_dir(project.join("src"))?;
@@ -456,7 +456,7 @@ fn scaffold(sdk: &Sdk, project: &Path) -> Result<()> {
     fs::write(project.join("test/main.smoke"), scenario)?;
     fs::write(project.join(".gitignore"), "/build/\n")?;
     println!(
-        "Created {name}. Run `gleam-ui dev --project {}`.",
+        "Created {name}. Run `glui dev --project {}`.",
         project.display()
     );
     Ok(())
@@ -483,21 +483,21 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
 }
 
 fn home() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("GLEAM_UI_HOME") {
+    if let Some(path) = env::var_os("GLUI_HOME") {
         return Ok(path.into());
     }
     if cfg!(target_os = "windows") {
         return Ok(PathBuf::from(
-            env::var_os("LOCALAPPDATA").context("set LOCALAPPDATA or GLEAM_UI_HOME")?,
+            env::var_os("LOCALAPPDATA").context("set LOCALAPPDATA or GLUI_HOME")?,
         )
-        .join("GleamUI"));
+        .join("Glui"));
     }
     if let Some(path) = env::var_os("XDG_DATA_HOME").filter(|path| Path::new(path).is_absolute()) {
-        return Ok(PathBuf::from(path).join("gleam-ui"));
+        return Ok(PathBuf::from(path).join("glui"));
     }
     Ok(
-        PathBuf::from(env::var_os("HOME").context("set HOME or GLEAM_UI_HOME")?)
-            .join(".local/share/gleam-ui"),
+        PathBuf::from(env::var_os("HOME").context("set HOME or GLUI_HOME")?)
+            .join(".local/share/glui"),
     )
 }
 
@@ -543,9 +543,9 @@ fn toolchain(args: Vec<OsString>) -> Result<()> {
             let source = PathBuf::from(path).canonicalize()?;
             let ver = sdk_version(&source)?;
             ensure!(
-                source.join(binary("gleam-ui")).is_file()
-                    && source.join(binary("gleamc-ui")).is_file()
-                    && source.join("packages/ui/gleam.toml").is_file()
+                source.join(binary("glui")).is_file()
+                    && source.join(binary("gluic")).is_file()
+                    && source.join("packages/glui/gleam.toml").is_file()
                     && source.join("templates/starter/src/main.gleam").is_file()
                     && source.join("templates/starter/test/main.smoke").is_file(),
                 "incomplete SDK directory"
@@ -554,7 +554,7 @@ fn toolchain(args: Vec<OsString>) -> Result<()> {
             let destination = versions.join(&ver);
             ensure!(
                 !destination.exists(),
-                "SDK {ver} is already installed; use `gleam-ui toolchain use {ver}`"
+                "SDK {ver} is already installed; use `glui toolchain use {ver}`"
             );
             ensure!(
                 !versions.canonicalize()?.starts_with(&source),
@@ -565,10 +565,10 @@ fn toolchain(args: Vec<OsString>) -> Result<()> {
             copy_tree(&source, &contents)?;
             let bin = home.join("bin");
             fs::create_dir_all(&bin)?;
-            let launcher = bin.join(binary("gleam-ui"));
+            let launcher = bin.join(binary("glui"));
             if !launcher.exists() {
                 let temporary = tempfile::NamedTempFile::new_in(&bin)?;
-                fs::copy(source.join(binary("gleam-ui")), temporary.path())?;
+                fs::copy(source.join(binary("glui")), temporary.path())?;
                 temporary.persist_noclobber(&launcher)?;
             }
             fs::rename(contents, destination)?;

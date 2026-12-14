@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
-    use gleam_ui_bytecode::{Content, Function, Op, Package, Program, Site, Style, Template};
+    use glui_bytecode::{Content, Function, Op, Package, Program, Site, Style, Template};
     let site = |parent, style| Site {
         parent,
         content: Content::Element {
@@ -36,7 +36,7 @@ fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
         permissions: vec![],
         symbols: Default::default(),
         assets: Default::default(),
-        window: gleam_ui_bytecode::Window {
+        window: glui_bytecode::Window {
             title: String::new(),
             width: 100,
             height: 100,
@@ -73,7 +73,7 @@ fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let effects = crate::app::Effects::at("scroll", dir.path())?;
     let mut app = App::new(package, None, 1, effects, "test")?;
-    app.scene.nodes[1].click = Some(gleam_ui_vm::Value::Int(1));
+    app.scene.nodes[1].click = Some(glui_vm::Value::Int(1));
     app.focused = Some(1);
     prepare_pointer(&mut app, None, true);
     let mut input = Input::default();

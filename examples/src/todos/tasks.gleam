@@ -1,4 +1,4 @@
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/list
 import gleam/string
 import todos/task_import

@@ -107,7 +107,7 @@ fn failure(result: bincode::Result<Package>) -> String {
 fn representative_package_round_trips_with_strict_v4_framing() {
     let mut encoded = fixture().encode().unwrap();
     let start = HEADER.len() + 4;
-    assert!(encoded.starts_with(b"GGUI\x04"));
+    assert!(encoded.starts_with(b"GLUI\x04"));
     let decoded = Package::decode(&encoded).unwrap();
     assert_eq!(decoded.window.title, "日本語");
     assert_eq!(decoded.assets["img/icon.bin"], [0, 128, 255]);
@@ -135,7 +135,7 @@ fn representative_package_round_trips_with_strict_v4_framing() {
         Package::decode(&encoded)
             .err()
             .unwrap()
-            .contains("trailing GGUI package data")
+            .contains("trailing GLUI package data")
     );
 }
 

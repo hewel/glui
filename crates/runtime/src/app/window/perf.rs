@@ -16,7 +16,7 @@ pub(super) struct Metrics {
 
 impl Metrics {
     pub(super) fn from_env(window: WindowId) -> Option<Self> {
-        (std::env::var("GLEAM_UI_PERF").as_deref() == Ok("1")).then(|| Self::new(window))
+        (std::env::var("GLUI_PERF").as_deref() == Ok("1")).then(|| Self::new(window))
     }
 
     fn new(window: WindowId) -> Self {
@@ -54,7 +54,7 @@ impl Metrics {
         if self.backend != Some(backend) {
             self.report();
             self.backend = Some(backend);
-            eprintln!("Gleam UI perf: {:?} renderer={backend}", self.window);
+            eprintln!("Glui perf: {:?} renderer={backend}", self.window);
         }
         self.frames.push(finished - started);
         if let Some(received) = self.pending.take() {
@@ -72,7 +72,7 @@ impl Metrics {
         let (median, p95) = percentiles(&mut self.frames);
         let backend = self.backend.unwrap();
         eprint!(
-            "Gleam UI perf: {:?} renderer={backend} frames={} frame_ms p50={median:.2} p95={p95:.2}",
+            "Glui perf: {:?} renderer={backend} frames={} frame_ms p50={median:.2} p95={p95:.2}",
             self.window,
             self.frames.len(),
         );

@@ -5,11 +5,10 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import lusx
-import lusx/style as s
-import ui
-import ui/components as c
-import ui/json
+import glui/style as s
+import glui
+import glui/components as c
+import glui/json
 
 /// Validated parse tree received from the local Markdown parser.
 pub opaque type Document {
@@ -45,11 +44,11 @@ fn decode_element(value: json.Value) -> Result(Element, Nil) {
 }
 
 /// Renders Markdown structure without rendering HTML or loading external assets.
-pub fn view(document: Document) -> List(ui.Node(msg)) {
+pub fn view(document: Document) -> List(glui.Node(msg)) {
   let Document(elements) = document
   case elements {
     [] -> [
-      c.text("文档为空。在左侧输入 Markdown 开始。") |> lusx.inline([s.text_token("muted")]),
+      c.text("文档为空。在左侧输入 Markdown 开始。") |> glui.style([s.text_token("muted")]),
     ]
     _ -> content(elements, [], [])
   }
@@ -58,8 +57,8 @@ pub fn view(document: Document) -> List(ui.Node(msg)) {
 fn content(
   remaining: List(Element),
   pending: List(Element),
-  rendered: List(ui.Node(msg)),
-) -> List(ui.Node(msg)) {
+  rendered: List(glui.Node(msg)),
+) -> List(glui.Node(msg)) {
   case remaining {
     [] -> list.reverse(flush_inline(pending, rendered))
     [first, ..rest] ->
@@ -81,15 +80,15 @@ fn content(
 
 fn flush_inline(
   pending: List(Element),
-  rendered: List(ui.Node(msg)),
-) -> List(ui.Node(msg)) {
+  rendered: List(glui.Node(msg)),
+) -> List(glui.Node(msg)) {
   case pending {
     [] -> rendered
     _ -> [inline(list.reverse(pending), []), ..rendered]
   }
 }
 
-fn block(element: Element) -> ui.Node(msg) {
+fn block(element: Element) -> glui.Node(msg) {
   case element.kind {
     "heading" -> {
       let size = case element.text {
@@ -99,16 +98,16 @@ fn block(element: Element) -> ui.Node(msg) {
         _ -> 16
       }
       inline(element.children, [s.text_px(size), s.bold(), s.line_height(125)])
-      |> ui.role("heading")
-      |> ui.label(plain(element.children))
-      |> lusx.inline([s.margin_sides(4, 0, 0, 0)])
+      |> glui.role("heading")
+      |> glui.label(plain(element.children))
+      |> glui.style([s.margin_sides(4, 0, 0, 0)])
     }
     "paragraph" -> inline(element.children, [])
-    "rule" -> c.divider() |> lusx.inline([s.margin_y(1)])
+    "rule" -> c.divider() |> glui.style([s.margin_y(1)])
     "quote" ->
       c.panel(content(element.children, [], []))
-      |> ui.label("引用")
-      |> lusx.inline([s.p(3), s.gap(2)])
+      |> glui.label("引用")
+      |> glui.style([s.p(3), s.gap(2)])
     "fence" | "literal" -> code_block(element)
     "ul" -> list_block(element.children, None)
     "ol" -> {
@@ -123,20 +122,20 @@ fn block(element: Element) -> ui.Node(msg) {
   }
 }
 
-fn code_block(element: Element) -> ui.Node(msg) {
+fn code_block(element: Element) -> glui.Node(msg) {
   let text = plain(element.children) |> string.remove_suffix("\n")
   let source =
     c.text(text)
-    |> ui.attr("font", "monospace")
-    |> lusx.inline([s.text_px(14), s.text_wrap(), s.line_height(145)])
+    |> glui.attr("font", "monospace")
+    |> glui.style([s.text_px(14), s.text_wrap(), s.line_height(145)])
   let children = case element.text {
     "" -> [source]
     language -> [c.badge(language, c.Neutral), source]
   }
-  c.panel(children) |> ui.label("代码或纯文本") |> lusx.inline([s.p(3), s.gap(2)])
+  c.panel(children) |> glui.label("代码或纯文本") |> glui.style([s.p(3), s.gap(2)])
 }
 
-fn list_block(items: List(Element), first: Option(Int)) -> ui.Node(msg) {
+fn list_block(items: List(Element), first: Option(Int)) -> glui.Node(msg) {
   c.column(
     list.index_map(items, fn(item, index) {
       let marker = case first {
@@ -144,17 +143,17 @@ fn list_block(items: List(Element), first: Option(Int)) -> ui.Node(msg) {
         Some(first) -> int.to_string(first + index) <> "."
       }
       c.row([
-        c.text(marker) |> lusx.inline([s.text_token("muted"), s.weight(600)]),
+        c.text(marker) |> glui.style([s.text_token("muted"), s.weight(600)]),
         c.column(content(item.children, [], []))
-          |> lusx.inline([s.grow(), s.min_w(0), s.gap(2)]),
+          |> glui.style([s.grow(), s.min_w(0), s.gap(2)]),
       ])
-      |> lusx.inline([s.gap(2), s.items_start()])
+      |> glui.style([s.gap(2), s.items_start()])
     }),
   )
-  |> lusx.inline([s.gap(1), s.px(2)])
+  |> glui.style([s.gap(1), s.px(2)])
 }
 
-fn table(rows: List(Element)) -> ui.Node(msg) {
+fn table(rows: List(Element)) -> glui.Node(msg) {
   c.column(
     list.map(rows, fn(row) {
       let header = row.kind == "table_head"
@@ -164,10 +163,10 @@ fn table(rows: List(Element)) -> ui.Node(msg) {
             True -> [s.weight(600)]
             False -> []
           })
-          |> lusx.inline([s.grow(), s.basis_px(0), s.min_w(0), s.p(2)])
+          |> glui.style([s.grow(), s.basis_px(0), s.min_w(0), s.p(2)])
         }),
       )
-      |> lusx.inline([
+      |> glui.style([
         s.w_percent(100),
         s.items_start(),
         s.gap(0),
@@ -178,14 +177,14 @@ fn table(rows: List(Element)) -> ui.Node(msg) {
       ])
     }),
   )
-  |> ui.label("表格")
-  |> lusx.inline([s.gap(1), s.clip(), s.rounded_px(8)])
+  |> glui.label("表格")
+  |> glui.style([s.gap(1), s.clip(), s.rounded_px(8)])
 }
 
-fn inline(elements: List(Element), styles: List(s.Style)) -> ui.Node(msg) {
+fn inline(elements: List(Element), styles: List(s.Style)) -> glui.Node(msg) {
   let runs = list.reverse(to_runs(elements, styles, []))
   c.column(lines(runs, [], []))
-  |> lusx.inline([s.gap(0), s.min_w(0), s.w_percent(100)])
+  |> glui.style([s.gap(0), s.min_w(0), s.w_percent(100)])
 }
 
 fn to_runs(
@@ -249,16 +248,16 @@ fn to_runs(
 
 fn lines(
   remaining: List(Run),
-  row: List(ui.Node(msg)),
-  rows: List(ui.Node(msg)),
-) -> List(ui.Node(msg)) {
+  row: List(glui.Node(msg)),
+  rows: List(glui.Node(msg)),
+) -> List(glui.Node(msg)) {
   case remaining {
     [] -> list.reverse([line(row), ..rows])
     [Break, ..rest] -> lines(rest, [], [line(row), ..rows])
     [Run(text, styles, mono), ..rest] -> {
       let text =
         c.text(text)
-        |> lusx.inline([
+        |> glui.style([
           s.text_wrap(),
           s.line_height(150),
           s.shrink(),
@@ -267,7 +266,7 @@ fn lines(
           ..styles
         ])
       let text = case mono {
-        True -> ui.attr(text, "font", "monospace")
+        True -> glui.attr(text, "font", "monospace")
         False -> text
       }
       lines(rest, [text, ..row], rows)
@@ -275,9 +274,9 @@ fn lines(
   }
 }
 
-fn line(row: List(ui.Node(msg))) -> ui.Node(msg) {
+fn line(row: List(glui.Node(msg))) -> glui.Node(msg) {
   c.row(list.reverse(row))
-  |> lusx.inline([s.gap(0), s.baseline(), s.wrap(), s.w_percent(100)])
+  |> glui.style([s.gap(0), s.baseline(), s.wrap(), s.w_percent(100)])
 }
 
 fn plain(elements: List(Element)) -> String {

@@ -4,13 +4,12 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import grid/catalog.{type Record}
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/data
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/data
 
 pub const window = #("组件库 · 城市档案", 1032, 724)
 
@@ -258,7 +257,7 @@ fn viewport(model: Model) -> data.Viewport {
 }
 
 /// Present the same indexed archive as a grid, table, list, cards or tree.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let windowed = viewport(model)
   c.column([
     masthead(),
@@ -270,7 +269,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       c.divider(),
       footer(model, windowed),
     ])
-      |> lusx.inline([
+      |> glui.style([
         s.w_percent(100),
         s.min_w(0),
         s.clip(),
@@ -282,8 +281,8 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       ]),
     hint(model.mode),
   ])
-  |> ui.role("main")
-  |> lusx.inline([
+  |> glui.role("main")
+  |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
     s.scroll(),
@@ -297,19 +296,19 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn masthead() -> ui.Node(Msg) {
+fn masthead() -> glui.Node(Msg) {
   c.row([
     c.column([
       c.heading("城市档案", 1),
       muted("浏览档案编号、入库批次与复核状态。"),
     ])
-      |> lusx.inline([s.gap(1)]),
-    c.badge("示例数据 · 100,000 条", c.Neutral) |> lusx.inline([s.tabular_nums()]),
+      |> glui.style([s.gap(1)]),
+    c.badge("示例数据 · 100,000 条", c.Neutral) |> glui.style([s.tabular_nums()]),
   ])
-  |> lusx.inline([s.w_percent(100), s.between(), s.wrap(), s.gap(2)])
+  |> glui.style([s.w_percent(100), s.between(), s.wrap(), s.gap(2)])
 }
 
-fn mode_bar(current: Mode) -> ui.Node(Msg) {
+fn mode_bar(current: Mode) -> glui.Node(Msg) {
   c.button_group("档案视图", [
     mode_button("data-grid", "数据网格", DataGrid, current),
     mode_button("table", "分页表格", Table, current),
@@ -325,13 +324,13 @@ fn mode_button(
   title: String,
   mode: Mode,
   current: Mode,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   c.button("archive-mode-" <> id, title, c.Quiet, False, Switch(mode))
   |> c.segment(mode == current)
-  |> lusx.inline([s.grow()])
+  |> glui.style([s.grow()])
 }
 
-fn toolbar(model: Model) -> ui.Node(Msg) {
+fn toolbar(model: Model) -> glui.Node(Msg) {
   let count = set.size(model.selected)
   let summary = case model.mode {
     Tree -> "按档案主题归类"
@@ -356,10 +355,10 @@ fn toolbar(model: Model) -> ui.Node(Msg) {
       ),
       muted(summary),
     ])
-      |> lusx.inline([s.wrap(), s.gap(3)]),
+      |> glui.style([s.wrap(), s.gap(3)]),
     c.row([
       c.label("已选 " <> int.to_string(count) <> " 条")
-        |> lusx.inline([s.tabular_nums()]),
+        |> glui.style([s.tabular_nums()]),
       c.compact_button(
         "archive-clear",
         "清空选择",
@@ -368,9 +367,9 @@ fn toolbar(model: Model) -> ui.Node(Msg) {
         ClearSelection,
       ),
     ])
-      |> lusx.inline([s.gap(2)]),
+      |> glui.style([s.gap(2)]),
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(100),
     s.between(),
     s.wrap(),
@@ -379,7 +378,7 @@ fn toolbar(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn content(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
+fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
   case model.mode {
     DataGrid ->
       data.data_grid(data.Grid(
@@ -399,7 +398,7 @@ fn content(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
         },
         on_action: GridEvent,
       ))
-      |> ui.label("档案数据网格")
+      |> glui.label("档案数据网格")
     Table -> {
       let page = data.page(catalog.total, model.table_page, table_size)
       let rows =
@@ -407,7 +406,7 @@ fn content(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
           let record = catalog.at(rank, model.sort)
           data.Row(record.code, record)
         })
-      data.table("archive-table", columns(model), rows) |> ui.label("档案分页表格")
+      data.table("archive-table", columns(model), rows) |> glui.label("档案分页表格")
     }
     List ->
       data.virtual_list(
@@ -435,19 +434,19 @@ fn content(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
         model.tree_item,
         TreeEvent,
       )
-      |> ui.label("档案分类目录")
+      |> glui.label("档案分类目录")
   }
 }
 
 fn browse_view(
-  node: ui.Node(Msg),
+  node: glui.Node(Msg),
   model: Model,
   label: String,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   node
-  |> ui.label(label)
-  |> ui.focus(model.focus_rows)
-  |> ui.on("blur", fn(_) { BlurRows })
+  |> glui.label(label)
+  |> glui.focus(model.focus_rows)
+  |> glui.on("blur", fn(_) { BlurRows })
   |> data.on_browse(Browse)
 }
 
@@ -503,27 +502,27 @@ fn column_width(model: Model, field: Field) -> Int {
   }
 }
 
-fn field_cell(field: Field, record: Record) -> ui.Node(Msg) {
+fn field_cell(field: Field, record: Record) -> glui.Node(Msg) {
   let node = case field {
-    Number -> c.label(record.code) |> lusx.inline([s.tabular_nums()])
+    Number -> c.label(record.code) |> glui.style([s.tabular_nums()])
     Title -> c.text(record.title)
     Batch -> muted(record.batch)
     Review -> review_badge(record.reviewed)
   }
   case field {
-    Review -> node |> lusx.inline([s.margin_sides(0, 0, 0, 12)])
-    _ -> node |> lusx.inline([s.px(3)])
+    Review -> node |> glui.style([s.margin_sides(0, 0, 0, 12)])
+    _ -> node |> glui.style([s.px(3)])
   }
 }
 
-fn review_badge(reviewed: Bool) -> ui.Node(msg) {
+fn review_badge(reviewed: Bool) -> glui.Node(msg) {
   case reviewed {
     True -> c.badge("已复核", c.Success)
     False -> c.badge("待复核", c.Warning)
   }
 }
 
-fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
+fn virtual_item(model: Model, rank: Int, card: Bool) -> glui.Node(Msg) {
   let record = catalog.at(rank, model.sort)
   let selected = set.contains(model.selected, record.index)
   let modifier = case card {
@@ -532,18 +531,18 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
   }
   let detail =
     c.row([muted(record.batch), review_badge(record.reviewed)])
-    |> lusx.inline([s.gap(2), s.items_center()])
+    |> glui.style([s.gap(2), s.items_center()])
   let heading =
     c.row([
       cursor_mark(model.cursor == rank),
       marker(selected),
-      c.label(record.code) |> lusx.inline([s.tabular_nums()]),
+      c.label(record.code) |> glui.style([s.tabular_nums()]),
     ])
-    |> lusx.inline([s.gap(2)])
+    |> glui.style([s.gap(2)])
   let node = case card {
     True ->
       c.column([heading, c.text(record.title), detail])
-      |> lusx.inline([
+      |> glui.style([
         s.margin(2),
         s.p(3),
         s.gap(1),
@@ -552,20 +551,20 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
       ])
     False ->
       c.row([
-        heading |> lusx.inline([s.w(38)]),
+        heading |> glui.style([s.w(38)]),
         c.text(record.title)
-          |> lusx.inline([s.grow(), s.shrink(), s.min_w(0), s.truncate()]),
+          |> glui.style([s.grow(), s.shrink(), s.min_w(0), s.truncate()]),
         detail,
       ])
-      |> lusx.inline([s.px(4), s.gap(3)])
+      |> glui.style([s.px(4), s.gap(3)])
   }
   node
-  |> ui.id("archive-" <> modifier <> "-row-" <> record.code)
-  |> ui.role("listitem")
-  |> ui.tab_index(-1)
-  |> ui.selected(selected)
-  |> ui.on("click", fn(_) { ToggleRow(rank) })
-  |> lusx.inline([
+  |> glui.id("archive-" <> modifier <> "-row-" <> record.code)
+  |> glui.role("listitem")
+  |> glui.tab_index(-1)
+  |> glui.selected(selected)
+  |> glui.on("click", fn(_) { ToggleRow(rank) })
+  |> glui.style([
     s.clip(),
     s.min_w(0),
     s.bg_token("panel"),
@@ -574,9 +573,9 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
   ])
 }
 
-fn cursor_mark(current: Bool) -> ui.Node(msg) {
-  ui.row([])
-  |> lusx.inline([
+fn cursor_mark(current: Bool) -> glui.Node(msg) {
+  glui.row([])
+  |> glui.style([
     s.w_px(2),
     s.h(4),
     ..case current {
@@ -586,13 +585,13 @@ fn cursor_mark(current: Bool) -> ui.Node(msg) {
   ])
 }
 
-fn marker(selected: Bool) -> ui.Node(msg) {
-  ui.row(case selected {
-    True -> [c.icon("check", "") |> lusx.inline([s.w(4), s.h(4)])]
+fn marker(selected: Bool) -> glui.Node(msg) {
+  glui.row(case selected {
+    True -> [c.icon("check", "") |> glui.style([s.w(4), s.h(4)])]
     False -> []
   })
-  |> ui.checked(selected)
-  |> lusx.inline([
+  |> glui.checked(selected)
+  |> glui.style([
     s.w(5),
     s.h(5),
     s.center(),
@@ -603,7 +602,7 @@ fn marker(selected: Bool) -> ui.Node(msg) {
   ])
 }
 
-fn footer(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
+fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
   let #(summary, commands) = case model.mode {
     Table -> {
       let page = data.page(catalog.total, model.table_page, table_size)
@@ -617,7 +616,7 @@ fn footer(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
         None -> "展开目录以浏览子类"
         Some(_) -> "方向键可在可见目录项之间移动"
       },
-      ui.row([]),
+      glui.row([]),
     )
     _ -> {
       let #(first, last) = data.visible(windowed)
@@ -646,7 +645,7 @@ fn footer(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
     }
   }
   c.row([muted(summary), commands])
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(100),
     s.wrap(),
     s.between(),
@@ -681,7 +680,7 @@ fn sort_label(sort: Option(data.Sort)) -> String {
   }
 }
 
-fn hint(mode: Mode) -> ui.Node(msg) {
+fn hint(mode: Mode) -> glui.Node(msg) {
   muted(case mode {
     DataGrid -> "滚动或方向键浏览 · 空格键逐条选择 · 点击表头排序，拖动分隔线调整列宽"
     Table -> "使用分页控件查看其余档案。表格沿用数据网格的排序。"
@@ -690,8 +689,8 @@ fn hint(mode: Mode) -> ui.Node(msg) {
   })
 }
 
-fn muted(value: String) -> ui.Node(msg) {
-  c.muted(value) |> lusx.inline([s.tabular_nums()])
+fn muted(value: String) -> glui.Node(msg) {
+  c.muted(value) |> glui.style([s.tabular_nums()])
 }
 
 fn tree_roots() -> List(data.TreeItem) {

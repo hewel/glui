@@ -10,7 +10,7 @@ use crate::{
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
-use gleam_ui_bytecode::{Binary, Function, Op, Reg};
+use glui_bytecode::{Binary, Function, Op, Reg};
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
 

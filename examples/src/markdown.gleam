@@ -1,19 +1,18 @@
 //// A file-backed Markdown editor with an inert CommonMark preview and a local
 //// draft that can be reopened after interruption.
 
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
+import glui/style as s
+import glui/theme
 import markdown/preview
-import subscription
-import ui
-import ui/components as c
-import ui/json
+import glui/subscription
+import glui
+import glui/components as c
+import glui/json
 
 /// Initial writing workbench window.
 pub const window = #("Markdown 编辑器", 1120, 750)
@@ -76,7 +75,7 @@ pub opaque type Model {
     checkpoint: Checkpoint,
     checkpoint_revision: Int,
     show_preview: Bool,
-    preview: Option(List(ui.Node(Msg))),
+    preview: Option(List(glui.Node(Msg))),
     preview_status: PreviewStatus,
   )
 }
@@ -571,7 +570,7 @@ fn toggle_preview(model: Model) -> #(Model, Effect(Msg)) {
 
 /// Renders the file controls, source editor and optional live preview. The
 /// preview stays keyboard-scrollable independently of the source editor.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let panes = case model.show_preview {
     True -> [editor(model), preview_pane(model)]
     False -> [editor(model)]
@@ -581,7 +580,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     file_bar(model),
     ..list.append(confirmation(model.phase), [
       c.row(panes)
-        |> lusx.inline([
+        |> glui.style([
           s.w_percent(100),
           s.stretch(),
           s.gap(5),
@@ -590,8 +589,8 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       footer(model),
     ])
   ])
-  |> ui.listen("key_down", True, fn(key) { shortcut(model.phase, key) })
-  |> lusx.inline([
+  |> glui.listen("key_down", True, fn(key) { shortcut(model.phase, key) })
+  |> glui.style([
     theme.light(),
     s.p(6),
     s.gap(4),
@@ -616,7 +615,7 @@ fn shortcut(phase: FilePhase, key: String) -> #(Msg, Bool) {
   }
 }
 
-fn title_bar(model: Model) -> ui.Node(Msg) {
+fn title_bar(model: Model) -> glui.Node(Msg) {
   c.row([
     c.column([
       c.heading("Markdown 编辑器", 1),
@@ -625,7 +624,7 @@ fn title_bar(model: Model) -> ui.Node(Msg) {
         path -> path
       }),
     ])
-      |> lusx.inline([s.gap(1), s.grow(), s.min_w(0)]),
+      |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
     c.button(
       "preview-toggle",
       case model.show_preview {
@@ -637,10 +636,10 @@ fn title_bar(model: Model) -> ui.Node(Msg) {
       TogglePreview,
     ),
   ])
-  |> lusx.inline([s.between(), s.wrap()])
+  |> glui.style([s.between(), s.wrap()])
 }
 
-fn file_bar(model: Model) -> ui.Node(Msg) {
+fn file_bar(model: Model) -> glui.Node(Msg) {
   let disabled = !can_address_file(model.phase)
   c.column([
     c.label("工作区文件"),
@@ -655,17 +654,17 @@ fn file_bar(model: Model) -> ui.Node(Msg) {
         change: TargetChanged,
         submit: Open,
       )
-        |> lusx.inline([s.grow(), s.basis_px(190), s.min_w(35)]),
+        |> glui.style([s.grow(), s.basis_px(190), s.min_w(35)]),
       c.button("new", "新建", c.Secondary, disabled, New),
       c.button("open", "打开", c.Secondary, disabled, Open),
       c.button("save", "保存", c.Primary, disabled, Save),
     ])
-      |> lusx.inline([s.w_percent(100), s.gap(2), s.wrap()]),
+      |> glui.style([s.w_percent(100), s.gap(2), s.wrap()]),
   ])
-  |> lusx.inline([s.gap(1)])
+  |> glui.style([s.gap(1)])
 }
 
-fn confirmation(phase: FilePhase) -> List(ui.Node(Msg)) {
+fn confirmation(phase: FilePhase) -> List(glui.Node(Msg)) {
   let decision = case phase {
     Discard(StartNew) ->
       Some(#("放弃当前更改？", "新建文档会替换当前草稿。若要保留，请先取消并保存。", "放弃并新建"))
@@ -684,12 +683,12 @@ fn confirmation(phase: FilePhase) -> List(ui.Node(Msg)) {
           c.button("file-confirm", action, c.Primary, False, Confirm),
         ]),
       ])
-      |> lusx.inline([s.gap(2), s.p(2)]),
+      |> glui.style([s.gap(2), s.p(2)]),
     ]
   }
 }
 
-fn editor(model: Model) -> ui.Node(Msg) {
+fn editor(model: Model) -> glui.Node(Msg) {
   c.card([
     c.heading("源文本", 2),
     c.textarea(
@@ -702,18 +701,18 @@ fn editor(model: Model) -> ui.Node(Msg) {
       change: Edited,
       submit: Ignore,
     )
-      |> ui.attr("font", "monospace")
-      |> lusx.inline([
+      |> glui.attr("font", "monospace")
+      |> glui.style([
         s.h(105),
         s.p(3),
         s.line_height(150),
         s.at_max_width(760, [s.h(66)]),
       ]),
   ])
-  |> lusx.inline(pane_style())
+  |> glui.style(pane_style())
 }
 
-fn preview_pane(model: Model) -> ui.Node(Msg) {
+fn preview_pane(model: Model) -> glui.Node(Msg) {
   let items = case model.preview_status, model.preview {
     RenderFailed, _ -> [
       c.alert(c.Warning, "无法生成预览", "文档仍可编辑。请减少 Markdown 的元素数量或嵌套层级后重试。"),
@@ -730,14 +729,14 @@ fn preview_pane(model: Model) -> ui.Node(Msg) {
         RenderFailed -> c.badge("不可用", c.Warning)
       },
     ])
-      |> lusx.inline([s.between()]),
+      |> glui.style([s.between()]),
     c.scroll_area("Markdown 预览", 420, items)
-      |> lusx.inline([s.p(2), s.gap(3), s.at_max_width(760, [s.h(72)])]),
+      |> glui.style([s.p(2), s.gap(3), s.at_max_width(760, [s.h(72)])]),
   ])
-  |> lusx.inline(pane_style())
+  |> glui.style(pane_style())
 }
 
-fn footer(model: Model) -> ui.Node(Msg) {
+fn footer(model: Model) -> glui.Node(Msg) {
   let state = case model.phase, dirty(model) {
     Booting, _ | Opening(_, _), _ -> "正在打开…"
     Checking(_), _ -> "正在检查路径…"
@@ -751,21 +750,21 @@ fn footer(model: Model) -> ui.Node(Msg) {
         True -> c.Warning
         False -> c.Neutral
       })
-        |> ui.role("status"),
+        |> glui.role("status"),
       muted(int.to_string(string.code_unit_size(model.source)) <> " 字节"),
       muted("Ctrl/⌘ + N 新建 · O 打开 · S 保存 · Shift+P 预览"),
     ])
-      |> lusx.inline([s.wrap()]),
+      |> glui.style([s.wrap()]),
     ..feedback(model)
   ])
-  |> ui.prevent_close(dirty(model) && model.checkpoint != Stored)
-  |> lusx.inline([s.gap(2)])
+  |> glui.prevent_close(dirty(model) && model.checkpoint != Stored)
+  |> glui.style([s.gap(2)])
 }
 
-fn feedback(model: Model) -> List(ui.Node(Msg)) {
+fn feedback(model: Model) -> List(glui.Node(Msg)) {
   let notice = case model.notice {
     "" -> []
-    message -> [muted(message) |> ui.role("status")]
+    message -> [muted(message) |> glui.role("status")]
   }
   let read = case model.too_large {
     True -> [c.alert(c.Warning, "超出文档大小限制", "最多可编辑 128 KiB，超出的输入未应用。")]
@@ -789,7 +788,7 @@ fn pane_style() -> List(s.Style) {
   ]
 }
 
-fn muted(value: String) -> ui.Node(msg) {
+fn muted(value: String) -> glui.Node(msg) {
   c.text(value)
-  |> lusx.inline([s.text_px(13), s.text_token("muted"), s.text_wrap()])
+  |> glui.style([s.text_px(13), s.text_token("muted"), s.text_wrap()])
 }

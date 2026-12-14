@@ -7,7 +7,7 @@ use crate::{
     strings::convert_string_escape_chars,
 };
 use camino::Utf8Path;
-use gleam_ui_bytecode::{Package, Utility, ViewTag, Window};
+use glui_bytecode::{Package, Utility, ViewTag, Window};
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
 
@@ -20,7 +20,7 @@ mod view;
 type Result<T, E = (SrcSpan, &'static str)> = std::result::Result<T, E>;
 
 fn diagnostic(module: &Module, (span, reason): (SrcSpan, &'static str)) -> Error {
-    if std::env::var_os("GLEAM_UI_DIAGNOSTICS").is_some() {
+    if std::env::var_os("GLUI_DIAGNOSTICS").is_some() {
         let prefix = module.code.get(..span.start as usize).unwrap_or("");
         let line = prefix.bytes().filter(|&b| b == b'\n').count();
         let column = prefix
@@ -32,7 +32,7 @@ fn diagnostic(module: &Module, (span, reason): (SrcSpan, &'static str)) -> Error
         eprintln!(
             "{}",
             serde_json::json!({
-                "source": "gleam-ui", "severity": 1, "file": format!("src/{}.gleam", module.name),
+                "source": "glui", "severity": 1, "file": format!("src/{}.gleam", module.name),
                 "line": line, "character": column, "message": reason
             })
         );
@@ -68,8 +68,8 @@ fn lower(
     let modules: Vec<_> = roots.iter().chain(dependencies).collect();
     let start = SrcSpan::new(0, 0);
     for (module_name, type_name, abi) in [
-        ("ui", "Node", ViewTag::ABI),
-        ("lusx/style", "Style", Utility::ABI),
+        ("glui", "Node", ViewTag::ABI),
+        ("glui/style", "Style", Utility::ABI),
     ] {
         let compatible = modules
             .iter()
@@ -92,7 +92,7 @@ fn lower(
                 entry,
                 (
                     start,
-                    "This app requires a matching gleam_ui package (ui.Node and lusx/style.Style).",
+                    "This app requires a matching glui package (glui.Node and glui/style.Style).",
                 ),
             ));
         }
@@ -135,7 +135,7 @@ fn lower(
     let bytes = package
         .encode()
         .map_err(|_| diagnostic(entry, (view.location, "Cannot encode native package.")))?;
-    io.write_bytes(&out.join("application.gui"), &bytes)
+    io.write_bytes(&out.join("application.glui"), &bytes)
 }
 
 fn window(entry: &Module) -> Result<Window> {

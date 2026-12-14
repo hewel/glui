@@ -291,7 +291,7 @@ impl Workers {
                 let cancellation = Cancellation::new(scope);
                 let scope = cancellation.clone();
                 let rx = CLIPBOARD.lock().map_err(|_| disconnected())?.post(
-                    "gleam-ui-clipboard",
+                    "glui-clipboard",
                     || None,
                     move |clipboard| {
                         (!scope.cancelled()).then(|| access_clipboard(clipboard, task))
@@ -303,7 +303,7 @@ impl Workers {
                 let cancellation = Cancellation::new(scope);
                 let scope = cancellation.clone();
                 let rx = CPU.lock().map_err(|_| disconnected())?.post(
-                    "gleam-ui-cpu",
+                    "glui-cpu",
                     || (),
                     move |_| (!scope.cancelled()).then(|| (module.invoke)()),
                 )?;
@@ -316,7 +316,7 @@ impl Workers {
         let storage = self.storage.clone();
         let ticket = self.disk_pending.clone();
         let rx = self.disk.lock().map_err(|_| disconnected())?.post(
-            "gleam-ui-storage",
+            "glui-storage",
             || storage,
             move |storage| {
                 let result = (!cancelled(scope.as_ref())).then(|| {
@@ -368,7 +368,7 @@ impl Workers {
     pub(super) fn watch(&mut self, path: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
         let storage = self.storage.clone();
         self.disk.lock().map_err(|_| disconnected())?.post(
-            "gleam-ui-storage",
+            "glui-storage",
             || storage,
             move |storage| Some(storage.claim().and_then(|_lease| storage.stamp(&path))),
         )
@@ -412,7 +412,7 @@ impl Workers {
         let (tx, rx) = mpsc::channel();
         let scope = scope.cloned();
         thread::Builder::new()
-            .name("gleam-ui-http".into())
+            .name("glui-http".into())
             .spawn(move || {
                 if !cancelled(scope.as_ref()) {
                     let _ = tx.send(http(&worker_agent, request).map(Reply::Http));

@@ -21,7 +21,7 @@ pub(super) fn renderer(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Optio
         // to wgpu, which also checks adapter and driver compatibility.
         unsafe {
             device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                label: Some("Gleam UI"),
+                label: Some("Glui"),
                 data: data.as_deref(),
                 fallback: true,
             })
@@ -44,9 +44,9 @@ pub(super) fn renderer(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Optio
     {
         let _ = store(path, &updated);
     }
-    if env::var("GLEAM_UI_PERF").as_deref() == Ok("1") {
+    if env::var("GLUI_PERF").as_deref() == Ok("1") {
         eprintln!(
-            "Gleam UI perf: pipeline_cache={} loaded_bytes={} pipeline_ms={:.2}",
+            "Glui perf: pipeline_cache={} loaded_bytes={} pipeline_ms={:.2}",
             if path.is_some() {
                 "enabled"
             } else {
@@ -74,7 +74,7 @@ fn cache_path(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Option<PathBuf
     if !root.is_absolute() {
         return None;
     }
-    let dir = root.join("gleam-ui").join("pipelines");
+    let dir = root.join("glui").join("pipelines");
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

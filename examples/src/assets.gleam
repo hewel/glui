@@ -1,10 +1,9 @@
-import effect
-import lusx
-import lusx/style as s
-import lusx/theme
-import ui
-import ui/assets as media
-import ui/components as c
+import glui/effect
+import glui/style as s
+import glui/theme
+import glui
+import glui/assets as media
+import glui/components as c
 
 pub const window = #("组件库 · 资源预览", 940, 720)
 
@@ -43,7 +42,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
   }
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let #(name, extension, details) = case model.format {
     Svg -> #("SVG", "svg", "矢量原稿 · 渐变、裁剪与透明边缘")
     Png -> #("PNG", "png", "无损图像 · 保留透明边缘")
@@ -56,7 +55,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       c.heading("资源预览", 1),
       muted("同一张潮汐图，比较四种随应用打包的文件格式。"),
     ])
-      |> lusx.inline([s.gap(2)]),
+      |> glui.style([s.gap(2)]),
     c.row([
       c.tabs(
         "format",
@@ -70,7 +69,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         model.format,
         Choose,
       )
-        |> lusx.inline([s.gap(1)]),
+        |> glui.style([s.gap(1)]),
       c.button(
         "asset-board",
         case model.dark_board {
@@ -82,11 +81,11 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         ToggleBoard,
       ),
     ])
-      |> lusx.inline([s.wrap(), s.gap(2), s.between()]),
+      |> glui.style([s.wrap(), s.gap(2), s.between()]),
     c.card([
       c.row([c.heading("潮汐测绘图", 2), c.badge(name, c.Neutral)]),
       media.image("assets/" <> filename, "潮汐测绘图 · " <> name)
-        |> lusx.inline([
+        |> glui.style([
           s.h_px(284),
           s.at_max_width(650, [s.h_px(188)]),
           s.bg(case model.dark_board {
@@ -98,16 +97,16 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         media.family(c.text(filename), "monospace"),
         muted(details),
       ])
-        |> lusx.inline([s.between(), s.wrap(), s.gap(2)]),
+        |> glui.style([s.between(), s.wrap(), s.gap(2)]),
     ]),
     c.row([
       c.column([
         c.heading("随应用加载的字体", 3),
         c.text("COAST / 046")
-          |> media.font("assets/lusx-grid.ttf")
-          |> lusx.inline([s.text_px(29), s.text_token("accent")]),
+          |> media.font("assets/glui-grid.ttf")
+          |> glui.style([s.text_px(29), s.text_token("accent")]),
       ])
-        |> lusx.inline([s.gap(1), s.grow()]),
+        |> glui.style([s.gap(1), s.grow()]),
       c.column([
         c.heading("通用线框图标", 3),
         c.row([
@@ -116,14 +115,14 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           media.icon(media.Type, "字体"),
           media.icon(media.Download, "下载"),
         ])
-          |> lusx.inline([s.h(10), s.gap(5), s.text_token("accent")]),
+          |> glui.style([s.h(10), s.gap(5), s.text_token("accent")]),
       ])
-        |> lusx.inline([s.gap(1), s.grow()]),
+        |> glui.style([s.gap(1), s.grow()]),
     ])
-      |> lusx.inline([s.gap(6), s.wrap(), s.items_start(), s.px(2)]),
+      |> glui.style([s.gap(6), s.wrap(), s.items_start(), s.px(2)]),
   ])
-  |> ui.role("main")
-  |> lusx.inline([
+  |> glui.role("main")
+  |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
     s.px(8),
@@ -136,6 +135,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn muted(text: String) -> ui.Node(msg) {
-  c.text(text) |> lusx.inline([s.text_px(13), s.text_token("muted")])
+fn muted(text: String) -> glui.Node(msg) {
+  c.text(text) |> glui.style([s.text_px(13), s.text_token("muted")])
 }

@@ -1,7 +1,7 @@
 use super::{Execution, Registers, read, target};
 use crate::{Closure, Sequence, Value};
 use anyhow::{Context, Result};
-use gleam_ui_bytecode::{Builtin, Function, Id, Op, Program, Reg};
+use glui_bytecode::{Builtin, Function, Id, Op, Program, Reg};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]

@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread;
 
-use gleam_ui_bytecode::{Function, Op, Program};
+use glui_bytecode::{Function, Op, Program};
 
 use super::*;
 

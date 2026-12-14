@@ -3,7 +3,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
-import ui
+import glui
 
 const header = 0x1d
 
@@ -79,7 +79,7 @@ fn with_value(value: a, render: fn(a) -> b) -> b {
   render(value)
 }
 
-pub fn view(model: String) -> ui.Node(Nil) {
+pub fn view(model: String) -> glui.Node(Nil) {
   use message <- with_value(model)
-  ui.column([ui.text(message)])
+  glui.column([glui.text(message)])
 }

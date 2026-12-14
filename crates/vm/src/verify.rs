@@ -1,6 +1,6 @@
 use super::{builtin_arity, exec::target};
 use anyhow::{Context, Result, ensure};
-use gleam_ui_bytecode::{BitKind, BitSize, BitSpec, Function, Op, Program, Reg};
+use glui_bytecode::{BitKind, BitSize, BitSpec, Function, Op, Program, Reg};
 use std::rc::Rc;
 
 const ADDRESS_SPACE: usize = u16::MAX as usize + 1;
@@ -56,7 +56,7 @@ pub(super) fn program(program: &Program) -> Result<()> {
     };
     budget.store(program.model_schema.len())?;
     budget.store(program.functions.len() * size_of::<Function>())?;
-    budget.store(program.slots.len() * size_of::<gleam_ui_bytecode::Slot>())?;
+    budget.store(program.slots.len() * size_of::<glui_bytecode::Slot>())?;
     for (index, slot) in program.slots.iter().enumerate() {
         if let Some(reads) = &slot.reads {
             budget.spend(reads.len())?;

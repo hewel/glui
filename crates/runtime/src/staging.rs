@@ -115,11 +115,11 @@ mod tests {
     fn rebases_parent_dependencies_without_verbatim_or_parent_components() -> Result<()> {
         let root = tempfile::tempdir()?;
         let project = root.path().join("examples");
-        let library = root.path().join("packages/ui");
+        let library = root.path().join("packages/glui");
         fs::create_dir(&project)?;
         fs::create_dir_all(&library)?;
         let mut dependency = toml::Table::new();
-        dependency.insert("path".into(), "../packages/ui".into());
+        dependency.insert("path".into(), "../packages/glui".into());
 
         absolute_path(&mut dependency, &project.canonicalize()?)?;
         let path = dependency["path"].as_str().unwrap();

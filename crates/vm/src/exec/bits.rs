@@ -1,7 +1,7 @@
 use std::{borrow::Cow, rc::Rc};
 
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_bytecode::{BitKind, BitSegment, BitSize, BitSpec, Endian};
+use glui_bytecode::{BitKind, BitSegment, BitSize, BitSpec, Endian};
 
 use super::{Execution, Registers, read};
 use crate::Value;

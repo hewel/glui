@@ -102,8 +102,8 @@ fn attribute_bytes(attrs: &Attributes) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use gleam_ui_bytecode::{Function, Op, Program, Utility, ViewTag};
-    use gleam_ui_vm::{Value, Vm};
+    use glui_bytecode::{Function, Op, Program, Utility, ViewTag};
+    use glui_vm::{Value, Vm};
 
     use super::*;
     use crate::app::{fragment::Fragment, style::apply_styles};
@@ -293,7 +293,7 @@ mod tests {
         budget.style_work = 40;
 
         let style = apply_styles([&rules], &mut budget).unwrap();
-        let resolved = style.resolve(None, gleam_ui_bytecode::StyleRule::HOVER, 300.0, false);
+        let resolved = style.resolve(None, glui_bytecode::StyleRule::HOVER, 300.0, false);
         assert_eq!((resolved.gap_x, resolved.gap_y), (2.0, 2.0));
         let err = apply_styles([&rules], &mut budget)
             .err()

@@ -59,7 +59,7 @@ impl Shaper {
                 }
                 // Bind to this packaged file, not an installed face that happens
                 // to use the same metadata family name.
-                let family = format!("Gleam Asset #{id}");
+                let family = format!("Glui Asset #{id}");
                 let info = parley::fontique::FontInfoOverride {
                     family_name: Some(&family),
                     ..Default::default()
@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn explicitly_selected_bundled_font_supplies_the_glyphs() {
-        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/lusx-grid.ttf"));
+        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/glui-grid.ttf"));
         crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
         let mut shaper = Shaper::default();
         let style = TextStyle {

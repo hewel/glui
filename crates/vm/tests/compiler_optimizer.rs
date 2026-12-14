@@ -5,10 +5,10 @@ mod opt;
 #[path = "../../../compiler/lower/registers.rs"]
 mod registers;
 
-use gleam_ui_bytecode::{
+use glui_bytecode::{
     Binary, BitKind, BitSegment, BitSize, BitSpec, Endian, Function, Op, Program, Slot,
 };
-use gleam_ui_vm::{Value, Vm};
+use glui_vm::{Value, Vm};
 
 fn function(name: &str, arity: u16, registers: u16, code: Vec<Op>) -> Function {
     Function {
@@ -181,7 +181,7 @@ fn duplicate_constants_keep_values_across_a_join_and_closure_capture() {
     }
 }
 
-/// Run with `cargo test --locked -p gleam-ui-vm --test compiler_optimizer vm_primitives_microbench -- --ignored --nocapture`.
+/// Run with `cargo test --locked -p glui-vm --test compiler_optimizer vm_primitives_microbench -- --ignored --nocapture`.
 #[test]
 #[ignore = "manual elapsed-time measurement, not a timing assertion"]
 fn vm_primitives_microbench() {

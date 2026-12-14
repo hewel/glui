@@ -228,7 +228,7 @@ mod tests {
             identity: Identity::Root,
             parent,
             kind: Kind::Column,
-            style: Style::from(gleam_ui_bytecode::Style::default()),
+            style: Style::from(glui_bytecode::Style::default()),
             text: String::new(),
             placeholder: String::new(),
             click: None,
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(pointer.cursor(&scene), CursorIcon::Text);
 
         let mut budget = Budget::new(0, 0).unwrap();
-        scene.nodes[3].click = Some(gleam_ui_vm::Value::Int(0));
+        scene.nodes[3].click = Some(glui_vm::Value::Int(0));
         for (name, icon) in [
             ("default", CursorIcon::Default),
             ("pointer", CursorIcon::Pointer),

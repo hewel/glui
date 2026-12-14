@@ -98,6 +98,6 @@ natives! {
     BitsDecode64 / 1 => ["gleam/bit_array": "decode64"],
     BitsEncode16 / 1 => ["gleam/bit_array": "base16_encode"],
     BitsDecode16 / 1 => ["gleam/bit_array": "base16_decode"],
-    JsonEncode / 1 => ["ui/json": "native_encode"],
-    JsonParse / 1 => ["ui/json": "native_parse"],
+    JsonEncode / 1 => ["glui/json": "native_encode"],
+    JsonParse / 1 => ["glui/json": "native_parse"],
 }

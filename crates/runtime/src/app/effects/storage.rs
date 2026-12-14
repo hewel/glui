@@ -15,7 +15,7 @@ use cap_std::{ambient_authority, time::SystemTime};
 use super::MAX_TEXT;
 use super::workers::{Error, Outcome};
 
-const TEMP_PREFIX: &str = ".gleam-ui-tmp-";
+const TEMP_PREFIX: &str = ".glui-tmp-";
 const HOST_STATE: &str = ".window-state";
 const MAX_ENTRIES: usize = 2048;
 const MAX_SCAN: usize = 8192;
@@ -75,26 +75,26 @@ pub(super) fn file_path(path: &str) -> bool {
 
 impl Storage {
     pub(super) fn new(namespace: &str) -> Self {
-        let root = env::var_os("GLEAM_UI_DATA_DIR")
+        let root = env::var_os("GLUI_DATA_DIR")
             .filter(|root| !root.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
                 env::var_os("XDG_DATA_HOME")
                     .map(PathBuf::from)
                     .filter(|root| root.is_absolute())
-                    .map(|root| root.join("gleam-ui"))
+                    .map(|root| root.join("glui"))
             })
             .or_else(|| {
                 #[cfg(target_os = "windows")]
                 return env::var_os("LOCALAPPDATA")
-                    .map(|path| PathBuf::from(path).join("gleam-ui"));
+                    .map(|path| PathBuf::from(path).join("glui"));
                 #[cfg(target_os = "macos")]
                 return env::var_os("HOME")
-                    .map(|home| PathBuf::from(home).join("Library/Application Support/gleam-ui"));
+                    .map(|home| PathBuf::from(home).join("Library/Application Support/glui"));
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 env::var_os("HOME")
                     .filter(|root| !root.is_empty())
-                    .map(|home| PathBuf::from(home).join(".local/share/gleam-ui"))
+                    .map(|home| PathBuf::from(home).join(".local/share/glui"))
             });
         Self::at(namespace, root)
     }
@@ -175,7 +175,7 @@ impl Storage {
         options.write(true).create(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
         options.mode(0o600).custom_flags(libc::O_NONBLOCK);
-        let lock = dir.open_with(".gleam-ui.lock", &options)?;
+        let lock = dir.open_with(".glui.lock", &options)?;
         let metadata = lock.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(Error::InvalidPath);

@@ -1,5 +1,5 @@
-use gleam_ui_bytecode::{Function, Op, Package, Program, Template, Window};
-use gleam_ui_vm::Vm;
+use glui_bytecode::{Function, Op, Package, Program, Template, Window};
+use glui_vm::Vm;
 
 fn fixture() -> Package {
     Package {
@@ -47,7 +47,7 @@ fn fixture() -> Package {
 
 #[test]
 fn native_snapshot_matches_pixel_geometry_after_resize() {
-    use gleam_ui_bytecode::{Content, Kind, Site, Style, StyleRule};
+    use glui_bytecode::{Content, Kind, Site, Style, StyleRule};
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let mut package = fixture();
@@ -81,7 +81,7 @@ fn native_snapshot_matches_pixel_geometry_after_resize() {
         });
         package.template.styles.push(style);
     }
-    std::fs::write(root.join("geometry.gui"), package.encode().unwrap()).unwrap();
+    std::fs::write(root.join("geometry.glui"), package.encode().unwrap()).unwrap();
     std::fs::write(
         root.join("geometry.smoke"),
         "frame 64x32\nsnapshot actual.png\nmatches expected.png\n",
@@ -95,9 +95,9 @@ fn native_snapshot_matches_pixel_geometry_after_resize() {
         }
     });
     expected.save(root.join("expected.png")).unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_gleam-ui"))
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_glui"))
         .current_dir(root)
-        .args(["geometry.gui", "--smoke", "geometry.smoke"])
+        .args(["geometry.glui", "--smoke", "geometry.smoke"])
         .output()
         .unwrap();
     let actual = image::open(root.join("actual.png")).unwrap().into_rgba8();

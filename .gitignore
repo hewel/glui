@@ -2,4 +2,4 @@
 /target/
 /examples/build/
 /packages/*/build/
-/.gleam-ui.*/
+/.glui.*/

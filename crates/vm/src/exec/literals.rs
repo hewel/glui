@@ -1,5 +1,5 @@
 use super::{Closure, Sequence, Value, binary};
-use gleam_ui_bytecode::{Function, Id, Op, Program, Reg};
+use glui_bytecode::{Function, Id, Op, Program, Reg};
 use std::{collections::HashMap, num::NonZeroU16, rc::Rc};
 
 // Additional preparation is optional. Limit both retained aggregate storage

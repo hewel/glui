@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gleam_ui_bytecode::{Kind, StyleRule};
+use glui_bytecode::{Kind, StyleRule};
 use kurbo::{Rect, Vec2};
 use taffy::{
     compute::compute_leaf_layout,

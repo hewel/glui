@@ -4,12 +4,11 @@ import gallery/state.{
 }
 import gleam/int
 import gleam/list
-import lusx
-import lusx/style as s
-import ui
-import ui/components as c
+import glui/style as s
+import glui
+import glui/components as c
 
-pub fn layout() -> ui.Node(Msg) {
+pub fn layout() -> glui.Node(Msg) {
   c.grid(2, [
     c.card([
       c.heading("布局组合", 2),
@@ -18,7 +17,7 @@ pub fn layout() -> ui.Node(Msg) {
         c.row([c.label("评审席位"), c.spacer(), c.badge("三组", c.Neutral)]),
         c.grid(3, [zone("主会场", "6 席"), zone("讨论区", "4 席"), zone("观察席", "2 席")]),
       ])
-        |> lusx.inline([
+        |> glui.style([
           s.p(4),
           s.gap(3),
           s.bg_token("surface"),
@@ -29,16 +28,16 @@ pub fn layout() -> ui.Node(Msg) {
       muted("提示标记独立于底层布局，叠放在右上角。"),
       c.stack([
         c.panel([c.heading("主会场", 3), muted("会议桌与投影区域")])
-          |> lusx.inline([s.h(24), s.center(), s.gap(1)]),
+          |> glui.style([s.h(24), s.center(), s.gap(1)]),
         c.row([c.spacer(), c.badge("推荐", c.Success)])
-          |> lusx.inline([
+          |> glui.style([
             s.absolute(),
             s.inset(10, 10, 10, 10),
             s.items_start(),
           ]),
       ]),
     ])
-      |> lusx.inline([s.gap(4)]),
+      |> glui.style([s.gap(4)]),
     c.card([
       c.heading("独立滚动区", 2),
       muted("滚动下方议程，或按 Tab 聚焦后用方向键浏览。"),
@@ -57,7 +56,7 @@ pub fn layout() -> ui.Node(Msg) {
           agenda_line,
         ),
       )
-        |> lusx.inline([
+        |> glui.style([
           s.p(3),
           s.gap(2),
           s.bg_token("surface"),
@@ -67,27 +66,27 @@ pub fn layout() -> ui.Node(Msg) {
         c.label("边界提示"),
         muted("卡片划分独立内容；面板在同一内容区内归组。"),
       ])
-        |> lusx.inline([s.gap(1)]),
+        |> glui.style([s.gap(1)]),
     ])
-      |> lusx.inline([s.gap(4)]),
+      |> glui.style([s.gap(4)]),
   ])
-  |> lusx.inline([s.gap(5), s.at_max_width(860, [s.grid(1)])])
+  |> glui.style([s.gap(5), s.at_max_width(860, [s.grid(1)])])
 }
 
-fn zone(title: String, detail: String) -> ui.Node(msg) {
+fn zone(title: String, detail: String) -> glui.Node(msg) {
   c.column([c.label(title), muted(detail)])
-  |> lusx.inline([s.p(2), s.gap(1), s.rounded_px(8), s.bg_token("panel")])
+  |> glui.style([s.p(2), s.gap(1), s.rounded_px(8), s.bg_token("panel")])
 }
 
-fn agenda_line(item: #(String, String), index: Int) -> ui.Node(msg) {
+fn agenda_line(item: #(String, String), index: Int) -> glui.Node(msg) {
   c.row([
-    c.badge(int.to_string(index + 1), c.Neutral) |> lusx.inline([s.w(6)]),
-    c.column([c.label(item.0), muted(item.1)]) |> lusx.inline([s.gap(1)]),
+    c.badge(int.to_string(index + 1), c.Neutral) |> glui.style([s.w(6)]),
+    c.column([c.label(item.0), muted(item.1)]) |> glui.style([s.gap(1)]),
   ])
-  |> lusx.inline([s.p(3), s.bg_token("panel"), s.rounded_px(8)])
+  |> glui.style([s.p(3), s.bg_token("panel"), s.rounded_px(8)])
 }
 
-pub fn media() -> ui.Node(Msg) {
+pub fn media() -> glui.Node(Msg) {
   c.grid(2, [
     c.card([
       c.heading("内容层级", 2),
@@ -95,23 +94,23 @@ pub fn media() -> ui.Node(Msg) {
         c.heading("周五设计评审", 1),
         c.label("会议说明"),
         c.text("本次评审聚焦桌面端导航与输入体验。请先了解议程，并在讨论时记录实际遇到的问题。")
-          |> lusx.inline([s.text_wrap()]),
+          |> glui.style([s.text_wrap()]),
       ]),
       c.divider(),
       c.row([
         c.avatar("林", "林舟"),
-        c.column([c.label("林舟"), muted("评审主持人")]) |> lusx.inline([s.gap(1)]),
+        c.column([c.label("林舟"), muted("评审主持人")]) |> glui.style([s.gap(1)]),
         c.spacer(),
         c.badge("已确认", c.Success),
       ]),
       c.link("media-workbench", "返回评审工作台", Navigate(Workbench))
-        |> lusx.inline([s.start()]),
+        |> glui.style([s.start()]),
     ])
-      |> lusx.inline([s.gap(4)]),
+      |> glui.style([s.gap(4)]),
     c.card([
       c.heading("会场平面示意", 2),
       c.image(floor_plan, "由走廊连通的三个会议区，每区有两张桌子。")
-        |> lusx.inline([s.clip()]),
+        |> glui.style([s.clip()]),
       muted("示意图：三处讨论区由同一条走廊相连，入口位于下方。"),
       c.divider(),
       c.row([
@@ -119,22 +118,22 @@ pub fn media() -> ui.Node(Msg) {
         icon_label("check", "入口确认"),
         icon_label("warning", "勿占走廊"),
       ])
-        |> lusx.inline([s.wrap(), s.gap(4)]),
+        |> glui.style([s.wrap(), s.gap(4)]),
     ])
-      |> lusx.inline([s.gap(4)]),
+      |> glui.style([s.gap(4)]),
   ])
-  |> lusx.inline([s.gap(5), s.at_max_width(860, [s.grid(1)])])
+  |> glui.style([s.gap(5), s.at_max_width(860, [s.grid(1)])])
 }
 
-fn icon_label(icon: String, description: String) -> ui.Node(msg) {
+fn icon_label(icon: String, description: String) -> glui.Node(msg) {
   c.row([
-    c.icon(icon, description) |> lusx.inline([s.text_token("accent")]),
+    c.icon(icon, description) |> glui.style([s.text_token("accent")]),
     muted(description),
   ])
-  |> lusx.inline([s.gap(1)])
+  |> glui.style([s.gap(1)])
 }
 
-pub fn feedback(model: Model) -> ui.Node(Msg) {
+pub fn feedback(model: Model) -> glui.Node(Msg) {
   c.grid(2, [
     c.card([
       c.heading("就地反馈", 2),
@@ -143,7 +142,7 @@ pub fn feedback(model: Model) -> ui.Node(Msg) {
       c.alert(c.Warning, "远程评审需要访问口令", "切换评审方式后，请在输入与选择页填写至少 4 个字符。"),
       c.alert(c.Success, "评审准备就绪", "当设置通过校验时，即可生成本地摘要。"),
     ])
-      |> lusx.inline([s.gap(4)]),
+      |> glui.style([s.gap(4)]),
     c.card([
       c.heading("即时提示", 2),
       muted("悬停或聚焦可查看提示；按 Esc 收起。"),
@@ -161,9 +160,9 @@ pub fn feedback(model: Model) -> ui.Node(Msg) {
         c.button("feedback-disabled", "不可用操作", c.Secondary, True, ExampleNotice),
       ]),
     ])
-      |> lusx.inline([s.gap(4)]),
+      |> glui.style([s.gap(4)]),
   ])
-  |> lusx.inline([s.gap(5), s.at_max_width(860, [s.grid(1)])])
+  |> glui.style([s.gap(5), s.at_max_width(860, [s.grid(1)])])
 }
 
 const floor_plan =

@@ -1,5 +1,5 @@
 [package]
-name = "gleam-ui-vm"
+name = "glui-vm"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,4 +10,4 @@ base64 = "0.22"
 getrandom = "0.3"
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 unicode-segmentation = "1"
-gleam-ui-bytecode = { path = "../bytecode" }
+glui-bytecode = { path = "../bytecode" }

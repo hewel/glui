@@ -164,7 +164,7 @@ impl Bridge {
                 nodes,
                 tree: initial.then(|| {
                     let mut tree = TreeInfo::new(ROOT);
-                    tree.toolkit_name = Some("Gleam UI".into());
+                    tree.toolkit_name = Some("Glui".into());
                     tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
                     tree
                 }),
@@ -745,11 +745,11 @@ mod tests {
             identity: Identity::Root,
             parent: None,
             kind: Kind::Input,
-            style: Style::from(gleam_ui_bytecode::Style::default()),
+            style: Style::from(glui_bytecode::Style::default()),
             text: "do-not-export".into(),
             placeholder: "Passphrase".into(),
             click: None,
-            input: Some(gleam_ui_vm::Value::Bool(true)),
+            input: Some(glui_vm::Value::Bool(true)),
             render: None,
             attrs: Attributes {
                 mode: "password".into(),
@@ -783,7 +783,7 @@ mod tests {
             identity: Identity::Position(id as usize),
             parent,
             kind,
-            style: Style::from(gleam_ui_bytecode::Style::default()),
+            style: Style::from(glui_bytecode::Style::default()),
             text: text.into(),
             placeholder: String::new(),
             click: None,

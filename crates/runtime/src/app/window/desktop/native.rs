@@ -230,7 +230,7 @@ impl Native {
                 item.id
             );
             label(&item.label)?;
-            let id = format!("gleam-ui-{}", self.next_serial());
+            let id = format!("glui-{}", self.next_serial());
             append(&muda::MenuItem::with_id(
                 id.as_str(),
                 item.label,

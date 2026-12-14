@@ -283,12 +283,12 @@ pub(super) fn flex_style(
 mod tests {
     use super::*;
     use crate::app::paint::layout::content_rect_parts;
-    use gleam_ui_bytecode::StyleRule;
+    use glui_bytecode::StyleRule;
     use kurbo::Rect;
 
     #[test]
     fn side_widths_affect_layout_but_focus_paint_does_not() {
-        let mut raw = gleam_ui_bytecode::Style::default();
+        let mut raw = glui_bytecode::Style::default();
         let base = StyleRule::default();
         raw.property(base, "border_left", [3, 0, 0, 0]).unwrap();
         raw.property(base, "border_bottom", [-1, 0, 0, 0]).unwrap();

@@ -4,8 +4,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_bytecode::{Kind, ViewTag};
-use gleam_ui_vm::{Value, Vm};
+use glui_bytecode::{Kind, ViewTag};
+use glui_vm::{Value, Vm};
 
 use super::{
     Node, NodeId, Scene,
@@ -194,7 +194,7 @@ impl Reconciler<'_> {
         let mut decorations = Vec::new();
         let (tag, args) = loop {
             let Value::Variant(v) = node else {
-                bail!("expected a ui.Node")
+                bail!("expected a glui.Node")
             };
             let tag = ViewTag::get(v.tag).context("unknown UI constructor")?;
             ensure!(

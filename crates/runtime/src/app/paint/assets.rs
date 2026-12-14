@@ -130,7 +130,7 @@ impl Worker {
         let (queue, jobs) = mpsc::channel::<Job>();
         let (finished, completed) = mpsc::channel();
         std::thread::Builder::new()
-            .name("gleam-assets".into())
+            .name("glui-assets".into())
             .spawn(move || {
                 let mut svg = None;
                 while let Ok(job) = jobs.recv() {

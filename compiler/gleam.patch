@@ -5,7 +5,7 @@
              root_target_support: TargetSupport::Enforced,
              warnings_as_errors: false,
 -            codegen: Codegen::DepsOnly,
-+            codegen: if std::env::var_os("GLEAM_UI_ENTRY").is_some() {
++            codegen: if std::env::var_os("GLUI_ENTRY").is_some() {
 +                Codegen::None
 +            } else {
 +                Codegen::DepsOnly
@@ -30,7 +30,7 @@
  license = "Apache-2.0"
  
  [dependencies]
-+gleam-ui-bytecode = { path = "../../../crates/bytecode" }
++glui-bytecode = { path = "../../../crates/bytecode" }
  # Error message and warning formatting
  codespan-reporting = "0"
  # Graph data structures
@@ -52,20 +52,20 @@
  name = "bitcode"
  version = "0.6.9"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -1583,6 +1592,7 @@
-  "flate2",
+@@ -1584,6 +1593,7 @@
   "futures",
   "gen-lsp-types",
-+ "gleam-ui-bytecode",
   "globset",
++ "glui-bytecode",
   "hexpm",
   "http",
-@@ -1662,6 +1672,15 @@
-  "vec1",
+  "id-arena",
+@@ -1703,6 +1713,15 @@
+  "serde",
  ]
  
 +[[package]]
-+name = "gleam-ui-bytecode"
++name = "glui-bytecode"
 +version = "0.2.0"
 +dependencies = [
 + "bincode",
@@ -74,8 +74,8 @@
 +]
 +
  [[package]]
- name = "gleam-wasm"
- version = "1.19.2"
+ name = "group"
+ version = "0.13.0"
 --- a/compiler-core/src/build/module_loader.rs
 +++ b/compiler-core/src/build/module_loader.rs
 @@ -77,7 +77,7 @@
@@ -83,7 +83,7 @@
          // the hash of the source differs from the one in the cache entry,
          // then we need to recompile.
 -        if meta.mtime < source_mtime {
-+        if meta.mtime < source_mtime || std::env::var_os("GLEAM_UI_DEV").is_some() {
++        if meta.mtime < source_mtime || std::env::var_os("GLUI_DEV").is_some() {
              let source_module = read_source(name.clone())?;
              if meta.fingerprint != SourceFingerprint::new(&source_module.code) {
                  tracing::debug!(?name, "cache_stale");
@@ -93,7 +93,7 @@
  // SPDX-License-Identifier: Apache-2.0
  // SPDX-FileCopyrightText: 2020 The Gleam contributors
  
-+mod native_ui;
++mod glui;
 +
  use crate::{
      Error, Result,
@@ -111,9 +111,9 @@
  
 -        let root_package = self.compile_root_package().into_result()?;
 +        let root_package = if matches!(self.options.codegen, Codegen::None)
-+            && let Ok(entry) = std::env::var("GLEAM_UI_ENTRY")
++            && let Ok(entry) = std::env::var("GLUI_ENTRY")
 +        {
-+            native_ui::compile(&mut self, &entry, &dependencies)?
++            glui::compile(&mut self, &entry, &dependencies)?
 +        } else {
 +            self.compile_root_package().into_result()?
 +        };

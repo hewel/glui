@@ -1,6 +1,6 @@
 use super::{Result, narrow, registers::remap, source_line, source_location};
 use crate::{ast::TypedArg, build::Module};
-use gleam_ui_bytecode::{Function, Op, Reg};
+use glui_bytecode::{Function, Op, Reg};
 use src_span::SrcSpan;
 
 #[derive(Clone, Copy)]

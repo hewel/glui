@@ -266,7 +266,7 @@ impl Painter {
             || self.interaction != self.styled_interaction
             || self.resource_generation != Some(crate::resources::generation())
             || self.nodes.get(&id).is_none_or(|item| {
-                !item.blocked && item.state_mask & gleam_ui_bytecode::StyleRule::HOVER != 0
+                !item.blocked && item.state_mask & glui_bytecode::StyleRule::HOVER != 0
             })
     }
 
@@ -308,7 +308,7 @@ impl Painter {
             || self
                 .nodes
                 .get(&node.id)
-                .is_some_and(|item| item.state_mask & gleam_ui_bytecode::StyleRule::ACTIVE != 0)
+                .is_some_and(|item| item.state_mask & glui_bytecode::StyleRule::ACTIVE != 0)
     }
 
     pub(super) fn set_pressed(&mut self, scene: &Scene, pressed: Option<NodeId>) -> Option<NodeId> {

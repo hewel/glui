@@ -7,8 +7,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_bytecode::{StyleField, StyleRule, StyleValue, Utility};
-use gleam_ui_vm::Value;
+use glui_bytecode::{StyleField, StyleRule, StyleValue, Utility};
+use glui_vm::Value;
 use peniko::Color;
 
 use super::budget::Budget;
@@ -18,7 +18,7 @@ pub(super) struct Style(Rc<InternedStyle>);
 
 #[derive(PartialEq, Eq)]
 struct InternedStyle {
-    raw: gleam_ui_bytecode::Style,
+    raw: glui_bytecode::Style,
     text_bytes: usize,
     state_mask: u8,
 }
@@ -33,7 +33,7 @@ thread_local! {
     static STYLES: RefCell<Styles> = RefCell::default();
 }
 
-fn intern(raw: Cow<'_, gleam_ui_bytecode::Style>) -> Style {
+fn intern(raw: Cow<'_, glui_bytecode::Style>) -> Style {
     let mut hasher = DefaultHasher::new();
     raw.hash(&mut hasher);
     let key = hasher.finish();
@@ -67,19 +67,19 @@ fn intern(raw: Cow<'_, gleam_ui_bytecode::Style>) -> Style {
     })
 }
 
-impl From<gleam_ui_bytecode::Style> for Style {
-    fn from(raw: gleam_ui_bytecode::Style) -> Self {
+impl From<glui_bytecode::Style> for Style {
+    fn from(raw: glui_bytecode::Style) -> Self {
         intern(Cow::Owned(raw))
     }
 }
 
-impl From<&gleam_ui_bytecode::Style> for Style {
-    fn from(raw: &gleam_ui_bytecode::Style) -> Self {
+impl From<&glui_bytecode::Style> for Style {
+    fn from(raw: &glui_bytecode::Style) -> Self {
         intern(Cow::Borrowed(raw))
     }
 }
 
-pub(super) fn retained_text_bytes(style: &gleam_ui_bytecode::Style) -> usize {
+pub(super) fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
     style
         .declarations
         .iter()
@@ -97,7 +97,7 @@ pub(super) fn apply_styles<'a>(
     layers: impl IntoIterator<Item = &'a Value>,
     budget: &mut Budget,
 ) -> Result<Style> {
-    let mut style = gleam_ui_bytecode::Style::default();
+    let mut style = glui_bytecode::Style::default();
     let previous = budget.bytes();
     for layer in layers {
         apply(&mut style, layer, StyleRule::default(), 0, budget)?;
@@ -110,7 +110,7 @@ pub(super) fn apply_styles<'a>(
 }
 
 fn apply(
-    style: &mut gleam_ui_bytecode::Style,
+    style: &mut glui_bytecode::Style,
     value: &Value,
     rule: StyleRule,
     depth: usize,
@@ -565,7 +565,7 @@ impl Style {
             .take_while(|d| d.value.field() == Some(Theme))
             .filter(|d| d.rule.matches(states, width))
             .last();
-        if let Some(gleam_ui_bytecode::Declaration {
+        if let Some(glui_bytecode::Declaration {
             value: StyleValue::Number(_, [mode, ..]),
             ..
         }) = theme
@@ -815,11 +815,11 @@ mod tests {
     #[test]
     fn translucent_tokens_composite_over_inherited_surfaces() {
         let base = StyleRule::default();
-        let mut root = gleam_ui_bytecode::Style::default();
+        let mut root = glui_bytecode::Style::default();
         root.property(base, "theme", [0; 4]).unwrap();
         root.token_rgba(base, "wash", 0x00000080).unwrap();
         let root = Style::from(root);
-        let mut raw = gleam_ui_bytecode::Style::default();
+        let mut raw = glui_bytecode::Style::default();
         raw.tint(base, "background", "wash", 50, -2, 0).unwrap();
         raw.property(base, "text_rgba", [0x0000ff00, 0, 0, 0])
             .unwrap();
@@ -847,13 +847,13 @@ mod tests {
     #[test]
     fn palette_overrides_are_local_and_follow_system_in_descendants() {
         let base = StyleRule::default();
-        let mut root = gleam_ui_bytecode::Style::default();
+        let mut root = glui_bytecode::Style::default();
         root.property(base, "theme", [0, 0, 0, 0]).unwrap();
         let root = Style::from(root);
         let light = root.resolve(None, 0, 500.0, false);
         let dark = root.resolve(None, 0, 500.0, true);
 
-        let mut button = gleam_ui_bytecode::Style::default();
+        let mut button = glui_bytecode::Style::default();
         let focus = base
             .and("focus_visible", 0)
             .unwrap()

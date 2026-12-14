@@ -3,7 +3,7 @@
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import ui/data
+import glui/data
 
 /// Total number of records in the indexed archive.
 pub const total = 100_000

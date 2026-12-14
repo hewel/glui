@@ -1,13 +1,12 @@
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
 
 pub const window = #("随手记", 744, 540)
 
@@ -129,8 +128,8 @@ fn counts(text: String) -> String {
   <> " 个字符"
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
-  ui.column([
+pub fn view(model: Model) -> glui.Node(Msg) {
+  glui.column([
     c.row([
       c.heading("随手记", 2),
       c.spacer(),
@@ -146,7 +145,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           c.button("save", "保存  Ctrl+S", c.Primary, model.status != Dirty, Save)
       },
     ])
-      |> lusx.inline([s.w_percent(100), s.items_center()]),
+      |> glui.style([s.w_percent(100), s.items_center()]),
     c.textarea(
       "note",
       "笔记正文",
@@ -157,7 +156,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       change: Edit,
       submit: Save,
     )
-      |> lusx.inline([
+      |> glui.style([
         s.grow(),
         s.shrink(),
         s.p(5),
@@ -165,22 +164,22 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         s.line_height(150),
         s.bg_token("elevated"),
       ]),
-    ui.row([
+    glui.row([
       c.text(case model.too_large {
         True -> "笔记最大 128 KiB，未载入超限内容"
         False -> status(model.status)
       })
-        |> ui.role("status")
-        |> ui.prevent_close(
+        |> glui.role("status")
+        |> glui.prevent_close(
           model.status == Dirty
           || model.status == Saving
           || model.status == WriteFailed,
         ),
-      c.muted(counts(model.text)) |> lusx.inline([s.tabular_nums()]),
+      c.muted(counts(model.text)) |> glui.style([s.tabular_nums()]),
     ])
-      |> lusx.inline([s.w_percent(100), s.between(), s.wrap()]),
+      |> glui.style([s.w_percent(100), s.between(), s.wrap()]),
   ])
-  |> lusx.inline([
+  |> glui.style([
     case model.dark {
       True -> theme.dark()
       False -> theme.light()

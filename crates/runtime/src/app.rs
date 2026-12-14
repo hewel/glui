@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use gleam_ui_bytecode::{Content, Kind, Package, Program, Template};
-use gleam_ui_vm::{Value, Vm};
+use glui_bytecode::{Content, Kind, Package, Program, Template};
+use glui_vm::{Value, Vm};
 
 mod access;
 mod budget;
@@ -164,7 +164,7 @@ enum Change {
 struct App {
     namespace: String,
     permissions: Vec<String>,
-    symbols: gleam_ui_bytecode::Symbols,
+    symbols: glui_bytecode::Symbols,
     template: Rc<Template>,
     windows: Rc<()>,
     tools: tools::Tools,
@@ -191,7 +191,7 @@ struct App {
 pub(super) fn run(package: Package, dev: Option<crate::dev::Updates>) -> Result<()> {
     let effects = Effects::new(&package.namespace)?;
     let mut app = App::new(package, None, 1, effects, "main")?;
-    if dev.is_some() || std::env::var_os("GLEAM_UI_INSPECT").is_some() {
+    if dev.is_some() || std::env::var_os("GLUI_INSPECT").is_some() {
         app.enable_tools();
     }
     app.dev = dev;
@@ -207,7 +207,7 @@ pub(super) enum Headless<'a> {
 
 pub(super) fn headless(package: Package, path: Option<&Path>, mode: Headless<'_>) -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let storage = std::env::var_os("GLEAM_UI_SMOKE_DIR").map(std::path::PathBuf::from);
+    let storage = std::env::var_os("GLUI_SMOKE_DIR").map(std::path::PathBuf::from);
     let storage = storage.as_deref().unwrap_or(temp.path());
     let effects = Effects::at(&package.namespace, storage)?;
     smoke::run(
@@ -276,7 +276,7 @@ impl App {
         app.platform("window_id", key)?;
         app.platform(
             "motion",
-            if std::env::var_os("GLEAM_UI_REDUCED_MOTION").is_some_and(|v| v == "1") {
+            if std::env::var_os("GLUI_REDUCED_MOTION").is_some_and(|v| v == "1") {
                 "reduced"
             } else {
                 "full"
@@ -318,7 +318,7 @@ impl App {
             permissions: self.permissions.clone(),
             template: (*self.template).clone(),
             program: self.vm.program().clone(),
-            window: gleam_ui_bytecode::Window {
+            window: glui_bytecode::Window {
                 title: self.title.clone(),
                 width: self.size.0 as u16,
                 height: self.size.1 as u16,
@@ -762,7 +762,7 @@ impl App {
                 }
                 *self = next;
                 eprintln!(
-                    "Gleam UI: reloaded ({})",
+                    "Glui: reloaded ({})",
                     if compatible {
                         "model preserved"
                     } else {

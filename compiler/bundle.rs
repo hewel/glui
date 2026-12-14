@@ -3,7 +3,7 @@ use crate::{
     ast::{TypedCustomType, TypedFunction},
     type_::{Type, collapse_links},
 };
-use gleam_ui_bytecode::Symbols;
+use glui_bytecode::Symbols;
 use std::{
     collections::BTreeMap,
     fs,
@@ -61,11 +61,11 @@ pub(super) fn permissions(entry: &Module) -> Result<Vec<String>> {
         ) {
             return Err((
                 *location,
-                "Unknown Gleam UI permission. Check the native capabilities list.",
+                "Unknown Glui permission. Check the native capabilities list.",
             ));
         }
         if grants.contains(&name) {
-            return Err((*location, "Duplicate Gleam UI permission."));
+            return Err((*location, "Duplicate Glui permission."));
         }
         grants.push(name);
     }
@@ -122,7 +122,7 @@ pub(super) fn symbols(entry: &Module, modules: &[&Module], view: &TypedFunction)
     let line = 1 + prefix.bytes().filter(|&c| c == b'\n').count();
     Symbols {
         messages: lookup(1).map(names).unwrap_or_default(),
-        effects: definition(modules, "effect", "Effect")
+        effects: definition(modules, "glui/effect", "Effect")
             .map(names)
             .unwrap_or_default(),
         model_fields,
@@ -135,7 +135,7 @@ const LIMIT_ERROR: &str =
     "Embedded priv/ resources exceed 32 MiB, 4096 files or 32 folders of nesting.";
 
 pub(super) fn assets(root: &Utf8Path) -> Result<BTreeMap<String, Vec<u8>>, &'static str> {
-    let root = std::env::var_os("GLEAM_UI_PRIV_DIR")
+    let root = std::env::var_os("GLUI_PRIV_DIR")
         .map_or_else(|| root.as_std_path().join("priv"), PathBuf::from);
     let mut output = BTreeMap::new();
     match fs::symlink_metadata(&root) {

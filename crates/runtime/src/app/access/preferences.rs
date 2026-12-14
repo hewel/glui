@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 static LOCALE: LazyLock<String> = LazyLock::new(|| {
-    std::env::var("GLEAM_UI_LOCALE")
+    std::env::var("GLUI_LOCALE")
         .ok()
         .filter(|tag| !tag.trim().is_empty())
         .or_else(sys_locale::get_locale)
@@ -43,7 +43,7 @@ pub(in crate::app) fn is_rtl(locale: &str) -> bool {
 }
 
 static HIGH_CONTRAST: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var("GLEAM_UI_HIGH_CONTRAST")
+    std::env::var("GLUI_HIGH_CONTRAST")
         .ok()
         .and_then(|setting| match setting.to_ascii_lowercase().as_str() {
             "1" | "true" | "high" => Some(true),

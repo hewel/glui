@@ -1,8 +1,8 @@
 import gleam/float
 import gleam/int
 import gleam/list
-import ui/canvas as c
-import ui/motion
+import glui/canvas as c
+import glui/motion
 
 const landscape = motion.Rect(-132.0, -88.0, 264.0, 176.0)
 

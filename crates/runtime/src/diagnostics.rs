@@ -1,7 +1,7 @@
 use std::{fs, io::Write, time::SystemTime};
 
 pub(crate) fn report(namespace: &str, message: &str) {
-    eprintln!("Gleam UI: {message}");
+    eprintln!("Glui: {message}");
     write(namespace, "runtime");
 }
 
@@ -43,7 +43,7 @@ pub(crate) fn install() {
 // the application or stack locals are serialized. Use atomic replacement and
 // bounded retention even when a recurring timer repeatedly fails.
 fn write(namespace: &str, location: &str) {
-    let Some(dir) = std::env::var_os("GLEAM_UI_REPORT_DIR") else {
+    let Some(dir) = std::env::var_os("GLUI_REPORT_DIR") else {
         return;
     };
     let dir = std::path::Path::new(&dir);
@@ -59,6 +59,6 @@ fn write(namespace: &str, location: &str) {
         .as_secs();
     let record = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"application":namespace,"location":location,"time":time,"os":std::env::consts::OS,"arch":std::env::consts::ARCH});
     if writeln!(file, "{record}").is_ok() {
-        let _ = file.persist(dir.join(format!("gleam-ui-{}.json", time % 8)));
+        let _ = file.persist(dir.join(format!("glui-{}.json", time % 8)));
     }
 }

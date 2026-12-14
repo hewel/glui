@@ -1,17 +1,16 @@
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/data
-import ui/native
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/data
+import glui/native
 
 /// Native window title and initial size in logical pixels.
 pub const window = #("SQLite 工作台", 1100, 760)
@@ -311,21 +310,21 @@ fn move_page(
 }
 
 /// Render connection state, a native SQL editor, and bounded rows and columns.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     c.column([
       c.heading("SQLite 工作台", 1),
       muted("在应用沙箱中打开数据库，查询数据或执行单条 SQL 语句。"),
     ])
-      |> lusx.inline([s.gap(1)]),
+      |> glui.style([s.gap(1)]),
     connection_bar(model),
     query_editor(model),
     status_view(model),
     results_pane(model),
   ])
-  |> ui.role("main")
-  |> ui.prevent_close(busy(model))
-  |> lusx.inline([
+  |> glui.role("main")
+  |> glui.prevent_close(busy(model))
+  |> glui.style([
     theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
@@ -338,7 +337,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn connection_bar(model: Model) -> ui.Node(Msg) {
+fn connection_bar(model: Model) -> glui.Node(Msg) {
   case model.connection {
     Closed ->
       c.row([
@@ -352,22 +351,22 @@ fn connection_bar(model: Model) -> ui.Node(Msg) {
           change: Name,
           submit: Connect,
         )
-          |> lusx.inline([s.w(82), s.shrink(), s.min_w(32)]),
+          |> glui.style([s.w(82), s.shrink(), s.min_w(32)]),
         c.button("db-open", "打开数据库", c.Primary, busy(model), Connect),
         muted("新数据库会在首次成功写入时保存"),
       ])
-      |> lusx.inline([s.wrap(), s.gap(2)])
+      |> glui.style([s.wrap(), s.gap(2)])
     Open(database) ->
       c.row([
         c.badge("已连接", c.Success),
-        c.label(database) |> lusx.inline([s.truncate(), s.shrink(), s.min_w(0)]),
+        c.label(database) |> glui.style([s.truncate(), s.shrink(), s.min_w(0)]),
         c.spacer(),
         c.button("db-close", "断开连接", c.Secondary, busy(model), Disconnect),
       ])
   }
 }
 
-fn query_editor(model: Model) -> ui.Node(Msg) {
+fn query_editor(model: Model) -> glui.Node(Msg) {
   let unavailable = model.connection == Closed || busy(model)
   let runnable = can_run(model)
   c.card([
@@ -387,17 +386,17 @@ fn query_editor(model: Model) -> ui.Node(Msg) {
       change: Edit,
       submit: RunQuery,
     )
-      |> lusx.inline([s.h(20)]),
+      |> glui.style([s.h(20)]),
     c.button_group("执行 SQL", [
       c.button("db-query", "查询", c.Primary, !runnable, RunQuery),
       c.button("db-execute", "执行语句", c.Secondary, !runnable, RunStatement),
       muted("查询只读；建表与修改请用「执行语句」。分页查询请使用 ORDER BY。"),
     ]),
   ])
-  |> lusx.inline([s.p(3), s.gap(2)])
+  |> glui.style([s.p(3), s.gap(2)])
 }
 
-fn results_pane(model: Model) -> ui.Node(Msg) {
+fn results_pane(model: Model) -> glui.Node(Msg) {
   let content = case model.results {
     None ->
       c.column([
@@ -407,7 +406,7 @@ fn results_pane(model: Model) -> ui.Node(Msg) {
           Open(_) -> "运行查询后，结果会显示在这里。"
         }),
       ])
-      |> lusx.inline([s.gap(2)])
+      |> glui.style([s.gap(2)])
     Some(results) ->
       c.column([
         c.button_group("结果翻页", [
@@ -415,7 +414,7 @@ fn results_pane(model: Model) -> ui.Node(Msg) {
           muted(row_range(results)),
           case results.page.has_more && !next_offset(results) {
             True -> muted("已达到可浏览行数上限，请缩小查询范围。")
-            False -> ui.column([])
+            False -> glui.column([])
           },
           c.spacer(),
           c.button(
@@ -437,15 +436,15 @@ fn results_pane(model: Model) -> ui.Node(Msg) {
           column_controls(model, results),
           result_table(model, results),
         ])
-          |> lusx.inline([s.gap(2), s.grow()]),
+          |> glui.style([s.gap(2), s.grow()]),
         case model.sql == results.sql {
-          True -> ui.column([])
+          True -> glui.column([])
           False -> muted("当前显示上次查询的结果；翻页不会执行编辑器中的新语句。")
         },
       ])
-      |> lusx.inline([s.gap(1)])
+      |> glui.style([s.gap(1)])
   }
-  c.card([content]) |> lusx.inline([s.p(3), s.gap(2), s.grow(), s.min_h(20)])
+  c.card([content]) |> glui.style([s.p(3), s.gap(2), s.grow(), s.min_h(20)])
 }
 
 fn row_range(results: Results) -> String {
@@ -461,11 +460,11 @@ fn row_range(results: Results) -> String {
   }
 }
 
-fn column_controls(model: Model, results: Results) -> ui.Node(Msg) {
+fn column_controls(model: Model, results: Results) -> glui.Node(Msg) {
   let count = list.length(results.page.columns)
   let span = column_span(model.width)
   case count > span {
-    False -> ui.column([])
+    False -> glui.column([])
     True ->
       c.button_group("浏览结果列", [
         c.button(
@@ -495,7 +494,7 @@ fn column_controls(model: Model, results: Results) -> ui.Node(Msg) {
   }
 }
 
-fn result_table(model: Model, results: Results) -> ui.Node(Msg) {
+fn result_table(model: Model, results: Results) -> glui.Node(Msg) {
   let names =
     results.page.columns
     |> list.drop(model.column)
@@ -511,7 +510,7 @@ fn result_table(model: Model, results: Results) -> ui.Node(Msg) {
       data.Column(int.to_string(index), title, width, fn(row) {
         case list.first(list.drop(row, index)) {
           Ok(value) -> cell(value)
-          Error(_) -> ui.text("")
+          Error(_) -> glui.text("")
         }
       })
     })
@@ -520,11 +519,11 @@ fn result_table(model: Model, results: Results) -> ui.Node(Msg) {
       data.Row(int.to_string(results.offset + position), row)
     })
   data.table("db-results", columns, rows)
-  |> ui.label("SQLite 查询结果表")
-  |> lusx.inline([s.h_px(int.max(124, model.height - 464))])
+  |> glui.label("SQLite 查询结果表")
+  |> glui.style([s.h_px(int.max(124, model.height - 464))])
 }
 
-fn cell(value: effect.SqlValue) -> ui.Node(Msg) {
+fn cell(value: effect.SqlValue) -> glui.Node(Msg) {
   let #(text, styles) = case value {
     effect.SqlNull -> #("NULL", [s.text_token("muted")])
     effect.SqlInt(number) -> #(int.to_string(number), [s.align_right()])
@@ -540,22 +539,22 @@ fn cell(value: effect.SqlValue) -> ui.Node(Msg) {
       [s.text_token("muted")],
     )
   }
-  c.text(text) |> lusx.inline([s.truncate(), s.text_px(14), ..styles])
+  c.text(text) |> glui.style([s.truncate(), s.text_px(14), ..styles])
 }
 
-fn status_view(model: Model) -> ui.Node(Msg) {
+fn status_view(model: Model) -> glui.Node(Msg) {
   case model.status {
-    Ready(text) | Busy(text) -> muted(text) |> ui.role("status")
+    Ready(text) | Busy(text) -> muted(text) |> glui.role("status")
     Failed(text) ->
       c.row([
-        c.label("操作失败") |> lusx.inline([s.text_token("danger")]),
-        c.text(text) |> lusx.inline([s.min_w(0), s.grow(), s.text_wrap()]),
+        c.label("操作失败") |> glui.style([s.text_token("danger")]),
+        c.text(text) |> glui.style([s.min_w(0), s.grow(), s.text_wrap()]),
       ])
-      |> ui.role("alert")
-      |> lusx.inline([s.items_start()])
+      |> glui.role("alert")
+      |> glui.style([s.items_start()])
   }
 }
 
-fn muted(text: String) -> ui.Node(msg) {
-  c.text(text) |> lusx.inline([s.text_px(13), s.text_token("muted")])
+fn muted(text: String) -> glui.Node(msg) {
+  c.text(text) |> glui.style([s.text_px(13), s.text_token("muted")])
 }

@@ -43,7 +43,7 @@ impl Renderer {
             #[cfg(feature = "gpu")]
             transparent,
             #[cfg(feature = "gpu")]
-            prefer_gpu: std::env::var("GLEAM_UI_RENDERER").as_deref() != Ok("cpu"),
+            prefer_gpu: std::env::var("GLUI_RENDERER").as_deref() != Ok("cpu"),
         }
     }
 
@@ -85,7 +85,7 @@ impl Renderer {
                 self.backend = Some(Backend::Gpu(gpu));
                 return Ok(());
             }
-            eprintln!("Gleam UI: hardware GPU unavailable, using CPU rendering");
+            eprintln!("Glui: hardware GPU unavailable, using CPU rendering");
             self.prefer_gpu = false;
         } else {
             prepare();
@@ -130,7 +130,7 @@ impl Renderer {
                 return Ok(());
             }
             // Only repeat painting, never input processing or Gleam updates.
-            eprintln!("Gleam UI: GPU rendering failed, switching to CPU rendering");
+            eprintln!("Glui: GPU rendering failed, switching to CPU rendering");
             self.prefer_gpu = false;
             self.backend = None;
             if let Some(window) = self.window.take() {

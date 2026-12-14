@@ -25,7 +25,7 @@ pub(super) fn start(command: Command, parent: Option<&Arc<Cancellation>>) -> Out
     // No VM state crosses this boundary; discarding the pending job abandons its
     // reply, and a process-wide slot prevents repeated reloads opening more dialogs.
     thread::Builder::new()
-        .name("gleam-ui-platform".into())
+        .name("glui-platform".into())
         .spawn(move || {
             if !scope.cancelled() {
                 let result = match command {

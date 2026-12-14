@@ -1,12 +1,11 @@
 import todos/controls
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/int
 import gleam/string
-import lusx
-import lusx/style as s
+import glui/style as s
 import todos/task_store
-import ui
-import ui/components as c
+import glui
+import glui/components as c
 
 pub type Model {
   Closed
@@ -74,15 +73,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), List(String)) {
   }
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   case model {
     Closed ->
       controls.text_action("从网址导入", Open, 22)
-      |> ui.id("import")
-      |> lusx.inline([s.align_right()])
+      |> glui.id("import")
+      |> glui.style([s.align_right()])
     Editing(url, error) ->
-      ui.column([
-        ui.row([
+      glui.column([
+        glui.row([
           c.input(
             "address",
             "任务列表网址",
@@ -93,25 +92,25 @@ pub fn view(model: Model) -> ui.Node(Msg) {
             change: Address,
             submit: Fetch,
           )
-            |> lusx.inline([s.w(81)]),
+            |> glui.style([s.w(81)]),
           controls.action("导入", Fetch, 20, True),
           controls.quiet("取消", Close, 19),
         ])
-          |> lusx.inline([s.items_center(), s.gap(2)]),
+          |> glui.style([s.items_center(), s.gap(2)]),
         case error {
           "" ->
-            ui.text("导入 JSON 字符串数组，保留现有任务。")
-            |> lusx.inline([s.text_token("muted"), s.text_px(14)])
+            glui.text("导入 JSON 字符串数组，保留现有任务。")
+            |> glui.style([s.text_token("muted"), s.text_px(14)])
           _ ->
-            ui.text(error)
-            |> ui.role("alert")
-            |> lusx.inline([s.text_token("danger"), s.text_px(14)])
+            glui.text(error)
+            |> glui.role("alert")
+            |> glui.style([s.text_token("danger"), s.text_px(14)])
         },
       ])
-      |> lusx.inline([s.start(), s.gap(2)])
+      |> glui.style([s.start(), s.gap(2)])
     Fetching(_) ->
-      ui.row([
-        ui.text("正在获取任务…") |> lusx.inline([s.start(), s.w(104)]),
+      glui.row([
+        glui.text("正在获取任务…") |> glui.style([s.start(), s.w(104)]),
         controls.quiet("取消", Close, 20),
       ])
   }

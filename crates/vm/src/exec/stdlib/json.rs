@@ -3,7 +3,7 @@ use anyhow::{Result, bail, ensure};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
-// These tags follow the public declaration in ui/json.gleam.
+// These tags follow the public declaration in glui/json.gleam.
 const NULL: u16 = 0;
 const BOOL: u16 = 1;
 const INT: u16 = 2;

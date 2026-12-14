@@ -1,5 +1,5 @@
-use gleam_ui_bytecode::StyleRule;
-use gleam_ui_vm::Value;
+use glui_bytecode::StyleRule;
+use glui_vm::Value;
 use kurbo::Point;
 
 use super::*;
@@ -13,7 +13,7 @@ impl Painter {
 }
 
 fn node(id: NodeId, kind: Kind, parent: Option<usize>, properties: &[(&str, i64)]) -> Node {
-    let mut style = gleam_ui_bytecode::Style::default();
+    let mut style = glui_bytecode::Style::default();
     for &(field, value) in properties {
         style
             .property(StyleRule::default(), field, [value, 0, 0, 0])
@@ -41,7 +41,7 @@ fn press_feedback_only_tints_controls_without_an_active_style() {
 
     let mut renderer = VelloCpuImageRenderer::new(40, 40);
     let mut press = |mut target: Node, authored: bool| {
-        let mut style = gleam_ui_bytecode::Style::default();
+        let mut style = glui_bytecode::Style::default();
         let base = StyleRule::default();
         style
             .property(base, "background", [0xffffff, 0, 0, 0])
@@ -214,7 +214,7 @@ fn scrollbar_respects_sibling_occlusion_and_modal_scope() {
 
 #[test]
 fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
-    let mut raw = gleam_ui_bytecode::Style::default();
+    let mut raw = glui_bytecode::Style::default();
     let base = StyleRule::default();
     for (name, n) in [
         ("width", 20),
@@ -227,14 +227,14 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
     }
     raw.shadow_layer(
         base,
-        gleam_ui_bytecode::Utility::InsetShadow,
+        glui_bytecode::Utility::InsetShadow,
         [-100, 0, 50, 10],
         255,
     )
     .unwrap();
     raw.shadow_layer(
         base,
-        gleam_ui_bytecode::Utility::Outset,
+        glui_bytecode::Utility::Outset,
         [-2, 0, 3, -2],
         255,
     )
@@ -243,7 +243,7 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
     raw.property(focus, "ring", [3, 18, 255, 0]).unwrap();
     raw.shadow_layer(
         base.and("active", 0).unwrap(),
-        gleam_ui_bytecode::Utility::Outset,
+        glui_bytecode::Utility::Outset,
         [-19, 0, 3, 2],
         255,
     )
@@ -298,7 +298,7 @@ fn main_axis_start_does_not_collapse_stretched_cards_or_clip_natural_text() {
     painter.prepare(&scene, (800, 400), 1.0);
     assert_eq!(painter.rect(3).unwrap().width(), 400.0);
     assert_eq!(painter.rect(4).unwrap().x1, 800.0);
-    scene.nodes[0].style = gleam_ui_bytecode::Style::default().into();
+    scene.nodes[0].style = glui_bytecode::Style::default().into();
     painter.invalidate(1);
     painter.prepare(&scene, (800, 400), 1.0);
     let text = painter.nodes[&5].label.as_ref().unwrap().visible();
@@ -459,7 +459,7 @@ fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
 fn responsive_grid_uses_logical_width_and_transformed_hit_geometry() {
     let child = |id| node(id, Kind::Button, Some(0), &[("width", 32), ("height", 20)]);
     let mut root = node(1, Kind::Column, None, &[]);
-    let mut style = gleam_ui_bytecode::Style::default();
+    let mut style = glui_bytecode::Style::default();
     style
         .property(StyleRule::default(), "layout", [1, 0, 0, 0])
         .unwrap();
@@ -478,7 +478,7 @@ fn responsive_grid_uses_logical_width_and_transformed_hit_geometry() {
     let (first, second) = (painter.rect(2).unwrap(), painter.rect(3).unwrap());
     assert_eq!(first.y0, second.y0);
     assert!(first.x1 <= second.x0);
-    let mut translated = gleam_ui_bytecode::Style::default();
+    let mut translated = glui_bytecode::Style::default();
     translated
         .property(StyleRule::default(), "width", [32, 0, 0, 0])
         .unwrap();
@@ -530,7 +530,7 @@ fn local_transform_can_bring_an_overflowing_child_back_into_view() {
 #[test]
 fn hover_visual_change_respects_the_prepared_logical_viewport() {
     let mut responsive = node(3, Kind::Button, Some(0), &[]);
-    let mut style = gleam_ui_bytecode::Style::default();
+    let mut style = glui_bytecode::Style::default();
     for (field, value) in [("width", 20), ("height", 20)] {
         style
             .property(StyleRule::default(), field, [value, 0, 0, 0])
@@ -590,14 +590,14 @@ fn hover_visual_change_respects_the_prepared_logical_viewport() {
 fn hover_ink_reaches_nested_text_and_focus_visible_changes_its_layout() {
     let mut card = node(2, Kind::Column, Some(0), &[]);
     card.click = Some(Value::Int(0));
-    let mut card_style = gleam_ui_bytecode::Style::default();
+    let mut card_style = glui_bytecode::Style::default();
     let hover = StyleRule::default().and("hover", 0).unwrap();
     card_style
         .property(hover, "text_color", [0xc03142, 0, 0, 0])
         .unwrap();
     card.style = card_style.into();
     let mut caption = node(4, Kind::Button, Some(2), &[]);
-    let mut caption_style = gleam_ui_bytecode::Style::default();
+    let mut caption_style = glui_bytecode::Style::default();
     let focus_visible = StyleRule::default().and("focus_visible", 0).unwrap();
     caption_style
         .property(focus_visible, "text_size", [32, 0, 0, 0])
@@ -641,7 +641,7 @@ fn hover_ink_reaches_nested_text_and_focus_visible_changes_its_layout() {
 #[test]
 fn interaction_layout_updates_stacked_child_hits() {
     let mut root = node(1, Kind::Column, None, &[]);
-    let mut style = gleam_ui_bytecode::Style::default();
+    let mut style = glui_bytecode::Style::default();
     let hover = StyleRule::default().and("hover", 0).unwrap();
     style
         .property(StyleRule::default(), "start", [0; 4])

@@ -1,9 +1,8 @@
 import gleam/int
-import lusx
-import lusx/style as s
-import ui
+import glui/style as s
+import glui
 
-pub const window = #("Gleam · Counter", 420, 300)
+pub const window = #("Glui · Counter", 420, 300)
 
 pub type Model {
   Model(count: Int)
@@ -27,16 +26,16 @@ pub fn update(model: Model, message: Msg) -> Model {
   }
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
-  ui.column([
-    ui.text("计数器")
-      |> lusx.inline([s.text_px(18), s.text_color(0xc3c6cf)]),
-    ui.text(int.to_string(model.count))
-      |> lusx.inline([s.text_px(80), s.text_color(0xe2e2e9), s.h(26)]),
-    ui.row([
-      ui.button("减少")
-        |> ui.on_click(Decrement)
-        |> lusx.inline([
+pub fn view(model: Model) -> glui.Node(Msg) {
+  glui.column([
+    glui.text("计数器")
+      |> glui.style([s.text_px(18), s.text_color(0xc3c6cf)]),
+    glui.text(int.to_string(model.count))
+      |> glui.style([s.text_px(80), s.text_color(0xe2e2e9), s.h(26)]),
+    glui.row([
+      glui.button("减少")
+        |> glui.on_click(Decrement)
+        |> glui.style([
           s.w(25),
           s.h(12),
           s.rounded_px(16),
@@ -45,9 +44,9 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           s.bg(0x3c4759),
           s.hover([s.bg(0x515f75)]),
         ]),
-      ui.button("归零")
-        |> ui.on_click(Reset)
-        |> lusx.inline([
+      glui.button("归零")
+        |> glui.on_click(Reset)
+        |> glui.style([
           s.w(25),
           s.h(12),
           s.rounded_px(16),
@@ -56,9 +55,9 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           s.bg(0x3c4759),
           s.hover([s.bg(0x515f75)]),
         ]),
-      ui.button("增加")
-        |> ui.on_click(Increment)
-        |> lusx.inline([
+      glui.button("增加")
+        |> glui.on_click(Increment)
+        |> glui.style([
           s.w(25),
           s.h(12),
           s.rounded_px(16),
@@ -68,7 +67,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           s.hover([s.bg(0xc3dbff)]),
         ]),
     ])
-      |> lusx.inline([s.gap(3)]),
+      |> glui.style([s.gap(3)]),
   ])
-  |> lusx.inline([s.p(6), s.gap(5), s.bg(0x111318)])
+  |> glui.style([s.p(6), s.gap(5), s.bg(0x111318)])
 }

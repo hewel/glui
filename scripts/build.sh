@@ -45,7 +45,7 @@ case "$mode" in
         fi
         project=$(CDPATH= cd -- "$project" && pwd -P)
         if [ "$project" = "$root/examples" ]; then
-            export GLEAM_UI_BUILD_OUTPUT="$root/build"
+            export GLUI_BUILD_OUTPUT="$root/build"
             # An explicit entry would disable SDK scenario discovery.
             if [ -z "$entry" ] && [ "$mode" != test ]; then
                 entry=todos
@@ -74,7 +74,7 @@ verify_archive() {
     [ "${actual%% *}" = "$checksum" ] || { echo "Gleam archive SHA-256 mismatch: $1" >&2; exit 1; }
 }
 mkdir -p build
-work=$(mktemp -d "$root/build/gleam-app.XXXXXX")
+work=$(mktemp -d "$root/build/glui-app.XXXXXX")
 lockdir=
 cleanup() {
     [ -z "$lockdir" ] || rmdir "$lockdir"
@@ -87,12 +87,12 @@ compiler_profile=debug
 if [ "$mode" = --sdk ]; then compiler_profile=release; fi
 if [ "$mode" = toolchain ]; then
     compiler=
-elif [ -n "${GLEAM_UI_COMPILER:-}" ] && [ "$mode" != --sdk ]; then
-    compiler=$GLEAM_UI_COMPILER
+elif [ -n "${GLUI_COMPILER:-}" ] && [ "$mode" != --sdk ]; then
+    compiler=$GLUI_COMPILER
     case "$compiler" in /*|[A-Za-z]:*) ;; *) compiler="$caller/$compiler" ;; esac
     [ -x "$compiler" ] || { echo "Missing executable compiler: $compiler" >&2; exit 1; }
 else
-    read -r version checksum < "${GLEAM_UI_COMPILER_LOCK:-compiler/gleam.lock}"
+    read -r version checksum < "${GLUI_COMPILER_LOCK:-compiler/gleam.lock}"
     case "$version" in ''|*[!0-9.]*) echo 'Invalid Gleam release version' >&2; exit 2 ;; esac
     case "$checksum" in *[!0-9a-f]*) usage ;; esac
     [ "${#checksum}" = 64 ] || usage
@@ -110,7 +110,7 @@ else
     fi
     sha256 compiler/gleam.patch > "$work/stamp"
     printf '%s\n' "$checksum" >> "$work/stamp"
-    if ! cmp -s "$work/stamp" "$fork/.vm-patch"; then
+    if ! cmp -s "$work/stamp" "$fork/.glui-patch"; then
         if [ ! -f "$archive" ]; then
             curl -fLsS --retry 2 "https://codeload.github.com/gleam-lang/gleam/tar.gz/refs/tags/v$version" -o "$work/gleam.tar.gz"
             verify_archive "$work/gleam.tar.gz"
@@ -123,14 +123,14 @@ else
         patch --quiet -p1 -F0 -t -N -d "$work/fork" < compiler/gleam.patch
         pass="$work/fork/compiler-core/src/build/project_compiler"
         mkdir -p "$pass"
-        if [ "$host_os" != windows ]; then ln -s ../../../../../../compiler "$pass/native_ui"; fi
-        mv "$work/stamp" "$work/fork/.vm-patch"
+        if [ "$host_os" != windows ]; then ln -s ../../../../../../compiler "$pass/glui"; fi
+        mv "$work/stamp" "$work/fork/.glui-patch"
         if [ -d "$fork" ]; then mv "$fork" "$work/old"; fi
         mv "$work/fork" "$fork"
     fi
     if [ "$host_os" = windows ]; then
         # Git Bash does not create real symlinks on a default Windows account.
-        pass="$fork/compiler-core/src/build/project_compiler/native_ui"
+        pass="$fork/compiler-core/src/build/project_compiler/glui"
         rm -rf "$pass"
         mkdir -p "$pass"
         cp -R compiler/. "$pass/"
@@ -187,19 +187,19 @@ if [ "$mode" = --check ]; then
     for file in "$project"/build/packages/*.config_fingerprint; do
         if [ -f "$file" ] && [ ! -L "$file" ]; then cp -p "$file" "$stage/build/packages/"; fi
     done
-    unset GLEAM_UI_DEV
-    (cd "$stage" && GLEAM_UI_ENTRY="$entry" GLEAM_UI_PRIV_DIR="$base/priv" "$compiler" check)
+    unset GLUI_DEV
+    (cd "$stage" && GLUI_ENTRY="$entry" GLUI_PRIV_DIR="$base/priv" "$compiler" check)
     exit 0
 fi
 
 build_runtime() {
-    set -- build --locked --quiet --bin gleam-ui
-    if [ "${GLEAM_UI_GPU:-1}" = 0 ]; then set -- "$@" --no-default-features; fi
+    set -- build --locked --quiet --bin glui
+    if [ "${GLUI_GPU:-1}" = 0 ]; then set -- "$@" --no-default-features; fi
     if [ "$profile" = release ]; then set -- "$@" --release; fi
     cargo "$@"
 }
 build_runtime
-runtime="${CARGO_TARGET_DIR:-$root/target}/$profile/gleam-ui$suffix"
+runtime="${CARGO_TARGET_DIR:-$root/target}/$profile/glui$suffix"
 case "$runtime" in /*|[A-Za-z]:*) ;; *) runtime="$root/$runtime" ;; esac
 cleanup
 trap - EXIT INT TERM
@@ -207,5 +207,5 @@ cd "$caller"
 if [ "$mode" = --sdk ]; then
     exec sh "$root/scripts/stage-sdk.sh" "$1" "$root" "$runtime" "$compiler" "$host_os-$host_arch" "$suffix"
 fi
-export GLEAM_UI_REPO="$root" GLEAM_UI_COMPILER="$compiler"
+export GLUI_REPO="$root" GLUI_COMPILER="$compiler"
 exec "$runtime" --sdk "$mode" "$@"

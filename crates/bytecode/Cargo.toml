@@ -1,5 +1,5 @@
 [package]
-name = "gleam-ui-bytecode"
+name = "glui-bytecode"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

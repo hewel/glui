@@ -1,14 +1,13 @@
-import effect
+import glui/effect
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/gestures as g
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/gestures as g
 
 /// Title and initial size of the independent Kanban example.
 pub const window = #("任务看板", 1180, 720)
@@ -287,11 +286,11 @@ fn place(model: Model, id: Int, target: Target) -> Model {
 }
 
 /// Render the draggable board and a keyboard-operable detail pane.
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let columns = list.map(model.lanes, fn(lane) { lane_view(model, lane) })
   let board = case model.width < 674 {
     True -> c.column(columns)
-    False -> ui.row(columns) |> lusx.inline([s.gap(3), s.stretch()])
+    False -> glui.row(columns) |> glui.style([s.gap(3), s.stretch()])
   }
   let content = case model.width < 1000 {
     True -> c.column([board, inspector(model)])
@@ -312,7 +311,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       c.heading("任务看板", 1),
       c.button("reset-board", "恢复初始顺序", c.Secondary, False, Reset),
     ])
-      |> lusx.inline([s.between(), s.wrap()]),
+      |> glui.style([s.between(), s.wrap()]),
     secondary("拖动卡片到另一张卡片上方，或放到列末尾。"),
     content,
     c.divider(),
@@ -320,10 +319,10 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       "" -> "通过 Tab 选中卡片；上下键改序，左右键换列。"
       notice -> notice
     })
-      |> ui.role("status"),
+      |> glui.role("status"),
   ])
-  |> ui.role("main")
-  |> lusx.inline([
+  |> glui.role("main")
+  |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
     s.scroll(),
@@ -336,7 +335,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn lane_view(model: Model, lane: Lane) -> ui.Node(Msg) {
+fn lane_view(model: Model, lane: Lane) -> glui.Node(Msg) {
   let tail = Target(lane.stage, None)
   let append_text = case lane.cards {
     [] -> "将卡片移到此列"
@@ -344,9 +343,9 @@ fn lane_view(model: Model, lane: Lane) -> ui.Node(Msg) {
   }
   let append =
     c.row([secondary(append_text)])
-    |> ui.id("append-" <> stage_id(lane.stage))
+    |> glui.id("append-" <> stage_id(lane.stage))
     |> g.drop_target(fn(event) { Drop(tail, event) })
-    |> lusx.inline([
+    |> glui.style([
       s.center(),
       s.h(10),
       s.rounded_px(8),
@@ -357,19 +356,19 @@ fn lane_view(model: Model, lane: Lane) -> ui.Node(Msg) {
       c.heading(title(lane.stage), 3),
       c.badge(int.to_string(list.length(lane.cards)), tone(lane.stage)),
     ])
-      |> lusx.inline([s.between()]),
-    ui.keyed_list(items: lane.cards, key: key, render: fn(card) {
+      |> glui.style([s.between()]),
+    glui.keyed_list(items: lane.cards, key: key, render: fn(card) {
       card_view(model, lane.stage, card)
     })
-      |> lusx.inline([s.gap(2), s.stretch()]),
+      |> glui.style([s.gap(2), s.stretch()]),
     append,
   ])
-  |> ui.role("group")
-  |> ui.label(title(lane.stage))
-  |> lusx.inline([s.gap(3), s.grow(), s.basis_px(0), s.min_w(0)])
+  |> glui.role("group")
+  |> glui.label(title(lane.stage))
+  |> glui.style([s.gap(3), s.grow(), s.basis_px(0), s.min_w(0)])
 }
 
-fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
+fn card_view(model: Model, stage: Stage, card: Card) -> glui.Node(Msg) {
   let target = Target(stage, Some(card.id))
   let selected = model.selected == Some(card.id)
   let moving = model.dragging == Some(card.id)
@@ -380,17 +379,17 @@ fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
     _, _, _ -> target_styles(False)
   }
   c.column([
-    c.label(card.title) |> lusx.inline([s.text_wrap()]),
+    c.label(card.title) |> glui.style([s.text_wrap()]),
     secondary(card.description),
   ])
-  |> ui.role("button")
-  |> ui.label(card.title)
-  |> ui.tab_index(0)
-  |> ui.selected(selected)
-  |> ui.focus(model.refocus == Some(card.id))
-  |> ui.on("focus", fn(_) { Select(card.id) })
-  |> ui.on("click", fn(_) { Select(card.id) })
-  |> ui.listen("key_down", False, fn(chord) {
+  |> glui.role("button")
+  |> glui.label(card.title)
+  |> glui.tab_index(0)
+  |> glui.selected(selected)
+  |> glui.focus(model.refocus == Some(card.id))
+  |> glui.on("focus", fn(_) { Select(card.id) })
+  |> glui.on("click", fn(_) { Select(card.id) })
+  |> glui.listen("key_down", False, fn(chord) {
     case chord {
       "ArrowUp" -> #(Move(card.id, Earlier), True)
       "ArrowDown" -> #(Move(card.id, Later), True)
@@ -399,10 +398,10 @@ fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
       _ -> #(Idle, False)
     }
   })
-  |> ui.attr("cursor", "grab")
+  |> glui.attr("cursor", "grab")
   |> g.drag_source(card_id(card.id), fn(event) { Drag(card.id, event) })
   |> g.drop_target(fn(event) { Drop(target, event) })
-  |> lusx.inline([
+  |> glui.style([
     s.p(3),
     s.min_h(16),
     s.gap(1),
@@ -422,7 +421,7 @@ fn target_styles(active: Bool) -> List(s.Style) {
   }
 }
 
-fn inspector(model: Model) -> ui.Node(Msg) {
+fn inspector(model: Model) -> glui.Node(Msg) {
   let detail = case model.selected {
     Some(id) -> locate(model.lanes, id)
     None -> Error(Nil)
@@ -466,7 +465,7 @@ fn move_button(
   direction: Direction,
   control: String,
   label: String,
-) -> ui.Node(Msg) {
+) -> glui.Node(Msg) {
   c.button(
     control,
     label,
@@ -476,7 +475,7 @@ fn move_button(
   )
 }
 
-fn secondary(text: String) -> ui.Node(msg) {
+fn secondary(text: String) -> glui.Node(msg) {
   c.text(text)
-  |> lusx.inline([s.text_px(14), s.text_wrap(), s.text_token("muted")])
+  |> glui.style([s.text_px(14), s.text_wrap(), s.text_token("muted")])
 }

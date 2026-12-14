@@ -1,6 +1,6 @@
 use super::{Captures, Closure, Metadata, Sequence, VALUE_DEPTH_LIMIT, Value};
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_bytecode::{Binary, Function, Id, Op, Program, Reg};
+use glui_bytecode::{Binary, Function, Id, Op, Program, Reg};
 use std::rc::Rc;
 
 mod bits;

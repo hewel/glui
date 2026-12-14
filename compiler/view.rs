@@ -11,7 +11,7 @@ use crate::{
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
-use gleam_ui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
+use glui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
 use num_traits::ToPrimitive;
 
 /// Partial evaluation is an optimization, not a grammar for application code.
@@ -77,15 +77,15 @@ struct Layers<'a> {
 fn modifier(module: &str, name: &str) -> bool {
     matches!(
         (module, name),
-        ("lusx", "inline") | ("ui", "Styled" | "on_click" | "OnClick")
+        ("glui", "style" | "Styled" | "on_click" | "OnClick")
     )
 }
 
 impl<'a> Layers<'a> {
     fn push(&mut self, module: &str, name: &str, arg: &'a Expr) -> Option<()> {
         match (module, name) {
-            ("lusx", "inline") | ("ui", "Styled") => self.styles.push(arg),
-            ("ui", "on_click" | "OnClick") if self.click.is_none() => self.click = Some(arg),
+            ("glui", "style" | "Styled") => self.styles.push(arg),
+            ("glui", "on_click" | "OnClick") if self.click.is_none() => self.click = Some(arg),
             _ => return None,
         }
         Some(())
@@ -175,7 +175,7 @@ impl<'a> View<'a> {
         let mut input = None;
         let mut placeholder = String::new();
         let kind = match call(base) {
-            Some(("ui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
+            Some(("glui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
                 let Some(items) = list(&arg.value) else {
                     return Ok(self.fragment(expr, parent));
                 };
@@ -186,7 +186,7 @@ impl<'a> View<'a> {
                     Kind::Column
                 }
             }
-            Some(("ui", name @ ("text" | "Text" | "button" | "Button"), [arg])) => {
+            Some(("glui", name @ ("text" | "Text" | "button" | "Button"), [arg])) => {
                 label = Some(&arg.value);
                 if matches!(name, "text" | "Text") {
                     Kind::Text
@@ -194,7 +194,7 @@ impl<'a> View<'a> {
                     Kind::Button
                 }
             }
-            Some(("ui", "input" | "Input", [text, hint, change, submit])) if click.is_none() => {
+            Some(("glui", "input" | "Input", [text, hint, change, submit])) if click.is_none() => {
                 let Some(Static::Text(value)) = evaluator.evaluate(&hint.value) else {
                     return Ok(self.fragment(expr, parent));
                 };
@@ -212,7 +212,7 @@ impl<'a> View<'a> {
         if matches!(kind, Kind::Button | Kind::Input) != click.is_some() {
             return Err((
                 expr.location(),
-                "Each button needs exactly one ui.on_click.",
+                "Each button needs exactly one glui.on_click.",
             ));
         }
         let text = match label.and_then(|expr| evaluator.evaluate(expr)) {
@@ -314,7 +314,7 @@ impl<'a> Evaluator<'a> {
     fn new(modules: &[&'a Module]) -> Self {
         let functions = modules
             .iter()
-            .filter(|m| matches!(m.name.as_str(), "lusx/style" | "lusx/theme"))
+            .filter(|m| matches!(m.name.as_str(), "glui/style" | "glui/theme"))
             .flat_map(|m| {
                 m.ast.definitions.functions.iter().filter_map(|f| {
                     let (_, name) = f.name.as_ref()?;
@@ -384,7 +384,7 @@ impl<'a> Evaluator<'a> {
                     variant_index,
                     arity: 0,
                     ..
-                } if module == "lusx/style" => {
+                } if module == "glui/style" => {
                     Static::Style(Utility::get(*variant_index)?, Rc::from([]))
                 }
                 _ => return None,
@@ -401,7 +401,7 @@ impl<'a> Evaluator<'a> {
                     variant_index,
                     arity: 0,
                     ..
-                } if module_name == "lusx/style" => {
+                } if module_name == "glui/style" => {
                     Static::Style(Utility::get(*variant_index)?, Rc::from([]))
                 }
                 _ => return None,
@@ -426,7 +426,7 @@ impl<'a> Evaluator<'a> {
                     return self.expr(body, &args, depth, remaining);
                 }
                 let (module, name, args) = call(expr)?;
-                if module != "lusx/style" {
+                if module != "glui/style" {
                     return None;
                 }
                 let tag = Utility::ABI

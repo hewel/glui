@@ -1,16 +1,15 @@
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import lusx
-import lusx/style as s
-import lusx/theme
-import subscription
-import ui
-import ui/components as c
-import ui/native
-import ui/window as desktop
+import glui/style as s
+import glui/theme
+import glui/subscription
+import glui
+import glui/components as c
+import glui/native
+import glui/window as desktop
 
 pub const window = #("桌面工作台", 860, 730)
 
@@ -248,10 +247,10 @@ fn support(display: Option(desktop.Display)) -> String {
   }
 }
 
-fn status(model: Model) -> ui.Node(Msg) {
+fn status(model: Model) -> glui.Node(Msg) {
   c.text(model.status)
-  |> ui.role("status")
-  |> lusx.inline([
+  |> glui.role("status")
+  |> glui.style([
     s.text_wrap(),
     case model.warning {
       True -> s.text_token("danger")
@@ -260,35 +259,35 @@ fn status(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn quiet(id: String, label: String, message: Msg) -> ui.Node(Msg) {
+fn quiet(id: String, label: String, message: Msg) -> glui.Node(Msg) {
   c.button(id, label, c.Quiet, False, message)
 }
 
-fn titlebar(model: Model) -> ui.Node(Msg) {
+fn titlebar(model: Model) -> glui.Node(Msg) {
   c.row([
     c.row([c.label(title(model.id)), c.spacer()])
       |> desktop.drag_region()
-      |> lusx.inline([s.grow(), s.h_px(48), s.px(3)]),
+      |> glui.style([s.grow(), s.h_px(48), s.px(3)]),
     quiet("minimize", "最小化", Minimize),
     quiet("maximize", "最大化 / 还原", Maximize),
     quiet("close", "关闭", Close),
   ])
-  |> lusx.inline([s.gap(1), s.px(3), s.bg_token("subtle")])
+  |> glui.style([s.gap(1), s.px(3), s.bg_token("subtle")])
 }
 
-fn selection(files: List(String)) -> ui.Node(Msg) {
+fn selection(files: List(String)) -> glui.Node(Msg) {
   case files {
-    [] -> c.text("未选择文件") |> lusx.inline([s.text_token("muted")])
-    [first, ..] -> c.text(first) |> lusx.inline([s.text_wrap()])
+    [] -> c.text("未选择文件") |> glui.style([s.text_token("muted")])
+    [first, ..] -> c.text(first) |> glui.style([s.text_wrap()])
   }
 }
 
-fn main_content(model: Model) -> ui.Node(Msg) {
+fn main_content(model: Model) -> glui.Node(Msg) {
   c.column([
     c.column([
       c.heading("桌面工作台", 1),
       c.text(support(model.display))
-        |> lusx.inline([s.text_token("muted"), s.text_wrap()]),
+        |> glui.style([s.text_token("muted"), s.text_wrap()]),
       c.button_group("窗口操作", [
         c.button("open-preview", "打开透明预览", c.Primary, False, Open("preview")),
         c.button(
@@ -325,8 +324,8 @@ fn main_content(model: Model) -> ui.Node(Msg) {
         quiet("paste", "读取剪贴板", Paste),
       ]),
       case model.clipboard {
-        "" -> ui.row([])
-        text -> c.text(text) |> lusx.inline([s.text_wrap()])
+        "" -> glui.row([])
+        text -> c.text(text) |> glui.style([s.text_wrap()])
       },
       status(model),
     ]),
@@ -355,7 +354,7 @@ fn main_content(model: Model) -> ui.Node(Msg) {
       c.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
     ]),
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.grow(),
     s.shrink(),
     s.scroll(),
@@ -365,29 +364,29 @@ fn main_content(model: Model) -> ui.Node(Msg) {
   ])
 }
 
-fn child_content(model: Model) -> ui.Node(Msg) {
+fn child_content(model: Model) -> glui.Node(Msg) {
   c.column([
     c.heading(title(model.id), 1),
     c.text(case model.id {
       "preview" -> "此窗口的圆角外侧应显示桌面或后方窗口。"
       _ -> "此窗口使用系统标题栏，与主窗口各自保存大小与位置。"
     })
-      |> lusx.inline([s.text_wrap()]),
+      |> glui.style([s.text_wrap()]),
     c.text(support(model.display))
-      |> lusx.inline([s.text_token("muted"), s.text_wrap()]),
+      |> glui.style([s.text_token("muted"), s.text_wrap()]),
     c.divider(),
     c.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
     quiet("child-close", "关闭此窗口", Close),
     case model.files {
-      [] -> ui.row([])
+      [] -> glui.row([])
       _ -> selection(model.files)
     },
     status(model),
   ])
-  |> lusx.inline([s.grow(), s.p(6), s.gap(4), s.bg_token("surface")])
+  |> glui.style([s.grow(), s.p(6), s.gap(4), s.bg_token("surface")])
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   let transparent = model.id == "preview"
   let decorated = model.id != "main" && !transparent
   let content = case model.id {
@@ -395,12 +394,12 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     _ -> child_content(model)
   }
   let chrome = case decorated {
-    True -> ui.row([])
+    True -> glui.row([])
     False -> titlebar(model)
   }
-  ui.column([
-    ui.column([chrome, content])
-    |> lusx.inline([
+  glui.column([
+    glui.column([chrome, content])
+    |> glui.style([
       s.grow(),
       s.stretch(),
       s.bg_token("surface"),
@@ -410,13 +409,13 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       },
     ]),
   ])
-  |> ui.prevent_close(model.lock_close)
+  |> glui.prevent_close(model.lock_close)
   |> desktop.configure(
     decorated: decorated,
     transparent: transparent,
     persist_placement: True,
   )
-  |> lusx.inline([
+  |> glui.style([
     theme.light(),
     s.stretch(),
     case transparent {

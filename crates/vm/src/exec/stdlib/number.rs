@@ -1,6 +1,6 @@
 use super::{Execution, Value, ensure, error_nil, ok};
 use anyhow::{Context, Result};
-use gleam_ui_bytecode::Native;
+use glui_bytecode::Native;
 
 impl Execution {
     pub(super) fn native_number<'a>(

@@ -1,7 +1,7 @@
 use std::{io::Read, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use gleam_ui_bytecode::Package;
+use glui_bytecode::Package;
 
 mod app;
 mod dev;
@@ -18,7 +18,7 @@ fn dump(package: &Package) {
         ..
     } = package;
     println!(
-        "GGUI v4: {} ({}×{}), {} sites, {} styles, {} bindings",
+        "GLUI v4: {} ({}×{}), {} sites, {} styles, {} bindings",
         window.title,
         window.width,
         window.height,
@@ -57,10 +57,10 @@ fn dump(package: &Package) {
 fn load(path: &Path) -> Result<Package> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let meta = file.metadata()?;
-    let limit = (gleam_ui_bytecode::PACKAGE_BYTES_LIMIT + gleam_ui_bytecode::HEADER.len()) as u64;
+    let limit = (glui_bytecode::PACKAGE_BYTES_LIMIT + glui_bytecode::HEADER.len()) as u64;
     ensure!(
         meta.is_file() && meta.len() <= limit,
-        "not a regular GGUI file within the 64 MiB limit"
+        "not a regular GLUI file within the 64 MiB limit"
     );
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(limit + 1).read_to_end(&mut bytes)?;
@@ -74,12 +74,12 @@ fn application(path: Option<&Path>) -> Result<Package> {
     if let Some(bytes) = distribution::embedded()? {
         return Package::decode(&bytes).map_err(anyhow::Error::msg);
     }
-    let sibling = std::env::current_exe()?.with_extension("gui");
+    let sibling = std::env::current_exe()?.with_extension("glui");
     ensure!(sibling.is_file(), USAGE);
     load(&sibling)
 }
 
-const USAGE: &str = "usage: gleam-ui FILE.gui [--smoke [SCENARIO] | --dump | --inspect | --snapshot PNG | --bench | --diagnostics]";
+const USAGE: &str = "usage: glui FILE.glui [--smoke [SCENARIO] | --dump | --inspect | --snapshot PNG | --bench | --diagnostics]";
 
 fn main() -> Result<()> {
     diagnostics::install();
@@ -93,7 +93,7 @@ fn main() -> Result<()> {
     if embedded.is_some() && args.peek().is_some_and(|a| a == "--version") {
         args.next();
         ensure!(args.next().is_none(), USAGE);
-        println!("gleam-ui {}", env!("CARGO_PKG_VERSION"));
+        println!("glui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if embedded.is_none() && args.peek().is_some_and(|a| a == "--dev") {
@@ -124,11 +124,11 @@ fn main() -> Result<()> {
         (None, None) => return app::run(package, None),
         (Some("--dump"), None) => return Ok(dump(&package)),
         (Some("--diagnostics"), None) => {
-            let vm = gleam_ui_vm::Vm::new(package.program)?;
+            let vm = glui_vm::Vm::new(package.program)?;
             println!(
                 "{}",
                 serde_json::json!({
-                    "source":"gleam-ui","format":4,"application":package.namespace,
+                    "source":"glui","format":4,"application":package.namespace,
                     "view":package.symbols.view,"permissions":package.permissions,
                     "resources":package.assets.keys().collect::<Vec<_>>(),
                     "functions":vm.program().functions.iter().map(|f| serde_json::json!({

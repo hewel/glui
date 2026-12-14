@@ -5,7 +5,7 @@ click_id parse
 see 无法解析 JSON，请检查快照是否完整
 input_at trace | {"format":7}
 click_id parse
-see 需要 Gleam UI 第一版调试快照
+see 需要 Glui 第一版调试快照
 input_at trace | {"format":1,"application":"sample","frame_us":804,"timeline":["Increment → None"],"model":"count: 1","nodes":[{"id":1,"parent":null,"kind":"Column","bounds":"0, 0  400 × 300"},{"id":2,"parent":1,"kind":"Button","name":"increment","source":"src/main.gleam:24","style":"row, 12 px"}]}
 click_id parse
 see 节点树

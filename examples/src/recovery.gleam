@@ -1,10 +1,9 @@
-import effect.{type Effect}
+import glui/effect.{type Effect}
 import gleam/int
-import lusx
-import lusx/style as s
-import lusx/theme
-import ui
-import ui/components as c
+import glui/style as s
+import glui/theme
+import glui
+import glui/components as c
 
 pub const window = #("异常恢复", 580, 370)
 
@@ -38,7 +37,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   }
 }
 
-pub fn view(model: Model) -> ui.Node(Msg) {
+pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
     c.heading("异常恢复", 1),
     c.text("已处理 " <> int.to_string(model.count) <> " 次更新"),
@@ -52,7 +51,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       c.label(model.outcome),
     ]),
   ])
-  |> lusx.inline([
+  |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
     s.gap(5),

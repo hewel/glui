@@ -1,0 +1,7 @@
+name = "glui"
+version = "0.2.0"
+description = "Declarative views, effects, and native desktop components for the Glui toolchain."
+gleam = ">= 1.19.2"
+
+[dependencies]
+gleam_stdlib = "1.3.1"

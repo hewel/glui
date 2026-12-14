@@ -1,8 +1,8 @@
-import effect
+import glui/effect
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import ui/components as c
+import glui/components as c
 
 pub type Page {
   Workbench

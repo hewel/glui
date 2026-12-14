@@ -12,9 +12,9 @@ const DECODED_BYTES_LIMIT: usize = 96 * 1024 * 1024;
 const COLLECTION_ELEMENTS_LIMIT: usize = 32 * 1024 * 1024;
 const RESOURCE_BYTES_LIMIT: usize = 32 * 1024 * 1024;
 const RESOURCE_FILES_LIMIT: usize = 4096;
-const STORAGE_ERROR: &str = "expanded GGUI storage limit exceeded";
-const ELEMENTS_ERROR: &str = "GGUI collection element limit exceeded";
-const RESOURCES_ERROR: &str = "GGUI embedded resources exceed 32 MiB";
+const STORAGE_ERROR: &str = "expanded GLUI storage limit exceeded";
+const ELEMENTS_ERROR: &str = "GLUI collection element limit exceeded";
+const RESOURCES_ERROR: &str = "GLUI embedded resources exceed 32 MiB";
 
 #[derive(Clone, Copy)]
 struct Budget {
@@ -58,7 +58,7 @@ fn with_budget(mut payload: &[u8], budget: Budget) -> bincode::Result<Package> {
         let _restore = Restore(active, active.replace(Some(budget)));
         let package = options().deserialize_from_custom(Input(&mut payload))?;
         if !payload.is_empty() {
-            return Err(ErrorKind::Custom("trailing GGUI package data".into()).into());
+            return Err(ErrorKind::Custom("trailing GLUI package data".into()).into());
         }
         Ok(package)
     })
@@ -66,7 +66,7 @@ fn with_budget(mut payload: &[u8], budget: Budget) -> bincode::Result<Package> {
 
 fn charge(storage: usize, elements: usize, resources: usize) -> Result<(), &'static str> {
     BUDGET.with(|active| {
-        let mut budget = active.get().expect("missing GGUI decode budget");
+        let mut budget = active.get().expect("missing GLUI decode budget");
         budget.resources = budget
             .resources
             .checked_sub(resources)
@@ -148,13 +148,13 @@ pub(super) fn vec<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         type Value = Vec<T>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a GGUI collection")
+            f.write_str("a GLUI collection")
         }
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let len = seq
                 .size_hint()
-                .ok_or_else(|| de::Error::custom("missing GGUI sequence length"))?;
+                .ok_or_else(|| de::Error::custom("missing GLUI sequence length"))?;
             let bytes = len
                 .checked_mul(size_of::<T>())
                 .ok_or_else(|| de::Error::custom(STORAGE_ERROR))?;
@@ -217,16 +217,16 @@ pub(super) mod assets {
             type Value = BTreeMap<String, Vec<u8>>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a GGUI resource map")
+                f.write_str("a GLUI resource map")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let len = map
                     .size_hint()
-                    .ok_or_else(|| de::Error::custom("missing GGUI resource count"))?;
+                    .ok_or_else(|| de::Error::custom("missing GLUI resource count"))?;
                 if len > RESOURCE_FILES_LIMIT {
                     return Err(de::Error::custom(
-                        "GGUI contains more than 4096 embedded resources",
+                        "GLUI contains more than 4096 embedded resources",
                     ));
                 }
                 // Include sparse tree nodes and their key/value slots; resource

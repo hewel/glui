@@ -35,7 +35,7 @@ jobs:
           curl -fLSs --retry 2 https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o "$tool"
           printf '%s  %s\n' ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 "$tool" | sha256sum -c -
           chmod +x "$tool"
-          printf 'GLEAM_UI_APPIMAGETOOL=%s\n' "$tool" >> "$GITHUB_ENV"
+          printf 'GLUI_APPIMAGETOOL=%s\n' "$tool" >> "$GITHUB_ENV"
       - name: Windows package tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -45,33 +45,33 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          "GLEAM_UI_ISCC=$exe" >> $env:GITHUB_ENV
+          "GLUI_ISCC=$exe" >> $env:GITHUB_ENV
       - name: SDK and runtime tests
         run: |
           cargo test --locked --workspace
           cargo check --locked --no-default-features
           temp="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
-          ./gleam-ui sdk "$temp/gleam-ui-sdk"
+          ./glui sdk "$temp/glui-sdk"
       - name: Install precompiled SDK and verify CLI/packaging
         run: |
           temp="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
           work="$temp/native-validation"
           mkdir -p "$work" artifacts
-          sdk="$temp/gleam-ui-sdk"
+          sdk="$temp/glui-sdk"
           suffix=
-          export GLEAM_UI_HOME="$work/toolchain"
+          export GLUI_HOME="$work/toolchain"
           if [ "$RUNNER_OS" = Windows ]; then
             suffix=.exe
-            export GLEAM_UI_HOME="$(cygpath -m "$GLEAM_UI_HOME")"
+            export GLUI_HOME="$(cygpath -m "$GLUI_HOME")"
           fi
-          "$sdk/gleam-ui$suffix" toolchain install "$sdk"
-          cli="$GLEAM_UI_HOME/bin/gleam-ui$suffix"
+          "$sdk/glui$suffix" toolchain install "$sdk"
+          cli="$GLUI_HOME/bin/glui$suffix"
           read -r version platform < "$sdk/sdk-version"
           "$cli" toolchain use "$version"
           test "$("$cli" toolchain current | tr -d '\r')" = "$version"
-          case $("$cli" --version | tr -d '\r') in "gleam-ui $version") ;; *) exit 1 ;; esac
+          case $("$cli" --version | tr -d '\r') in "glui $version") ;; *) exit 1 ;; esac
           project="$work/packaging_fixture"
           "$cli" new "$project"
           mkdir -p "$project/priv/nested"
@@ -100,7 +100,7 @@ jobs:
               "$cli" package --project "$project" --format exe --output artifacts/counter-setup.exe
               ;;
           esac
-          # Neither the source asset nor a .gui sidecar is present at launch.
+          # Neither the source asset nor a .glui sidecar is present at launch.
           rm -rf "$project/priv" "$project/build"
           "./artifacts/counter$suffix" --smoke "$project/test/main.smoke"
           "./artifacts/counter$suffix" --diagnostics > "$work/embedded-diagnostics.json"
@@ -117,8 +117,8 @@ jobs:
               "$work/counter.app/Contents/MacOS/packaging-fixture" --smoke "$project/test/main.smoke"
               ;;
           esac
-          archive="gleam-ui-$version-$platform.tar.gz"
-          tar -czf "artifacts/$archive" -C "$temp" gleam-ui-sdk
+          archive="glui-$version-$platform.tar.gz"
+          tar -czf "artifacts/$archive" -C "$temp" glui-sdk
           (cd artifacts && if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi) > artifacts/SHA256SUMS
       - name: Install and uninstall the Windows package
         if: runner.os == 'Windows'
