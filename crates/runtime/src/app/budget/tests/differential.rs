@@ -8,6 +8,97 @@ use glui_bytecode::{
 };
 use std::collections::HashMap;
 
+// The compiler gate supplies two real packages from the same source. Compare
+// data, not VM-local function indices or slot-specific error contexts.
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_semantics() -> Result<()> {
+    use crate::app::{App, Effects};
+    use glui_bytecode::Package;
+
+    let dir = tempfile::tempdir()?;
+    let root = std::path::PathBuf::from(std::env::var_os("GLUI_DIFFERENTIAL").unwrap());
+    let mount = |mode: &str, model| {
+        let bytes = std::fs::read(root.join(format!("semantics-{mode}/application.glui")))?;
+        let package = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        App::new(package, model, 1, effects, "test", None)
+    };
+    let scene = |app: &App| {
+        app.scene
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.parent, n.kind, n.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut apps = [mount("template", None)?, mount("fragment", None)?];
+    let control = |app: &App, kind, label: &str, index| {
+        app.scene
+            .nodes
+            .iter()
+            .filter(|n| n.kind == kind && n.text == label)
+            .nth(index)
+            .unwrap()
+            .id
+    };
+    for (mode, app) in ["template", "fragment"].into_iter().zip(&mut apps) {
+        let both = control(app, Kind::Button, "both", 0);
+        let msg = app.scene.node(both).unwrap().click.clone().unwrap();
+        app.vm.begin();
+        let bad = app.vm.call(app.vm.program().update, &[&app.model, &msg])?;
+        let error = mount(mode, Some(bad)).err().expect("mount must trap");
+        assert_eq!(error.root_cause().to_string(), "change failed");
+
+        for (label, reason) in [
+            ("both", "change failed"),
+            ("submit", "submit failed"),
+            ("overflow", "integer multiplication overflow"),
+            ("assert", "let assert pattern did not match"),
+            ("unused", "unexpected evaluation"),
+        ] {
+            let prior = app.model.clone();
+            let visible = scene(app);
+            let id = control(app, Kind::Button, label, 0);
+            let error = app.activate(id).unwrap_err();
+            assert_eq!(error.root_cause().to_string(), reason, "{mode}: {error:#}");
+            assert!(app.vm.same(&prior, &app.model)?);
+            assert_eq!(scene(app), visible);
+            let select = control(app, Kind::Button, "Select", 0);
+            app.activate(select)?;
+            assert_eq!(app.model.field(2)?.text()?, "click:A");
+            assert_eq!(app.scene.nodes[1].text, "click:A");
+        }
+    }
+
+    let buttons = [0, 1].map(|i| control(&apps[0], Kind::Button, "Select", i));
+    let inputs = [0, 1].map(|i| control(&apps[0], Kind::Input, "Select", i));
+    let replace = control(&apps[0], Kind::Button, "replace", 0);
+    for (id, edit, expected) in [
+        (replace, None, "click:A"),
+        (buttons[0], None, "click:C"),
+        (buttons[1], None, "click:B"),
+        (inputs[0], Some("one"), "input:C:one"),
+        (inputs[1], Some("two"), "input:B:two"),
+        (inputs[0], None, "submit:C"),
+        (inputs[1], None, "submit:B"),
+    ] {
+        let [template, fragment] = &mut apps;
+        for app in [&mut *template, &mut *fragment] {
+            if let Some(text) = edit {
+                app.input(id, text.to_owned().into())?;
+                assert_eq!(app.scene.node(id).unwrap().text, text);
+            } else {
+                app.activate(id)?;
+            }
+            assert_eq!(app.scene.nodes[1].text, expected);
+            assert_eq!(app.model.field(2)?.text()?, expected);
+        }
+        assert!(template.vm.same(&template.model, &fragment.model)?);
+        assert_eq!(scene(template), scene(fragment));
+    }
+    Ok(())
+}
+
 fn decorate(node: Value, key: &str, value: &str) -> Value {
     let attr = variant(
         Attribute::Attribute as u16,

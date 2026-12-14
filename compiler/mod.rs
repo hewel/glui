@@ -88,7 +88,12 @@ fn lower(
             ));
         }
     };
-    let ir = view::View::analyze(root, scoped, &modules).map_err(|e| diagnostic(entry, e))?;
+    let fallback = if std::env::var_os("GLUI_FORCE_FRAGMENT").is_some_and(|v| v == "1") {
+        Some("forced_fragment")
+    } else {
+        scoped.then_some("scoped_view")
+    };
+    let ir = view::View::analyze(root, fallback, &modules).map_err(|e| diagnostic(entry, e))?;
     let destination = std::env::var("GLUI_REACTIVITY_REPORT").ok();
     let mut report = destination.as_ref().map(|_| report::Report::default());
     let (template, slots) = ir.emit(report.as_mut());

@@ -34,7 +34,7 @@ fn report(source: &str, project_model: bool) -> Value {
     };
     let mut report = Report::default();
     let scoped = view.body.len() > 1;
-    let (template, expressions) = View::analyze(root, scoped, &[&entry])
+    let (template, expressions) = View::analyze(root, scoped.then_some("scoped_view"), &[&entry])
         .unwrap()
         .emit(Some(&mut report));
     let mut work = Worklist::new(&[&entry]);
@@ -115,8 +115,8 @@ pub fn view(m: Model) {
     );
     assert_eq!(fallbacks[7]["callee"], "example.wrap");
     assert_eq!(result["slots"][0]["reads"], json!([0]));
-    assert_eq!(result["slots"][1]["kind"], "click");
-    assert_eq!(result["slots"][2]["kind"], "input");
+    assert_eq!(result["slots"][1]["kind"], "input");
+    assert_eq!(result["slots"][2]["kind"], "click");
     assert_eq!(
         result["summary"],
         json!({"sites":13, "static_elements":4, "fragments":9, "slots":12,
@@ -182,6 +182,6 @@ pub fn view(m: Model) {
     );
     let slots = &result["slots"];
     assert_eq!(slots[0]["whole_model_reason"], "model_variant_match");
-    assert_eq!(slots[1]["reads"], json!([0]));
-    assert_eq!(slots[2]["whole_model_reason"], "model_variant_match");
+    assert_eq!(slots[1]["whole_model_reason"], "model_variant_match");
+    assert_eq!(slots[2]["reads"], json!([0]));
 }

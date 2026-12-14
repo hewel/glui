@@ -491,8 +491,8 @@ impl App {
                         budget.charge_bytes(text.len())?;
                         text.clone()
                     };
-                    let click = click.map(|s| bind(s, Target::Click(site))).transpose()?;
                     let input = input.map(|s| bind(s, Target::Input(site))).transpose()?;
+                    let click = click.map(|s| bind(s, Target::Click(site))).transpose()?;
                     let style = template.styles.get(*style).context("invalid style index")?;
                     budget.charge_style_work(style.declarations.len())?;
                     budget.charge_bytes(style::retained_text_bytes(style))?;

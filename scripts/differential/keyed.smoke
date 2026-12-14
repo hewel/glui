@@ -1,0 +1,28 @@
+input_at editor | abc
+key editor | Shift+ArrowLeft
+selection editor | 3..2
+pin abc
+click insert
+before c | a
+stable abc
+focused editor
+selection editor | 3..2
+click move
+before abc | c
+stable abc
+focused editor
+selection editor | 3..2
+click delete
+absent c
+stable abc
+focused editor
+selection editor | 3..2
+key editor | x
+see abx
+key editor | Ctrl+Z
+see abc
+selection editor | 3..2
+click_id go
+see events:CTBD
+click_id stop
+see events:CTBDCS

@@ -140,10 +140,14 @@ impl<'a> Layers<'a> {
 }
 
 impl<'a> View<'a> {
-    pub(super) fn analyze(root: &'a Expr, scoped: bool, modules: &[&'a Module]) -> Result<Self> {
+    pub(super) fn analyze(
+        root: &'a Expr,
+        fallback: Option<&'static str>,
+        modules: &[&'a Module],
+    ) -> Result<Self> {
         let mut view = Self::default();
-        if scoped {
-            view.fragment(root, None, "scoped_view", root);
+        if let Some(reason) = fallback {
+            view.fragment(root, None, reason, root);
         } else {
             view.visit(root, None, &Evaluator::new(modules), 0)?;
         }
@@ -301,9 +305,10 @@ impl<'a> View<'a> {
                         style,
                         text,
                         placeholder,
+                        // Refresh runs in slot order: input's change precedes submit.
                         binding: label.map(|e| bind(e, "label", None)),
-                        click: click.map(|e| bind(e, "click", None)),
                         input: input.map(|e| bind(e, "input", None)),
+                        click: click.map(|e| bind(e, "click", None)),
                     }
                 }
             };

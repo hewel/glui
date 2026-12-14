@@ -14,6 +14,7 @@ case $# in
         printf '%s %s\n' "$1" "$2" > "$GLUI_COMPILER_LOCK" ;;
     *) echo 'usage: scripts/check-compiler.sh [VERSION SOURCE_SHA256]' >&2; exit 2 ;;
 esac
+unset GLUI_FORCE_FRAGMENT GLUI_DEV
 ./glui test --project examples
 vm="${CARGO_TARGET_DIR:-target}/debug/glui"
 if [ -z "${GLUI_COMPILER:-}" ]; then
@@ -21,58 +22,143 @@ if [ -z "${GLUI_COMPILER:-}" ]; then
         --manifest-path build/gleam-fork/Cargo.toml --target-dir build/gleam-target glui::
 fi
 compiler=$(scripts/build.sh --compiler)
-# Compile the same tree with and without lexical scope. Check the lowering
-# path explicitly so a regression to two fragments cannot pass this test.
 mkdir -p "$work/packages/glui"
 cp -R packages/glui/src packages/glui/gleam.toml "$work/packages/glui/"
-for mode in template fragment incremental; do
-    project="$work/$mode"
-    mkdir -p "$project/src"
-    cp examples/gleam.toml examples/manifest.toml "$project/"
-    awk -v mode="$mode" 'BEGIN {
-        print "import glui\nimport glui/style"
-        print "pub fn init() { 0 }\npub fn update(m, _) { m }"
-        print "pub fn view(_) {"
-        leaf = "glui.Text(\"deep leaf\")"
-        if (mode != "template") { print "let leaf = " leaf; leaf = "leaf" }
-        for (i = 0; i < 48; i++) leaf = "glui.Styled(glui.Column([" leaf "]), [style.Gap(2)])"
-        for (; i < 127; i++) leaf = "glui.Column([" leaf "])"
-        print leaf "\n}"
-    }' > "$project/src/main.gleam"
-    if [ "$mode" = incremental ]; then
-        (cd "$project" && printf '\n' | GLUI_DEV=1 GLUI_ENTRY=main "$compiler" check) > "$work/dev"
-        [ "$(grep -c '^@glui:ready' "$work/dev")" = 2 ]
-        cmp "$work/fragment/application.glui" "$project/application.glui"
-        continue
-    fi
-    (cd "$project" && GLUI_ENTRY=main "$compiler" check)
-    pkg="$project/application.glui"
-    "$vm" "$pkg" --dump > "$project/dump"
-    "$vm" "$pkg" --smoke > "$project/text"
-    "$vm" "$pkg" --inspect > "$project/inspect"
-    # Ignore compiler locations and timings, not bounds, styles or parents.
-    jq -S '[.nodes[] | del(.source)]' "$project/inspect" > "$project/scene"
-done
-grep -q '128 sites, .* 0 bindings' "$work/template/dump"
-grep -q '^site 0: parent=None Fragment(0)' "$work/fragment/dump"
-grep -qx 'deep leaf' "$work/template/text"
-diff -u "$work/template/text" "$work/fragment/text"
-diff -u "$work/template/scene" "$work/fragment/scene"
-echo 'Template, fragment and incremental compilation agree'
-# One extra element must fail, at lowering for a static tree and at mount
-# for a scoped tree. Use fresh projects, not cached Gleam interfaces.
+project() {
+    mkdir -p "$1/src"
+    cp examples/gleam.toml examples/manifest.toml "$1/"
+}
+compile() (
+    cd "$1"
+    export GLUI_ENTRY=main GLUI_REACTIVITY_REPORT="$1/report.json"
+    if [ "$2" = fragment ]; then export GLUI_FORCE_FRAGMENT=1; fi
+    "$compiler" check
+)
+# Separate Gleam caches, identical source. Reject two fragment builds even
+# when their observable behavior agrees.
+pair() {
+    for mode in template fragment; do
+        dir="$work/$1-$mode"
+        project "$dir"
+        cp "$2" "$dir/src/main.gleam"
+        compile "$dir" "$mode"
+    done
+    jq -e '.summary.root_fragment == false' "$work/$1-template/report.json" >/dev/null
+    jq -e '.summary.root_fragment and .summary.sites == 1 and .summary.slots == 1
+        and .fallbacks[0].reason == "forced_fragment"' "$work/$1-fragment/report.json" >/dev/null
+}
+smoke_pair() {
+    "$vm" "$1" --smoke "$3" > "$work/optimized.log"
+    "$vm" "$2" --smoke "$3" > "$work/reference.log"
+    diff -u "$work/optimized.log" "$work/reference.log"
+    echo "Template and reference smoke agree: $3"
+}
+
+awk 'BEGIN {
+    print "import glui\nimport glui/style"
+    print "pub fn init() { 0 }\npub fn update(m, _) { m }"
+    print "pub fn view(_) {"
+    leaf = "glui.Text(\"deep leaf\")"
+    for (i = 0; i < 48; i++) leaf = "glui.Styled(glui.Column([" leaf "]), [style.Gap(2)])"
+    for (; i < 127; i++) leaf = "glui.Column([" leaf "])"
+    print leaf "\n}"
+}' > "$work/deep.gleam"
+pair deep "$work/deep.gleam"
 for mode in template fragment; do
-    project="$work/over-$mode"
-    mkdir -p "$project/src"
-    cp examples/gleam.toml examples/manifest.toml "$project/"
-    sed 's/^glui.Column.*/glui.Column([&])/' "$work/$mode/src/main.gleam" > "$project/src/main.gleam"
+    dir="$work/deep-$mode"
+    pkg="$dir/application.glui"
+    "$vm" "$pkg" --dump > "$dir/dump"
+    "$vm" "$pkg" --smoke > "$dir/text"
+    "$vm" "$pkg" --inspect > "$dir/inspect"
+    # Ignore compiler locations and timings, not bounds, styles or parents.
+    jq -S '[.nodes[] | del(.source)]' "$dir/inspect" > "$dir/scene"
+done
+grep -q '128 sites, .* 0 bindings' "$work/deep-template/dump"
+grep -q '^site 0: parent=None Fragment(0)' "$work/deep-fragment/dump"
+grep -qx 'deep leaf' "$work/deep-template/text"
+diff -u "$work/deep-template/text" "$work/deep-fragment/text"
+diff -u "$work/deep-template/scene" "$work/deep-fragment/scene"
+# One extra element must fail, at lowering for a static tree and at mount
+# for a forced fragment.
+for mode in template fragment; do
+    dir="$work/over-$mode"
+    project "$dir"
+    sed 's/^glui.Column.*/glui.Column([&])/' "$work/deep.gleam" > "$dir/src/main.gleam"
     if [ "$mode" = template ]; then
-        if (cd "$project" && GLUI_ENTRY=main "$compiler" check) > "$work/error" 2>&1; then exit 1; fi
+        if compile "$dir" "$mode" > "$work/error" 2>&1; then exit 1; fi
     else
-        (cd "$project" && GLUI_ENTRY=main "$compiler" check)
-        if "$vm" "$project/application.glui" --smoke > "$work/error" 2>&1; then exit 1; fi
+        compile "$dir" "$mode"
+        if "$vm" "$dir/application.glui" --smoke > "$work/error" 2>&1; then exit 1; fi
     fi
     grep -q 'UI nesting limit exceeded' "$work/error"
+done
+pair semantics scripts/differential/semantics.gleam
+jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
+    == [["label","input","click"], ["label","input","click"]]' \
+    "$work/semantics-template/report.json" >/dev/null
+GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_semantics -- --ignored
+pair keyed scripts/differential/keyed.gleam
+smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/application.glui" \
+    scripts/differential/keyed.smoke
+
+# Keep the compiler alive across a body-only edit in an imported module.
+# Wait for publication before editing; never race a compiler with a sleep.
+project "$work/incremental"
+project "$work/clean"
+(
+    cd "$work/incremental"
+    cat > src/main.gleam <<'EOF'
+import glui
+import helper
+pub fn init() { helper.Model("first", "second") }
+pub fn update(m: helper.Model, _: Nil) { helper.Model(m.other, m.first) }
+pub fn view(m: helper.Model) {
+  glui.column([
+    glui.text(helper.label(m)),
+    glui.button("swap") |> glui.on_click(Nil),
+  ])
+}
+EOF
+    cat > src/helper.gleam <<'EOF'
+pub type Model { Model(first: String, other: String) }
+pub fn label(m: Model) { m.first }
+EOF
+    touch -t 202001010000 src/helper.gleam
+    mkfifo requests responses
+    GLUI_DEV=1 GLUI_ENTRY=main "$compiler" check < requests > responses &
+    pid=$!
+    exec 3>requests 4<responses
+    ready() {
+        while IFS= read -r line <&4; do
+            case "$line" in
+                @glui:ready) return 0 ;;
+                @glui:error) cat diagnostic.txt >&2; return 1 ;;
+            esac
+        done
+        return 1
+    }
+    ready
+    cp application.glui before.glui
+    sed 's/m.first/m.other/' src/helper.gleam > edited
+    mv edited src/helper.gleam
+    printf '\n' >&3
+    exec 3>&-
+    ready
+    wait "$pid"
+    cp src/*.gleam "$work/clean/src/"
+)
+compile "$work/clean" template
+cmp "$work/clean/application.glui" "$work/incremental/application.glui"
+"$vm" "$work/incremental/before.glui" --smoke > "$work/before"
+grep -qx first "$work/before"
+printf 'see second\nabsent first\nclick swap\nsee first\nabsent second\n' > "$work/helper.smoke"
+smoke_pair "$work/clean/application.glui" "$work/incremental/application.glui" "$work/helper.smoke"
+echo 'Incremental helper edit and clean compilation agree'
+
+for entry in counter todos grid gallery; do
+    GLUI_REPO="$PWD" GLUI_COMPILER="$compiler" GLUI_BUILD_OUTPUT="$work/reference-build" \
+        GLUI_FORCE_FRAGMENT=1 "$vm" --sdk build --project examples --entry "$entry" >/dev/null
+    smoke_pair "build/$entry.glui" "$work/reference-build/$entry.glui" "examples/test/$entry.smoke"
 done
 # A real grid trace exercises the inspector and the debugger's JSON budget.
 {
