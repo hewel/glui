@@ -14,6 +14,7 @@ use winit::window::{
     ImeSurroundingText, Theme, Window,
 };
 
+use super::super::paint::ScrollbarHit;
 use super::super::{App, Kind, NodeId, Scene};
 use super::editor::{Edit, Editor, Mode, Move};
 use super::focus::{self, Focus};
@@ -23,6 +24,8 @@ use super::pointer::{Drag, Pointer, Position, Press};
 pub(in crate::app) struct Input {
     pub(super) active: bool,
     pointer: Pointer,
+    scrollbar_hover: Option<(NodeId, bool)>,
+    scrollbar_drag: Option<ScrollbarDrag>,
     cursor: CursorIcon,
     modifiers: ModifiersState,
     intercepted: Vec<PhysicalKey>,
@@ -35,6 +38,12 @@ pub(in crate::app) struct Input {
     size: Option<(u32, u32)>,
     playback: Option<PlaybackInput>,
     silent_hover: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollbarDrag {
+    hit: ScrollbarHit,
+    finger: Option<FingerId>,
 }
 
 #[derive(Default)]
@@ -60,6 +69,7 @@ impl Input {
         // Node IDs belong to the old VM. A preserved model must not receive
         // synthetic focus or hover messages just because the view recompiled.
         self.ime.reset(app, window);
+        self.clear_scrollbar(app);
         self.pointer.pressed.clear();
         self.pointer.reset_click();
         self.pointer.hover = None;
@@ -139,7 +149,7 @@ impl Input {
                 let changed = self.pointer_move(app, position, window.scale_factor(), finger)?;
                 // No handlers ran and no button capture needs reconciliation. In
                 // particular, don't sync the focused editor on every mouse sample.
-                if !changed && self.pointer.pressed.is_empty() {
+                if !changed && self.pointer.pressed.is_empty() && self.scrollbar_drag.is_none() {
                     self.sync_cursor(app, window);
                     return Ok(false);
                 }
@@ -156,6 +166,13 @@ impl Input {
                 if let PointerKind::Touch(finger) = kind {
                     // Normal touch release is sent before PointerLeft. If the
                     // capture remains, the backend cancelled this finger.
+                    if self
+                        .scrollbar_drag
+                        .is_some_and(|d| d.finger == Some(finger))
+                    {
+                        self.clear_scrollbar(app);
+                        changed = true;
+                    }
                     if let Some(mut press) = self.pointer.release(MouseButton::Left, Some(finger)) {
                         press.point = position.unwrap_or(press.point);
                         cancel_press(app, press, scale)?;
@@ -236,7 +253,11 @@ impl Input {
     }
 
     fn sync_cursor(&mut self, app: &App, window: &dyn Window) {
-        let icon = self.pointer.cursor(&app.scene);
+        let icon = if self.scrollbar_hover.is_some() || self.scrollbar_drag.is_some() {
+            CursorIcon::Default
+        } else {
+            self.pointer.cursor(&app.scene)
+        };
         if icon != self.cursor {
             window.set_cursor(icon.into());
             self.cursor = icon;
@@ -373,6 +394,7 @@ impl Input {
         };
         // The live scene and announced targets are still valid. Reconcile
         // physical changes without replaying any interaction from playback.
+        self.clear_scrollbar(app);
         let pointer_moved = self.pointer.position != playback.position;
         self.pointer.position = playback.position;
         self.silent_hover = true;
@@ -618,9 +640,23 @@ impl Input {
             .map_or(id, |node| node.id)
     }
 
+    fn clear_scrollbar(&mut self, app: &mut App) {
+        self.scrollbar_drag = None;
+        self.scrollbar_hover = None;
+        app.painter.scrollbar_highlight = None;
+    }
+
     fn hit_hover(&mut self, app: &mut App, position: Option<Position>) {
         self.pointer.position = position;
-        self.pointer.hit = position.and_then(|point| Self::raw_target(app, point));
+        let bar = self.scrollbar_drag.map(|d| d.hit).or_else(|| {
+            let point = position?;
+            app.painter.hit_scrollbar(&app.scene, point.x, point.y)
+        });
+        self.scrollbar_hover = bar.map(|hit| (hit.node, hit.vertical));
+        app.painter.scrollbar_highlight = self.scrollbar_hover;
+        self.pointer.hit = position
+            .filter(|_| bar.is_none())
+            .and_then(|point| Self::raw_target(app, point));
         self.pointer.hover = self
             .pointer
             .hit
@@ -637,12 +673,15 @@ impl Input {
         self.silent_hover = false;
         let last = self.pointer.position;
         let old = self.pointer.hover;
+        let previous_bar = self.scrollbar_hover;
         self.hit_hover(app, position);
         let next = self.pointer.hover;
+        let bar_changed = previous_bar != self.scrollbar_hover;
         if next == old {
-            return Ok(false);
+            return Ok(bar_changed);
         }
-        let mut changed = app.tools.inspecting_hover()
+        let mut changed = bar_changed
+            || app.tools.inspecting_hover()
             || app.painter.scrollbar_owner(old) != app.painter.scrollbar_owner(next)
             || old.is_some_and(|id| app.painter.hover_affects_paint(id))
             || next.is_some_and(|id| app.painter.hover_affects_paint(id));
@@ -670,6 +709,14 @@ impl Input {
         scale: f64,
         finger: Option<FingerId>,
     ) -> Result<bool> {
+        if let Some(drag) = self.scrollbar_drag {
+            if drag.finger == finger {
+                self.pointer.position = Some(position);
+                self.reveal = false;
+                app.painter.drag_scrollbar(drag.hit, position.x, position.y);
+            }
+            return Ok(true);
+        }
         let mut changed = self.update_hover(app, Some(position), scale)?;
         if self.pointer.pressed.is_empty() {
             if let Some(id) = self.pointer.hover
@@ -745,6 +792,29 @@ impl Input {
         } else {
             button
         };
+        if physical_button == MouseButton::Left
+            && state == ElementState::Released
+            && self.scrollbar_drag.is_some_and(|d| d.finger == finger)
+        {
+            self.scrollbar_drag = None;
+            self.update_hover(app, Some(position), scale)?;
+            return Ok(true);
+        }
+        if button == MouseButton::Left
+            && state == ElementState::Pressed
+            && let Some(hit) = app
+                .painter
+                .hit_scrollbar(&app.scene, position.x, position.y)
+        {
+            self.pointer.reset_click();
+            self.scrollbar_drag = Some(ScrollbarDrag { hit, finger });
+            self.reveal = false;
+            if !hit.on_thumb {
+                app.painter.drag_scrollbar(hit, position.x, position.y);
+            }
+            self.update_hover(app, Some(position), scale)?;
+            return Ok(true);
+        }
         let mut changed = self.update_hover(app, Some(position), scale)?;
         let previous = (app.pressed, app.focused);
         let hit = self.pointer.hover;
@@ -885,6 +955,13 @@ impl Input {
 
     fn reconcile_pointer(&mut self, app: &mut App, scale: f64) -> Result<bool> {
         let mut changed = false;
+        if self
+            .scrollbar_drag
+            .is_some_and(|d| app.scene.blocked(d.hit.node))
+        {
+            self.clear_scrollbar(app);
+            changed = true;
+        }
         let mut index = 0;
         while index < self.pointer.pressed.len() {
             let press = &mut self.pointer.pressed[index];
@@ -904,6 +981,7 @@ impl Input {
     }
 
     fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
+        self.clear_scrollbar(app);
         let mut pressed = std::mem::take(&mut self.pointer.pressed);
         self.pointer.reset_click();
         self.update_pressed(app);
@@ -921,9 +999,13 @@ impl Input {
             .iter()
             .find(|press| press.button == MouseButton::Left && press.default);
         // Capture drives gestures and dispatch even when there is no pressed style.
-        let target = press
-            .map(|press| press.target)
-            .filter(|id| Some(*id) == app.hovered);
+        let target = press.and_then(|press| {
+            if press.drag == Drag::Started && has_handler(&app.scene, press.drag_target, "drag") {
+                Some(press.drag_target)
+            } else {
+                app.hovered.filter(|&id| id == press.target)
+            }
+        });
         app.pressed = app.painter.set_pressed(&app.scene, target);
     }
 
@@ -994,7 +1076,10 @@ impl Input {
         }
         let chord = chord(event.key_without_modifiers.as_ref(), modifiers);
         if !event.repeat {
-            if chord == "Escape" && !paused && !self.pointer.pressed.is_empty() {
+            if chord == "Escape"
+                && !paused
+                && (self.scrollbar_drag.is_some() || !self.pointer.pressed.is_empty())
+            {
                 self.intercepted.push(event.physical_key);
                 self.cancel_pointer(app, window.scale_factor())?;
                 return Ok(true);
@@ -1789,6 +1874,106 @@ fn ime_area(rect: Rect) -> ImeRequestData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollbar_capture_keeps_focus_and_never_activates_the_child() -> Result<()> {
+        use ui_bytecode::{Content, Function, Op, Package, Program, Site, Style, Template};
+        let site = |parent, style| Site {
+            parent,
+            content: Content::Element {
+                kind: Kind::Column,
+                style,
+                text: String::new(),
+                placeholder: String::new(),
+                binding: None,
+                click: None,
+                input: None,
+            },
+        };
+        let mut pane = Style::default();
+        let mut child = Style::default();
+        pane.property(Default::default(), "overflow", [2, 0, 0, 0])
+            .unwrap();
+        pane.property(Default::default(), "start", [0; 4]).unwrap();
+        child
+            .property(Default::default(), "height", [200, 0, 0, 0])
+            .unwrap();
+        child
+            .property(Default::default(), "width", [100, 0, 0, 0])
+            .unwrap();
+        let package = Package {
+            namespace: "scroll".into(),
+            permissions: vec![],
+            symbols: Default::default(),
+            assets: Default::default(),
+            window: ui_bytecode::Window {
+                title: String::new(),
+                width: 100,
+                height: 100,
+            },
+            template: Template {
+                sites: vec![site(None, 0), site(Some(0), 1)],
+                styles: vec![pane, child],
+            },
+            program: Program {
+                functions: vec![
+                    Function {
+                        name: "init".into(),
+                        arity: 0,
+                        registers: 1,
+                        code: vec![Op::Int(0, 0), Op::Return(0)],
+                        locations: vec![],
+                    },
+                    Function {
+                        name: "update".into(),
+                        arity: 2,
+                        registers: 2,
+                        code: vec![Op::Return(1)],
+                        locations: vec![],
+                    },
+                ],
+                init: 0,
+                update: 1,
+                slots: vec![],
+                effects: false,
+                subscriptions: None,
+                model_schema: String::new(),
+            },
+        };
+        let dir = tempfile::tempdir()?;
+        let effects = crate::app::Effects::at("scroll", dir.path())?;
+        let mut app = App::new(package, None, 1, effects, "test")?;
+        app.scene.nodes[1].click = Some(ui_vm::Value::Int(1));
+        app.focused = Some(1);
+        prepare_pointer(&mut app, None, true);
+        let mut input = Input::default();
+        let point = |y| Position::new(95., y);
+        let button = |input: &mut Input, app: &mut App, y, state| {
+            input.pointer_button(app, None, MouseButton::Left, point(y), state, None)
+        };
+        let offset = |app: &App| app.painter.access_scroll(1).unwrap().0.y;
+        assert_eq!(app.painter.hit_node(95., 10.), Some(2));
+        button(&mut input, &mut app, 10., ElementState::Pressed)?;
+        assert!(input.pointer.pressed.is_empty());
+        assert_eq!(offset(&app), 0.);
+        input.pointer_move(&mut app, point(33.5), 1., None)?;
+        assert_eq!(offset(&app), 50.);
+        button(&mut input, &mut app, 33.5, ElementState::Released)?;
+        assert!(input.scrollbar_drag.is_none());
+        button(&mut input, &mut app, 90., ElementState::Pressed)?;
+        assert_eq!(offset(&app), 100.);
+        input.pointer_move(&mut app, Position::new(20., 50.), 1., None)?;
+        assert_eq!(offset(&app), 50.);
+        input.cancel_pointer(&mut app, 1.)?;
+        input.pointer_move(&mut app, point(10.), 1., None)?;
+        assert_eq!(offset(&app), 50.);
+        button(&mut input, &mut app, 10., ElementState::Pressed)?;
+        button(&mut input, &mut app, 10., ElementState::Released)?;
+        assert_eq!(offset(&app), 0.);
+        assert_eq!(app.focused, Some(1));
+        assert_eq!(app.model.int()?, 0);
+        Ok(())
+    }
 
     #[test]
     fn ime_context_keeps_multibyte_reversed_selection_in_a_bounded_excerpt() {

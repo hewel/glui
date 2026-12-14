@@ -95,7 +95,9 @@ pub fn link(id: String, title: String, message: msg) -> ui.Node(msg) {
     s.weight(600),
     s.text_token("accent"),
     s.hover([s.text_token("accent_hover")]),
-    focus_ring(),
+    s.active([s.text_token("accent_pressed")]),
+    s.rounded_px(4),
+    s.focus_visible([s.ring_token(2, 3, "focus_ring")]),
   ])
 }
 
@@ -445,8 +447,9 @@ fn toggle(
     s.px(0),
     s.h_px(32),
     s.gap(2),
-    s.rounded_px(6),
-    focus_ring(),
+    s.rounded_px(8),
+    s.active([s.opacity(78)]),
+    s.focus_visible([s.ring_token(2, 4, "focus_ring")]),
     s.disabled([s.opacity(60)]),
   ])
 }

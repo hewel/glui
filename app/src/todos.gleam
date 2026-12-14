@@ -66,7 +66,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       ])
         |> c.segmented(),
       c.spacer(),
-      controls.quiet(
+      controls.text_action(
         case model.newest_first {
           True -> "最新在前"
           False -> "最早在前"
@@ -74,7 +74,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         ReverseOrder,
         20,
       )
-        |> lusx.inline([s.align_right(), s.px(0)]),
+        |> lusx.inline([s.align_right()]),
     ])
       |> ui.disabled(tasks.locked(model.storage))
       |> lusx.inline([s.w_percent(100), s.gap(2)]),
@@ -189,7 +189,7 @@ fn actions(items: List(Task)) -> ui.Node(Msg) {
     False -> {
       let finished = list.all(items, fn(task) { task.done })
       ui.row([
-        controls.quiet(
+        controls.text_action(
           case finished {
             True -> "全部撤销"
             False -> "全部完成"
@@ -197,11 +197,11 @@ fn actions(items: List(Task)) -> ui.Node(Msg) {
           SetAll(!finished),
           20,
         )
-          |> lusx.inline([s.align_left(), s.px(0)]),
+          |> lusx.inline([s.align_left()]),
         case list.any(items, fn(task) { task.done }) {
           True ->
-            controls.quiet("清除已完成", ClearCompleted, 22)
-            |> lusx.inline([s.align_right(), s.px(0)])
+            controls.text_action("清除已完成", ClearCompleted, 22)
+            |> lusx.inline([s.align_right()])
           False -> ui.text("") |> lusx.inline([s.w(30)])
         },
       ])

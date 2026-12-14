@@ -176,6 +176,14 @@ impl Default for Interaction {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ScrollbarHit {
+    pub node: NodeId,
+    pub vertical: bool,
+    pub on_thumb: bool,
+    pub grab_offset: f64,
+}
+
 pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
@@ -194,6 +202,7 @@ pub(crate) struct Painter {
     editor_dirty: bool,
     interaction: Interaction,
     styled_interaction: Interaction,
+    pub(super) scrollbar_highlight: Option<(NodeId, bool)>,
     system_dark: bool,
     resolved_dark: bool,
     selection: Option<(NodeId, usize, usize)>,
@@ -220,6 +229,7 @@ impl Default for Painter {
             editor_dirty: false,
             interaction: Interaction::default(),
             styled_interaction: Interaction::default(),
+            scrollbar_highlight: None,
             system_dark: false,
             resolved_dark: false,
             selection: None,
@@ -743,6 +753,67 @@ impl Painter {
         })
     }
 
+    pub(super) fn hit_scrollbar(&self, scene: &Scene, x: f64, y: f64) -> Option<ScrollbarHit> {
+        let point = Point::new(x, y);
+        if !self.bounds.contains(point) {
+            return None;
+        }
+        let (_, scale) = self.viewport?;
+        for &node in self.visible.iter().rev() {
+            let item = &self.nodes[&node];
+            if !item.has_scrollbars() || !self.contains(node, point) || scene.blocked(node) {
+                continue;
+            }
+            let local = item.inverse * point;
+            for vertical in [true, false] {
+                let Some(bar) = item.scrollbar(vertical, scale, false) else {
+                    continue;
+                };
+                if !bar.hit_strip.contains(local) {
+                    continue;
+                }
+                let top = self.hit_node(x, y)?;
+                if !(item.index..item.subtree_end).contains(&self.nodes[&top].index) {
+                    break;
+                }
+                let offset = if bar.vertical {
+                    local.y - bar.thumb_rect.y0
+                } else {
+                    local.x - bar.thumb_rect.x0
+                };
+                let length = bar.track_len - bar.track_travel;
+                let on_thumb = (0.0..length).contains(&offset);
+                return Some(ScrollbarHit {
+                    node,
+                    vertical,
+                    on_thumb,
+                    grab_offset: if on_thumb { offset } else { length / 2. },
+                });
+            }
+        }
+        None
+    }
+
+    pub(super) fn drag_scrollbar(&mut self, hit: ScrollbarHit, x: f64, y: f64) {
+        let Some(item) = self.nodes.get(&hit.node) else {
+            return;
+        };
+        let scale = self.viewport.unwrap().1;
+        let Some(bar) = item.scrollbar(hit.vertical, scale, false) else {
+            return;
+        };
+        let local = item.inverse * Point::new(x, y);
+        let axis = if hit.vertical { local.y } else { local.x };
+        let start = (axis - hit.grab_offset - bar.track_start).clamp(0., bar.track_travel);
+        let target = bar.scroll_min + start / bar.track_travel * (bar.scroll_max - bar.scroll_min);
+        let delta = if hit.vertical {
+            Vec2::new(0., target - item.scroll.y)
+        } else {
+            Vec2::new(target - item.scroll.x, 0.)
+        };
+        self.access_scroll_by(hit.node, delta);
+    }
+
     pub(crate) fn center(&self, id: NodeId) -> (f64, f64) {
         let item = &self.nodes[&id];
         let point = self.world_transform(item) * item.rect.center();
@@ -1178,6 +1249,15 @@ mod tests {
                     )
                     .unwrap();
             }
+            if target.attrs.selected {
+                style
+                    .property(
+                        base.and("selected", 0).unwrap(),
+                        "background",
+                        [0x00ff00, 0, 0, 0],
+                    )
+                    .unwrap();
+            }
             target.style = style.into();
             let mut scene = Scene {
                 nodes: vec![target],
@@ -1213,6 +1293,14 @@ mod tests {
             });
             assert_eq!(press(container, false), idle);
         }
+        for role in ["checkbox", "radio", "switch", "link", "slider"] {
+            let mut control = node(1, Kind::Button, None, &[]);
+            control.attrs.role = role.into();
+            assert_eq!(press(control, false), idle, "{role}");
+        }
+        let mut selected = node(1, Kind::Button, None, &[]);
+        selected.attrs.selected = true;
+        assert_eq!(press(selected, true), (Some(1), [0, 255, 0]));
         let mut input = node(1, Kind::Input, None, &[]);
         input.click = Some(Value::Int(0)); // Submit isn't a pointer activation.
         assert_eq!(press(input, false), idle);
@@ -1270,6 +1358,52 @@ mod tests {
         assert!(hover[1] < idle[1] && idle[1] < 255);
         assert_eq!(hover[2], 255);
         assert_eq!(painter.hit(75., 15.), Some(2));
+        let hit = painter.hit_scrollbar(&scene, 70., 15.).unwrap();
+        assert!(hit.vertical && hit.on_thumb);
+        let track = painter.hit_scrollbar(&scene, 60., 75.).unwrap();
+        assert!(!track.vertical && !track.on_thumb);
+        painter.drag_scrollbar(track, 60., 75.);
+        assert_eq!(painter.nodes[&1].scroll, Vec2::new(80., 0.));
+        assert!(painter.hit_scrollbar(&scene, 81., 15.).is_none());
+    }
+
+    #[test]
+    fn scrollbar_respects_sibling_occlusion_and_modal_scope() {
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Column, None, &[("layout", 65)]),
+                node(
+                    2,
+                    Kind::Column,
+                    Some(0),
+                    &[("overflow", 2), ("start", 0), ("height", 80), ("width", 80)],
+                ),
+                node(3, Kind::Button, Some(1), &[("width", 80), ("height", 200)]),
+                node(
+                    4,
+                    Kind::Button,
+                    Some(0),
+                    &[
+                        ("position", 1),
+                        ("top", 0),
+                        ("right", 0),
+                        ("width", 40),
+                        ("height", 30),
+                    ],
+                ),
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (80, 80), 1.);
+        assert_eq!(painter.nodes[&2].scroll_max.y, 120.);
+        assert_eq!(painter.hit_node(75., 60.), Some(3));
+        assert_eq!(painter.hit_node(75., 15.), Some(4));
+        assert!(painter.hit_scrollbar(&scene, 75., 15.).is_none());
+        assert_eq!(painter.hit_scrollbar(&scene, 75., 60.).unwrap().node, 2);
+        scene.modal = Some(3);
+        assert!(painter.hit_scrollbar(&scene, 75., 60.).is_none());
     }
 
     #[test]

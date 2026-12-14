@@ -577,12 +577,16 @@ impl Style {
             };
         }
 
+        // A later selected style can win the property without opting into fallback tint.
+        result.active_rule = states & StyleRule::ACTIVE != 0
+            && declarations
+                .iter()
+                .any(|d| d.rule.states & StyleRule::ACTIVE != 0 && d.rule.matches(states, width));
         for group in declarations.chunk_by(|a, b| a.value.cmp_key(&b.value).is_eq()) {
             // Base comes first, then conditional rules in author order.
             let Some(winner) = group.iter().rfind(|d| d.rule.matches(states, width)) else {
                 continue;
             };
-            result.active_rule |= winner.rule.states & StyleRule::ACTIVE != 0;
             result.focus_rule |= winner.rule.states & (StyleRule::FOCUS | StyleRule::FOCUS_VISIBLE)
                 != 0
                 && matches!(

@@ -409,6 +409,7 @@ fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
     s.rounded_px(10),
     s.bg_token("panel"),
     s.hover([s.bg_token("hover")]),
+    s.active([s.bg_token("subtle"), s.border_token("accent")]),
     s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
     ..surface
   ])

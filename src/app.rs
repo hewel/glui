@@ -70,6 +70,10 @@ impl Node {
 
     fn press_overlay(&self) -> bool {
         self.kind != Kind::Input
+            && !matches!(
+                self.attrs.role.as_str(),
+                "link" | "checkbox" | "radio" | "switch" | "slider"
+            )
             && (self.click.is_some()
                 || (self.pointer_control()
                     && self

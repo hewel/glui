@@ -318,7 +318,29 @@ impl Painter {
                 .hovered
                 .and_then(|id| self.nodes.get(&id))
                 .is_some_and(|h| (item.index..item.subtree_end).contains(&h.index));
-            scrollbars(item, target, scale, hover);
+            let ink = contrast_ink(item.style.surface());
+            for vertical in [true, false] {
+                let hot = self.scrollbar_highlight == Some((id, vertical));
+                let Some(bar) = item.scrollbar(vertical, scale, hot) else {
+                    continue;
+                };
+                let alpha = if hot {
+                    0.58
+                } else if hover {
+                    0.42
+                } else {
+                    0.23
+                };
+                let rect = bar.thumb_rect;
+                target.fill(
+                    Fill::NonZero,
+                    item.transform,
+                    ink.with_alpha(alpha),
+                    None,
+                    &rect.to_rounded_rect(rect.width().min(rect.height()) / 2.),
+                    AA,
+                );
+            }
         }
         if item.needs_child_clip(scale) {
             target.pop_layer();
@@ -360,39 +382,71 @@ impl Painter {
     }
 }
 
-fn scrollbars(item: &PaintedNode, target: &mut impl PaintScene, scale: f64, hover: bool) {
-    let range = item.scroll_max - item.scroll_min;
-    let pos = item.scroll - item.scroll_min;
-    let color = contrast_ink(item.style.surface()).with_alpha(if hover { 0.42 } else { 0.23 });
-    let pad = (3. * scale).round();
-    let thickness = (4. * scale).round().max(1.);
-    let (w, h) = (item.rect.width(), item.rect.height());
-    for (vertical, extent, cross, offset, travel, other) in [
-        (true, h, w, pos.y, range.y, range.x),
-        (false, w, h, pos.x, range.x, range.y),
-    ] {
-        let track = extent - 2. * pad - if other > 0. { thickness + pad } else { 0. };
-        if travel <= 0. || track <= thickness || cross < thickness + pad {
-            continue;
-        }
-        let length = (track * extent / (extent + travel))
-            .max(18. * scale)
-            .min(track)
-            .round();
-        let start = pad + ((track - length) * offset / travel).round();
-        let edge = cross - pad;
-        let rect = if vertical {
-            Rect::new(edge - thickness, start, edge, start + length)
+pub(super) struct Scrollbar {
+    pub vertical: bool,
+    pub thumb_rect: Rect,
+    pub hit_strip: Rect,
+    pub track_start: f64,
+    pub track_len: f64,
+    pub track_travel: f64,
+    pub scroll_min: f64,
+    pub scroll_max: f64,
+}
+
+impl PaintedNode {
+    pub(super) fn scrollbar(&self, vertical: bool, scale: f64, hot: bool) -> Option<Scrollbar> {
+        let axis = |v: Vec2| if vertical { v.y } else { v.x };
+        let (extent, cross, other) = if vertical {
+            (
+                self.rect.height(),
+                self.rect.width(),
+                self.scroll_max.x - self.scroll_min.x,
+            )
         } else {
-            Rect::new(start, edge - thickness, start + length, edge)
+            (
+                self.rect.width(),
+                self.rect.height(),
+                self.scroll_max.y - self.scroll_min.y,
+            )
         };
-        target.fill(
-            Fill::NonZero,
-            item.transform,
-            color,
-            None,
-            &rect.to_rounded_rect(thickness / 2.),
-            AA,
-        );
+        let scroll_min = axis(self.scroll_min);
+        let scroll_max = axis(self.scroll_max);
+        let range = scroll_max - scroll_min;
+        let pad = (3. * scale).round();
+        let normal = (4. * scale).round().max(1.);
+        let track_len = extent - 2. * pad - if other > 0. { normal + pad } else { 0. };
+        if range <= 0. || track_len <= normal || cross < normal + pad {
+            return None;
+        }
+        let length = (track_len * extent / (extent + range))
+            .max(18. * scale)
+            .round()
+            .min(track_len - 1.);
+        let track_travel = track_len - length;
+        // Keep the fractional position so grabbing a scrolled thumb is reversible.
+        let start = pad + track_travel * (axis(self.scroll) - scroll_min) / range;
+        let edge = cross - pad;
+        let thickness = if hot {
+            (6. * scale).round().min(edge)
+        } else {
+            normal
+        };
+        let rect = |a, b, c, d| {
+            if vertical {
+                Rect::new(c, a, d, b)
+            } else {
+                Rect::new(a, c, b, d)
+            }
+        };
+        Some(Scrollbar {
+            vertical,
+            thumb_rect: rect(start, start + length, edge - thickness, edge),
+            hit_strip: rect(0., pad + track_len + pad, cross - 12. * scale, cross),
+            track_start: pad,
+            track_len,
+            track_travel,
+            scroll_min,
+            scroll_max,
+        })
     }
 }

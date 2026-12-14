@@ -5,6 +5,19 @@ see 示例数据 · 100,000 条
 see DA-000001
 absent DA-100000
 max_nodes 190
+# The thumb keeps capture as rows are replaced. Track clicks center it.
+drag archive-grid-rows-thumb | archive-grid-rows-track
+absent DA-000001
+see DA-050000
+dispatch archive-grid-rows-track | pointer_down | 4,363.5
+see DA-100000
+max_nodes 190
+drag archive-grid-rows-thumb | archive-grid-sort-number
+see DA-000001
+dispatch archive-grid-rows-track | pointer_down | 4,182
+see DA-050000
+dispatch archive-grid-rows-track | drag | 4,0,0,-182,4,182
+see DA-000001
 wheel archive-grid-rows | 0,200
 absent DA-000001
 see DA-000006
@@ -69,11 +82,17 @@ key archive-list | Home
 see DA-000001
 click_id archive-list-row-DA-000002
 see 已选 0 条
+drag archive-list-thumb | archive-list-track
+see DA-050000
+key archive-list | Home
 wheel archive-list | 0,120
 absent DA-000001
 see DA-000004
 max_nodes 190
 click_id archive-mode-cards
+key archive-cards | Home
+drag archive-cards-thumb | archive-cards-track
+absent DA-000001
 key archive-cards | End
 see DA-100000
 absent DA-000001

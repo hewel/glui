@@ -1,6 +1,7 @@
 //// Data views built from ordinary UI nodes. Keep records, sort order and
 //// selection in the caller's model; virtual views ask for visible indexes only.
 
+import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -213,26 +214,67 @@ fn clipped_window(
   on_wheel: fn(Int) -> msg,
 ) -> ui.Node(msg) {
   let content = window.total * window.row_height
-  let thumb = case content > window.height && window.height > 0 {
+  let scrollbar = case content > window.height && window.height > 1 {
     False -> []
     True -> {
       let height =
         int.min(
-          window.height,
+          window.height - 1,
           int.max(28, window.height * window.height / content),
         )
-      let y =
-        window.offset * { window.height - height } / { content - window.height }
+      let travel = window.height - height
+      let limit = content - window.height
+      let y = { window.offset * travel + limit / 2 } / limit
+      let move = fn(start) {
+        let target = { int.clamp(start, 0, travel) * limit + travel / 2 } / travel
+        on_wheel(target - window.offset)
+      }
+      let jump = fn(raw) {
+        case string.split(raw, ",") {
+          [_, point, ..] -> {
+            let axis = case float.parse(point) {
+              Ok(value) -> float.round(value)
+              Error(_) -> parse_int(point)
+            }
+            move(axis - height / 2)
+          }
+          _ -> on_wheel(0)
+        }
+      }
       [
         ui.row([])
+        |> ui.id(id <> "-track")
+        |> ui.attr("cursor", "default")
+        |> ui.on("pointer_down", jump)
+        |> ui.listen("drag", False, fn(raw) { #(jump(raw), True) })
+        |> lusx.inline([
+          s.absolute(),
+          s.top(0),
+          s.bottom(0),
+          s.right(0),
+          s.w_px(12),
+        ]),
+        ui.row([])
+        |> ui.id(id <> "-thumb")
+        |> ui.attr("cursor", "default")
+        |> ui.listen("drag", False, fn(raw) {
+          // Both coordinates are local to the thumb, which moves between events.
+          case string.split(raw, ",") {
+            [_, point, _, _, _, origin] ->
+              #(move(y + parse_int(point) - parse_int(origin)), True)
+            _ -> #(on_wheel(0), False)
+          }
+        })
         |> lusx.inline([
           s.absolute(),
           s.right(3),
           s.top(y),
-          s.w_px(5),
+          s.w_px(6),
           s.h_px(height),
           s.rounded_px(3),
           s.bg_token_alpha("muted", 58),
+          s.hover([s.bg_token_alpha("muted", 84)]),
+          s.active([s.bg_token_alpha("text", 68)]),
         ]),
       ]
     }
@@ -245,7 +287,7 @@ fn clipped_window(
         s.stretch(),
         s.translate(0, first * window.row_height - window.offset),
       ]),
-    ..thumb
+    ..scrollbar
   ])
   |> ui.id(id)
   |> lusx.inline([
@@ -436,6 +478,8 @@ fn grid_header(grid: Grid(row, msg), column: Column(row, msg)) -> ui.Node(msg) {
         s.gap(1),
         s.h(10),
         s.hover([s.bg_token("hover")]),
+        s.active([s.bg_token("control_pressed")]),
+        s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
         s.clip(),
       ])
     False -> header_text(column.title)
@@ -496,8 +540,10 @@ fn resize_handle(
     s.h(10),
     s.center(),
     s.items_center(),
+    s.rounded_px(6),
     s.hover([s.bg_token("hover")]),
     s.active([s.bg_token("control_pressed")]),
+    s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
   ])
 }
 

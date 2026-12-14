@@ -285,8 +285,8 @@ pub fn resize_handle(
     s.center(),
     s.items_center(),
     s.rounded_px(8),
-    s.hover([s.bg_token("selection")]),
-    s.focus([s.border(2, 0x337c6d)]),
+    s.hover([s.bg_token("hover")]),
+    s.focus_visible([s.ring_token(2, 2, "focus_ring")]),
     ..area
   ])
   |> capture(fn(event) { change(resize_drag(bounded, axis, low, high, event)) })

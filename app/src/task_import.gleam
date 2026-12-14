@@ -77,9 +77,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), List(String)) {
 pub fn view(model: Model) -> ui.Node(Msg) {
   case model {
     Closed ->
-      controls.quiet("从网址导入", Open, 22)
+      controls.text_action("从网址导入", Open, 22)
       |> ui.id("import")
-      |> lusx.inline([s.align_right(), s.px(0)])
+      |> lusx.inline([s.align_right()])
     Editing(url, error) ->
       ui.column([
         ui.row([

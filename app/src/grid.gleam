@@ -150,20 +150,7 @@ fn position(model: Model, rank: Int) -> Model {
 
 fn scroll_view(model: Model, delta: Int) -> Model {
   let windowed = data.scroll(viewport(model), delta)
-  let #(first, last) = data.visible(windowed)
-  let lanes = lanes(model)
-  let cursor = case
-    model.cursor / lanes >= first && model.cursor / lanes < last
-  {
-    True -> model.cursor
-    False -> first * lanes
-  }
-  Model(
-    ..model,
-    cursor: cursor,
-    scroll: data.offset(windowed),
-    table_page: cursor / table_size,
-  )
+  Model(..model, scroll: data.offset(windowed))
 }
 
 fn toggle_row(model: Model, rank: Int) -> Model {
