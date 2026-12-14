@@ -169,8 +169,8 @@ impl Painter {
             std::mem::take(&mut self.structure_dirty) || self.viewport.is_none();
         let viewport_changed = self.viewport != Some((size, scale));
         let logical_width = f64::from(size.0) / scale;
-        let resolve_all = self.viewport.is_none_or(|(_, old)| old != scale)
-            || self.system_dark != self.resolved_dark;
+        let resolve_all = std::mem::take(&mut self.system_style_changed)
+            || self.viewport.is_none_or(|(_, old)| old != scale);
         let refresh_all = std::mem::take(&mut self.refresh_all) || resolve_all;
         #[cfg(test)]
         {
@@ -178,7 +178,6 @@ impl Painter {
         }
         let width_changed = self.viewport.is_some_and(|(old, _)| old.0 != size.0);
         let previous = std::mem::replace(&mut self.styled_interaction, self.interaction);
-        self.resolved_dark = self.system_dark;
         let tree_changed = structure_changed && self.sync_tree(scene);
         let zoom = scale as f32;
         let viewport = Size {
@@ -471,7 +470,14 @@ impl Painter {
             let mut style =
                 node.style
                     .resolve(parent_style, states, pass.logical_width, self.system_dark);
-            tune_style(&mut style, node, parent_style.is_none(), &mut self.shaper);
+            tune_style(
+                &mut style,
+                node,
+                parent_style.is_none(),
+                &mut self.shaper,
+                self.system_high_contrast,
+                &self.system_locale,
+            );
             if node.attrs.anchor.is_some() {
                 style.absolute = true;
                 style.inset = [None; 4];

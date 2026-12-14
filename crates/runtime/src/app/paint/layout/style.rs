@@ -15,12 +15,19 @@ use crate::app::{
     style::{Dimension, TextAlign},
 };
 
-pub(super) fn tune_style(style: &mut Resolved, node: &Node, root: bool, shaper: &mut Shaper) {
+pub(super) fn tune_style(
+    style: &mut Resolved,
+    node: &Node,
+    root: bool,
+    shaper: &mut Shaper,
+    system_high_contrast: bool,
+    system_locale: &str,
+) {
     use parley::{BaseDirection, Language};
 
     if root || !node.attrs.locale.is_empty() {
         let locale = if node.attrs.locale.is_empty() {
-            access::system_locale()
+            system_locale
         } else {
             &node.attrs.locale
         };
@@ -63,7 +70,7 @@ pub(super) fn tune_style(style: &mut Resolved, node: &Node, root: bool, shaper: 
     style.high_contrast = match node.attrs.contrast.as_str() {
         "high" => true,
         "normal" => false,
-        _ if root => access::system_high_contrast(),
+        _ if root => system_high_contrast,
         _ => style.high_contrast,
     };
     if style.high_contrast {

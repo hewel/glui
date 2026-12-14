@@ -226,7 +226,9 @@ pub(crate) struct Painter {
     styled_interaction: Interaction,
     pub(super) scrollbar_highlight: Option<(NodeId, bool)>,
     system_dark: bool,
-    resolved_dark: bool,
+    system_high_contrast: bool,
+    pub(super) system_locale: String,
+    system_style_changed: bool,
     selection: Option<(NodeId, usize, usize)>,
     preedit: Option<Preedit>,
     diagnostic: Option<Diagnostic>,
@@ -263,7 +265,9 @@ impl Default for Painter {
             styled_interaction: Interaction::default(),
             scrollbar_highlight: None,
             system_dark: false,
-            resolved_dark: false,
+            system_high_contrast: false,
+            system_locale: String::new(),
+            system_style_changed: false,
             selection: None,
             preedit: None,
             diagnostic: None,
@@ -381,6 +385,23 @@ impl Painter {
     pub(super) fn set_system_dark(&mut self, dark: bool) {
         if self.system_dark != dark {
             self.system_dark = dark;
+            self.system_style_changed = true;
+            self.refresh_all = true;
+        }
+    }
+
+    pub(super) fn set_system_high_contrast(&mut self, high: bool) {
+        if self.system_high_contrast != high {
+            self.system_high_contrast = high;
+            self.system_style_changed = true;
+            self.refresh_all = true;
+        }
+    }
+
+    pub(super) fn set_system_locale(&mut self, locale: &str) {
+        if self.system_locale != locale {
+            locale.clone_into(&mut self.system_locale);
+            self.system_style_changed = true;
             self.refresh_all = true;
         }
     }

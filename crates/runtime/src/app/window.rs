@@ -35,6 +35,10 @@ pub(super) fn run(app: App) -> Result<()> {
     let mut event_loop = EventLoop::new().context("creating native event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let (notices, receiver) = desktop::SendNotice::install(event_loop.create_proxy());
+    let sender = notices.clone();
+    let _watcher = access::preferences::start_watcher(app.preferences.clone(), move |prefs| {
+        sender.send(Notice::Preferences(prefs));
+    });
     let mut driver = Driver {
         initial: Some(app),
         windows: HashMap::new(),
@@ -237,8 +241,24 @@ impl ApplicationHandler for Driver {
         }
     }
 
-    fn proxy_wake_up(&mut self, _: &dyn ActiveEventLoop) {
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         while let Ok(notice) = self.receiver.try_recv() {
+            if let Notice::Preferences(prefs) = notice {
+                if let Some(app) = self.initial.as_mut()
+                    && let Err(error) = app.receive_preferences(&prefs)
+                {
+                    self.fatal(event_loop, error);
+                    return;
+                }
+                for surface in self.windows.values_mut().filter(|s| s.closing.is_none()) {
+                    match surface.app.receive_preferences(&prefs) {
+                        Ok(true) => surface.redraw(),
+                        Ok(false) => (),
+                        Err(error) => surface.recover(Err(error)),
+                    }
+                }
+                continue;
+            }
             let Some(delivery) = self.native.notice(notice) else {
                 continue;
             };
@@ -1230,6 +1250,99 @@ pub(super) mod tests {
                 model_schema: String::new(),
             },
         }
+    }
+
+    fn preference_app(dir: &std::path::Path) -> Result<App> {
+        let mut package = editor_package();
+        // Collect subscription payloads in order, so duplicate deliveries are observable.
+        package.program.functions[1]
+            .code
+            .insert(0, Op::Concat(1, 0, 1));
+        let subscriptions = &mut package.program.functions[2];
+        subscriptions.registers = 7;
+        subscriptions.code = vec![
+            Op::Closure(1, 3, vec![]),
+            Op::Text(2, "motion".into()),
+            Op::MakeVariant(3, 12, vec![2, 1]),
+            Op::Text(2, "contrast".into()),
+            Op::MakeVariant(4, 12, vec![2, 1]),
+            Op::Text(2, "accent".into()),
+            Op::MakeVariant(5, 12, vec![2, 1]),
+            Op::MakeVariant(6, 11, vec![1]),
+            Op::List(2, vec![3, 4, 5, 6], None),
+            Op::MakeVariant(3, 1, vec![2]),
+            Op::Return(3),
+        ];
+        let effects = Effects::at(&package.namespace, dir)?;
+        let initial = super::super::SystemPreferences {
+            high_contrast: false,
+            reduced_motion: false,
+            accent: None,
+            color_scheme: None,
+            locale: "en".into(),
+        };
+        App::new_in(
+            package,
+            None,
+            1,
+            effects,
+            "main",
+            None,
+            std::rc::Rc::new(std::cell::RefCell::new(initial)),
+        )
+    }
+
+    #[test]
+    fn preferences_reach_live_and_future_windows_without_duplicate_events() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut parent = preference_app(dir.path())?;
+        let (mut child, ()) = parent.secondary("second", |_| Ok(()))?;
+        let mut next = parent.preferences.clone();
+        next.high_contrast = true;
+        next.color_scheme = Some(true);
+        next.accent = Some(0x00abcd);
+        parent.apply_theme(true)?;
+        for app in [&mut parent, &mut child] {
+            app.painter.prepare(&app.scene, app.size, 1.);
+            assert!(app.receive_preferences(&next)?);
+            assert!(app.painter.hover_affects_paint(app.scene.nodes[0].id));
+            app.painter.prepare(&app.scene, app.size, 1.);
+            assert!(!app.receive_preferences(&next)?);
+            assert!(!app.painter.hover_affects_paint(app.scene.nodes[0].id));
+            assert!(!app.apply_theme(true)?);
+        }
+        assert_eq!(parent.model.text()?, "unsavedfullnormaldarkhigh#00abcd");
+        assert_eq!(child.model.text()?, "unsavedfullnormalhigh#00abcddark");
+        let (late, ()) = child.secondary("third", |_| Ok(()))?;
+        assert_eq!(late.model.text()?, "unsavedfullhigh#00abcddark");
+        assert_eq!(late.preferences, next);
+        Ok(())
+    }
+
+    #[test]
+    fn playback_coalesces_preferences_and_resumes_live_subscriptions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut app = preference_app(dir.path())?;
+        app.enable_tools();
+        app.apply_theme(false)?;
+        app.rewind(1)?;
+        let mut next = app.preferences.clone();
+        for i in 0..101 {
+            next.high_contrast = i % 2 == 0;
+            next.reduced_motion = next.high_contrast;
+            next.accent = Some(i);
+            assert!(!app.receive_preferences(&next)?);
+        }
+        assert_eq!(app.model.text()?, "unsavedfullnormal");
+        assert!(app.tools.deferred.is_empty());
+        app.resume_live()?;
+        assert_eq!(
+            app.model.text()?,
+            "unsavedfullnormallightreducedhigh#000064"
+        );
+        assert_eq!(app.preferences, next);
+        assert!(!app.apply_preferences(&next)?);
+        Ok(())
     }
 
     #[test]

@@ -45,7 +45,7 @@ impl Input {
             } => {
                 let changed = self.key(app, Some(window), &event)?;
                 if !app.tools.paused() {
-                    self.restore_playback(app, window);
+                    self.restore_playback(app, window)?;
                 }
                 return Ok(changed);
             }
@@ -110,9 +110,9 @@ impl Input {
         }
     }
 
-    pub(super) fn restore_playback(&mut self, app: &mut App, window: &dyn Window) {
+    pub(super) fn restore_playback(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
         let Some(playback) = self.playback.take() else {
-            return;
+            return Ok(());
         };
         // The live scene and announced targets are still valid. Reconcile
         // physical changes without replaying any interaction from playback.
@@ -145,7 +145,8 @@ impl Input {
             self.size = Some(logical_size(window.surface_size(), window.scale_factor()));
         }
         if let Some(theme) = playback.theme {
-            app.painter.set_system_dark(theme == Theme::Dark);
+            self.theme(app, theme)?;
         }
+        Ok(())
     }
 }

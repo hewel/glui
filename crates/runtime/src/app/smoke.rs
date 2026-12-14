@@ -424,7 +424,7 @@ pub(super) fn run(
                     }
                 }
                 "rewind" => app.rewind(arg.parse()?)?,
-                "resume" => app.resume_live(),
+                "resume" => app.resume_live()?,
                 "debug" => ensure!(app.debug_key(arg)?, "unknown debugger shortcut"),
                 "recover" => {
                     let (name, reason) = arg.split_once(" | ").context("expected ID | reason")?;

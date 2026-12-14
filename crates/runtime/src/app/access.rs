@@ -25,9 +25,9 @@ use super::{
 };
 
 mod platform;
-mod preferences;
+pub(super) mod preferences;
 mod text;
-pub(super) use preferences::{is_rtl, system_high_contrast, system_locale};
+pub(super) use preferences::is_rtl;
 
 // Runtime IDs grow from zero and survive keyed scene updates. The synthetic
 // window root survives even when a hot reload replaces all application nodes.
@@ -250,7 +250,7 @@ fn build(
     unit: f64,
     runs: &mut text::Runs,
 ) -> Snapshot {
-    let locale = system_locale();
+    let locale = painter.system_locale.as_str();
     let base = Context {
         parent: 0,
         locale,

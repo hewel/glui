@@ -11,8 +11,20 @@ import glui/headless/disclosure
 import glui/headless/menu
 import glui/headless/select
 import glui/i18n
+import glui/internal/sub
 import glui/overlay
 import glui/overlay/choices
+import glui/theme
+
+fn system_accent() {
+  let assert sub.Platform("accent", decode) =
+    theme.system_accent(fn(rgb) { rgb })
+  assert decode("#235f50") == Some(0x235f50)
+  assert decode("#000000") == Some(0)
+  list.each(["", "235f50", "#abc", "#1234567", "#+12345", "#gggggg"], fn(value) {
+    assert decode(value) == None
+  })
+}
 
 fn anchors() {
   let node = glui.text("hint")
@@ -142,6 +154,7 @@ fn overlay_controls() {
 }
 
 pub fn main() {
+  system_accent()
   localization()
   anchors()
   overlay_controls()

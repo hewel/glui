@@ -40,6 +40,7 @@ pub(super) struct Tools {
     cursor: Option<usize>,
     live: Option<Box<Live>>,
     pub(super) deferred: VecDeque<(String, String)>,
+    pub(super) pending_preferences: Option<super::SystemPreferences>,
     history: VecDeque<Frame>,
     bytes: usize,
     last_frame: Duration,
@@ -240,7 +241,7 @@ impl App {
             .model
             .clone();
         if index + 1 == self.tools.history.len() {
-            self.resume_live();
+            self.resume_live()?;
             return Ok(());
         }
         self.vm.begin();
@@ -257,8 +258,12 @@ impl App {
                 pressed: self.pressed.take(),
             }));
             self.painter.set_profile(profile);
+            self.painter.set_system_dark(self.theme.unwrap_or(false));
+            self.painter
+                .set_system_high_contrast(self.preferences.high_contrast);
+            self.painter.set_system_locale(&self.preferences.locale);
             if let Err(error) = self.mount(&self.template.clone()) {
-                self.resume_live();
+                self.resume_live()?;
                 return Err(error);
             }
         } else {
@@ -269,7 +274,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn resume_live(&mut self) {
+    pub(super) fn resume_live(&mut self) -> Result<()> {
         if let Some(live) = self.tools.live.take() {
             self.tools.cursor = None;
             self.model = live.model;
@@ -279,6 +284,10 @@ impl App {
             self.focused = live.focused;
             self.pressed = live.pressed;
         }
+        if let Some(next) = self.tools.pending_preferences.take() {
+            self.apply_preferences(&next)?;
+        }
+        Ok(())
     }
 
     pub(super) fn debug_key(&mut self, key: &str) -> Result<bool> {
@@ -295,7 +304,7 @@ impl App {
                 self.tools.panel = !self.tools.panel;
                 self.tools.selected = None;
                 if !self.tools.panel {
-                    self.resume_live();
+                    self.resume_live()?;
                 }
             }
             "F11" => {
@@ -334,7 +343,7 @@ impl App {
                     self.seek(i + 1)?;
                 }
             }
-            "F8" => self.resume_live(),
+            "F8" => self.resume_live()?,
             "F7" => self.tools.regions = !self.tools.regions,
             "F6" => {
                 let i = self.tools.selected.unwrap_or(0) + 1;
@@ -342,7 +351,7 @@ impl App {
                 self.tools.panel = true;
             }
             "Escape" if self.tools.panel || self.tools.paused() || self.tools.regions => {
-                self.resume_live();
+                self.resume_live()?;
                 self.tools.panel = false;
                 self.tools.regions = false;
             }

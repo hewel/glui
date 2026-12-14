@@ -358,6 +358,7 @@ impl Native {
 
     pub(in crate::app::window) fn notice(&mut self, notice: Notice) -> Option<Delivery> {
         match notice {
+            Notice::Preferences(_) => None, // Broadcast by the driver, not owner-routed.
             Notice::Menu(id) => self
                 .menus
                 .iter()

@@ -503,6 +503,8 @@ impl Painter {
 
         let mut fresh = Painter::default();
         fresh.set_system_dark(painter.system_dark);
+        fresh.set_system_high_contrast(painter.system_high_contrast);
+        fresh.set_system_locale(&painter.system_locale);
         fresh.prepare(scene, size, scale);
         assert_eq!(painter.order, fresh.order);
         assert_eq!(painter.visible, fresh.visible);
@@ -765,6 +767,20 @@ fn dpi_theme_and_contrast_refresh_inherited_styles_and_scaled_content() {
     painter.invalidate(1);
     check_resize(&mut painter, &scene, (641, 400), 2., 3);
     assert!(painter.nodes[&2].style.high_contrast);
+    scene.nodes[0].attrs.contrast.clear();
+    scene.nodes[2].attrs.contrast = "normal".into();
+    painter.invalidate(1);
+    painter.invalidate(3);
+    painter.prepare(&scene, (641, 400), 2.);
+    for high in [true, false] {
+        painter.set_system_high_contrast(high);
+        assert!(painter.refresh_all);
+        painter.prepare(&scene, (641, 400), 2.);
+        assert_eq!(painter.nodes[&2].style.high_contrast, high);
+        assert!(!painter.nodes[&3].style.high_contrast);
+        painter.set_system_high_contrast(high);
+        assert!(!painter.refresh_all);
+    }
 }
 
 #[test]

@@ -41,7 +41,15 @@ fn package() -> Package {
 
 fn stage(package: Package, model: Value, dir: &tempfile::TempDir) -> Result<App> {
     let effects = Effects::at(&package.namespace, dir.path())?;
-    let mut app = App::stage(package, Some(model), 1, effects, "main", None)?;
+    let mut app = App::stage(
+        package,
+        Some(model),
+        1,
+        effects,
+        "main",
+        None,
+        Default::default(),
+    )?;
     app.commit_startup()?;
     Ok(app)
 }

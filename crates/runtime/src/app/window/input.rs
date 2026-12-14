@@ -69,8 +69,10 @@ impl Input {
             app.focused = self.focus.reconcile(&app.scene, &app.painter, app.focused);
             self.announced_focus = app.focused.filter(|_| self.active);
             self.reveal = app.focused.is_some();
-            if let Some(theme) = window.theme() {
-                app.painter.set_system_dark(theme == Theme::Dark);
+            app.window_theme = window.theme().map(|theme| theme == Theme::Dark);
+            if let Some(dark) = app.preferences.color_scheme.or(app.window_theme) {
+                app.theme = Some(dark);
+                app.painter.set_system_dark(dark);
             }
         } else {
             self.focus = Focus::default();
@@ -80,8 +82,9 @@ impl Input {
     pub(super) fn open(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
         self.size = None;
         self.active = window.has_focus();
-        if let Some(theme) = window.theme() {
-            self.theme(app, theme)?;
+        app.window_theme = window.theme().map(|theme| theme == Theme::Dark);
+        if let Some(dark) = app.preferences.color_scheme.or(app.window_theme) {
+            app.apply_theme(dark)?;
         }
         app.event("open", "")?;
         self.resize(app, window, window.surface_size())?;
@@ -99,17 +102,14 @@ impl Input {
         if app.tools.paused() {
             return self.playback_event(app, window, event);
         }
-        self.restore_playback(app, window);
+        self.restore_playback(app, window)?;
         let changed = match event {
             WindowEvent::SurfaceResized(size) => {
                 self.resize(app, window, size)?;
                 true
             }
             WindowEvent::ScaleFactorChanged { .. } => true,
-            WindowEvent::ThemeChanged(theme) => {
-                self.theme(app, theme)?;
-                true
-            }
+            WindowEvent::ThemeChanged(theme) => self.theme(app, theme)?,
             WindowEvent::Focused(active) => self.window_focus(app, window, active)?,
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
@@ -153,7 +153,7 @@ impl Input {
             }
             return Ok(true);
         }
-        self.restore_playback(app, window);
+        self.restore_playback(app, window)?;
         self.set_window_focus(app, active, window.scale_factor())
     }
 
@@ -186,10 +186,10 @@ impl Input {
         Ok(())
     }
 
-    fn theme(&mut self, app: &mut App, theme: Theme) -> Result<()> {
+    fn theme(&mut self, app: &mut App, theme: Theme) -> Result<bool> {
         let dark = theme == Theme::Dark;
-        app.painter.set_system_dark(dark);
-        app.event("theme", if dark { "dark" } else { "light" })
+        app.window_theme = Some(dark);
+        app.apply_theme(dark)
     }
 
     pub(super) fn prepare_frame(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
@@ -199,7 +199,7 @@ impl Input {
             prepare(app, window, self.active);
             return Ok(());
         }
-        self.restore_playback(app, window);
+        self.restore_playback(app, window)?;
         self.resize(app, window, window.surface_size())?;
         if app.effects.has_scrolls() {
             self.settle_focus(app, Some(window))?;
@@ -241,7 +241,7 @@ impl Input {
             self.playback_input();
             return Ok(false);
         }
-        self.restore_playback(app, window);
+        self.restore_playback(app, window)?;
         let changed = self.settle_focus(app, Some(window))?;
         self.sync_ime(app, window);
         Ok(changed)

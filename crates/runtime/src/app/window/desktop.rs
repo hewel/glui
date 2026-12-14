@@ -20,6 +20,7 @@ pub(super) use native::Native;
 pub(super) use placement::Placement;
 
 pub(super) enum Notice {
+    Preferences(crate::app::SystemPreferences),
     Menu(String),
     Hotkey(u32),
     #[cfg(target_os = "linux")]
@@ -48,7 +49,7 @@ impl SendNotice {
         (sender, rx)
     }
 
-    fn send(&self, notice: Notice) {
+    pub(super) fn send(&self, notice: Notice) {
         if self.0.send(notice).is_ok() {
             self.1.wake_up();
         }

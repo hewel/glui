@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     path::Path,
     rc::Rc,
@@ -27,6 +28,7 @@ mod tools;
 mod trace;
 mod window;
 
+use access::preferences::SystemPreferences;
 use effects::Effects;
 use events::Attributes;
 use fragment::{Fragment, Identity};
@@ -218,7 +220,10 @@ struct App {
     permissions: Vec<String>,
     symbols: glui_bytecode::Symbols,
     template: Rc<Template>,
-    windows: Rc<()>,
+    windows: Rc<RefCell<SystemPreferences>>,
+    preferences: SystemPreferences,
+    theme: Option<bool>,
+    window_theme: Option<bool>,
     tools: tools::Tools,
     slot_trace: Option<SlotTrace>,
     title: String,
@@ -283,15 +288,37 @@ pub(super) fn headless(
 
 impl App {
     fn new(
-        mut package: Package,
+        package: Package,
         preserved: Option<Value>,
         next_id: NodeId,
         effects: Effects,
         key: &str,
         slot_trace: Option<SlotTrace>,
     ) -> Result<Self> {
+        Self::new_in(
+            package,
+            preserved,
+            next_id,
+            effects,
+            key,
+            slot_trace,
+            Rc::default(),
+        )
+    }
+
+    fn new_in(
+        mut package: Package,
+        preserved: Option<Value>,
+        next_id: NodeId,
+        effects: Effects,
+        key: &str,
+        slot_trace: Option<SlotTrace>,
+        windows: Rc<RefCell<SystemPreferences>>,
+    ) -> Result<Self> {
         let assets = std::mem::take(&mut package.assets);
-        let mut app = Self::stage(package, preserved, next_id, effects, key, slot_trace)?;
+        let mut app = Self::stage(
+            package, preserved, next_id, effects, key, slot_trace, windows,
+        )?;
         app.commit_startup()?;
         if key == "main" {
             crate::resources::install(
@@ -312,6 +339,7 @@ impl App {
         mut effects: Effects,
         key: &str,
         slot_trace: Option<SlotTrace>,
+        windows: Rc<RefCell<SystemPreferences>>,
     ) -> Result<Self> {
         let width = u32::from(package.window.width);
         let height = u32::from(package.window.height);
@@ -337,7 +365,10 @@ impl App {
             permissions: package.permissions,
             symbols: package.symbols,
             template: Rc::clone(&template),
-            windows: Rc::new(()),
+            preferences: windows.borrow().clone(),
+            windows: Rc::clone(&windows),
+            theme: None,
+            window_theme: None,
             tools: tools::Tools::default(),
             slot_trace,
             title: package.window.title,
@@ -363,24 +394,77 @@ impl App {
         app.mount(&template)?;
         app.schedule_for(&app.model.clone(), command)?;
         app.platform("window_id", key)?;
-        app.platform(
-            "motion",
-            if std::env::var_os("GLUI_REDUCED_MOTION").is_some_and(|v| v == "1") {
-                "reduced"
-            } else {
-                "full"
-            },
-        )?;
-        app.platform("locale", access::system_locale())?;
-        app.platform(
-            "contrast",
-            if access::system_high_contrast() {
-                "high"
-            } else {
-                "normal"
-            },
-        )?;
+        app.deliver_preferences(&windows.borrow(), true)?;
         Ok(app)
+    }
+
+    fn receive_preferences(&mut self, next: &SystemPreferences) -> Result<bool> {
+        // Publish before delivery: even a paused window can be the source of a new window.
+        if *self.windows.borrow() != *next {
+            self.windows.borrow_mut().clone_from(next);
+        }
+        self.apply_preferences(next)
+    }
+
+    fn apply_preferences(&mut self, next: &SystemPreferences) -> Result<bool> {
+        if self.tools.paused() {
+            self.tools.pending_preferences = (next != &self.preferences).then(|| next.clone());
+            return Ok(false);
+        }
+        if next == &self.preferences {
+            return Ok(false);
+        }
+        self.deliver_preferences(next, false)?;
+        self.preferences.clone_from(next);
+        Ok(true)
+    }
+
+    fn deliver_preferences(&mut self, next: &SystemPreferences, initial: bool) -> Result<()> {
+        self.painter.set_system_high_contrast(next.high_contrast);
+        self.painter.set_system_locale(&next.locale);
+        if initial || self.preferences.reduced_motion != next.reduced_motion {
+            self.platform(
+                "motion",
+                if next.reduced_motion {
+                    "reduced"
+                } else {
+                    "full"
+                },
+            )?;
+        }
+        if initial || self.preferences.locale != next.locale {
+            self.platform("locale", &next.locale)?;
+        }
+        if initial || self.preferences.high_contrast != next.high_contrast {
+            self.platform(
+                "contrast",
+                if next.high_contrast { "high" } else { "normal" },
+            )?;
+        }
+        if initial || self.preferences.accent != next.accent {
+            let accent = next
+                .accent
+                .map_or_else(String::new, |rgb| format!("#{rgb:06x}"));
+            self.platform("accent", &accent)?;
+        }
+        if initial || self.preferences.color_scheme != next.color_scheme {
+            if let Some(dark) = next.color_scheme.or(self.window_theme) {
+                self.apply_theme(dark)?;
+            } else if !initial {
+                self.apply_theme(false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_theme(&mut self, dark: bool) -> Result<bool> {
+        if self.theme == Some(dark) {
+            return Ok(false);
+        }
+        self.painter.set_system_dark(dark);
+        self.event("theme", if dark { "dark" } else { "light" })?;
+        self.theme = Some(dark);
+        Ok(true)
     }
 
     // Rejected reloads and failed native windows must never issue startup writes.
@@ -423,10 +507,10 @@ impl App {
             self.effects.replacement(&self.namespace)?,
             key,
             self.slot_trace.as_ref().map(|trace| trace.window(key)),
+            Rc::clone(&self.windows),
         )?;
         let window = create(&child)?;
         child.commit_startup()?;
-        child.windows = Rc::clone(&self.windows);
         if self.tools.enabled() {
             child.enable_tools();
         }
@@ -818,7 +902,7 @@ impl App {
             if name != "close" {
                 return Ok(());
             }
-            self.resume_live();
+            self.resume_live()?;
         }
         self.vm.begin();
         for msg in self.effects.event(&mut self.vm, name, data)? {
@@ -929,8 +1013,15 @@ impl App {
                 let previous = compatible.then(|| self.model.clone());
                 let effects = self.effects.replacement(&package.namespace)?;
                 let trace = self.slot_trace.as_ref().map(|trace| trace.window("main"));
-                let mut next = Self::new(package, previous, self.next_id, effects, "main", trace)?;
-                next.windows = Rc::clone(&self.windows);
+                let mut next = Self::new_in(
+                    package,
+                    previous,
+                    self.next_id,
+                    effects,
+                    "main",
+                    trace,
+                    Rc::clone(&self.windows),
+                )?;
                 next.painter.set_profile(self.painter.profile().clone());
                 next.enable_tools();
                 next.tools.inherit(&self.tools);
