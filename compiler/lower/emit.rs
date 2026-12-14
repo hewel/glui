@@ -441,6 +441,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
     ) -> Result<Reg> {
         match operand {
             Operand::Register(reg) => Ok(reg),
+            Operand::ModelField(index) => self.field(Operand::Model, index, span),
             Operand::Model => {
                 // Nested closures share this state. Keep the first loss of precision.
                 if self.reads.is_ok() {

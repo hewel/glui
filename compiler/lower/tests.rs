@@ -20,8 +20,23 @@ pub type Node {
 "#;
 
 fn example(source: &str) -> Module {
-    let ast = compile_module("example", source, None, vec![("glui", "glui", UI)])
-        .expect("the test app itself must type check");
+    module(
+        "example",
+        source,
+        vec![
+            ("glui", "glui", UI),
+            (
+                "gleam_stdlib",
+                "gleam/int",
+                "pub fn to_string(_: Int) { \"\" }",
+            ),
+        ],
+    )
+}
+
+fn module(name: &str, source: &str, deps: Vec<(&str, &str, &str)>) -> Module {
+    let ast =
+        compile_module(name, source, None, deps).expect("the test app itself must type check");
     Module {
         name: ast.name.clone(),
         code: source.into(),
@@ -131,7 +146,10 @@ fn scoped_roots_execute_the_entire_body_even_when_forced() {
     for (body, tail_call) in [
         ("use x <- with_value(m.text)\n  glui.Text(x)", true),
         ("let _ = glui.Text(m.text)", false),
-        ("let alias = m\n  glui.Text(alias.text)", false),
+        (
+            "let alias = m\n  let assert True = alias.text == \"\"\n  glui.Text(alias.text)",
+            false,
+        ),
     ] {
         let entry = example(&format!(
             r#"import glui
@@ -172,6 +190,156 @@ pub fn view(m: Model) {{
                 result["slots"][0]["source"]
             );
         }
+    }
+}
+
+#[test]
+fn lexical_labels_read_only_their_own_model_fields() {
+    for prefix in [
+        "let count = model.count\n let name = model.name",
+        "let Model(count:, name:) = model",
+        "let alias = model\n let Model(name:, count:) = alias",
+    ] {
+        let result = report(
+            &format!(
+                r#"import glui
+import gleam/int
+pub type Model {{ Model(count: Int, name: String) }}
+pub fn view(model: Model) {{
+  {prefix}
+  glui.Column([glui.Text("Fixed"), glui.Text(int.to_string(count)), glui.Text(name)])
+}}"#
+            ),
+            true,
+        );
+        assert_eq!(result["summary"]["fragments"], 0, "{prefix}");
+        assert_eq!(result["summary"]["slots"], 2);
+        assert_eq!(result["slots"][0]["site"], 2);
+        assert_eq!(result["slots"][0]["reads"], json!([0]));
+        assert_eq!(result["slots"][1]["site"], 3);
+        assert_eq!(result["slots"][1]["reads"], json!([1]));
+    }
+}
+
+#[test]
+fn single_use_nodes_retain_their_definition_scope() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(count: Int, name: String) }
+pub fn view(model: Model) {
+  let x = model.count
+  let x = model.name
+  let leaf = glui.Text(x)
+  let x = "fixed"
+  glui.Column([glui.Text(x), leaf, {
+    let alias = model
+    let n = alias.count
+    glui.Input(x, x, fn(_) { n }, n)
+  }])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["fragments"], 0);
+    assert_eq!(result["summary"]["slots"], 3);
+    assert_eq!(result["slots"][0]["site"], 2);
+    assert_eq!(result["slots"][0]["reads"], json!([1]));
+    assert_eq!(result["slots"][1]["reads"], json!([0]));
+    assert_eq!(result["slots"][2]["reads"], json!([0]));
+}
+
+#[test]
+fn nested_fragments_keep_free_variables_in_guards_and_assert_messages() {
+    let result = report(
+        r#"import glui
+pub fn view(model: #(Int, String)) {
+  let #(count, name) = model
+  glui.Column([
+    { let assert True = count == 0 as name
+      glui.Text("zero") },
+    case 0 { n if n == count -> glui.Text("zero") _ -> glui.Text("") },
+    { let leaf = glui.Text(name)
+      leaf },
+  ])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["fragments"], 2);
+    assert_eq!(result["slots"][0]["reads"], json!([0, 1]));
+    assert_eq!(result["slots"][1]["reads"], json!([0]));
+    assert_eq!(result["slots"][2]["reads"], json!([1]));
+}
+
+#[test]
+fn static_utility_lets_become_template_styles() {
+    let style = r#"pub type Style { Padding(Int) Gap(Int) }
+pub fn gap(n) { Gap(n * 4) }
+pub fn p(n) { Padding(n * 4) }"#;
+    let sdk = module("glui/style", style, vec![]);
+    let entry = module(
+        "example",
+        r#"import glui
+import glui/style as s
+pub fn view(_) {
+  let units = 2
+  let box_style = [s.gap(units), s.p(4)]
+  glui.Column([]) |> glui.style(box_style)
+}"#,
+        vec![
+            ("glui", "glui/style", style),
+            (
+                "glui",
+                "glui",
+                r#"import glui/style
+pub type Node { Column(List(Node)) Styled(Node, List(style.Style)) }
+pub fn style(node, styles) { Styled(node, styles) }"#,
+            ),
+        ],
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let (template, slots) = View::analyze(&entry, view, false, &[&entry, &sdk])
+        .unwrap()
+        .emit(None);
+    assert!(slots.is_empty());
+    let mut expected = glui_bytecode::Style::default();
+    expected
+        .legacy(glui_bytecode::Utility::Gap, 8, Default::default())
+        .unwrap();
+    expected
+        .legacy(glui_bytecode::Utility::Padding, 16, Default::default())
+        .unwrap();
+    assert_eq!(template.styles, vec![expected]);
+}
+
+#[test]
+fn unsafe_prefixes_keep_the_whole_body() {
+    for prefix in [
+        r#"let _ = panic as "boom""#,
+        "let total = model.a * model.b",
+        "let assert True = model.a == 0",
+        "let _ = helper(model)",
+        "helper(model)",
+        "let f = fn(_) { model.a }\n let _ = #(f, f)",
+        "let _ = <<model.a>>",
+        "let first = glui.Text(helper(model))\n let second = glui.Text(helper(model))",
+    ] {
+        let children = if prefix.starts_with("let first") {
+            "second, first"
+        } else {
+            ""
+        };
+        let result = report(
+            &format!(
+                r#"import glui
+pub type Model {{ Model(a: Int, b: Int) }}
+fn helper(_) {{ "label" }}
+pub fn view(model: Model) {{
+  {prefix}
+  glui.Column([{children}])
+}}"#
+            ),
+            true,
+        );
+        assert_eq!(result["fallbacks"][0]["reason"], "scoped_view", "{prefix}");
     }
 }
 

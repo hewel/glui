@@ -9,6 +9,8 @@ pub(super) enum Operand {
     // Carry model aliases without treating them as whole-model reads. Closures can
     // capture an individual field, not a stale model containing unrelated fields.
     Model,
+    // An irrefutable destructure need not read unused siblings.
+    ModelField(u16),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

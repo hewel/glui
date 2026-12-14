@@ -243,8 +243,17 @@ impl<'a> Emitter<'_, 'a> {
         failures: &mut Option<Vec<usize>>,
     ) -> Result<()> {
         if !matches!(pattern, Pattern::Discard { .. }) {
-            let field = self.field(src, index, pattern.location())?;
-            self.pattern(pattern, Operand::Register(field), failures)?;
+            let field = if failures.is_none() && self.project_model && matches!(src, Operand::Model)
+            {
+                Operand::ModelField(narrow(
+                    index,
+                    pattern.location(),
+                    "Field index is too large for bytecode.",
+                )?)
+            } else {
+                Operand::Register(self.field(src, index, pattern.location())?)
+            };
+            self.pattern(pattern, field, failures)?;
         }
         Ok(())
     }

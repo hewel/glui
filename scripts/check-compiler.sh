@@ -93,10 +93,46 @@ for mode in template fragment; do
     grep -q 'UI nesting limit exceeded' "$work/error"
 done
 pair semantics scripts/differential/semantics.gleam
+jq -e '.slots[0].kind == "label" and .slots[0].reads == [2]' \
+    "$work/semantics-template/report.json" >/dev/null
 jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
     == [["label","input","click"], ["label","input","click"]]' \
     "$work/semantics-template/report.json" >/dev/null
 GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_semantics -- --ignored
+# Unsafe lexical prefixes must execute in source order, even for unused lets.
+trap_pair() {
+    for mode in template fragment; do
+        dir="$work/$1-$mode"
+        project "$dir"
+        cat > "$dir/src/main.gleam" <<EOF
+import glui
+import gleam/int
+pub type Model { Model(a: Int, b: Int) }
+pub fn init() { Model(4_000_000_000, 4_000_000_000) }
+pub fn update(m, _: Nil) { m }
+fn fail(reason: String) -> String { panic as reason }
+pub fn view(model: Model) -> glui.Node(Nil) {
+  $3
+}
+EOF
+        compile "$dir" "$mode"
+        reason=scoped_view
+        if [ "$mode" = fragment ]; then reason=forced_fragment; fi
+        jq -e --arg reason "$reason" '.summary.root_fragment and .fallbacks[0].reason == $reason' \
+            "$dir/report.json" >/dev/null
+        if "$vm" "$dir/application.glui" --smoke > "$dir/error" 2>&1; then exit 1; fi
+        grep -Fq "$2" "$dir/error"
+    done
+}
+trap_pair unused boom 'let _ = panic as "boom"
+  glui.column([])'
+trap_pair overflow 'integer multiplication overflow' 'let total = model.a * model.b
+  glui.column([glui.text(int.to_string(total))])'
+trap_pair assertion 'let assert pattern did not match' 'let assert True = model.a == 0
+  glui.column([])'
+trap_pair reordered 'first failure' 'let a = glui.text(fail("first failure"))
+  let b = glui.text(fail("second failure"))
+  glui.column([b, a])'
 pair keyed scripts/differential/keyed.gleam
 smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/application.glui" \
     scripts/differential/keyed.smoke

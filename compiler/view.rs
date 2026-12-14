@@ -6,26 +6,30 @@ use super::{
 };
 use crate::{
     ast::{
-        BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedAssignment, TypedConstant,
-        TypedExpr as Expr, TypedFunction, TypedStatement,
+        AssignmentKind, BinOp, BitArraySize, CallArg, Constant, ImplicitCallArgOrigin, Pattern,
+        TypedAssignment, TypedBitArraySize, TypedClauseGuard, TypedConstant, TypedExpr as Expr,
+        TypedFunction, TypedPattern, TypedStatement,
+        visit::{self, Visit},
     },
     build::Module,
     strings::convert_string_escape_chars,
-    type_::{ModuleValueConstructor, ValueConstructorVariant},
+    type_::{ModuleValueConstructor, Type, ValueConstructorVariant, collapse_links},
 };
 use ecow::EcoString;
 use glui_bytecode::{
     Content, Kind, Site, Style, StyleRule, Template, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
+use src_span::SrcSpan;
 
 /// A definition is identified by its source, not by the names its pattern binds.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct BindingId<'a> {
     module: &'a str,
-    pub span: src_span::SrcSpan,
+    pub span: SrcSpan,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Binding<'a> {
     pub module: &'a Module,
     // Borrow the whole assignment so the RHS, pattern and assertion stay together.
@@ -53,22 +57,140 @@ pub(super) struct ScopedSlot<'a> {
     pub env: ScopeEnv<'a>,
 }
 
-impl<'a> ScopedSlot<'a> {
-    fn expression(module: &'a Module, expr: &'a Expr) -> Self {
-        Self {
-            module,
-            expr,
-            env: ScopeEnv::ScopedExpr {
-                bindings: Vec::new(),
-            },
+// Gleam resolves locals to their definition spans, including references inside
+// closures. Names alone would confuse a shadowing let with its own RHS.
+fn local(expr: &Expr) -> Option<SrcSpan> {
+    if let Expr::Var { constructor, .. } = expr
+        && let ValueConstructorVariant::LocalVariable { location, .. } = &constructor.variant
+    {
+        return Some(*location);
+    }
+    None
+}
+
+#[derive(Default)]
+struct Uses(HashMap<SrcSpan, usize>);
+
+impl Uses {
+    fn add(&mut self, location: SrcSpan) {
+        *self.0.entry(location).or_default() += 1;
+    }
+
+    fn needs(&self, pattern: &TypedPattern) -> bool {
+        match pattern {
+            Pattern::Variable { location, .. } => self.0.contains_key(location),
+            Pattern::Assign {
+                location, pattern, ..
+            } => self.0.contains_key(location) || self.needs(pattern),
+            Pattern::Tuple { elements, .. } => elements.iter().any(|p| self.needs(p)),
+            Pattern::Constructor { arguments, .. } => {
+                arguments.iter().any(|a| self.needs(&a.value))
+            }
+            _ => false,
         }
     }
 }
 
+impl<'a> Visit<'a> for Uses {
+    fn visit_typed_expr(&mut self, expr: &'a Expr) {
+        if let Some(location) = local(expr) {
+            self.add(location);
+        } else {
+            visit::visit_typed_expr(self, expr);
+        }
+    }
+
+    fn visit_typed_clause_guard(&mut self, guard: &'a TypedClauseGuard) {
+        if let TypedClauseGuard::Var {
+            definition_location,
+            ..
+        } = guard
+        {
+            self.add(*definition_location);
+        } else {
+            visit::visit_typed_clause_guard(self, guard);
+        }
+    }
+
+    fn visit_typed_pattern_bit_array_size(&mut self, size: &'a TypedBitArraySize) {
+        if let BitArraySize::Variable {
+            constructor: Some(c),
+            ..
+        } = size
+            && let ValueConstructorVariant::LocalVariable { location, .. } = &c.variant
+        {
+            self.add(*location);
+        } else {
+            visit::visit_typed_pattern_bit_array_size(self, size);
+        }
+    }
+
+    fn visit_typed_assignment(&mut self, assignment: &'a TypedAssignment) {
+        visit::visit_typed_assignment(self, assignment);
+        // The upstream visitor omits custom assertion messages.
+        if let AssignmentKind::Assert {
+            message: Some(message),
+            ..
+        } = &assignment.kind
+        {
+            self.visit_typed_expr(message);
+        }
+    }
+}
+
+fn total_constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) -> bool {
+    let Some(depth) = depth.descend(remaining) else {
+        return false;
+    };
+    let mut total = |c: &TypedConstant| total_constant(c, depth, remaining);
+    match value {
+        Constant::Int { int_value, .. } => int_value.to_i64().is_some(),
+        Constant::Float { .. } | Constant::String { .. } => true,
+        Constant::List { elements, tail, .. } => {
+            elements.iter().all(&mut total) && tail.as_deref().is_none_or(total)
+        }
+        Constant::Tuple { elements, .. } => elements.iter().all(total),
+        Constant::Record { arguments, .. } => arguments
+            .as_ref()
+            .is_none_or(|args| args.iter().all(|arg| total(&arg.value))),
+        Constant::Var {
+            constructor: Some(c),
+            ..
+        } => match &c.variant {
+            ValueConstructorVariant::ModuleConstant { literal, .. } => total(literal),
+            ValueConstructorVariant::ModuleFn { .. } | ValueConstructorVariant::Record { .. } => {
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn primitive(expr: &Expr) -> bool {
+    matches!(
+        call(expr),
+        Some((
+            "glui",
+            "text"
+                | "Text"
+                | "button"
+                | "Button"
+                | "column"
+                | "Column"
+                | "row"
+                | "Row"
+                | "input"
+                | "Input",
+            _
+        ))
+    )
+}
+
 /// Partial evaluation is an optimization, not a grammar for application code.
-/// Keep expressions with lexical scope (including a view with lets) intact.
 pub(super) struct View<'a> {
     module: &'a Module,
+    bindings: Vec<Binding<'a>>,
     sites: Vec<(Option<usize>, Part<'a>)>,
 }
 
@@ -77,10 +199,10 @@ enum Part<'a> {
         kind: Kind,
         style: Style,
         text: String,
-        label: Option<&'a Expr>,
+        label: Option<ScopedSlot<'a>>,
         placeholder: String,
-        click: Option<&'a Expr>,
-        input: Option<&'a Expr>,
+        click: Option<ScopedSlot<'a>>,
+        input: Option<ScopedSlot<'a>>,
     },
     Fragment(ScopedSlot<'a>, Fallback<'a>),
 }
@@ -201,9 +323,13 @@ impl<'a> View<'a> {
         };
         let mut view = Self {
             module,
+            bindings: Vec::new(),
             sites: Vec::new(),
         };
-        if !matches!(body, [TypedStatement::Expression(_)]) {
+        let mut evaluator = Evaluator::new(modules, body);
+        if !matches!(body, [TypedStatement::Expression(_)])
+            && (forced || !view.extend(body, &mut evaluator))
+        {
             let reason = if forced {
                 "forced_fragment"
             } else {
@@ -227,9 +353,72 @@ impl<'a> View<'a> {
         } else if forced {
             view.fragment(root, None, "forced_fragment", root);
         } else {
-            view.visit(root, None, &Evaluator::new(modules), 0)?;
+            view.visit(root, None, &mut evaluator, 0)?;
         }
         Ok(view)
+    }
+
+    fn extend(&mut self, body: &'a [TypedStatement], evaluator: &mut Evaluator<'_, 'a>) -> bool {
+        let [prefix @ .., TypedStatement::Expression(_)] = body else {
+            return false;
+        };
+        let start = self.bindings.len();
+        for statement in prefix {
+            let TypedStatement::Assignment(assignment) = statement else {
+                self.bindings.truncate(start);
+                return false;
+            };
+            if !matches!(assignment.kind, AssignmentKind::Let)
+                || !evaluator.irrefutable(&assignment.pattern)
+                || !evaluator.total(&assignment.value)
+            {
+                self.bindings.truncate(start);
+                return false;
+            }
+            if let Pattern::Variable { location, .. } = &assignment.pattern {
+                if primitive(&assignment.value) {
+                    let uses = evaluator.uses.get_or_insert_with(|| {
+                        let mut uses = Uses::default();
+                        for statement in evaluator.body {
+                            uses.visit_typed_statement(statement);
+                        }
+                        uses
+                    });
+                    if uses.0.get(location) == Some(&1) {
+                        let _ = evaluator.nodes.insert(*location, &assignment.value);
+                    }
+                } else if let Some(value) = evaluator.evaluate(&assignment.value) {
+                    let _ = evaluator.locals.insert(*location, value);
+                }
+            }
+            self.bindings.push(Binding {
+                module: self.module,
+                assignment,
+            });
+        }
+        true
+    }
+
+    fn slot(&self, expr: &'a Expr) -> ScopedSlot<'a> {
+        let mut bindings = Vec::new();
+        if !self.bindings.is_empty() {
+            let mut uses = Uses::default();
+            uses.visit_typed_expr(expr);
+            // Every edge points backwards. A single reverse pass closes over
+            // the RHS dependencies, then replay in original definition order.
+            for binding in self.bindings.iter().rev() {
+                if uses.needs(&binding.assignment.pattern) {
+                    uses.visit_typed_expr(&binding.assignment.value);
+                    bindings.push(*binding);
+                }
+            }
+            bindings.reverse();
+        }
+        ScopedSlot {
+            module: self.module,
+            expr,
+            env: ScopeEnv::ScopedExpr { bindings },
+        }
     }
 
     fn fragment(
@@ -239,7 +428,7 @@ impl<'a> View<'a> {
         reason: &'static str,
         trigger: &'a Expr,
     ) {
-        let slot = ScopedSlot::expression(self.module, expr);
+        let slot = self.slot(expr);
         self.sites
             .push((parent, Part::Fragment(slot, Fallback { reason, trigger })));
     }
@@ -248,9 +437,20 @@ impl<'a> View<'a> {
         &mut self,
         expr: &'a Expr,
         parent: Option<usize>,
-        evaluator: &Evaluator<'_>,
+        evaluator: &mut Evaluator<'_, 'a>,
         depth: usize,
     ) -> Result<()> {
+        if let Expr::Block { statements, .. } = expr {
+            let start = self.bindings.len();
+            if let TypedStatement::Expression(last) = statements.last()
+                && self.extend(statements.as_slice(), evaluator)
+            {
+                let result = self.visit(last, parent, evaluator, depth);
+                self.bindings.truncate(start);
+                return result;
+            }
+            return Ok(self.fragment(expr, parent, "expression", expr));
+        }
         let mut layers = Layers {
             styles: Vec::new(),
             click: None,
@@ -262,6 +462,9 @@ impl<'a> View<'a> {
             Ok(base) => base,
             Err(step) => return Ok(self.fragment(expr, parent, "modifier_unsupported", step)),
         };
+        let base = local(base)
+            .and_then(|id| evaluator.nodes.get(&id).copied())
+            .unwrap_or(base);
         let mut style = Style::default();
         for layer in layers.styles {
             let Some(value) = evaluator.evaluate(layer) else {
@@ -339,10 +542,10 @@ impl<'a> View<'a> {
                 kind,
                 style,
                 text,
-                label,
+                label: label.map(|e| self.slot(e)),
                 placeholder,
-                click,
-                input,
+                click: click.map(|e| self.slot(e)),
+                input: input.map(|e| self.slot(e)),
             },
         ));
         for child in children {
@@ -380,8 +583,7 @@ impl<'a> View<'a> {
                     click,
                     input,
                 } => {
-                    let mut dynamic =
-                        |expr, kind| bind(ScopedSlot::expression(self.module, expr), kind, None);
+                    let mut dynamic = |slot, kind| bind(slot, kind, None);
                     let next = styles.len();
                     let style = *styles.entry(style).or_insert(next);
                     Content::Element {
@@ -409,7 +611,12 @@ impl<'a> View<'a> {
 // Read utility bodies from the linked SDK rather than duplicating the semantics
 // of each shorthand. Only literal values and straight-line SDK functions are
 // evaluated; unknown expressions fall back to VM rendering, never to default styles.
-struct Evaluator<'a> {
+struct Evaluator<'m, 'a> {
+    modules: &'m [&'a Module],
+    body: &'a [TypedStatement],
+    locals: HashMap<SrcSpan, Static>,
+    nodes: HashMap<SrcSpan, &'a Expr>,
+    uses: Option<Uses>,
     functions: HashMap<(&'a str, &'a str), &'a TypedFunction>,
 }
 
@@ -431,8 +638,8 @@ impl Depth {
     }
 }
 
-impl<'a> Evaluator<'a> {
-    fn new(modules: &[&'a Module]) -> Self {
+impl<'m, 'a> Evaluator<'m, 'a> {
+    fn new(modules: &'m [&'a Module], body: &'a [TypedStatement]) -> Self {
         let functions = modules
             .iter()
             .filter(|m| matches!(m.name.as_str(), "glui/style" | "glui/theme"))
@@ -443,7 +650,90 @@ impl<'a> Evaluator<'a> {
                 })
             })
             .collect();
-        Self { functions }
+        Self {
+            functions,
+            modules,
+            body,
+            locals: HashMap::new(),
+            nodes: HashMap::new(),
+            uses: None,
+        }
+    }
+
+    fn projectable(&self, ty: std::sync::Arc<Type>) -> bool {
+        match collapse_links(ty).as_ref() {
+            Type::Tuple { .. } => true,
+            Type::Named { module, name, .. } => self
+                .modules
+                .iter()
+                .find(|m| m.name == *module)
+                .is_some_and(|m| {
+                    m.ast
+                        .definitions
+                        .custom_types
+                        .iter()
+                        .any(|t| t.name == *name && t.constructors.len() == 1)
+                }),
+            _ => false,
+        }
+    }
+
+    fn irrefutable(&self, pattern: &TypedPattern) -> bool {
+        match pattern {
+            Pattern::Variable { .. } | Pattern::Discard { .. } => true,
+            Pattern::Assign { pattern, .. } => self.irrefutable(pattern),
+            Pattern::Tuple { elements, .. } => elements.iter().all(|p| self.irrefutable(p)),
+            Pattern::Constructor { arguments, .. } => {
+                self.projectable(pattern.type_())
+                    && arguments.iter().all(|a| self.irrefutable(&a.value))
+            }
+            _ => false,
+        }
+    }
+
+    // Only called on the straight-line prefix: all visible locals are the
+    // view argument or earlier proven lets. Keep anonymous functions intact
+    // in the body: even an alias could fan out and duplicate their identity.
+    fn total(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Int { int_value, .. } => int_value.to_i64().is_some(),
+            Expr::Float { .. } | Expr::String { .. } => true,
+            Expr::Var { constructor, .. } => match &constructor.variant {
+                ValueConstructorVariant::ModuleConstant { literal, .. } => {
+                    total_constant(literal, Depth(64), &mut 4096)
+                }
+                ValueConstructorVariant::LocalVariable { .. }
+                | ValueConstructorVariant::ModuleFn { .. }
+                | ValueConstructorVariant::Record { .. } => true,
+            },
+            Expr::ModuleSelect { constructor, .. } => match constructor {
+                ModuleValueConstructor::Constant { literal, .. } => {
+                    total_constant(literal, Depth(64), &mut 4096)
+                }
+                ModuleValueConstructor::Fn { .. } | ModuleValueConstructor::Record { .. } => true,
+            },
+            Expr::RecordAccess { record, .. }
+            | Expr::PositionalAccess { record, .. }
+            | Expr::TupleIndex { tuple: record, .. } => {
+                self.projectable(record.type_()) && self.total(record)
+            }
+            Expr::Tuple { elements, .. } => elements.iter().all(|e| self.total(e)),
+            Expr::List { elements, tail, .. } => {
+                elements.iter().all(|e| self.total(e))
+                    && tail.as_deref().is_none_or(|e| self.total(e))
+            }
+            Expr::Call { fun, arguments, .. } => {
+                let Some((module, _)) = callee(fun) else {
+                    return false;
+                };
+                arguments.iter().all(|a| self.total(&a.value))
+                    && (fun.module_function_name().is_none()
+                        || primitive(expr)
+                        || (matches!(module, "glui/style" | "glui/theme")
+                            && self.evaluate(expr).is_some()))
+            }
+            _ => false,
+        }
     }
 
     fn evaluate(&self, expr: &Expr) -> Option<Static> {
@@ -494,6 +784,9 @@ impl<'a> Evaluator<'a> {
             Expr::Var {
                 name, constructor, ..
             } => match &constructor.variant {
+                ValueConstructorVariant::LocalVariable { location, .. } if env.is_empty() => {
+                    self.locals.get(location)?.clone()
+                }
                 ValueConstructorVariant::LocalVariable { .. } => env
                     .iter()
                     .find_map(|(key, value)| (*key == name.as_str()).then(|| value.clone()))?,

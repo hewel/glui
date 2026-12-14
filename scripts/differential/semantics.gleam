@@ -75,8 +75,10 @@ fn checked(fault: String) {
 }
 
 pub fn view(m: Model) -> glui.Node(Msg) {
+  let Model(result:, fault:, ..) = m
+  let header = glui.text(result)
   glui.column([
-    glui.text(m.result),
+    header,
     glui.button("Select") |> glui.on_click(Select(m.left.id)),
     glui.button("Select") |> glui.on_click(Select(m.right.id)),
     glui.input(
@@ -91,7 +93,7 @@ pub fn view(m: Model) -> glui.Node(Msg) {
       on_change: fn(value) { Edit(m.right.id, value) },
       submit: Submit(m.right.id),
     ),
-    glui.text(checked(m.fault)),
+    glui.text(checked(fault)),
     glui.button("replace") |> glui.on_click(Replace),
     glui.button("both") |> glui.on_click(Fail("both")),
     glui.button("submit") |> glui.on_click(Fail("submit")),
