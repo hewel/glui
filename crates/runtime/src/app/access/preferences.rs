@@ -3,7 +3,21 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(in crate::app) use linux::start_watcher;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::platform_preferences;
+#[cfg(target_os = "macos")]
+pub(in crate::app) use macos::start_watcher;
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::platform_preferences;
+#[cfg(target_os = "windows")]
+pub(in crate::app) use windows::start_watcher;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub(in crate::app) fn start_watcher(
     _: SystemPreferences,
     _: impl Fn(SystemPreferences) + Send + 'static,
@@ -27,13 +41,7 @@ impl Default for SystemPreferences {
             .filter(|tag| !tag.trim().is_empty())
             .or_else(sys_locale::get_locale)
             .map_or_else(|| "en".to_owned(), |value| normalize(&value));
-        let mut prefs = Self {
-            reduced_motion: false,
-            high_contrast: platform_high_contrast(),
-            accent: None,
-            color_scheme: None,
-            locale,
-        };
+        let mut prefs = platform_preferences(locale);
         EnvOverrides::read().apply(&mut prefs);
         prefs
     }
@@ -76,10 +84,50 @@ impl EnvOverrides {
         if let Some(value) = self.contrast {
             prefs.high_contrast = value;
         }
+        // High contrast uses the theme's accessible accent, never an unverified
+        // OS color. Only explicit GLUI_ACCENT (including "off") takes precedence.
         if let Some(value) = self.accent {
             prefs.accent = value;
+        } else if prefs.high_contrast {
+            prefs.accent = None;
         }
     }
+}
+
+struct PreferenceTracker {
+    env: EnvOverrides,
+    last_emitted: SystemPreferences,
+}
+
+impl PreferenceTracker {
+    fn new(initial: SystemPreferences) -> Self {
+        Self {
+            env: EnvOverrides::read(),
+            last_emitted: initial,
+        }
+    }
+
+    // Always start from raw OS values so disabling contrast restores the latest accent.
+    fn update(&mut self, mut next: SystemPreferences) -> Option<SystemPreferences> {
+        self.env.apply(&mut next);
+        if next == self.last_emitted {
+            return None;
+        }
+        self.last_emitted.clone_from(&next);
+        Some(next)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn rgb((r, g, b): (f64, f64, f64)) -> Option<u32> {
+    let mut color = 0;
+    for channel in [r, g, b] {
+        if !(0.0..=1.0).contains(&channel) {
+            return None;
+        }
+        color = (color << 8) | (channel * 255.).round() as u32;
+    }
+    Some(color)
 }
 
 fn parse_accent(value: &str) -> Option<Option<u32>> {
@@ -123,56 +171,90 @@ pub(in crate::app) fn is_rtl(locale: &str) -> bool {
     .any(|value| language.eq_ignore_ascii_case(value))
 }
 
-#[cfg(target_os = "windows")]
-fn platform_high_contrast() -> bool {
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    struct HighContrast {
-        size: u32,
-        flags: u32,
-        scheme: *mut u16,
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, flags: u32) -> i32;
-    }
-
-    const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+#[cfg(any(target_os = "windows", test))]
+fn windows_preferences(
+    locale: String,
+    contrast_flags: Option<u32>,
+    animations: Option<i32>,
+    argb: Option<u32>,
+) -> SystemPreferences {
     const HCF_HIGHCONTRASTON: u32 = 1;
-    let mut contrast = HighContrast {
-        size: size_of::<HighContrast>() as u32,
-        flags: 0,
-        scheme: std::ptr::null_mut(),
-    };
-    // SAFETY: The structure and size match Win32 HIGHCONTRASTW. This read
-    // does not consume the scheme string supplied by the OS.
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_GETHIGHCONTRAST,
-            contrast.size,
-            (&raw mut contrast).cast(),
-            0,
-        )
-    };
-    ok != 0 && contrast.flags & HCF_HIGHCONTRASTON != 0
+    SystemPreferences {
+        high_contrast: contrast_flags.is_some_and(|flags| flags & HCF_HIGHCONTRASTON != 0),
+        reduced_motion: animations == Some(0),
+        // DWM returns AARRGGBB, not the registry AccentColor's AABBGGRR.
+        accent: argb.map(|color| color & 0x00ff_ffff),
+        color_scheme: None,
+        locale,
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn platform_high_contrast() -> bool {
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn platform_preferences(locale: String) -> SystemPreferences {
     // GTK desktop high contrast theme names can include a ':dark' variant.
-    std::env::var("GTK_THEME").is_ok_and(|theme| {
+    let high_contrast = std::env::var("GTK_THEME").is_ok_and(|theme| {
         theme.split(':').next().is_some_and(|name| {
             name.eq_ignore_ascii_case("HighContrast")
                 || name.eq_ignore_ascii_case("HighContrastInverse")
         })
-    })
+    });
+    SystemPreferences {
+        high_contrast,
+        reduced_motion: false,
+        accent: None,
+        color_scheme: None,
+        locale,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accent_channels_are_srgb_and_must_be_in_range() {
+        assert_eq!(rgb((0., 0.5, 1.)), Some(0x0080ff));
+        assert_eq!(rgb((1., 0., 0.)), Some(0xff0000));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01, 1.01] {
+            assert_eq!(rgb((0., bad, 1.)), None);
+        }
+    }
+
+    #[test]
+    fn windows_decodes_dwm_rgb_and_spi_results() {
+        let prefs = windows_preferences("en".into(), Some(0x81), Some(0), Some(0xa012_34ef));
+        assert!(prefs.high_contrast && prefs.reduced_motion);
+        assert_eq!(prefs.accent, Some(0x1234ef));
+        for enabled in [None, Some(1), Some(-1)] {
+            let prefs = windows_preferences("en".into(), Some(0x80), enabled, None);
+            assert!(!prefs.high_contrast && !prefs.reduced_motion);
+            assert_eq!(prefs.accent, None);
+        }
+    }
+
+    #[test]
+    fn tracker_suppresses_only_os_accents_and_restores_the_latest_color() {
+        let mut os = windows_preferences("en".into(), None, None, Some(0x123456));
+        let mut tracker = PreferenceTracker {
+            env: EnvOverrides::parse(|_| None),
+            last_emitted: os.clone(),
+        };
+        assert_eq!(tracker.update(os.clone()), None);
+        os.high_contrast = true;
+        let high = tracker.update(os.clone()).unwrap();
+        assert!(high.high_contrast);
+        assert_eq!(high.accent, None);
+        os.accent = Some(0xabcdef);
+        assert_eq!(tracker.update(os.clone()), None);
+        os.high_contrast = false;
+        assert_eq!(tracker.update(os.clone()), Some(os.clone()));
+
+        tracker.env = EnvOverrides::parse(|key| (key == "GLUI_ACCENT").then(|| "#235f50".into()));
+        os.high_contrast = true;
+        assert_eq!(tracker.update(os.clone()).unwrap().accent, Some(0x235f50));
+        os.accent = None;
+        assert_eq!(tracker.update(os), None);
+    }
 
     #[test]
     fn overrides_survive_live_updates() {

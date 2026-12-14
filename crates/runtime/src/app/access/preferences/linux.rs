@@ -1,7 +1,7 @@
 use ashpd::{desktop::settings::Settings, zvariant::OwnedValue};
 use futures_lite::{StreamExt, future};
 
-use super::{EnvOverrides, SystemPreferences};
+use super::{PreferenceTracker, SystemPreferences, rgb};
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
@@ -40,14 +40,14 @@ pub(in crate::app) fn start_watcher(
     })
 }
 
-async fn watch(mut current: SystemPreferences, emit: impl Fn(SystemPreferences)) {
+async fn watch(initial: SystemPreferences, emit: impl Fn(SystemPreferences)) {
     let Ok(settings) = Settings::new().await else {
         return;
     };
     // Subscribe first so changes during the reads aren't lost.
     let mut changes = settings.receive_setting_changed().await.ok();
-    let env = EnvOverrides::read();
-    let fallback = current.high_contrast;
+    let fallback = initial.high_contrast;
+    let mut tracker = PreferenceTracker::new(initial);
     let mut portal = Portal {
         scheme: settings.read(APPEARANCE, "color-scheme").await.ok(),
         contrast: settings.read(APPEARANCE, "contrast").await.ok(),
@@ -56,10 +56,9 @@ async fn watch(mut current: SystemPreferences, emit: impl Fn(SystemPreferences))
         animations: settings.read(GNOME, "enable-animations").await.ok(),
     };
     loop {
-        let next = portal.effective(&current.locale, fallback, &env);
-        if next != current {
-            current = next;
-            emit(current.clone());
+        let raw = portal.snapshot(&tracker.last_emitted.locale, fallback);
+        if let Some(next) = tracker.update(raw) {
+            emit(next);
         }
         let Some(stream) = changes.as_mut() else {
             return;
@@ -99,8 +98,8 @@ impl Portal {
         true
     }
 
-    fn effective(&self, locale: &str, fallback: bool, env: &EnvOverrides) -> SystemPreferences {
-        let mut prefs = SystemPreferences {
+    fn snapshot(&self, locale: &str, fallback: bool) -> SystemPreferences {
+        SystemPreferences {
             color_scheme: match self.scheme {
                 Some(1) => Some(true),
                 Some(2) => Some(false),
@@ -113,9 +112,7 @@ impl Portal {
                 .unwrap_or(self.animations == Some(false)),
             accent: self.accent.and_then(rgb),
             locale: locale.into(),
-        };
-        env.apply(&mut prefs);
-        prefs
+        }
     }
 }
 
@@ -127,33 +124,21 @@ fn flag(value: u32) -> Option<bool> {
     }
 }
 
-fn rgb((r, g, b): (f64, f64, f64)) -> Option<u32> {
-    let mut color = 0;
-    for channel in [r, g, b] {
-        if !(0.0..=1.0).contains(&channel) {
-            return None;
-        }
-        color = (color << 8) | (channel * 255.).round() as u32;
-    }
-    Some(color)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn independent_keys_and_motion_fallback() {
-        let env = EnvOverrides::parse(|_| None);
         let mut portal = Portal::default();
         for (value, scheme) in [(0u32, None), (1, Some(true)), (2, Some(false)), (3, None)] {
             portal.update(APPEARANCE, "color-scheme", &value.into());
-            assert_eq!(portal.effective("en", false, &env).color_scheme, scheme);
+            assert_eq!(portal.snapshot("en", false).color_scheme, scheme);
         }
         for (value, expected) in [(0u32, Some(false)), (1, Some(true)), (2, None)] {
             portal.update(APPEARANCE, "contrast", &value.into());
             for fallback in [true, false] {
-                let prefs = portal.effective("en", fallback, &env);
+                let prefs = portal.snapshot("en", fallback);
                 assert_eq!(prefs.high_contrast, expected.unwrap_or(fallback));
                 assert_eq!(prefs.accent, None);
             }
@@ -163,7 +148,7 @@ mod tests {
             for motion in [None, Some(0), Some(1), Some(3)] {
                 portal.motion = motion;
                 assert_eq!(
-                    portal.effective("en", false, &env).reduced_motion,
+                    portal.snapshot("en", false).reduced_motion,
                     match motion {
                         Some(0) => false,
                         Some(1) => true,
@@ -171,15 +156,6 @@ mod tests {
                     }
                 );
             }
-        }
-    }
-
-    #[test]
-    fn accent_channels_are_srgb_and_must_be_in_range() {
-        assert_eq!(rgb((0., 0.5, 1.)), Some(0x0080ff));
-        assert_eq!(rgb((1., 0., 0.)), Some(0xff0000));
-        for bad in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
-            assert_eq!(rgb((0., bad, 1.)), None);
         }
     }
 }
