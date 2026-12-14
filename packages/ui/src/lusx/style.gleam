@@ -13,6 +13,11 @@ pub type Style {
   Token(String, Int)
   ColorToken(String, String)
   Rule(String, Int, List(Style))
+  Tint(String, String, Int, Int, Int)
+  TokenRgba(String, Int)
+  Outset(Int, Int, Int, Int, Int)
+  Contact(Int, Int, Int, Int, Int)
+  InsetShadow(Int, Int, Int, Int, Int)
 }
 
 fn value(property: String, n: Int) -> Style {
@@ -127,12 +132,243 @@ pub fn rounded_px(px: Int) -> Style {
   Radius(px)
 }
 
+pub fn rounded_corners(tl: Int, tr: Int, br: Int, bl: Int) -> Style {
+  Property("corners", tl, tr, br, bl)
+}
+
+pub fn rounded_top(px: Int) -> Style {
+  rounded_corners(px, px, 0, 0)
+}
+
+pub fn rounded_bottom(px: Int) -> Style {
+  rounded_corners(0, 0, px, px)
+}
+
+pub fn rounded_left(px: Int) -> Style {
+  rounded_corners(px, 0, 0, px)
+}
+
+pub fn rounded_right(px: Int) -> Style {
+  rounded_corners(0, px, px, 0)
+}
+
+/// Pack four byte channels as 0xRRGGBBAA for RGBA paints, not RGB helpers.
+pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Int {
+  r * 16_777_216 + g * 65_536 + b * 256 + a
+}
+
+pub fn bg_rgba(r: Int, g: Int, b: Int, a: Int) -> Style {
+  value("bg_rgba", rgba(r, g, b, a))
+}
+
+pub fn text_rgba(r: Int, g: Int, b: Int, a: Int) -> Style {
+  value("text_rgba", rgba(r, g, b, a))
+}
+
+/// Percent multiplies the token's own alpha.
+pub fn bg_token_alpha(name: String, percent: Int) -> Style {
+  Tint("background", name, percent, -2, 0)
+}
+
+pub fn text_token_alpha(name: String, percent: Int) -> Style {
+  Tint("text_color", name, percent, -2, 0)
+}
+
 pub fn border(px: Int, rgb: Int) -> Style {
   Property("border", px, rgb, 0, 0)
 }
 
+pub fn hairline(rgb: Int) -> Style {
+  border(-1, rgb)
+}
+
+pub fn border_rgba(px: Int, r: Int, g: Int, b: Int, a: Int) -> Style {
+  Property("border", px, rgba(r, g, b, a), 1, 0)
+}
+
+pub fn border_color(rgb: Int) -> Style {
+  border(-2, rgb)
+}
+
+pub fn border_color_rgba(color: Int) -> Style {
+  Property("border", -2, color, 1, 0)
+}
+
+pub fn border_token(name: String) -> Style {
+  ColorToken("border", name)
+}
+
+pub fn border_token_alpha(name: String, percent: Int) -> Style {
+  Tint("border", name, percent, -2, 0)
+}
+
+pub fn border_px_token(px: Int, name: String) -> Style {
+  Tint("border", name, 100, px, 0)
+}
+
+pub fn hairline_token(name: String) -> Style {
+  border_px_token(-1, name)
+}
+
+pub fn border_top(px: Int, rgb: Int) -> Style {
+  Property("border_top", px, rgb, 0, 0)
+}
+
+pub fn border_right(px: Int, rgb: Int) -> Style {
+  Property("border_right", px, rgb, 0, 0)
+}
+
+pub fn border_bottom(px: Int, rgb: Int) -> Style {
+  Property("border_bottom", px, rgb, 0, 0)
+}
+
+pub fn border_left(px: Int, rgb: Int) -> Style {
+  Property("border_left", px, rgb, 0, 0)
+}
+
+pub fn border_top_rgba(px: Int, color: Int) -> Style {
+  Property("border_top", px, color, 1, 0)
+}
+
+pub fn border_right_rgba(px: Int, color: Int) -> Style {
+  Property("border_right", px, color, 1, 0)
+}
+
+pub fn border_bottom_rgba(px: Int, color: Int) -> Style {
+  Property("border_bottom", px, color, 1, 0)
+}
+
+pub fn border_left_rgba(px: Int, color: Int) -> Style {
+  Property("border_left", px, color, 1, 0)
+}
+
+pub fn border_top_token(px: Int, name: String) -> Style {
+  Tint("border_top", name, 100, px, 0)
+}
+
+pub fn border_right_token(px: Int, name: String) -> Style {
+  Tint("border_right", name, 100, px, 0)
+}
+
+pub fn border_bottom_token(px: Int, name: String) -> Style {
+  Tint("border_bottom", name, 100, px, 0)
+}
+
+pub fn border_left_token(px: Int, name: String) -> Style {
+  Tint("border_left", name, 100, px, 0)
+}
+
+pub fn border_top_token_alpha(px: Int, name: String, percent: Int) -> Style {
+  Tint("border_top", name, percent, px, 0)
+}
+
+pub fn border_right_token_alpha(px: Int, name: String, percent: Int) -> Style {
+  Tint("border_right", name, percent, px, 0)
+}
+
+pub fn border_bottom_token_alpha(px: Int, name: String, percent: Int) -> Style {
+  Tint("border_bottom", name, percent, px, 0)
+}
+
+pub fn border_left_token_alpha(px: Int, name: String, percent: Int) -> Style {
+  Tint("border_left", name, percent, px, 0)
+}
+
+/// The color is packed RGBA. Rings do not reserve layout space.
+pub fn ring(width: Int, offset: Int, color: Int) -> Style {
+  Property("ring", width, offset, color, 0)
+}
+
+pub fn ring_rgba(
+  width: Int,
+  offset: Int,
+  r: Int,
+  g: Int,
+  b: Int,
+  a: Int,
+) -> Style {
+  ring(width, offset, rgba(r, g, b, a))
+}
+
+pub fn ring_token(width: Int, offset: Int, name: String) -> Style {
+  Tint("ring", name, 100, width, offset)
+}
+
+pub fn ring_token_alpha(
+  width: Int,
+  offset: Int,
+  name: String,
+  percent: Int,
+) -> Style {
+  Tint("ring", name, percent, width, offset)
+}
+
+pub fn ring_inset(width: Int, color: Int) -> Style {
+  ring(width, -1, color)
+}
+
+pub fn ring_inset_token(width: Int, name: String) -> Style {
+  ring_token(width, -1, name)
+}
+
 pub fn shadow(dx: Int, dy: Int, blur: Int, rgb: Int) -> Style {
   Property("shadow", dx, dy, blur, rgb)
+}
+
+/// Primary, contact and inset layers cascade independently. Colors are packed RGBA.
+pub fn shadow_rgba(
+  dx: Int,
+  dy: Int,
+  blur: Int,
+  spread: Int,
+  color: Int,
+) -> Style {
+  Outset(dx, dy, blur, spread, color)
+}
+
+pub fn shadow_contact(
+  dx: Int,
+  dy: Int,
+  blur: Int,
+  spread: Int,
+  color: Int,
+) -> Style {
+  Contact(dx, dy, blur, spread, color)
+}
+
+pub fn shadow_inset(
+  dx: Int,
+  dy: Int,
+  blur: Int,
+  spread: Int,
+  color: Int,
+) -> Style {
+  InsetShadow(dx, dy, blur, spread, color)
+}
+
+pub fn shadow_xs() -> Style {
+  Outset(0, 1, 0, 0, 0x0B191415)
+}
+
+pub fn shadow_sm() -> Style {
+  Outset(0, 2, 5, -1, 0x0B191421)
+}
+
+pub fn shadow_md() -> Style {
+  Outset(0, 5, 14, -3, 0x0B19142E)
+}
+
+pub fn shadow_lg() -> Style {
+  Outset(0, 12, 32, -6, 0x0B19143D)
+}
+
+/// Packed RGBA stops. Zero degrees runs down, 45 down-right, 90 right.
+pub fn gradient_rgba(from: Int, to: Int, degrees: Int) -> Style {
+  Property("gradient_rgba", from, to, degrees, 0)
+}
+
+pub fn gradient_angle(from: Int, to: Int, degrees: Int) -> Style {
+  gradient_rgba(from * 256 + 255, to * 256 + 255, degrees)
 }
 
 pub fn gradient(from: Int, to: Int) -> Style {
@@ -161,6 +397,14 @@ pub fn text_px(px: Int) -> Style {
 
 pub fn weight(value: Int) -> Style {
   Property("weight", value, 0, 0, 0)
+}
+
+pub fn tabular_nums() -> Style {
+  value("tabular_nums", 1)
+}
+
+pub fn italic() -> Style {
+  value("italic", 1)
 }
 
 pub fn bold() -> Style {

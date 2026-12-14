@@ -551,6 +551,16 @@ fn apply_styles(
             (Utility::ColorToken, [Text(role), Text(name)]) => {
                 style.color_token(rule, role, name)?
             }
+            (Utility::TokenRgba, [Text(name), Int(color)]) => {
+                style.token_rgba(rule, name, *color)?
+            }
+            (Utility::Tint, [Text(role), Text(name), Int(alpha), Int(width), Int(offset)]) => {
+                style.tint(rule, role, name, *alpha, *width, *offset)?
+            }
+            (
+                kind @ (Utility::Outset | Utility::Contact | Utility::InsetShadow),
+                [Int(x), Int(y), Int(blur), Int(spread), Int(color)],
+            ) => style.shadow_layer(rule, kind, [*x, *y, *blur, *spread], *color)?,
             (Utility::Start, []) => style.legacy(Utility::Start, 0, rule)?,
             (utility, [Int(n)]) => style.legacy(utility, *n, rule)?,
             _ => return Ok(false),

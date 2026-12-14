@@ -84,8 +84,11 @@ pub(super) fn retained_text_bytes(style: &ui_bytecode::Style) -> usize {
         .declarations
         .iter()
         .map(|declaration| match &declaration.value {
-            StyleValue::Token(name, _) | StyleValue::ColorToken(_, name) => name.len(),
-            StyleValue::Number(..) => 0,
+            StyleValue::Token(name, _)
+            | StyleValue::TokenRgba(name, _)
+            | StyleValue::Tint(_, name, ..)
+            | StyleValue::ColorToken(_, name) => name.len(),
+            StyleValue::Number(..) | StyleValue::Layer(..) | StyleValue::Corners(_) => 0,
         })
         .sum()
 }
@@ -157,10 +160,34 @@ fn apply(
                 charge_token_name(budget, name)?;
                 style.token(rule, name, f[1].int()?).map_err(error)?;
             }
-            Utility::ColorToken => {
-                let name = f[1].text()?;
+            Utility::TokenRgba => {
+                let name = f[0].text()?;
                 charge_token_name(budget, name)?;
-                style.color_token(rule, f[0].text()?, name).map_err(error)?;
+                style.token_rgba(rule, name, f[1].int()?).map_err(error)?;
+            }
+            Utility::ColorToken | Utility::Tint => {
+                let role = f[0].text()?;
+                let name = f[1].text()?;
+                for _ in 0..if role == "border" { 4 } else { 1 } {
+                    charge_token_name(budget, name)?;
+                }
+                if matches!(utility, Utility::Tint) {
+                    style
+                        .tint(rule, role, name, f[2].int()?, f[3].int()?, f[4].int()?)
+                        .map_err(error)?;
+                } else {
+                    style.color_token(rule, role, name).map_err(error)?;
+                }
+            }
+            Utility::Outset | Utility::Contact | Utility::InsetShadow => {
+                style
+                    .shadow_layer(
+                        rule,
+                        utility,
+                        [f[0].int()?, f[1].int()?, f[2].int()?, f[3].int()?],
+                        f[4].int()?,
+                    )
+                    .map_err(error)?;
             }
             other => style
                 .legacy(
@@ -227,6 +254,8 @@ pub(super) struct TextStyle {
     pub base_direction: parley::BaseDirection,
     pub size: f32,
     pub weight: f32,
+    pub italic: bool,
+    pub tabular_nums: bool,
     pub tracking: f32,
     pub line_height: Option<f32>,
     pub align: TextAlign,
@@ -251,11 +280,41 @@ impl Default for TextStyle {
             base_direction: parley::BaseDirection::Auto,
             size: 16.0,
             weight: 400.0,
+            italic: false,
+            tabular_nums: false,
             tracking: 0.0,
             line_height: None,
             align: TextAlign::Center,
             wrap: TextWrap::Auto,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ShadowLayer {
+    pub offset: kurbo::Vec2,
+    pub blur: f64,
+    pub spread: f64,
+    pub color: Color,
+    pub inset: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FocusRing {
+    pub width: f64,
+    pub offset: f64,
+    pub inset: bool,
+    pub color: Color,
+}
+
+impl FocusRing {
+    fn new(width: i32, offset: i32, color: Color) -> Option<Self> {
+        (width > 0).then_some(Self {
+            width: width.into(),
+            offset: offset.max(0).into(),
+            inset: offset < 0,
+            color,
+        })
     }
 }
 
@@ -277,7 +336,7 @@ pub(super) struct Resolved {
     pub margin: Edges,
     pub gap_x: f32,
     pub gap_y: f32,
-    pub radius: f32,
+    pub radius: [f32; 4],
     pub main: u8,
     pub cross: u8,
     pub grow: f32,
@@ -292,9 +351,12 @@ pub(super) struct Resolved {
     pub inset: [Option<f32>; 4],
     pub overflow: Overflow,
     pub opacity: Option<f32>,
-    pub border: Option<(f32, Color)>,
-    pub shadow: Option<(f32, f32, f32, Color)>,
-    pub gradient: Option<(Color, Color)>,
+    pub border: [f32; 4],
+    pub border_colors: [Option<Color>; 4],
+    pub shadows: Vec<ShadowLayer>,
+    pub ring: Option<FocusRing>,
+    pub gradient: Option<(Color, Color, i32)>,
+    pub gradient_end_surface: Option<Color>,
     pub translate: (f32, f32),
     pub rotate: f32,
     pub scale: Option<f32>,
@@ -338,11 +400,17 @@ impl Resolved {
         if let Some(bg) = self.bg {
             let _ = write!(out, "  bg #{:08x}", color(bg));
         }
-        if let Some((size, c)) = self.border {
-            let _ = write!(out, "  border {size}px #{:08x}", color(c));
+        if self.border != [0.0; 4] {
+            let _ = write!(
+                out,
+                "  border {:?}px {:08x?}",
+                self.border,
+                self.border_colors
+                    .map(|c| color(c.unwrap_or(Color::TRANSPARENT)))
+            );
         }
-        if self.radius > 0.0 {
-            let _ = write!(out, "  radius {}", self.radius);
+        if self.radius != [0.0; 4] {
+            let _ = write!(out, "  radius {:?}", self.radius);
         }
         if self.rtl {
             out.push_str("  RTL");
@@ -374,6 +442,15 @@ impl Resolved {
         out
     }
 
+    pub fn border_px(&self, scale: f32) -> [f32; 4] {
+        self.border.map(|w| if w < 0.0 { 1.0 } else { w * scale })
+    }
+
+    pub fn radii(&self, scale: f64) -> kurbo::RoundedRectRadii {
+        let [tl, tr, br, bl] = self.radius.map(|v| f64::from(v) * scale);
+        kurbo::RoundedRectRadii::new(tl, tr, br, bl)
+    }
+
     pub fn surface(&self) -> Color {
         self.surface.unwrap_or(Color::WHITE)
     }
@@ -400,20 +477,34 @@ impl Palette {
             return Some(*color);
         }
         let (light, dark) = match name {
-            "surface" => (0xf5f6f1, 0x172321),
-            "panel" => (0xffffff, 0x21312f),
-            "text" => (0x172f2a, 0xe7efea),
-            "muted" => (0x4c635b, 0xa5b9b0),
-            "accent" => (0x006b5a, 0x83d5c2),
+            "surface" => (0xf6f6f3, 0x151817),
+            "panel" => (0xffffff, 0x202422),
+            "elevated" => (0xffffff, 0x2b302e),
+            "sunken" => (0xeceeea, 0x101311),
+            "scrim" => return Some(rgba(if self.dark { 0x030605a6 } else { 0x0c151266 })),
+            "border_subtle" => return Some(rgba(if self.dark { 0xffffff1c } else { 0x10231b18 })),
+            "border" => return Some(rgba(if self.dark { 0xffffff30 } else { 0x10231b2b })),
+            "border_input" => return Some(rgba(if self.dark { 0xffffff4d } else { 0x10231b4a })),
+            "border_strong" => (0x778780, 0x95a29c),
+            "hover" => (0xecf0ed, 0x333936),
+            "selected_surface" => (0xdfeee7, 0x25483f),
+            "selected_ink" => (0x154f40, 0xbef2de),
+            "disabled_ink" => (0x79847e, 0x929b96),
+            "focus_ring" => (0x007662, 0x88e6ca),
+            "thumb" => (0xffffff, 0xffffff),
+            "info_surface" => (0xe6f0fb, 0x203b51),
+            "info_ink" => (0x214f80, 0xb3dcff),
+            "text" => (0x192a24, 0xeff3ef),
+            "muted" => (0x53645d, 0xb0bdb6),
+            "accent" => (0x235f50, 0x83d5c2),
             "on_accent" => (0xffffff, 0x152c25),
-            "border" => (0xc0cbc4, 0x536961),
             "danger" => (0x9e322d, 0xffb1aa),
             "selection" => (0xa6d9ce, 0x3f7066),
-            "subtle" => (0xedf1eb, 0x1b2927),
-            "disabled" => (0xe4ebe5, 0x30413d),
+            "subtle" => (0xf1f3ef, 0x1b1f1d),
+            "disabled" => (0xe6eae6, 0x303532),
             "accent_hover" => (0x194b41, 0xa0e6d5),
             "accent_pressed" => (0x153e36, 0xb9f1e3),
-            "control_pressed" => (0xc4d6cc, 0x446259),
+            "control_pressed" => (0xdfe5e1, 0x404944),
             "success_surface" => (0xe7f0e8, 0x243f33),
             "success_ink" => (0x265846, 0xbbebd0),
             "warning_surface" => (0xf7efd9, 0x423721),
@@ -465,51 +556,99 @@ impl Style {
             result.rtl = parent.rtl;
             result.high_contrast = parent.high_contrast;
         }
-        let mut bg_token = None;
-        let mut ink_token = None;
-        // Each property is contiguous; base first in the cascade, followed by
-        // matching rules in author order regardless of where base was written.
-        for group in self
-            .0
-            .raw
-            .declarations
-            .chunk_by(|a, b| match (&a.value, &b.value) {
-                (StyleValue::Token(a, _), StyleValue::Token(b, _)) => a == b,
-                (
-                    StyleValue::Number(a, _) | StyleValue::ColorToken(a, _),
-                    StyleValue::Number(b, _) | StyleValue::ColorToken(b, _),
-                ) => a == b,
-                _ => false,
-            })
+        // Token definitions sort first. Resolve theme before any token reads,
+        // including reads on the same node as the theme declaration.
+        let declarations = &self.0.raw.declarations;
+        let start = declarations.partition_point(|d| d.value.field() < Some(Theme));
+        let theme = declarations[start..]
+            .iter()
+            .take_while(|d| d.value.field() == Some(Theme))
+            .filter(|d| d.rule.matches(states, width))
+            .last();
+        if let Some(ui_bytecode::Declaration {
+            value: StyleValue::Number(_, [mode, ..]),
+            ..
+        }) = theme
         {
-            let winner = group
-                .iter()
-                .filter(|d| d.rule.matches(states, width))
-                .max_by_key(|d| d.rule != StyleRule::default());
-            let Some(winner) = winner else { continue };
+            result.palette.dark = match mode {
+                1 => false,
+                2 => true,
+                _ => system_dark,
+            };
+        }
+
+        for group in declarations.chunk_by(|a, b| a.value.cmp_key(&b.value).is_eq()) {
+            // Base comes first, then conditional rules in author order.
+            let Some(winner) = group.iter().rfind(|d| d.rule.matches(states, width)) else {
+                continue;
+            };
             result.active_rule |= winner.rule.states & StyleRule::ACTIVE != 0;
             result.focus_rule |= winner.rule.states & (StyleRule::FOCUS | StyleRule::FOCUS_VISIBLE)
                 != 0
                 && matches!(
-                    winner.value,
-                    StyleValue::Number(Border | Background | Gradient, _)
-                        | StyleValue::ColorToken(Background, _)
+                    winner.value.field(),
+                    Some(
+                        Border
+                            | Background
+                            | Gradient
+                            | Ring
+                            | TopColor
+                            | RightColor
+                            | BottomColor
+                            | LeftColor
+                            | BorderTop
+                            | BorderRight
+                            | BorderBottom
+                            | BorderLeft
+                    )
                 );
             let (field, [a, b, c, d]) = match &winner.value {
                 StyleValue::Number(field, args) => (*field, *args),
-                StyleValue::Token(name, color) => {
+                StyleValue::Token(name, color) | StyleValue::TokenRgba(name, color) => {
+                    let color = if matches!(winner.value, StyleValue::Token(..)) {
+                        rgb(*color)
+                    } else {
+                        rgba(*color)
+                    };
                     let overrides = result.palette.overrides.get_or_insert_with(Rc::default);
-                    if overrides.get(name) != Some(&rgb(*color)) {
-                        Rc::make_mut(overrides).insert(name.clone(), rgb(*color));
+                    if overrides.get(name) != Some(&color) {
+                        Rc::make_mut(overrides).insert(name.clone(), color);
                     }
                     continue;
                 }
-                StyleValue::ColorToken(field, name) => {
+                StyleValue::ColorToken(field, name) | StyleValue::Tint(field, name, ..) => {
+                    let Some(mut color) = result.palette.color(name) else {
+                        continue;
+                    };
+                    if let StyleValue::Tint(_, _, pct, width, offset) = winner.value {
+                        color.components[3] *= f32::from(pct) / 100.0;
+                        if *field == Ring {
+                            result.ring = FocusRing::new(width.into(), offset.into(), color);
+                        }
+                    }
                     match field {
-                        Background => bg_token = Some(name),
-                        TextColor => ink_token = Some(name),
+                        Background => result.bg = Some(color),
+                        TextColor => result.ink = Some(color),
+                        TopColor | RightColor | BottomColor | LeftColor => {
+                            result.border_colors[*field as usize - TopColor as usize] = Some(color);
+                        }
                         _ => (),
                     }
+                    continue;
+                }
+                StyleValue::Corners(radii) => {
+                    result.radius = radii.map(f32::from);
+                    continue;
+                }
+                StyleValue::Layer(field, args, packed) => {
+                    let [x, y, blur, spread] = args.map(f64::from);
+                    result.shadows.push(ShadowLayer {
+                        offset: kurbo::Vec2::new(x, y),
+                        blur,
+                        spread,
+                        color: rgba(*packed),
+                        inset: *field == InnerShadow,
+                    });
                     continue;
                 }
             };
@@ -522,8 +661,20 @@ impl Style {
                 }
             };
             match field {
-                Background => result.bg = Some(rgb(a as u32)),
-                TextColor => result.ink = Some(rgb(a as u32)),
+                Background | TextColor => {
+                    let color = if b == 1 {
+                        rgba(a as u32)
+                    } else {
+                        rgb(a as u32)
+                    };
+                    if field == Background {
+                        result.bg = Some(color);
+                    } else {
+                        result.ink = Some(color);
+                    }
+                }
+                Italic => result.text.italic = a != 0,
+                TabularNums => result.text.tabular_nums = a != 0,
                 TextSize => result.text.size = n,
                 Weight => result.text.weight = n,
                 TextAlign => {
@@ -559,7 +710,7 @@ impl Style {
                 MarginLeft => result.margin.left = n,
                 GapX => result.gap_x = n,
                 GapY => result.gap_y = n,
-                Radius => result.radius = n,
+                Radius => result.radius = [n; 4],
                 Main => result.main = a as u8,
                 Cross => result.cross = a as u8,
                 Grow => result.grow = n,
@@ -585,38 +736,67 @@ impl Style {
                     }
                 }
                 Opacity => result.opacity = (a != 100).then_some(n / 100.0),
-                Border => result.border = (a > 0).then(|| (n, rgb(b as u32))),
-                Shadow => result.shadow = Some((n, b as f32, c as f32, rgb(d as u32))),
-                Gradient => result.gradient = Some((rgb(a as u32), rgb(b as u32))),
+                Border => {
+                    result.border = [n; 4];
+                    result.border_colors = [Some(rgb(b as u32)); 4];
+                }
+                BorderTop | BorderRight | BorderBottom | BorderLeft => {
+                    result.border[field as usize - BorderTop as usize] = n;
+                }
+                TopColor | RightColor | BottomColor | LeftColor => {
+                    result.border_colors[field as usize - TopColor as usize] = Some(rgba(a as u32));
+                }
+                Ring => result.ring = FocusRing::new(a, b, rgba(c as u32)),
+                Shadow => result.shadows.push(ShadowLayer {
+                    offset: kurbo::Vec2::new(a.into(), b.into()),
+                    blur: c.into(),
+                    spread: 0.0,
+                    color: rgb(d as u32).with_alpha(0.23),
+                    inset: false,
+                }),
+                Contact | InnerShadow => (),
+                Gradient => {
+                    result.gradient = Some(if d == 1 {
+                        (rgba(a as u32), rgba(b as u32), c)
+                    } else {
+                        (rgb(a as u32), rgb(b as u32), 0)
+                    })
+                }
                 Translate => result.translate = (n, b as f32),
                 Rotate => result.rotate = n,
                 Scale => result.scale = Some(n / 100.0),
-                Theme => {
-                    result.palette.dark = match a {
-                        1 => false,
-                        2 => true,
-                        _ => system_dark,
-                    };
-                    if parent.is_none() {
-                        result.canvas = result.palette.color("surface");
-                        result.surface = result.canvas;
-                    }
-                }
+                Theme => (),
             }
         }
-        if let Some(name) = bg_token {
-            result.bg = result.palette.color(name);
+        if theme.is_some() && parent.is_none() {
+            result.canvas = result.palette.color("surface");
+            result.surface = result.canvas.map(|c| composite(c, Color::WHITE));
         }
-        if let Some(color) = ink_token.and_then(|name| result.palette.color(name)) {
-            result.ink = Some(color);
-        }
-        if let Some((first, _)) = result.gradient {
-            result.surface = Some(first);
+        if let Some((first, last, _)) = result.gradient {
+            result.gradient_end_surface = Some(composite(last, result.surface()));
+            result.surface = Some(composite(first, result.surface()));
         } else if let Some(bg) = result.bg {
-            result.surface = Some(bg);
+            result.surface = Some(composite(bg, result.surface()));
         }
         result
     }
+}
+
+pub(super) fn composite(color: Color, surface: Color) -> Color {
+    let alpha = color.components[3];
+    if alpha == 1.0 {
+        return color;
+    }
+    let mut out = surface;
+    for i in 0..3 {
+        out.components[i] += (color.components[i] - out.components[i]) * alpha;
+    }
+    out
+}
+
+fn rgba(value: u32) -> Color {
+    let [r, g, b, a] = value.to_be_bytes();
+    Color::from_rgba8(r, g, b, a)
 }
 
 fn rgb(value: u32) -> Color {
@@ -627,6 +807,38 @@ fn rgb(value: u32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_tokens_composite_over_inherited_surfaces() {
+        let base = StyleRule::default();
+        let mut root = ui_bytecode::Style::default();
+        root.property(base, "theme", [0; 4]).unwrap();
+        root.token_rgba(base, "wash", 0x00000080).unwrap();
+        let root = Style::from(root);
+        let mut raw = ui_bytecode::Style::default();
+        raw.tint(base, "background", "wash", 50, -2, 0).unwrap();
+        raw.property(base, "text_rgba", [0x0000ff00, 0, 0, 0])
+            .unwrap();
+        raw.tint(base, "border", "border_input", 100, 1, 0).unwrap();
+        raw.tint(base, "border_bottom", "border", 100, -1, 0)
+            .unwrap();
+        raw.color_token(base.and("focus", 0).unwrap(), "border", "border_subtle")
+            .unwrap();
+        let style = Style::from(raw);
+        for dark in [false, true] {
+            let parent = root.resolve(None, 0, 500.0, dark);
+            let s = style.resolve(Some(&parent), StyleRule::FOCUS, 500.0, dark);
+            assert_eq!(s.ink, Some(rgba(0x0000ff00)));
+            assert_eq!(s.bg, Some(rgba(0x00000040)));
+            assert!(s.surface().components[0] < parent.surface().components[0]);
+            assert_eq!(s.surface().components[3], 1.0);
+            let border = parent.palette.color("border_subtle").unwrap();
+            assert!(border.components[3] > 0.0 && border.components[3] < 1.0);
+            assert_eq!(s.border_colors, [Some(border); 4]);
+            assert_eq!(s.border_px(2.0), [2.0, 2.0, 1.0, 2.0]);
+            assert!(s.focus_rule);
+        }
+    }
 
     #[test]
     fn palette_overrides_are_local_and_follow_system_in_descendants() {

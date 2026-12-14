@@ -622,6 +622,7 @@ impl Input {
         }
         let mut changed = !self.pointer.pressed.is_empty()
             || app.tools.inspecting_hover()
+            || app.painter.scrollbar_owner(old) != app.painter.scrollbar_owner(next)
             || old.is_some_and(|id| app.painter.hover_affects_paint(id))
             || next.is_some_and(|id| app.painter.hover_affects_paint(id));
         if let Some(id) = old

@@ -552,12 +552,14 @@ fn affected(
             // their advances. UI glyph runs are already clipped to their node.
             RenderCommand::GlyphRun(_) => clip,
             RenderCommand::BoxShadow(cmd) => {
-                let spread = cmd.spread.abs() + cmd.std_dev * 4.0;
-                cmd.transform
-                    .transform_rect_bbox(
-                        cmd.box_shape.bounding_box().inflate(spread, spread) + cmd.offset,
-                    )
-                    .inflate(1.0, 1.0)
+                let rect = cmd.box_shape.bounding_box();
+                let ink = if matches!(cmd.kind, anyrender::BoxShadowKind::Inset) {
+                    rect
+                } else {
+                    let spread = cmd.spread.abs() + cmd.std_dev * 4.0;
+                    rect.inflate(spread, spread) + cmd.offset
+                };
+                cmd.transform.transform_rect_bbox(ink).inflate(1.0, 1.0)
             }
             RenderCommand::PushMaskLayer(_) => unreachable!(),
         };

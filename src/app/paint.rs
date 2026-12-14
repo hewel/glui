@@ -1,9 +1,9 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 
-use anyrender::{AntiAliasing, BoxShadowKind, PaintScene, Scene as PaintFragment};
-use kurbo::{Affine, Point, Rect, Stroke, Vec2};
+use anyrender::{AntiAliasing, PaintScene, Scene as PaintFragment};
+use kurbo::{Affine, Point, Rect, Vec2};
 use parley::Layout;
-use peniko::{BlendMode, Color, Fill, Gradient};
+use peniko::{BlendMode, Color, Fill};
 use taffy::prelude::{NodeId as TaffyId, TaffyTree};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -11,6 +11,7 @@ use super::style::{Resolved, TextAlign, TextStyle, TextWrap};
 use super::{Kind, Node, NodeId, Scene};
 
 mod assets;
+mod decorations;
 mod layout;
 mod text;
 
@@ -32,8 +33,9 @@ struct PaintedNode {
     rect: Rect,
     location: Vec2,
     // Conservative subtree bounds in the parent's unscrolled coordinates.
-    // None means a shadow may extend beyond the measured geometry.
-    subtree_bounds: Option<Rect>,
+    subtree_bounds: Rect,
+    // Local ink, never used for pointer or scroll geometry.
+    paint_bounds: Rect,
     transform: Affine,
     inverse: Affine,
     visual_rect: Rect,
@@ -46,6 +48,7 @@ struct PaintedNode {
     scroll_max: Vec2,
     style: Resolved,
     stacking: bool,
+    popup: bool,
     states: u8,
     state_mask: u8,
     inherited_changed: bool,
@@ -57,7 +60,7 @@ struct PaintedNode {
     multiline: bool,
     asset: Option<Rc<AssetSlot>>,
     asset_completed: bool,
-    fragment: RefCell<Option<(bool, bool, PaintFragment)>>,
+    fragment: RefCell<Option<(bool, u32, PaintFragment)>>,
     dirty: bool,
     content_dirty: bool,
     seen: bool,
@@ -76,7 +79,8 @@ impl PaintedNode {
             kind: None,
             rect: Rect::ZERO,
             location: Vec2::ZERO,
-            subtree_bounds: None,
+            subtree_bounds: Rect::ZERO,
+            paint_bounds: Rect::ZERO,
             transform: Affine::IDENTITY,
             inverse: Affine::IDENTITY,
             visual_rect: Rect::ZERO,
@@ -89,6 +93,7 @@ impl PaintedNode {
             scroll_max: Vec2::ZERO,
             style: Resolved::default(),
             stacking: false,
+            popup: false,
             states: 0,
             state_mask: 0,
             inherited_changed: false,
@@ -105,6 +110,19 @@ impl PaintedNode {
             content_dirty: true,
             seen: false,
         }
+    }
+
+    fn local_paint_bounds(&self, scale: f64) -> Rect {
+        let mut bounds = self.rect;
+        for shadow in self.style.shadows.iter().filter(|s| !s.inset) {
+            let pad = (shadow.spread.abs() + 2.0 * shadow.blur) * scale;
+            bounds = bounds.union(self.rect.inflate(pad, pad) + shadow.offset * scale);
+        }
+        if let Some(ring) = self.style.ring.filter(|r| !r.inset) {
+            let pad = (ring.width + ring.offset) * scale + 1.0;
+            bounds = bounds.union(self.rect.inflate(pad, pad));
+        }
+        bounds
     }
 
     fn clamp_scroll(&mut self) {
@@ -165,7 +183,7 @@ pub(crate) struct Painter {
     order: Vec<NodeId>,
     // Preorder display list, shared by painting and reverse-order hit testing.
     visible: Vec<NodeId>,
-    layers: Vec<usize>,
+    layers: Vec<(usize, NodeId)>,
     assets: AssetCache,
     resource_generation: Option<u64>,
     viewport: Option<((u32, u32), f64)>,
@@ -549,7 +567,7 @@ impl Painter {
         self.nodes
             .get(&id)
             .and_then(|item| item.asset.as_ref()?.ready())
-            .is_some_and(|asset| matches!(asset, Asset::Raster(..)))
+            .is_some_and(|asset| matches!(*asset, Asset::Raster(..)))
     }
 
     /// Visible world bounds, in physical pixels relative to the window surface.
@@ -754,9 +772,11 @@ impl Painter {
         for id in &self.visible {
             let item = &self.nodes[id];
             let node = &scene.nodes[item.index];
-            while layers.last().is_some_and(|depth| *depth >= item.depth) {
-                layers.pop();
-                target.pop_layer();
+            // A raised popup may follow a deeper sibling's open paint layers.
+            while layers.last().is_some_and(|(depth, ancestor)| {
+                *depth >= item.depth || (item.popup && self.nodes[ancestor].index > item.index)
+            }) {
+                self.finish_node(layers.pop().unwrap().1, target, scale);
             }
             if let Some(opacity) = item.style.opacity {
                 target.push_layer(
@@ -768,24 +788,41 @@ impl Painter {
                     None,
                     None,
                 );
-                layers.push(item.depth);
             }
-            if positive(item.clip.intersect(item.visual_rect)) || item.style.shadow.is_some() {
+            let ink = if item.paint_bounds == item.rect {
+                item.visual_rect
+            } else {
+                item.transform.transform_rect_bbox(item.paint_bounds)
+            };
+            if positive(item.clip.intersect(ink)) {
                 self.paint_layer(node, item, target, scale);
             }
-            if item.clips && !item.children.is_empty() {
-                target.push_clip_layer(
-                    Fill::NonZero,
-                    item.transform,
-                    &item
-                        .rect
-                        .to_rounded_rect(f64::from(item.style.radius) * scale),
-                );
-                layers.push(item.depth);
+            let clip = item.clips && !item.children.is_empty();
+            if clip {
+                // A zero-radius RoundedRect still forces an isolated path layer
+                // in Vello CPU, including for the full-window root clip.
+                // Keep isolation for antialiased edges shared by several draws.
+                let shape = item.rect.to_rounded_rect(item.style.radii(scale));
+                if shape.radii().as_single_radius() == Some(0.)
+                    && item.visual_rect == item.visual_rect.round()
+                    && item.transform.as_coeffs()[1] == 0.
+                    && item.transform.as_coeffs()[2] == 0.
+                {
+                    target.push_clip_layer(Fill::NonZero, item.transform, &item.rect);
+                } else {
+                    target.push_clip_layer(Fill::NonZero, item.transform, &shape);
+                }
+            }
+            if clip
+                || item.style.opacity.is_some()
+                || item.style.ring.is_some()
+                || (self.interaction.focus_visible && self.interaction.focused == Some(*id))
+            {
+                layers.push((item.depth, *id));
             }
         }
-        while layers.pop().is_some() {
-            target.pop_layer();
+        while let Some((_, id)) = layers.pop() {
+            self.finish_node(id, target, scale);
         }
         target.pop_layer();
         self.layers = layers;
@@ -802,22 +839,23 @@ impl Painter {
         let cached = node.kind != Kind::Input
             && (item.asset.is_some()
                 || !node.attrs.canvas.is_empty()
-                || item.style.shadow.is_some()
+                || !item.style.shadows.is_empty()
                 || item.style.gradient.is_some()
-                || item.style.border.is_some()
+                || item.style.border != [0.0; 4]
                 || item.style.opacity.is_some());
         if !cached {
             self.paint_node(node, item, target, scale, item.transform);
             return;
         }
         let active = self.interaction.active == Some(node.id);
-        let focus = self.interaction.focus_visible && self.interaction.focused == Some(node.id);
         let mut layer = item.fragment.borrow_mut();
-        let (old_active, old_focus, fragment) =
-            layer.get_or_insert_with(|| (active, focus, PaintFragment::new()));
-        if *old_active != active || *old_focus != focus || fragment.commands.is_empty() {
+        // A higher-resolution SVG replaces its pixels, not its layout.
+        let revision = item.asset.as_ref().map_or(0, |slot| slot.revision.get());
+        let (old_active, old_revision, fragment) =
+            layer.get_or_insert_with(|| (active, revision, PaintFragment::new()));
+        if *old_active != active || *old_revision != revision || fragment.commands.is_empty() {
             *old_active = active;
-            *old_focus = focus;
+            *old_revision = revision;
             fragment.reset();
             self.paint_node(node, item, fragment, scale, Affine::IDENTITY);
         }
@@ -834,26 +872,9 @@ impl Painter {
     ) {
         let style = &item.style;
         let rect = item.rect;
-        let radius = f64::from(style.radius) * scale;
-        let shape = rect.to_rounded_rect(radius);
+        let shape = rect.to_rounded_rect(style.radii(scale));
         let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
-        if let Some((x, y, blur, color)) = style.shadow {
-            target.draw_box_shadow(
-                transform,
-                &shape.into(),
-                Vec2::new(f64::from(x) * scale, f64::from(y) * scale),
-                0.0,
-                f64::from(blur) * scale / 2.0,
-                color.with_alpha(0.23),
-                BoxShadowKind::Outset,
-            );
-        }
-        if let Some((from, to)) = style.gradient {
-            let fill = Gradient::new_linear((0.0, rect.y0), (0.0, rect.y1)).with_stops([from, to]);
-            target.fill(Fill::NonZero, transform, &fill, None, &shape, AA);
-        } else if let Some(bg) = style.bg {
-            target.fill(Fill::NonZero, transform, bg, None, &shape, AA);
-        }
+        decorations::background(target, shape, style, transform, scale);
         if self.interaction.active == Some(node.id) && !item.blocked && !style.active_rule {
             target.fill(
                 Fill::NonZero,
@@ -864,20 +885,8 @@ impl Painter {
                 AA,
             );
         }
-        if let Some((width, color)) = style.border {
-            stroke_inset(
-                target,
-                rect,
-                radius,
-                transform,
-                f64::from(width) * scale,
-                if style.high_contrast && contrast(color, style.surface()) < 3.0 {
-                    contrast_ink(style.surface())
-                } else {
-                    color
-                },
-                0.0,
-            );
+        if style.border != [0.0; 4] {
+            decorations::border(target, shape, style, transform, scale);
         }
         let content = content_rect(item, scale);
         if positive(content) {
@@ -889,13 +898,19 @@ impl Painter {
             if let Some(slot) = item.asset.as_ref() {
                 target.push_clip_layer(Fill::NonZero, transform, &shape);
                 if let Some(asset) = slot.ready() {
-                    asset.draw(target, content, transform, ink);
+                    asset.draw(target, content, transform, ink, scale);
                 } else if item.label.is_none() {
                     let icon = if slot.completed() { "warning" } else { "image" };
                     let size = (24.0 * scale).min(content.width()).min(content.height());
                     let center = content.center();
                     let icon_rect = Rect::from_center_size(center, (size, size));
-                    Asset::Icon(icon).draw(target, icon_rect, transform, placeholder_ink(style));
+                    Asset::Icon(icon).draw(
+                        target,
+                        icon_rect,
+                        transform,
+                        placeholder_ink(style),
+                        scale,
+                    );
                 }
                 target.pop_layer();
             }
@@ -945,21 +960,6 @@ impl Painter {
                 }
                 target.pop_layer();
             }
-        }
-        if self.interaction.focus_visible
-            && self.interaction.focused == Some(node.id)
-            && !item.blocked
-            && (!style.focus_rule || style.high_contrast)
-        {
-            let accent = style.palette.color("accent").unwrap();
-            let threshold = if style.high_contrast { 7.0 } else { 3.0 };
-            let focus = if contrast(accent, style.surface()) >= threshold {
-                accent
-            } else {
-                contrast_ink(style.surface())
-            };
-            let width = if style.high_contrast { 3.0 } else { 2.0 };
-            stroke_inset(target, rect, radius, transform, width * scale, focus, scale);
         }
     }
 
@@ -1028,28 +1028,6 @@ fn clamp_byte(text: &str, index: usize) -> usize {
     byte
 }
 
-fn stroke_inset(
-    target: &mut impl PaintScene,
-    rect: Rect,
-    radius: f64,
-    transform: Affine,
-    width: f64,
-    color: Color,
-    inset: f64,
-) {
-    let d = width / 2.0 + inset;
-    if rect.width().min(rect.height()) > 2.0 * d {
-        target.stroke(
-            &Stroke::new(width),
-            transform,
-            color,
-            None,
-            &rect.inflate(-d, -d).to_rounded_rect((radius - d).max(0.0)),
-            AA,
-        );
-    }
-}
-
 pub(super) fn focusable(node: &Node) -> bool {
     !node.attrs.disabled
         && (node.click.is_some()
@@ -1110,7 +1088,7 @@ fn contrast_ink(surface: Color) -> Color {
 }
 
 fn contrast(a: Color, b: Color) -> f32 {
-    let a = a.split().0.relative_luminance();
+    let a = super::style::composite(a, b).split().0.relative_luminance();
     let b = b.split().0.relative_luminance();
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -1155,6 +1133,105 @@ mod tests {
             render: None,
             attrs: Default::default(),
         }
+    }
+
+    #[test]
+    fn overlay_thumbs_paint_after_children_and_do_not_intercept_hits() {
+        use anyrender::ImageRenderer;
+        use anyrender_vello_cpu::VelloCpuImageRenderer;
+        let mut scene = Scene {
+            nodes: vec![
+                node(
+                    1,
+                    Kind::Column,
+                    None,
+                    &[("start", 0), ("cross", 1), ("overflow", 2)],
+                ),
+                node(
+                    2,
+                    Kind::Button,
+                    Some(0),
+                    &[("width", 160), ("height", 160), ("background", 0xffffff)],
+                ),
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        let mut renderer = VelloCpuImageRenderer::new(80, 80);
+        let mut render = |hover| {
+            let mut pixels = Vec::new();
+            renderer.reset();
+            renderer.render_to_vec(
+                |target| painter.paint(&scene, target, (80, 80), 1., hover, None, None),
+                &mut pixels,
+            );
+            let sample = |x, y| pixels[4usize * (80usize * y + x)];
+            [sample(75usize, 15usize), sample(15, 75), sample(75, 60)]
+        };
+        let idle = render(None);
+        let hover = render(Some(2));
+        assert!(hover[0] < idle[0] && idle[0] < 255);
+        assert!(hover[1] < idle[1] && idle[1] < 255);
+        assert_eq!(hover[2], 255);
+        assert_eq!(painter.hit(75., 15.), Some(2));
+    }
+
+    #[test]
+    fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
+        let mut raw = ui_bytecode::Style::default();
+        let base = StyleRule::default();
+        for (name, n) in [
+            ("width", 20),
+            ("height", 20),
+            ("position", 1),
+            ("left", 120),
+            ("top", 10),
+        ] {
+            raw.property(base, name, [n, 0, 0, 0]).unwrap();
+        }
+        raw.shadow_layer(
+            base,
+            ui_bytecode::Utility::InsetShadow,
+            [-100, 0, 50, 10],
+            255,
+        )
+        .unwrap();
+        raw.shadow_layer(base, ui_bytecode::Utility::Outset, [-2, 0, 3, -2], 255)
+            .unwrap();
+        let focus = base.and("focus", 0).unwrap();
+        raw.property(focus, "ring", [3, 18, 255, 0]).unwrap();
+        raw.shadow_layer(
+            base.and("active", 0).unwrap(),
+            ui_bytecode::Utility::Outset,
+            [-19, 0, 3, 2],
+            255,
+        )
+        .unwrap();
+        let mut child = node(2, Kind::Button, Some(0), &[]);
+        child.style = raw.into();
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[("overflow", 1)]), child],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (100, 60), 1.);
+        assert_eq!(
+            painter.nodes[&2].paint_bounds,
+            Rect::new(-10., -8., 26., 28.)
+        );
+        assert!(!painter.visible.contains(&2));
+        painter.set_focus(Some(2));
+        painter.prepare(&scene, (100, 60), 1.);
+        assert!(painter.visible.contains(&2));
+        assert_eq!(painter.nodes[&2].paint_bounds.x0, -22.);
+        assert_eq!(painter.hit(99., 20.), None);
+        painter.set_focus(None);
+        painter.set_active(Some(2));
+        painter.prepare(&scene, (100, 60), 1.);
+        assert_eq!(painter.nodes[&2].paint_bounds.x0, -27.);
+        assert!(painter.visible.contains(&2));
     }
 
     #[test]
@@ -1228,6 +1305,9 @@ mod tests {
         painter.prepare(&scene, (80, 48), 1.0);
         assert_eq!(painter.hit(20.0, 12.0), Some(3));
         assert_eq!(painter.hit(60.0, 12.0), Some(7));
+        assert_eq!(painter.scrollbar_owner(Some(3)), Some(2));
+        assert_eq!(painter.scrollbar_owner(Some(7)), Some(6));
+        assert_eq!(painter.scrollbar_owner(Some(1)), None);
         assert!(painter.scroll_at(20.0, 36.0, 100.0));
         assert_eq!(painter.hit(20.0, 36.0), Some(5));
         assert_eq!(painter.hit(60.0, 12.0), Some(7));

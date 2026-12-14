@@ -64,6 +64,26 @@ fn fixture() -> Package {
     }
 }
 
+#[test]
+fn corners_and_independent_shadow_layers_survive_package_roundtrip() {
+    use crate::Utility;
+    let mut package = fixture();
+    let style = &mut package.template.styles[0];
+    let rule = StyleRule::default();
+    style.property(rule, "corners", [0, 3, 7, 11]).unwrap();
+    for (i, kind) in [Utility::Outset, Utility::Contact, Utility::InsetShadow]
+        .into_iter()
+        .enumerate()
+    {
+        style
+            .shadow_layer(rule, kind, [-2, i as i64, 9, -3], 0xfedcba32)
+            .unwrap();
+    }
+    let decoded = Package::decode(&package.encode().unwrap()).unwrap();
+    assert_eq!(decoded.template.styles, package.template.styles);
+    assert_eq!(decoded.template.styles[0].declarations.len(), 5);
+}
+
 fn payload(package: &Package) -> Vec<u8> {
     options().serialize(package).unwrap()
 }

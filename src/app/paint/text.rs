@@ -3,8 +3,8 @@ use std::{cell::RefCell, collections::HashMap, ops::Range};
 use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
 use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
 use parley::{
-    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontFamilyName,
-    FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem, Selection,
+    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontStyle, FontWeight,
+    Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem, Selection,
     StyleProperty,
 };
 use peniko::{Blob, Color, Fill};
@@ -103,11 +103,15 @@ impl Shaper {
         let mut builder = self
             .context
             .ranged_builder(&mut self.fonts, value, scale, true);
-        if let Some(font) = style.font {
-            let name = &self.families[font];
-            if let Some(family) = FontFamilyName::parse(name) {
-                builder.push_default(StyleProperty::FontFamily(FontFamily::from(family)));
-            }
+        let stack = style.font.map_or("Inter, system-ui, sans-serif", |id| {
+            self.families[id].as_str()
+        });
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(stack)));
+        if style.italic {
+            builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+        }
+        if style.tabular_nums {
+            builder.push_default(StyleProperty::FontFeatures("'tnum' 1".into()));
         }
         if let Some(locale) = style.locale {
             builder.push_default(StyleProperty::Locale(Some(locale)));
@@ -547,7 +551,9 @@ pub(super) fn draw_label(
                     ink,
                     1.0,
                     origin,
-                    None,
+                    run.synthesis()
+                        .skew()
+                        .map(|angle| Affine::skew(-f64::from(angle.to_radians().tan()), 0.0)),
                     glyphs.positioned_glyphs().map(|glyph| Glyph {
                         id: glyph.id.into(),
                         x: glyph.x,

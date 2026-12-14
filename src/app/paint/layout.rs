@@ -28,14 +28,14 @@ pub(super) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
 
 pub(super) fn content_rect_parts(rect: Rect, style: &Resolved, scale: f64) -> Rect {
     let p = style.padding;
-    let b = style.border.map_or(0.0, |(width, _)| f64::from(width));
-    let x = rect.x0 + (f64::from(p.left) + b) * scale;
-    let y = rect.y0 + (f64::from(p.top) + b) * scale;
+    let [top, right, bottom, left] = style.border_px(scale as f32).map(f64::from);
+    let x = rect.x0 + f64::from(p.left) * scale + left;
+    let y = rect.y0 + f64::from(p.top) * scale + top;
     Rect::new(
         x,
         y,
-        (rect.x1 - (f64::from(p.right) + b) * scale).max(x),
-        (rect.y1 - (f64::from(p.bottom) + b) * scale).max(y),
+        (rect.x1 - f64::from(p.right) * scale - right).max(x),
+        (rect.y1 - f64::from(p.bottom) * scale - bottom).max(y),
     )
 }
 
@@ -217,12 +217,12 @@ impl Painter {
         }
         if pass.refresh_sources {
             self.assets.trim();
-            self.assets.start_pending();
         }
         if !pass.layout_changed {
             if pass.geometry_changed {
                 self.update_visible();
             }
+            self.assets.start_pending();
             return;
         }
         self.editor_dirty = true;
@@ -287,6 +287,8 @@ impl Painter {
                 *item.fragment.get_mut() = None;
             }
             item.clips = node.id == root || item.style.overflow != Overflow::Visible;
+            item.popup =
+                item.style.absolute && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
             item.scroll_enabled = item.style.overflow == Overflow::Scroll
                 || (node.id == root && item.style.overflow != Overflow::Clip);
             let overflow = if item.scroll_enabled {
@@ -421,7 +423,8 @@ impl Painter {
         if item.blocked != blocked || style_changed || pass.scroll_scale.is_some() || item.dirty {
             *item.fragment.get_mut() = None;
         }
-        let geometry_changed = item.style.shadow.is_some() != style.shadow.is_some()
+        let geometry_changed = item.style.shadows != style.shadows
+            || item.style.ring != style.ring
             || item.style.translate != style.translate
             || item.style.rotate != style.rotate
             || item.style.scale != style.scale;
@@ -557,25 +560,23 @@ impl Painter {
     fn refresh_bounds(&mut self, id: NodeId) -> bool {
         let scale = self.viewport.unwrap().1;
         let item = &self.nodes[&id];
-        let mut bounds = Some(item.rect);
-        if item.style.shadow.is_some() {
-            bounds = None;
-        } else if !item.clips {
+        let paint_bounds = item.local_paint_bounds(scale);
+        let mut bounds = paint_bounds;
+        if !item.clips {
             let mut child = item.index + 1;
             while child < item.subtree_end {
                 let next = &self.nodes[&self.order[child]];
-                bounds = bounds.zip(next.subtree_bounds).map(|(a, b)| a.union(b));
-                if bounds.is_none() {
-                    break;
-                }
+                bounds = bounds.union(next.subtree_bounds);
                 child = next.subtree_end;
             }
         }
-        let bounds = bounds.map(|rect| item.local_transform(scale).transform_rect_bbox(rect));
+        let bounds = item.local_transform(scale).transform_rect_bbox(bounds);
+        let item = self.nodes.get_mut(&id).unwrap();
+        item.paint_bounds = paint_bounds;
         if bounds == item.subtree_bounds {
             return false;
         }
-        self.nodes.get_mut(&id).unwrap().subtree_bounds = bounds;
+        item.subtree_bounds = bounds;
         true
     }
 
@@ -606,6 +607,7 @@ impl Painter {
                 item.clip = Rect::ZERO;
             }
         }
+        let mut popups = Vec::new();
         let mut index = 0;
         while index < self.order.len() {
             let id = self.order[index];
@@ -631,14 +633,18 @@ impl Painter {
                         )
                     });
             if !positive(clip)
-                || current.subtree_bounds.is_some_and(|bounds| {
-                    !positive(base.transform_rect_bbox(bounds).intersect(clip))
-                })
+                || !positive(
+                    base.transform_rect_bbox(current.subtree_bounds)
+                        .intersect(clip),
+                )
             {
                 index = current.subtree_end;
                 continue;
             }
             index += 1;
+            if current.popup {
+                popups.push(self.visible.len());
+            }
             self.visible.push(id);
             let transform = base * current.local_transform(scale);
             let item = self.nodes.get_mut(&id).unwrap();
@@ -646,8 +652,36 @@ impl Painter {
             item.inverse = transform.inverse();
             item.visual_rect = transform.transform_rect_bbox(item.rect);
             item.clip = clip;
+            if let Some(slot) = &item.asset {
+                self.assets
+                    .request_resolution(slot, content_rect(item, scale), transform);
+            }
             item.clip_parent = clip_parent;
         }
+        // Paint and hit-test floating controls last within their enclosing
+        // clip, opacity group or portal layer. Leave layout and tab order alone.
+        for start in popups.into_iter().rev() {
+            let popup = &self.nodes[&self.visible[start]];
+            let mut scope = popup;
+            while let Some(parent) = scope.parent {
+                scope = &self.nodes[&parent];
+                if scope.clips || scope.style.opacity.is_some() || scope.stacking {
+                    break;
+                }
+            }
+            let tail = &mut self.visible[start..];
+            let len = tail.partition_point(|id| self.nodes[id].index < popup.subtree_end);
+            let end = len
+                + tail[len..]
+                    .iter()
+                    .take_while(|id| {
+                        let next = &self.nodes[id];
+                        next.index < scope.subtree_end && !next.popup
+                    })
+                    .count();
+            tail[..end].rotate_left(len);
+        }
+        self.assets.start_pending();
     }
 }
 
@@ -757,11 +791,11 @@ fn tune_style(style: &mut Resolved, node: &Node, root: bool, shaper: &mut super:
         }
         // Preserve the surface hue, but use a solid backing for readable
         // text when the gradient would move through a range of contrasts.
-        if let Some((first, last)) = style.gradient
+        if let Some(last) = style.gradient_end_surface
             && contrast(style.ink.unwrap_or(ink), last) < 7.0
         {
             style.gradient = None;
-            style.bg = Some(first);
+            style.bg = Some(surface);
         }
     }
 }
@@ -806,7 +840,7 @@ fn flex_like(a: &Resolved, b: &Resolved) -> bool {
         && a.absolute == b.absolute
         && a.inset == b.inset
         && a.overflow == b.overflow
-        && a.border.map(|(width, _)| width) == b.border.map(|(width, _)| width)
+        && a.border == b.border
         && (a.text.wrap == TextWrap::Truncate) == (b.text.wrap == TextWrap::Truncate)
 }
 
@@ -818,6 +852,7 @@ fn flex_style(
     stacking: bool,
 ) -> FlexStyle {
     let grid = style.grid != 0;
+    let [top, right, bottom, left] = style.border_px(zoom).map(length);
     let p = style.padding;
     let m = style.margin;
     let root_scroll = viewport.is_some() && style.overflow != Overflow::Clip;
@@ -927,7 +962,12 @@ fn flex_style(
             bottom: length(p.bottom * zoom),
             left: length(p.left * zoom),
         },
-        border: FlexRect::length(style.border.map_or(0.0, |(width, _)| width * zoom)),
+        border: FlexRect {
+            top,
+            right,
+            bottom,
+            left,
+        },
         ..FlexStyle::default()
     };
     let [top, right, bottom, left] = style
@@ -960,6 +1000,27 @@ fn flex_style(
     flex
 }
 
+#[test]
+fn side_widths_affect_layout_but_focus_paint_does_not() {
+    let mut raw = ui_bytecode::Style::default();
+    let base = StyleRule::default();
+    raw.property(base, "border_left", [3, 0, 0, 0]).unwrap();
+    raw.property(base, "border_bottom", [-1, 0, 0, 0]).unwrap();
+    let focus = base.and("focus_visible", 0).unwrap();
+    raw.color_token(focus, "border", "danger").unwrap();
+    raw.tint(focus, "ring", "focus_ring", 75, 2, 1).unwrap();
+    let style = crate::app::style::Style::from(raw);
+    let plain = style.resolve(None, 0, 400.0, false);
+    let focused = style.resolve(None, StyleRule::FOCUS_VISIBLE, 400.0, false);
+    assert!(flex_like(&plain, &focused));
+    assert!(!flex_like(&plain, &Resolved::default()));
+    assert!(focused.ring.is_some() && focused.focus_rule);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let content = content_rect_parts(Rect::new(0., 0., 40., 30.), &focused, scale);
+        assert_eq!(content, Rect::new(3. * scale, 0., 40., 29.));
+    }
+}
+
 pub(super) fn positive(rect: Rect) -> bool {
     rect.width() > 0.0 && rect.height() > 0.0
 }
@@ -967,9 +1028,9 @@ pub(super) fn positive(rect: Rect) -> bool {
 pub(super) fn hit_shape(item: &PaintedNode, point: Point, scale: f64) -> bool {
     use kurbo::Shape;
     let local = item.inverse * point;
-    if item.style.radius > 0.0 {
+    if item.style.radius != [0.0; 4] {
         item.rect
-            .to_rounded_rect(f64::from(item.style.radius) * scale)
+            .to_rounded_rect(item.style.radii(scale))
             .contains(local)
     } else {
         item.rect.contains(local)

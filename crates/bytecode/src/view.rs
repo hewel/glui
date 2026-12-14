@@ -90,7 +90,12 @@ tags!(Utility {
     Property: 5,
     Token: 2,
     ColorToken: 2,
-    Rule: 3
+    Rule: 3,
+    Tint: 5,
+    TokenRgba: 2,
+    Outset: 5,
+    Contact: 5,
+    InsetShadow: 5
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -192,6 +197,19 @@ pub enum StyleField {
     Rotate,
     Scale,
     Theme,
+    TabularNums,
+    Italic,
+    BorderTop,
+    BorderRight,
+    BorderBottom,
+    BorderLeft,
+    TopColor,
+    RightColor,
+    BottomColor,
+    LeftColor,
+    Ring,
+    Contact,
+    InnerShadow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -199,6 +217,10 @@ pub enum StyleValue {
     Number(StyleField, [i32; 4]),
     ColorToken(StyleField, String),
     Token(String, u32),
+    TokenRgba(String, u32),
+    Tint(StyleField, String, u8, i16, i16),
+    Corners([u16; 4]),
+    Layer(StyleField, [i16; 4], u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -217,16 +239,43 @@ const RANGE: &str = "Native style value is out of range.";
 const RGB: i64 = 0xff_ffff;
 
 impl StyleValue {
-    fn cmp_key(&self, other: &Self) -> std::cmp::Ordering {
-        use StyleValue::*;
-        use std::cmp::Ordering;
-        match (self, other) {
-            (Token(a, _), Token(b, _)) => a.cmp(b),
-            (Token(..), _) => Ordering::Less,
-            (_, Token(..)) => Ordering::Greater,
-            (Number(a, _) | ColorToken(a, _), Number(b, _) | ColorToken(b, _)) => a.cmp(b),
+    pub fn field(&self) -> Option<StyleField> {
+        match self {
+            Self::Token(..) | Self::TokenRgba(..) => None,
+            Self::Corners(_) => Some(StyleField::Radius),
+            Self::Number(field, ..)
+            | Self::ColorToken(field, ..)
+            | Self::Tint(field, ..)
+            | Self::Layer(field, ..) => Some(*field),
         }
     }
+
+    pub fn cmp_key(&self, other: &Self) -> std::cmp::Ordering {
+        use StyleValue::*;
+        match (self, other) {
+            (Token(a, _) | TokenRgba(a, _), Token(b, _) | TokenRgba(b, _)) => a.cmp(b),
+            _ => self.field().cmp(&other.field()),
+        }
+    }
+}
+
+// Longhands share cascade keys with the corresponding side of a shorthand.
+const SIDES: [(StyleField, StyleField); 4] = [
+    (StyleField::BorderTop, StyleField::TopColor),
+    (StyleField::BorderRight, StyleField::RightColor),
+    (StyleField::BorderBottom, StyleField::BottomColor),
+    (StyleField::BorderLeft, StyleField::LeftColor),
+];
+
+fn sides(role: &str) -> Option<&'static [(StyleField, StyleField)]> {
+    Some(match role {
+        "border" => &SIDES,
+        "border_top" => &SIDES[..1],
+        "border_right" => &SIDES[1..2],
+        "border_bottom" => &SIDES[2..3],
+        "border_left" => &SIDES[3..],
+        _ => return None,
+    })
 }
 
 impl Style {
@@ -284,12 +333,93 @@ impl Style {
         role: &str,
         name: &str,
     ) -> Result<(), &'static str> {
+        self.tint(rule, role, name, 100, -2, 0)
+    }
+
+    pub fn token_rgba(
+        &mut self,
+        rule: StyleRule,
+        name: &str,
+        rgba: i64,
+    ) -> Result<(), &'static str> {
+        self.push(
+            rule,
+            StyleValue::TokenRgba(name.into(), u32::try_from(rgba).map_err(|_| RANGE)?),
+        );
+        Ok(())
+    }
+
+    pub fn tint(
+        &mut self,
+        rule: StyleRule,
+        role: &str,
+        name: &str,
+        percent: i64,
+        width: i64,
+        offset: i64,
+    ) -> Result<(), &'static str> {
+        if !(0..=100).contains(&percent)
+            || !(-2..=32767).contains(&width)
+            || !(-1..=32767).contains(&offset)
+        {
+            return Err(RANGE);
+        }
+        let color = |field| {
+            if percent == 100 && field != StyleField::Ring {
+                StyleValue::ColorToken(field, name.into())
+            } else {
+                StyleValue::Tint(
+                    field,
+                    name.into(),
+                    percent as u8,
+                    width as i16,
+                    offset as i16,
+                )
+            }
+        };
+        if let Some(edges) = sides(role) {
+            for &(w, c) in edges {
+                if width != -2 {
+                    self.push(rule, StyleValue::Number(w, [width as i32, 0, 0, 0]));
+                }
+                self.push(rule, color(c));
+            }
+            return Ok(());
+        }
         let field = match role {
             "background" => StyleField::Background,
             "text_color" => StyleField::TextColor,
+            "ring" if width >= 0 => StyleField::Ring,
             _ => return Err("Unknown palette color role."),
         };
-        self.push(rule, StyleValue::ColorToken(field, name.to_owned()));
+        self.push(rule, color(field));
+        Ok(())
+    }
+
+    pub fn shadow_layer(
+        &mut self,
+        rule: StyleRule,
+        utility: Utility,
+        args: [i64; 4],
+        rgba: i64,
+    ) -> Result<(), &'static str> {
+        let field = match utility {
+            Utility::Outset => StyleField::Shadow,
+            Utility::Contact => StyleField::Contact,
+            Utility::InsetShadow => StyleField::InnerShadow,
+            _ => return Err("Expected a shadow layer."),
+        };
+        if args[2] < 0 || args.iter().any(|n| !(-32767..=32767).contains(n)) {
+            return Err(RANGE);
+        }
+        self.push(
+            rule,
+            StyleValue::Layer(
+                field,
+                args.map(|n| n as i16),
+                u32::try_from(rgba).map_err(|_| RANGE)?,
+            ),
+        );
         Ok(())
     }
 
@@ -305,6 +435,29 @@ impl Style {
         let px = |value| within(value, 0, 32767);
         let offset = |value| within(value, -32767, 32767);
         let rgb = |value| within(value, 0, RGB);
+        let rgba = |value| u32::try_from(value).is_ok();
+        if let Some(edges) = sides(name) {
+            // -1 is a device hairline; -2 changes only the paint.
+            let packed = match c {
+                0 if rgb(b) => (b << 8) | 255,
+                1 if rgba(b) => b,
+                _ => return Err(RANGE),
+            };
+            if !(-2..=32767).contains(&a) {
+                return Err(RANGE);
+            }
+            for &(w, color) in edges {
+                if a != -2 {
+                    self.push(rule, StyleValue::Number(w, [a as i32, 0, 0, 0]));
+                }
+                self.push(rule, StyleValue::Number(color, [packed as i32, 0, 0, 0]));
+            }
+            return Ok(());
+        }
+        if name == "corners" && args.iter().all(|&v| px(v)) {
+            self.push(rule, StyleValue::Corners(args.map(|v| v as u16)));
+            return Ok(());
+        }
         let mut insert = |field, args| self.push(rule, StyleValue::Number(field, args));
         let one = [a as i32, 0, 0, 0];
         let field = match name {
@@ -370,6 +523,24 @@ impl Style {
                 }
                 return Ok(());
             }
+            "bg_rgba" | "text_rgba" if rgba(a) => {
+                insert(
+                    if name == "bg_rgba" {
+                        Background
+                    } else {
+                        TextColor
+                    },
+                    [a as i32, 1, 0, 0],
+                );
+                return Ok(());
+            }
+            "tabular_nums" if within(a, 0, 1) => TabularNums,
+            "italic" if within(a, 0, 1) => Italic,
+            "ring" if px(a) && within(b, -1, 32767) && rgba(c) => Ring,
+            "gradient_rgba" if rgba(a) && rgba(b) && offset(c) => {
+                insert(Gradient, [a as i32, b as i32, c as i32, 1]);
+                return Ok(());
+            }
             "background" if rgb(a) => Background,
             "text_color" if rgb(a) => TextColor,
             "text_size" if within(a, 1, 512) => TextSize,
@@ -410,7 +581,6 @@ impl Style {
             "left" if offset(a) => InsetLeft,
             "overflow" if within(a, 0, 2) => Overflow,
             "opacity" if within(a, 0, 100) => Opacity,
-            "border" if px(a) && rgb(b) => Border,
             "shadow" if offset(a) && offset(b) && px(c) && rgb(d) => Shadow,
             "gradient" if rgb(a) && rgb(b) => Gradient,
             "translate" if offset(a) && offset(b) => Translate,
@@ -421,8 +591,8 @@ impl Style {
         };
         let args = match field {
             Width | Height | MinWidth | MinHeight | MaxWidth | MaxHeight | Basis | Aspect
-            | Border | Gradient | Translate => [a as i32, b as i32, 0, 0],
-            Shadow => args.map(|n| n as i32),
+            | Gradient | Translate => [a as i32, b as i32, 0, 0],
+            Shadow | Ring => args.map(|n| n as i32),
             _ => one,
         };
         insert(field, args);
