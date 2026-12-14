@@ -171,12 +171,14 @@ impl Job {
                 message.clone(),
             ),
             (Effect::Focus, [id]) => Self::Focus(text(id)?),
-            (Effect::Http, [request, then]) => {
+            (Effect::Http | Effect::HttpWithRedirects, [request, policy @ .., then])
+                if fields.len() == tag.descriptor().arity() =>
+            {
                 let then = callback(then)?;
                 if !permissions.allows("network") {
                     return Ok(Self::Respond(Err(Error::PermissionDenied), then));
                 }
-                match decode_request(request, budget).and_then(|request| {
+                match decode_request(request, policy.first(), budget).and_then(|request| {
                     budget.charge(workers::MAX_HTTP_BODY + MAX_EVENT_DATA)?;
                     Ok(request)
                 }) {
@@ -573,7 +575,31 @@ fn limited(value: &Value, limit: usize, error: Error, budget: &Budget) -> Outcom
     Ok(text.to_owned())
 }
 
-fn decode_request(value: &Value, budget: &Budget) -> Outcome<Request> {
+fn decode_redirects(value: Option<&Value>) -> Outcome<super::http::Redirects> {
+    use super::http::Redirects;
+    use abi::RedirectPolicy as Policy;
+
+    let Some(value) = value else {
+        return Ok(Redirects::Manual);
+    };
+    let invalid = || Error::InvalidRequest("expected a redirect policy with 1 to 10 hops".into());
+    let (tag, fields) = variant(value).map_err(|_| invalid())?;
+    match (Policy::get(tag), fields) {
+        (Some(Policy::Manual), []) => Ok(Redirects::Manual),
+        (Some(policy @ (Policy::SameOrigin | Policy::Follow)), [limit]) => {
+            let hops @ 1..=10 = limit.int().map_err(|_| invalid())? else {
+                return Err(invalid());
+            };
+            Ok(Redirects::Follow {
+                remaining: hops as u8,
+                same_origin: policy == Policy::SameOrigin,
+            })
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn decode_request(value: &Value, policy: Option<&Value>, budget: &Budget) -> Outcome<Request> {
     fn invalid() -> Error {
         Error::InvalidRequest("invalid HTTP request or request exceeds its size limit".into())
     }
@@ -605,6 +631,7 @@ fn decode_request(value: &Value, budget: &Budget) -> Outcome<Request> {
         ));
     }
     Ok(Request {
+        redirects: decode_redirects(policy)?,
         method: limited(method, 32, invalid(), budget)?,
         url: limited(url, 8192, invalid(), budget)?,
         headers,

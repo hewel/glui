@@ -9,6 +9,7 @@ use glui_vm::{Value, Vm};
 
 mod database;
 mod host;
+mod http;
 mod job;
 mod markdown;
 mod platform;

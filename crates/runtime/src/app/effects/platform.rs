@@ -47,14 +47,18 @@ pub(super) fn start(
     Ok(Pending::interactive(rx, cancellation))
 }
 
+pub(super) fn valid_url_text(input: &str) -> bool {
+    !input.is_empty()
+        && input.len() <= 8192
+        && !input
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+}
+
 pub(super) fn http_url(input: &str) -> Outcome<url::Url> {
     let invalid =
         || Error::InvalidRequest("expected an absolute HTTP(S) URL without credentials".into());
-    if input.len() > 8192
-        || input
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
+    if !valid_url_text(input) {
         return Err(invalid());
     }
     let Some((scheme, rest)) = input.split_once("://") else {

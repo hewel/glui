@@ -26,6 +26,14 @@ pub type Request {
   )
 }
 
+/// Manual returns the redirect response. SameOrigin and Follow take a
+/// hop limit from 1 to 10. Neither permits HTTPS to HTTP redirects.
+pub type RedirectPolicy {
+  Manual
+  SameOrigin(Int)
+  Follow(Int)
+}
+
 pub type Response {
   Response(status: Int, headers: List(#(String, String)), body: String)
 }
@@ -90,6 +98,7 @@ pub opaque type Effect(msg) {
   CancelScope(String)
   Host(String, String, String, fn(Result(String, Error)) -> msg)
   Sidecar(String, String, Int, fn(Result(String, Error)) -> msg)
+  HttpWithRedirects(Request, RedirectPolicy, fn(Result(Response, Error)) -> msg)
 }
 
 pub fn none() -> Effect(msg) {
@@ -149,6 +158,17 @@ pub fn http(
   then: fn(Result(Response, Error)) -> msg,
 ) -> Effect(msg) {
   Http(request, then)
+}
+
+/// The request timeout covers all hops and the response body. Follow can
+/// replay the body across origins, but strips Authorization, Proxy-Authorization,
+/// Cookie and X-Api-Key when the origin changes.
+pub fn http_with_redirects(
+  request: Request,
+  redirects: RedirectPolicy,
+  on_response: fn(Result(Response, Error)) -> msg,
+) -> Effect(msg) {
+  HttpWithRedirects(request, redirects, on_response)
 }
 
 pub fn read(
@@ -382,6 +402,10 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     After(milliseconds, message) -> After(milliseconds, transform(message))
     Focus(id) -> Focus(id)
     Http(request, then) -> Http(request, fn(result) { transform(then(result)) })
+    HttpWithRedirects(request, redirects, then) ->
+      HttpWithRedirects(request, redirects, fn(result) {
+        transform(then(result))
+      })
     Read(key, then) -> Read(key, fn(result) { transform(then(result)) })
     Persist(key, contents, then) ->
       Persist(key, contents, fn(result) { transform(then(result)) })

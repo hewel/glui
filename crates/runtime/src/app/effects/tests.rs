@@ -1,8 +1,8 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread;
 
-use glui_bytecode::{Function, Op, Program};
+use glui_bytecode::{Function, Op, Program, abi};
 
 use super::*;
 
@@ -497,6 +497,365 @@ fn http_delivers_non_success_status_and_timeout_without_external_network() {
         .submit(&http("file:///not-http", 1000, &callback))
         .unwrap();
     assert_eq!(error(&next(&mut effects, &mut vm)), 7); // InvalidRequest
+}
+
+fn redirect_effect(url: &str, policy: abi::RedirectPolicy, hops: i64, callback: &Value) -> Value {
+    let headers = [
+        ("Authorization", "Bearer test"),
+        ("Proxy-Authorization", "Basic test"),
+        ("COokie", "session=test"),
+        ("X-API-Key", "test"),
+        ("X-Public", "keep"),
+        ("Content-Type", "text/plain"),
+        ("Content-Length", "7"),
+    ]
+    .into_iter()
+    .map(|(key, val)| value(abi::TUPLE, vec![Value::string(key), Value::string(val)]))
+    .collect();
+    let request = value(
+        abi::Request::Request as u16,
+        vec![
+            Value::string("POST"),
+            Value::string(url),
+            Value::sequence(headers).unwrap(),
+            Value::string("payload"),
+            Value::Int(1500),
+        ],
+    );
+    let args = if policy == abi::RedirectPolicy::Manual {
+        vec![]
+    } else {
+        vec![Value::Int(hops)]
+    };
+    value(
+        abi::Effect::HttpWithRedirects as u16,
+        vec![request, value(policy as u16, args), callback.clone()],
+    )
+}
+
+fn loopback() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+fn receive_request(listener: &TcpListener) -> (std::net::TcpStream, String, Vec<u8>) {
+    let until = Instant::now() + Duration::from_secs(2);
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                thread::park_timeout(Duration::from_millis(1))
+            }
+            Err(e) => panic!("accepting HTTP request: {e}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+    }
+    headers.make_ascii_lowercase();
+    let length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .map_or(0, |s| s.parse().unwrap());
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    (reader.into_inner(), headers, body)
+}
+
+fn respond(socket: &mut std::net::TcpStream, status: u16, location: &str) {
+    write!(socket, "HTTP/1.1 {status} Result\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+}
+
+#[test]
+fn http_same_origin_resolves_relative_locations_and_rewrites_post() {
+    use abi::RedirectPolicy::{Manual, SameOrigin};
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("effects-test").unwrap();
+    let (listener, base) = loopback();
+    let (other, target) = loopback();
+    let url = format!("{base}/start");
+    let server = thread::spawn(move || {
+        for (path, status, location) in [
+            ("/start", 302, "/manual"),
+            ("/start", 307, "sub/next"),
+            ("/sub/next", 301, "../third"),
+            ("/third", 302, &format!("{base}/fourth")),
+            ("/fourth", 303, "?done"),
+            ("/fourth?done", 200, "/ignored"),
+            ("/start", 302, "/after-post"),
+            ("/after-post", 200, "/ignored"),
+            ("/start", 302, &target),
+        ] {
+            let (mut socket, headers, body) = receive_request(&listener);
+            assert!(headers.contains("\r\nauthorization: bearer test"));
+            if matches!(path, "/start" | "/sub/next") {
+                assert!(headers.starts_with(&format!("post {path} ")));
+                assert_eq!(body, b"payload");
+            } else {
+                assert!(headers.starts_with(&format!("get {path} ")));
+                assert!(body.is_empty());
+                assert!(!headers.contains("content-type:"));
+                assert!(!headers.contains("content-length:"));
+            }
+            respond(&mut socket, status, location);
+        }
+    });
+    for (policy, status) in [(Manual, 302), (SameOrigin, 200), (SameOrigin, 200)] {
+        effects
+            .submit(&redirect_effect(&url, policy, 5, &callback))
+            .unwrap();
+        assert_eq!(
+            ok(&next(&mut effects, &mut vm))
+                .field(0)
+                .unwrap()
+                .int()
+                .unwrap(),
+            status
+        );
+    }
+    effects
+        .submit(&redirect_effect(&url, SameOrigin, 5, &callback))
+        .unwrap();
+    assert_eq!(
+        error(&next(&mut effects, &mut vm)),
+        abi::Error::Network as u16
+    );
+    server.join().unwrap();
+    assert_eq!(
+        other.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn http_follow_strips_credentials_and_replays_only_preserved_bodies() {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("effects-test").unwrap();
+    let (source, url) = loopback();
+    let (target, base) = loopback();
+    let server = thread::spawn(move || {
+        let (mut socket, headers, body) = receive_request(&source);
+        assert!(headers.contains("authorization: bearer test"));
+        assert!(headers.contains("cookie: session=test"));
+        assert_eq!(body, b"payload");
+        respond(&mut socket, 307, &format!("{base}/replay"));
+        for (path, status, location) in [
+            ("replay", 308, "/again"),
+            ("again", 303, "/final"),
+            ("final", 200, "/ignored"),
+        ] {
+            let (mut socket, headers, body) = receive_request(&target);
+            for name in [
+                "authorization:",
+                "proxy-authorization:",
+                "cookie:",
+                "x-api-key:",
+            ] {
+                assert!(!headers.contains(name), "{headers}");
+            }
+            assert!(headers.contains("x-public: keep"));
+            if path == "final" {
+                assert!(headers.starts_with("get /final "));
+                assert!(body.is_empty());
+                assert!(!headers.contains("content-type:"));
+                assert!(!headers.contains("content-length:"));
+            } else {
+                assert!(headers.starts_with(&format!("post /{path} ")));
+                assert!(headers.contains("content-type: text/plain"));
+                assert_eq!(body, b"payload");
+            }
+            respond(&mut socket, status, location);
+        }
+    });
+    effects
+        .submit(&redirect_effect(
+            &url,
+            abi::RedirectPolicy::Follow,
+            5,
+            &callback,
+        ))
+        .unwrap();
+    assert_eq!(
+        ok(&next(&mut effects, &mut vm))
+            .field(0)
+            .unwrap()
+            .int()
+            .unwrap(),
+        200
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn http_redirect_limits_and_url_policy() {
+    use abi::RedirectPolicy::{Follow, SameOrigin};
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("effects-test").unwrap();
+    let (listener, url) = loopback();
+    for policy in [Follow, SameOrigin] {
+        for limit in [0, 11] {
+            effects
+                .submit(&redirect_effect(&url, policy, limit, &callback))
+                .unwrap();
+            assert_eq!(
+                error(&next(&mut effects, &mut vm)),
+                abi::Error::InvalidRequest as u16
+            );
+        }
+    }
+    let server = thread::spawn(move || {
+        for _ in 0..=5 {
+            let (mut socket, _, _) = receive_request(&listener);
+            respond(&mut socket, 307, "/loop");
+        }
+    });
+    effects
+        .submit(&redirect_effect(&url, Follow, 5, &callback))
+        .unwrap();
+    let result = next(&mut effects, &mut vm);
+    assert_eq!(error(&result), abi::Error::Network as u16);
+    assert_eq!(
+        result.field(0).unwrap().field(0).unwrap().text().unwrap(),
+        "too many redirects"
+    );
+    server.join().unwrap();
+
+    let base = url::Url::parse("https://example.org/dir/a").unwrap();
+    for location in [
+        "http://example.org",
+        "file:///tmp",
+        "https:///bad",
+        "//user@host",
+        "bad path",
+        "https://[",
+        "https:bad",
+    ] {
+        assert!(matches!(
+            http::redirect_url(&base, location, false),
+            Err(workers::Error::Network(_))
+        ));
+    }
+    assert!(http::redirect_url(&base, "//EXAMPLE.org:443/ok", true).is_ok());
+    assert!(http::redirect_url(&base, "//example.org:444", true).is_err());
+    let base = url::Url::parse("http://example.org").unwrap();
+    assert!(http::redirect_url(&base, "http://EXAMPLE.org:80", true).is_ok());
+    assert!(http::redirect_url(&base, "https://example.org", true).is_err());
+}
+
+fn open_http(url: String, timeout: Duration) -> workers::Request {
+    workers::Request {
+        method: "GET".into(),
+        url,
+        headers: vec![],
+        body: String::new(),
+        timeout,
+        redirects: http::Redirects::Follow {
+            remaining: 5,
+            same_origin: false,
+        },
+    }
+}
+
+#[test]
+fn http_slow_redirects_share_one_deadline() {
+    let (listener, url) = loopback();
+    let lease = http::Pool::default().lease().unwrap();
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _, _) = receive_request(&listener);
+            thread::sleep(Duration::from_millis(150));
+            let _ = write!(
+                socket,
+                "HTTP/1.1 302 Found\r\nLocation: /slow\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+        }
+    });
+    let request = open_http(url, Duration::from_millis(240));
+    let deadline = Instant::now() + request.timeout;
+    assert!(matches!(
+        http::send_request(lease.agent(), request, deadline, None),
+        Err(workers::Error::Timeout)
+    ));
+    server.join().unwrap();
+}
+
+#[test]
+fn http_decoded_limit_with_chunked_and_eof_framing() {
+    let lease = http::Pool::default().lease().unwrap();
+    for (chunked, extra) in [(true, 0), (true, 1), (false, 1)] {
+        let (listener, url) = loopback();
+        let size = workers::MAX_HTTP_BODY + extra;
+        let server = thread::spawn(move || {
+            let (mut socket, _, _) = receive_request(&listener);
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n").unwrap();
+            if chunked {
+                write!(socket, "Transfer-Encoding: chunked\r\n\r\n{size:x}\r\n").unwrap();
+            } else {
+                write!(socket, "\r\n").unwrap();
+            }
+            std::io::copy(&mut std::io::repeat(b'x').take(size as u64), &mut socket).unwrap();
+            if chunked {
+                let _ = write!(socket, "\r\n0\r\n\r\n");
+            }
+        });
+        let request = open_http(url, Duration::from_secs(5));
+        let deadline = Instant::now() + request.timeout;
+        let (response, _, until) =
+            http::send_request(lease.agent(), request, deadline, None).unwrap();
+        let result = http::read_text(response, until, None);
+        if extra == 0 {
+            assert_eq!(result.unwrap().body.len(), size);
+        } else {
+            assert!(
+                matches!(result, Err(workers::Error::Network(message)) if message.contains("10 MiB"))
+            );
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn http_cancellation_between_body_chunks_stops_reading() {
+    let (listener, url) = loopback();
+    let lease = http::Pool::default().lease().unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _, _) = receive_request(&listener);
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 32768\r\n\r\n").unwrap();
+        socket.write_all(&[b'x'; 32768]).unwrap();
+    });
+    let request = open_http(url, Duration::from_secs(2));
+    let deadline = Instant::now() + request.timeout;
+    let token = Cancellation::new(None);
+    let (response, _, until) =
+        http::send_request(lease.agent(), request, deadline, Some(&token)).unwrap();
+    struct CancelAfterRead<'a>(ureq::BodyReader<'static>, &'a Cancellation);
+    impl Read for CancelAfterRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.1.cancelled());
+            let n = self.0.read(buf)?;
+            assert!((1..32768).contains(&n));
+            self.1.cancel();
+            Ok(n)
+        }
+    }
+    let reader = CancelAfterRead(response.into_body().into_reader(), &token);
+    assert!(matches!(
+        http::read_body(reader, until, Some(&token)),
+        Err(workers::Error::Network(_))
+    ));
+    assert!(token.cancelled());
+    server.join().unwrap();
 }
 
 #[test]

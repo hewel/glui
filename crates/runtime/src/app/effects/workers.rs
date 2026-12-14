@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use rusqlite::types::Value as SqlValue;
 
 use super::storage::{FileEntry, Stamp, Storage};
-use super::{database, platform, stream};
+use super::{database, http, platform, stream};
 
 pub(super) const MAX_CLIPBOARD: usize = 1024 * 1024;
 pub(super) const MAX_HTTP_BODY: usize = glui_vm::JSON_BYTE_LIMIT;
@@ -81,6 +81,7 @@ pub(super) enum Reply {
 }
 
 pub(super) struct Request {
+    pub(super) redirects: http::Redirects,
     pub(super) method: String,
     pub(super) url: String,
     pub(super) headers: Vec<(String, String)>,
@@ -356,7 +357,7 @@ pub(super) struct Workers {
     sidecars: Arc<Mutex<Lane<()>>>,
     pub(super) wakeup: Wakeup,
     pub(super) streams: Arc<stream::Backlog>,
-    idle_http: Arc<Mutex<Vec<(bool, ureq::Agent)>>>,
+    idle_http: http::Pool,
     pub(super) storage: Arc<Storage>,
     disk: Arc<Mutex<Lane<Disk>>>,
     disk_pending: Arc<()>,
@@ -538,44 +539,9 @@ impl Workers {
         deadline: Instant,
         scope: Option<&Arc<Cancellation>>,
     ) -> Outcome<Http> {
-        let request = http_request(request)?;
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err(Error::Timeout);
-        }
-        // ureq shutdown interrupts every clone. Lease agents exclusively and
-        // return them to the pool only after consuming a completed response.
         let slot = platform::Slot::claim(&HTTP_ACTIVE, HTTP_CONCURRENCY)?;
-        let local = request.uri().host().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
-        let agent = {
-            let mut idle = self.idle_http.lock().map_err(|_| disconnected())?;
-            idle.iter()
-                .position(|(direct, _)| *direct == local)
-                .map(|index| idle.swap_remove(index).1)
-        }
-        .unwrap_or_else(|| {
-            let mut config = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .allow_non_standard_methods(true)
-                .max_redirects(0)
-                .max_redirects_will_error(false)
-                .max_response_header_size(super::MAX_EVENT_DATA);
-            if local {
-                config = config.proxy(None);
-            }
-            ureq::Agent::new_with_config(config.build())
-        });
-        let request = agent
-            .configure_request(request)
-            .timeout_global(Some(timeout))
-            .build();
-        let worker_agent = agent.clone();
+        let lease = self.idle_http.lease()?;
+        let agent = lease.agent().clone();
         let wakeup = self.wakeup.clone();
         let (tx, rx) = mpsc::channel();
         let scope = scope.cloned();
@@ -583,18 +549,17 @@ impl Workers {
             .name("glui-http".into())
             .spawn(move || {
                 if !cancelled(scope.as_ref()) {
-                    let reply = http(&worker_agent, request).map(Reply::Http);
+                    let reply = http::send_request(&agent, request, deadline, scope.as_deref())
+                        .and_then(|(response, _, deadline)| {
+                            http::read_text(response, deadline, scope.as_deref())
+                        })
+                        .map(Reply::Http);
                     drop(slot);
                     let _ = tx.send(reply);
                     wakeup.wake();
                 }
             })?;
-        Ok(Http {
-            agent: Some(agent),
-            local,
-            idle: self.idle_http.clone(),
-            rx,
-        })
+        Ok(Http { lease, rx })
     }
 }
 
@@ -627,76 +592,12 @@ pub(super) fn disconnected() -> Error {
 }
 
 pub(super) struct Http {
-    agent: Option<ureq::Agent>,
-    local: bool,
-    idle: Arc<Mutex<Vec<(bool, ureq::Agent)>>>,
+    lease: http::Lease,
     pub(super) rx: Receiver<Outcome<Reply>>,
 }
 
 impl Http {
     pub(super) fn recycle(&mut self) {
-        if let Ok(mut idle) = self.idle.lock()
-            && idle.len() < HTTP_CONCURRENCY
-            && let Some(agent) = self.agent.take()
-        {
-            idle.push((self.local, agent));
-        }
+        self.lease.recycle(HTTP_CONCURRENCY);
     }
-}
-
-impl Drop for Http {
-    fn drop(&mut self) {
-        if let Some(agent) = self.agent.take() {
-            agent.shutdown();
-        }
-    }
-}
-
-fn http_request(request: Request) -> Outcome<ureq::http::Request<String>> {
-    let url = platform::http_url(&request.url)?;
-    let mut builder = ureq::http::Request::builder()
-        .method(request.method.as_str())
-        .uri(url.as_str());
-    for (name, value) in request.headers {
-        builder = builder.header(name, value);
-    }
-    builder
-        .body(request.body)
-        .map_err(|_| Error::InvalidRequest("invalid HTTP method, URL, or header".into()))
-}
-
-fn http(agent: &ureq::Agent, request: ureq::http::Request<String>) -> Outcome<Response> {
-    let network_error = |error: ureq::Error| match &error {
-        ureq::Error::Timeout(_) => Error::Timeout,
-        ureq::Error::Io(io) if io.kind() == io::ErrorKind::TimedOut => Error::Timeout,
-        _ => Error::Network("HTTP transport or response decoding failed".into()),
-    };
-    let mut response = if request.body().is_empty() {
-        agent.run(request.map(|_| ()))
-    } else {
-        agent.run(request)
-    }
-    .map_err(network_error)?;
-    let status = response.status().as_u16();
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
-        })
-        .collect();
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_HTTP_BODY as u64)
-        .read_to_string()
-        .map_err(network_error)?;
-    Ok(Response {
-        status,
-        headers,
-        body,
-    })
 }

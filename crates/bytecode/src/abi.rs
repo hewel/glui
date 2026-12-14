@@ -130,7 +130,12 @@ schema! {
         DbPage(STR, STR, INT, INT, reply!(Named("glui/effect", "Page", &[]))),
         Notify(STR, STR, UNIT_REPLY), PickFile(TEXT_REPLY), OpenLink(STR, UNIT_REPLY),
         Markdown(STR, TEXT_REPLY), Scope(STR, EFFECT), CancelScope(STR),
-        Host(STR, STR, STR, TEXT_REPLY), Sidecar(STR, STR, INT, TEXT_REPLY)
+        Host(STR, STR, STR, TEXT_REPLY), Sidecar(STR, STR, INT, TEXT_REPLY),
+        HttpWithRedirects(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
+            reply!(Named("glui/effect", "Response", &[])))
+    }
+    RedirectPolicy: "glui/effect", "RedirectPolicy", 0 {
+        Manual(), SameOrigin(INT), Follow(INT)
     }
     Request: "glui/effect", "Request", 0 {
         Request(@"method" STR, @"url" STR, @"headers" HEADERS, @"body" STR, @"timeout_ms" INT)
@@ -198,6 +203,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 2_659_868_396);
+        assert_eq!(fingerprint(), 1_789_089_368);
     }
 }
