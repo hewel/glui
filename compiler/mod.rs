@@ -7,9 +7,9 @@ use crate::{
     strings::convert_string_escape_chars,
 };
 use camino::Utf8Path;
+use gleam_ui_bytecode::{Package, Utility, ViewTag, Window};
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
-use ui_bytecode::{Package, Utility, ViewTag, Window};
 
 mod bundle;
 mod dev;

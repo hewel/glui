@@ -1,0 +1,271 @@
+use kurbo::{Point, Rect, Vec2};
+
+use super::layout::hit_shape;
+use super::{Kind, NodeId, Painter, Scene, content_rect, positive};
+
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ScrollbarHit {
+    pub node: NodeId,
+    pub vertical: bool,
+    pub on_thumb: bool,
+    pub grab_offset: f64,
+}
+
+impl Painter {
+    pub(in crate::app) fn scroll_at(&mut self, x: f64, y: f64, dy: f64) -> bool {
+        self.scroll_at_point(x, y, Vec2::new(0.0, dy))
+    }
+
+    pub(in crate::app) fn scroll_xy_at(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
+        if dx == 0.0 {
+            self.scroll_at(x, y, dy)
+        } else {
+            self.scroll_at_point(x, y, Vec2::new(dx, dy))
+        }
+    }
+
+    fn scroll_at_point(&mut self, x: f64, y: f64, delta: Vec2) -> bool {
+        let Some(mut id) = self.hit_node(x, y) else {
+            return false;
+        };
+        loop {
+            if self.access_scroll_by(id, delta) {
+                return true;
+            }
+            let Some(parent) = self.nodes[&id].parent else {
+                return false;
+            };
+            id = parent;
+        }
+    }
+
+    pub(crate) fn access_selection(&self, id: NodeId) -> Option<(usize, usize)> {
+        self.selection
+            .filter(|selected| selected.0 == id)
+            .map(|(_, anchor, caret)| (anchor, caret))
+    }
+
+    pub(crate) fn access_scroll(&self, id: NodeId) -> Option<(Vec2, Vec2)> {
+        let item = self.nodes.get(&id).filter(|item| item.scroll_enabled)?;
+        Some((item.scroll, item.scroll_max + item.scroll_min))
+    }
+
+    pub(crate) fn access_scroll_by(&mut self, id: NodeId, delta: Vec2) -> bool {
+        let Some(item) = self.nodes.get_mut(&id) else {
+            return false;
+        };
+        if !item.scroll_by(delta) {
+            return false;
+        }
+        self.update_visible();
+        true
+    }
+
+    pub(in crate::app) fn reveal(&mut self, id: NodeId) {
+        let mut parent = self.nodes.get(&id).and_then(|item| item.parent);
+        while let Some(ancestor) = parent {
+            let item = &self.nodes[&ancestor];
+            parent = item.parent;
+            if !item.scroll_enabled {
+                continue;
+            }
+            let target = &self.nodes[&id];
+            let rect = (self.world_transform(item).inverse() * self.world_transform(target))
+                .transform_rect_bbox(target.rect);
+            let reveal = |lo: f64, hi: f64, span: f64| {
+                if lo < 0.0 || hi - lo > span {
+                    lo
+                } else {
+                    (hi - span).max(0.0)
+                }
+            };
+            let delta = Vec2::new(
+                reveal(rect.x0, rect.x1, item.rect.width()),
+                reveal(rect.y0, rect.y1, item.rect.height()),
+            );
+            self.access_scroll_by(ancestor, delta);
+        }
+    }
+
+    pub(in crate::app) fn visible_rect(&self, id: NodeId) -> Option<Rect> {
+        let item = self.nodes.get(&id)?;
+        let visible = item.visual_rect.intersect(item.clip);
+        positive(visible).then_some(visible)
+    }
+
+    pub(in crate::app) fn caret_rect(&self, id: NodeId) -> Option<Rect> {
+        let item = self.nodes.get(&id)?;
+        let label = item.label.as_ref()?;
+        let rect = self
+            .preedit
+            .as_ref()
+            .filter(|p| p.id == id)
+            .and_then(|p| p.caret)
+            .or(label.caret)?;
+        let scale = self.viewport?.1;
+        let rect = item
+            .transform
+            .transform_rect_bbox(rect.intersect(content_rect(item, scale)))
+            .intersect(item.clip);
+        positive(rect).then_some(rect)
+    }
+
+    pub(in crate::app) fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
+        let item = self.nodes.get(&id)?;
+        let point = self.world_transform(item).inverse() * Point::new(x, y);
+        let scale = self.viewport?.1;
+        Some((point.x / scale, point.y / scale))
+    }
+
+    pub(in crate::app) fn text_position(&self, id: NodeId, x: f64, y: f64) -> Option<usize> {
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| item.kind == Some(Kind::Input))?;
+        Some(
+            item.label
+                .as_ref()?
+                .at_point(self.world_transform(item).inverse() * Point::new(x, y)),
+        )
+    }
+
+    pub(in crate::app) fn vertical_text_position(
+        &self,
+        id: NodeId,
+        byte: usize,
+        lines: i32,
+    ) -> Option<usize> {
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| item.kind == Some(Kind::Input))?;
+        Some(item.label.as_ref()?.move_lines(byte, lines))
+    }
+
+    pub(in crate::app) fn horizontal_text_position(
+        &self,
+        id: NodeId,
+        anchor: usize,
+        caret: usize,
+        direction: i32,
+        word: bool,
+        extend: bool,
+    ) -> Option<usize> {
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| item.kind == Some(Kind::Input))?;
+        item.label
+            .as_ref()?
+            .move_horizontal(anchor, caret, direction, word, extend)
+    }
+
+    fn contains(&self, id: NodeId, point: Point) -> bool {
+        let item = &self.nodes[&id];
+        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+        if !positive(item.visual_rect)
+            || !item.clip.contains(point)
+            || !hit_shape(item, point, scale)
+        {
+            return false;
+        }
+        let mut cursor = item.clip_parent;
+        while let Some(parent) = cursor {
+            let item = &self.nodes[&parent];
+            if !hit_shape(item, point, scale) {
+                return false;
+            }
+            cursor = item.clip_parent;
+        }
+        true
+    }
+
+    pub(crate) fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
+        self.hit_in(true, x, y)
+    }
+
+    pub(in crate::app) fn hit_node(&self, x: f64, y: f64) -> Option<NodeId> {
+        self.hit_in(false, x, y)
+    }
+
+    fn hit_in(&self, interactive: bool, x: f64, y: f64) -> Option<NodeId> {
+        if !self.bounds.contains((x, y)) {
+            return None;
+        }
+        self.visible.iter().rev().copied().find(|&id| {
+            (!interactive || self.nodes[&id].interactive) && self.contains(id, Point::new(x, y))
+        })
+    }
+
+    pub(in crate::app) fn hit_scrollbar(
+        &self,
+        scene: &Scene,
+        x: f64,
+        y: f64,
+    ) -> Option<ScrollbarHit> {
+        let point = Point::new(x, y);
+        if !self.bounds.contains(point) {
+            return None;
+        }
+        let (_, scale) = self.viewport?;
+        for &node in self.visible.iter().rev() {
+            let item = &self.nodes[&node];
+            if !item.has_scrollbars() || !self.contains(node, point) || scene.blocked(node) {
+                continue;
+            }
+            let local = item.inverse * point;
+            for vertical in [true, false] {
+                let Some(bar) = item.scrollbar(vertical, scale, false) else {
+                    continue;
+                };
+                if !bar.hit_strip.contains(local) {
+                    continue;
+                }
+                let top = self.hit_node(x, y)?;
+                if !(item.index..item.subtree_end).contains(&self.nodes[&top].index) {
+                    break;
+                }
+                let offset = if bar.vertical {
+                    local.y - bar.thumb_rect.y0
+                } else {
+                    local.x - bar.thumb_rect.x0
+                };
+                let length = bar.track_len - bar.track_travel;
+                let on_thumb = (0.0..length).contains(&offset);
+                return Some(ScrollbarHit {
+                    node,
+                    vertical,
+                    on_thumb,
+                    grab_offset: if on_thumb { offset } else { length / 2. },
+                });
+            }
+        }
+        None
+    }
+
+    pub(in crate::app) fn drag_scrollbar(&mut self, hit: ScrollbarHit, x: f64, y: f64) {
+        let Some(item) = self.nodes.get(&hit.node) else {
+            return;
+        };
+        let scale = self.viewport.unwrap().1;
+        let Some(bar) = item.scrollbar(hit.vertical, scale, false) else {
+            return;
+        };
+        let local = item.inverse * Point::new(x, y);
+        let axis = if hit.vertical { local.y } else { local.x };
+        let start = (axis - hit.grab_offset - bar.track_start).clamp(0., bar.track_travel);
+        let target = bar.scroll_min + start / bar.track_travel * (bar.scroll_max - bar.scroll_min);
+        let delta = if hit.vertical {
+            Vec2::new(0., target - item.scroll.y)
+        } else {
+            Vec2::new(target - item.scroll.x, 0.)
+        };
+        self.access_scroll_by(hit.node, delta);
+    }
+
+    pub(crate) fn center(&self, id: NodeId) -> (f64, f64) {
+        let item = &self.nodes[&id];
+        let point = self.world_transform(item) * item.rect.center();
+        (point.x, point.y)
+    }
+}

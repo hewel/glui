@@ -1,0 +1,390 @@
+use std::collections::HashMap;
+
+use anyhow::{Result, bail};
+use winit::cursor::CursorIcon;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::keyboard::{ModifiersState, PhysicalKey};
+use winit::window::{Theme, Window};
+
+use super::editor::{Edit, Editor, Mode};
+use super::focus::{self, Focus};
+use super::pointer::Pointer;
+use crate::app::{App, Kind, NodeId, Scene};
+
+mod ime;
+mod keyboard;
+mod playback;
+mod pointer;
+#[cfg(test)]
+mod tests;
+
+use ime::ImeState;
+use playback::PlaybackInput;
+use pointer::ScrollbarDrag;
+pub(crate) use pointer::drag;
+
+#[derive(Default)]
+pub(in crate::app) struct Input {
+    pub(super) active: bool,
+    pointer: Pointer,
+    scrollbar_hover: Option<(NodeId, bool)>,
+    scrollbar_drag: Option<ScrollbarDrag>,
+    cursor: CursorIcon,
+    modifiers: ModifiersState,
+    intercepted: Vec<PhysicalKey>,
+    focus: Focus,
+    announced_focus: Option<NodeId>,
+    reveal: bool,
+    ime: ImeState,
+    editors: HashMap<NodeId, Editor>,
+    clipboard: Option<arboard::Clipboard>,
+    size: Option<(u32, u32)>,
+    playback: Option<PlaybackInput>,
+    silent_hover: bool,
+}
+
+impl Input {
+    pub(super) fn remount(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        reason: crate::app::Remount,
+    ) {
+        // Node IDs belong to the old VM. A preserved model must not receive
+        // synthetic focus or hover messages just because the view recompiled.
+        self.ime.reset(app, window);
+        self.clear_scrollbar(app);
+        self.pointer.pressed.clear();
+        self.pointer.reset_click();
+        self.pointer.hover = None;
+        self.pointer.hit = None;
+        self.editors.clear();
+        self.announced_focus = None;
+        self.silent_hover = matches!(reason, crate::app::Remount::Preserve);
+        if self.silent_hover {
+            app.focused = self.focus.reconcile(&app.scene, app.focused);
+            self.announced_focus = app.focused.filter(|_| self.active);
+            self.reveal = app.focused.is_some();
+            if let Some(theme) = window.theme() {
+                app.painter.set_system_dark(theme == Theme::Dark);
+            }
+        } else {
+            self.focus = Focus::default();
+        }
+    }
+
+    pub(super) fn open(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+        self.size = None;
+        self.active = window.has_focus();
+        if let Some(theme) = window.theme() {
+            self.theme(app, theme)?;
+        }
+        app.event("open", "")?;
+        self.resize(app, window, window.surface_size())?;
+        app.event("focus", if self.active { "true" } else { "false" })?;
+        self.settle(app, window)?;
+        Ok(())
+    }
+
+    pub(super) fn event(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        event: WindowEvent,
+    ) -> Result<bool> {
+        if app.tools.paused() {
+            return self.playback_event(app, window, event);
+        }
+        self.restore_playback(app, window);
+        let changed = match event {
+            WindowEvent::SurfaceResized(size) => {
+                self.resize(app, window, size)?;
+                true
+            }
+            WindowEvent::ScaleFactorChanged { .. } => true,
+            WindowEvent::ThemeChanged(theme) => {
+                self.theme(app, theme)?;
+                true
+            }
+            WindowEvent::Focused(active) => self.window_focus(app, window, active)?,
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                false
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => self.key(app, window, &event)?,
+            WindowEvent::Ime(event) => self.ime_event(app, event)?,
+            event => return self.pointer_event(app, window, event),
+        };
+        self.finish_event(app, window, changed)
+    }
+
+    fn finish_event(&mut self, app: &mut App, window: &dyn Window, changed: bool) -> Result<bool> {
+        let changed = self.settle(app, window)? || changed;
+        self.sync_cursor(app, window);
+        Ok(changed)
+    }
+
+    pub(super) fn window_focus(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        active: bool,
+    ) -> Result<bool> {
+        if app.tools.paused() {
+            let playback = self.playback_input();
+            if active == playback.active {
+                return Ok(false);
+            }
+            playback.active = active;
+            if !active {
+                playback.lost_focus = true;
+                playback.position = None;
+                playback.modifiers = ModifiersState::empty();
+                self.intercepted.clear();
+            }
+            return Ok(true);
+        }
+        self.restore_playback(app, window);
+        if active == self.active {
+            return Ok(false);
+        }
+        self.active = active;
+        if !active {
+            self.cancel_pointer(app, window.scale_factor())?;
+            self.update_hover(app, None, window.scale_factor())?;
+            self.modifiers = ModifiersState::empty();
+            self.intercepted.clear();
+        }
+        app.event("focus", if active { "true" } else { "false" })?;
+        Ok(true)
+    }
+
+    fn resize(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        size: PhysicalSize<u32>,
+    ) -> Result<()> {
+        let size = logical_size(size, window.scale_factor());
+        if self.size != Some(size) {
+            self.size = Some(size);
+            app.event("resize", &format!("{},{}", size.0, size.1))?;
+        }
+        Ok(())
+    }
+
+    fn theme(&mut self, app: &mut App, theme: Theme) -> Result<()> {
+        let dark = theme == Theme::Dark;
+        app.painter.set_system_dark(dark);
+        app.event("theme", if dark { "dark" } else { "light" })
+    }
+
+    pub(super) fn prepare_frame(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+        if app.tools.paused() {
+            self.playback_input();
+            prepare(app, window, self.active);
+            return Ok(());
+        }
+        self.restore_playback(app, window);
+        self.resize(app, window, window.surface_size())?;
+        prepare(app, window, self.active);
+        self.reveal_focus(app);
+        if self.silent_hover {
+            self.hit_hover(app, self.pointer.position);
+        } else {
+            self.update_hover(app, self.pointer.position, window.scale_factor())?;
+        }
+        self.settle(app, window)?;
+        prepare(app, window, self.active);
+        self.reveal_focus(app);
+        self.sync_cursor(app, window);
+        self.sync_ime(app, window);
+        Ok(())
+    }
+
+    fn reveal_focus(&mut self, app: &mut App) {
+        if std::mem::take(&mut self.reveal)
+            && let Some(id) = app.focused
+        {
+            app.painter.reveal(id);
+        }
+    }
+
+    pub(super) fn settle(&mut self, app: &mut App, window: &dyn Window) -> Result<bool> {
+        if app.tools.paused() {
+            self.playback_input();
+            return Ok(false);
+        }
+        self.restore_playback(app, window);
+        let cancelled = self.reconcile_pointer(app, window.scale_factor())?;
+
+        let previous = self.announced_focus;
+        let mut visited = Vec::new();
+        loop {
+            let next = self.focus.reconcile(&app.scene, app.focused);
+            app.focused = next;
+            let next = next.filter(|_| self.active);
+            if next == self.announced_focus {
+                break;
+            }
+            if let Some(old) = self.announced_focus.take() {
+                if let Some(editor) = self.editors.get_mut(&old) {
+                    editor.end_group();
+                }
+                self.ime.reset(app, window);
+                app.dispatch(old, "blur", "")?;
+            } else if let Some(id) = next {
+                if visited.contains(&id) {
+                    bail!("focus handlers repeatedly refocus the same controls");
+                }
+                visited.push(id);
+                self.announced_focus = next;
+                self.reveal = true;
+                app.dispatch(id, "focus", "")?;
+            }
+        }
+        self.editors
+            .retain(|&id, _| app.scene.node(id).is_some_and(|node| node.input.is_some()));
+        if let Some(id) = app.focused {
+            self.sync_editor(app, id);
+        }
+        let previous_press = app.pressed;
+        self.update_pressed(app);
+        self.sync_ime(app, window);
+        Ok(cancelled || previous != self.announced_focus || previous_press != app.pressed)
+    }
+
+    fn request_focus(&mut self, app: &mut App, target: Option<NodeId>) {
+        self.focus.set(&app.scene, target);
+        app.focused = self.focus.current;
+    }
+
+    pub(in crate::app) fn access_focus(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        window: &dyn Window,
+    ) -> Result<bool> {
+        if app.tools.paused() || !focus::can_focus(&app.scene, id) {
+            return Ok(false);
+        }
+        app.painter.set_focus_visible(true);
+        self.request_focus(app, Some(id));
+        self.settle(app, window)?;
+        Ok(true)
+    }
+
+    pub(in crate::app) fn access_blur(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        window: &dyn Window,
+    ) -> Result<bool> {
+        if app.tools.paused() || app.focused != Some(id) {
+            return Ok(false);
+        }
+        self.request_focus(app, None);
+        self.settle(app, window)?;
+        Ok(true)
+    }
+
+    pub(in crate::app) fn access_selection(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        anchor: usize,
+        caret: usize,
+    ) -> Result<bool> {
+        let mut changed = false;
+        self.edit(app, id, |editor, mode| {
+            if mode != Mode::Password {
+                let previous = editor.selection();
+                editor.place(anchor, false);
+                editor.place(caret, true);
+                changed = editor.selection() != previous;
+            }
+            false
+        })?;
+        self.reveal |= changed && app.focused == Some(id);
+        Ok(changed)
+    }
+
+    pub(in crate::app) fn access_set_value(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        value: &str,
+    ) -> Result<bool> {
+        self.access_edit(app, id, value, true)
+    }
+
+    pub(in crate::app) fn access_replace(
+        &mut self,
+        app: &mut App,
+        id: NodeId,
+        value: &str,
+    ) -> Result<bool> {
+        self.access_edit(app, id, value, false)
+    }
+
+    fn access_edit(&mut self, app: &mut App, id: NodeId, value: &str, all: bool) -> Result<bool> {
+        self.edit(app, id, |editor, mode| {
+            if mode == Mode::Password {
+                return false;
+            }
+            if all {
+                editor.select_all();
+            }
+            if value.is_empty() {
+                editor.cut_selection(mode)
+            } else {
+                editor.insert(value, mode, Edit::Separate)
+            }
+        })
+    }
+}
+
+fn has_handler(scene: &Scene, id: NodeId, name: &str) -> bool {
+    focus::ancestors(scene, id).any(|node| {
+        node.attrs
+            .handlers
+            .iter()
+            .any(|handler| handler.name == name)
+    })
+}
+
+fn logical_size(size: PhysicalSize<u32>, scale: f64) -> (u32, u32) {
+    let size = size.to_logical::<u32>(scale);
+    (size.width, size.height)
+}
+
+pub(in crate::app) fn activate(app: &mut App, id: NodeId, name: &str, data: &str) -> Result<()> {
+    if !app.dispatch(id, name, data)?
+        && !app.scene.blocked(id)
+        && app.scene.node(id).is_some_and(|node| {
+            node.click.is_some() && (node.kind != Kind::Input || name == "submit")
+        })
+    {
+        app.activate(id)?;
+    }
+    Ok(())
+}
+
+fn prepare(app: &mut App, window: &dyn Window, active: bool) {
+    prepare_pointer(app, Some(window), active);
+}
+
+fn prepare_pointer(app: &mut App, window: Option<&dyn Window>, active: bool) {
+    let (size, scale) = window.map_or((app.size, 1.0), |window| {
+        let size = window.surface_size();
+        ((size.width, size.height), window.scale_factor())
+    });
+    app.painter.set_hover(app.hovered);
+    app.painter.set_focus(app.focused.filter(|_| active));
+    app.painter.prepare(&app.scene, size, scale);
+}

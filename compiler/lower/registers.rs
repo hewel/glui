@@ -1,4 +1,4 @@
-use ui_bytecode::{BitSize, Op, Reg};
+use gleam_ui_bytecode::{BitSize, Op, Reg};
 
 pub(super) fn remap(op: &mut Op, f: impl Fn(Reg) -> Reg) {
     let (dst, sources) = operands(op);

@@ -1,0 +1,479 @@
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail, ensure};
+use gleam_ui_vm::{Value, Vm};
+
+mod database;
+mod job;
+mod markdown;
+mod platform;
+mod reply;
+pub(crate) mod storage;
+mod subscriptions;
+#[cfg(test)]
+mod tests;
+mod workers;
+
+use job::{Budget, Job};
+pub(super) use reply::Delivery;
+pub(in crate::app) use storage::Storage;
+use subscriptions::Subscriptions;
+use workers::{Cancellation, Workers};
+
+const WORKER_POLL: Duration = Duration::from_millis(16);
+const MAX_DEPTH: usize = 64;
+const MAX_EFFECTS: usize = 2048;
+const MAX_WINDOW_QUEUE: usize = 64;
+const MAX_EVENT_DATA: usize = 64 * 1024;
+const MAX_TEXT: usize = 16 * 1024 * 1024;
+const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+
+const PERMISSIONS: &[&str] = &[
+    "filesystem",
+    "network",
+    "clipboard",
+    "database",
+    "notifications",
+    "file_picker",
+    "open_links",
+    "menu",
+    "tray",
+    "global-shortcut",
+    "file_drop",
+];
+
+#[derive(Clone, Copy)]
+struct Permissions(u16);
+
+impl Permissions {
+    const LEGACY: Self = Self(0b111);
+
+    fn bit(name: &str) -> u16 {
+        PERMISSIONS
+            .iter()
+            .position(|permission| *permission == name)
+            .map_or(0, |bit| 1 << bit)
+    }
+
+    fn allows(self, name: &str) -> bool {
+        self.0 & Self::bit(name) != 0
+    }
+}
+
+pub(in crate::app) struct Prepared(Job, usize);
+
+pub(super) struct Effects {
+    jobs: VecDeque<Prepared>,
+    pending_bytes: usize,
+    actions: Actions,
+    subscriptions: Subscriptions,
+    prefer_subscription: bool,
+    messages: VecDeque<ScopedMessage<Value>>,
+}
+
+struct WindowCommand {
+    name: String,
+    data: String,
+    scope: Option<Arc<Cancellation>>,
+}
+
+struct ScopedMessage<T> {
+    payload: T,
+    scope: Option<Arc<Cancellation>>,
+}
+
+struct Actions {
+    workers: Workers,
+    named: HashMap<String, Weak<Cancellation>>,
+    focus: Option<String>,
+    windows: VecDeque<WindowCommand>,
+    window_errors: VecDeque<ScopedMessage<String>>,
+    permissions: Permissions,
+}
+
+impl Effects {
+    pub(super) fn new(namespace: &str) -> Result<Self> {
+        Self::with_storage(Storage::new(namespace))
+    }
+
+    pub(super) fn at(namespace: &str, data_dir: &Path) -> Result<Self> {
+        Self::with_storage(Storage::at(namespace, Some(data_dir.to_owned())))
+    }
+
+    pub(super) fn replacement(&self, namespace: &str) -> Result<Self> {
+        let current = &self.actions.workers;
+        let mut replacement = if current.storage.namespace == namespace {
+            Self::with_workers(current.fork())?
+        } else {
+            Self::new(namespace)?
+        };
+        replacement.actions.permissions = self.actions.permissions;
+        Ok(replacement)
+    }
+
+    pub(super) fn inherit_lifecycle(&mut self, previous: &Self) {
+        self.subscriptions.background = previous.subscriptions.background;
+    }
+
+    fn with_storage(storage: Storage) -> Result<Self> {
+        Self::with_workers(Workers::new(storage))
+    }
+
+    fn with_workers(workers: Workers) -> Result<Self> {
+        ensure!(
+            storage::component(&workers.storage.namespace),
+            "invalid application data namespace"
+        );
+        Ok(Self {
+            jobs: VecDeque::new(),
+            pending_bytes: 0,
+            actions: Actions {
+                workers,
+                named: HashMap::new(),
+                focus: None,
+                windows: VecDeque::new(),
+                window_errors: VecDeque::new(),
+                permissions: Permissions::LEGACY,
+            },
+            subscriptions: Subscriptions::default(),
+            prefer_subscription: false,
+            messages: VecDeque::new(),
+        })
+    }
+
+    /// Set the app's capability manifest before running init or subscriptions.
+    pub(super) fn set_permissions(&mut self, permissions: &[String]) {
+        self.actions.permissions = Permissions(
+            permissions
+                .iter()
+                .fold(0, |bits, name| bits | Permissions::bit(name)),
+        );
+        if !self.actions.permissions.allows("filesystem") {
+            self.subscriptions.drop_files();
+        }
+    }
+
+    pub(in crate::app) fn storage(&self) -> Arc<Storage> {
+        self.actions.workers.storage.clone()
+    }
+
+    fn prune_finished(&mut self) {
+        self.jobs.retain(|Prepared(job, bytes)| {
+            if job.done() {
+                self.pending_bytes -= bytes;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn prepare(&mut self, effect: &Value) -> Result<Prepared> {
+        self.prune_finished();
+        let budget = Budget {
+            nodes: Cell::new(MAX_EFFECTS),
+            bytes: Cell::new(MAX_PENDING_BYTES),
+        };
+        let job = Job::decode(effect, 0, &budget, self.actions.permissions)?;
+        let bytes = MAX_PENDING_BYTES - budget.bytes.get();
+        if !self.has_room(bytes) {
+            // Evaluate only commands that run before this update would wait.
+            // Existing work stays intact until submit_prepared commits the update.
+            let mut canceled_keys = Vec::new();
+            if job.starts_pending(&mut canceled_keys, true) {
+                let scopes: HashSet<_> = canceled_keys
+                    .into_iter()
+                    .filter_map(|key| self.actions.named.get(key).map(Weak::as_ptr))
+                    .collect();
+                let (jobs, reserved) = self
+                    .jobs
+                    .iter()
+                    .filter(|Prepared(job, _)| !job.done_after_cancel(&scopes))
+                    .fold((0, 0), |(count, size), Prepared(_, bytes)| {
+                        (count + 1, size + bytes)
+                    });
+                ensure!(
+                    jobs < MAX_EFFECTS && reserved + bytes <= MAX_PENDING_BYTES,
+                    "too many pending effects"
+                );
+            }
+        }
+        Ok(Prepared(job, bytes))
+    }
+
+    fn has_room(&self, bytes: usize) -> bool {
+        self.jobs.len() < MAX_EFFECTS && self.pending_bytes + bytes <= MAX_PENDING_BYTES
+    }
+
+    pub(super) fn submit_prepared(&mut self, prepared: Prepared) {
+        self.enqueue(prepared, Instant::now());
+    }
+
+    /// Publish staged startup work only after its aggregate admission succeeds.
+    pub(in crate::app) fn submit_startup(&mut self, staged: Vec<Prepared>) -> Result<()> {
+        ensure!(
+            self.jobs.is_empty(),
+            "startup effects must precede pending work"
+        );
+        Self::validate_startup(&staged)?;
+        for prepared in staged {
+            self.submit_prepared(prepared);
+        }
+        Ok(())
+    }
+
+    /// Bound staged startup work without publishing any of its effects.
+    pub(in crate::app) fn validate_startup(staged: &[Prepared]) -> Result<()> {
+        ensure!(
+            staged.len() <= MAX_EFFECTS
+                && staged
+                    .iter()
+                    .try_fold(0_usize, |total, Prepared(_, bytes)| {
+                        total
+                            .checked_add(*bytes)
+                            .filter(|total| *total <= MAX_PENDING_BYTES)
+                    })
+                    .is_some(),
+            "startup effects exceed the queue budget"
+        );
+        Ok(())
+    }
+
+    fn enqueue(&mut self, Prepared(mut job, bytes): Prepared, now: Instant) {
+        self.actions
+            .named
+            .retain(|_, scope| scope.strong_count() != 0);
+        job.prepare(&mut self.actions, now, None);
+        if !job.done() {
+            if !self.has_room(bytes) {
+                self.prune_finished();
+            }
+            self.pending_bytes += bytes;
+            self.jobs.push_back(Prepared(job, bytes));
+        }
+    }
+
+    pub(super) fn subscribe(&mut self, subscriptions: &Value) -> Result<()> {
+        self.subscriptions.replace(
+            subscriptions,
+            &mut self.actions.workers,
+            Instant::now(),
+            self.actions.permissions.allows("filesystem"),
+        )
+    }
+
+    pub(super) fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>> {
+        loop {
+            while let Some(message) = self.messages.pop_front() {
+                if !workers::cancelled(message.scope.as_ref()) {
+                    return Ok(Some(message.payload));
+                }
+            }
+            let Some(error) = self.actions.window_errors.pop_front() else {
+                break;
+            };
+            if !workers::cancelled(error.scope.as_ref()) {
+                let messages = self.platform("window_error", &error.payload, vm)?;
+                self.messages
+                    .extend(messages.into_iter().map(|payload| ScopedMessage {
+                        payload,
+                        scope: error.scope.clone(),
+                    }));
+            }
+        }
+        let now = Instant::now();
+        if self.prefer_subscription
+            && let Some(message) = self.subscriptions.poll(&mut self.actions.workers, now)
+        {
+            self.prefer_subscription = false;
+            return message.deliver(vm).map(Some);
+        }
+        if let Some(message) = self.poll_job(now) {
+            self.prefer_subscription = true;
+            return message.deliver(vm).map(Some);
+        }
+        if !self.prefer_subscription
+            && let Some(message) = self.subscriptions.poll(&mut self.actions.workers, now)
+        {
+            return message.deliver(vm).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn poll_job(&mut self, now: Instant) -> Option<Delivery> {
+        for _ in 0..self.jobs.len() {
+            let Prepared(mut job, bytes) = self.jobs.pop_front().expect("known queue length");
+            job.prepare(&mut self.actions, now, None);
+            let result = job.take(now);
+            if job.done() {
+                self.pending_bytes -= bytes;
+            } else {
+                self.jobs.push_back(Prepared(job, bytes));
+            }
+            if result.is_some() {
+                return result;
+            }
+        }
+        None
+    }
+
+    pub(super) fn event(&mut self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {
+        self.subscriptions.event(vm, name, data)
+    }
+
+    pub(super) fn platform(&self, name: &str, data: &str, vm: &mut Vm) -> Result<Vec<Value>> {
+        ensure!(
+            platform_event_name(name) && data.len() <= MAX_EVENT_DATA,
+            "invalid platform event name or payload"
+        );
+        let required = match name {
+            "menu" | "menu_set" => Some("menu"),
+            "tray" | "tray_set" | "tray_cleared" => Some("tray"),
+            "global_shortcut" | "shortcut_registered" | "shortcut_unregistered" => {
+                Some("global-shortcut")
+            }
+            "file_drop" => Some("file_drop"),
+            _ => None,
+        };
+        if required.is_some_and(|permission| !self.actions.permissions.allows(permission)) {
+            return Ok(Vec::new());
+        }
+        self.subscriptions.platform(vm, name, data)
+    }
+
+    pub(super) fn take_window(&mut self) -> Option<(String, String)> {
+        while let Some(command) = self.actions.windows.pop_front() {
+            if !workers::cancelled(command.scope.as_ref()) {
+                return Some((command.name, command.data));
+            }
+        }
+        None
+    }
+
+    pub(super) fn take_focus(&mut self) -> Option<String> {
+        self.actions.focus.take()
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        let now = Instant::now();
+        self.jobs
+            .iter()
+            .filter_map(|Prepared(job, _)| job.deadline(now))
+            .chain(self.subscriptions.deadline(now))
+            .chain(self.actions.focus.as_ref().map(|_| now))
+            .chain(
+                (!self.actions.windows.is_empty()
+                    || !self.actions.window_errors.is_empty()
+                    || !self.messages.is_empty())
+                .then_some(now),
+            )
+            .chain(self.pending_io().then_some(now + WORKER_POLL))
+            .min()
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.actions.focus.is_none()
+            && self.actions.windows.is_empty()
+            && self.actions.window_errors.is_empty()
+            && self.messages.is_empty()
+            && self.jobs.iter().all(|Prepared(job, _)| job.done())
+            && !self.pending_io()
+    }
+
+    pub(super) fn pending_io(&self) -> bool {
+        self.actions.workers.pending_io()
+    }
+}
+
+impl Drop for Effects {
+    fn drop(&mut self) {
+        // Unnamed accepted disk operations still drain. A named operation is
+        // scoped to this VM: abandon its callback and signal queued/active work.
+        for scope in self.actions.named.values().filter_map(Weak::upgrade) {
+            scope.cancel();
+        }
+    }
+}
+
+impl Actions {
+    fn window_error(&mut self, message: String, scope: Option<&Arc<Cancellation>>) {
+        if self.window_errors.len() >= MAX_WINDOW_QUEUE {
+            self.window_errors
+                .retain(|error| !workers::cancelled(error.scope.as_ref()));
+        }
+        if self.window_errors.len() < MAX_WINDOW_QUEUE {
+            self.window_errors.push_back(ScopedMessage {
+                payload: message,
+                scope: scope.cloned(),
+            });
+        }
+    }
+
+    fn window(&mut self, command: String, data: String, scope: Option<&Arc<Cancellation>>) {
+        let permission = match command.as_str() {
+            "menu.set" | "menu.clear" => Some("menu"),
+            "tray.set" | "tray.clear" => Some("tray"),
+            "shortcut.register" | "shortcut.unregister" => Some("global-shortcut"),
+            "open" | "close" | "title" | "minimize" | "maximize" | "toggle_maximize"
+            | "restore" | "fullscreen" | "focus" | "displays" => None,
+            _ => {
+                self.window_error("unknown window command".into(), scope);
+                return;
+            }
+        };
+        if let Some(permission) = permission.filter(|p| !self.permissions.allows(p)) {
+            self.window_error(
+                format!("window command requires the {permission} permission"),
+                scope,
+            );
+            return;
+        }
+        if self.windows.len() >= MAX_WINDOW_QUEUE {
+            self.windows
+                .retain(|command| !workers::cancelled(command.scope.as_ref()));
+        }
+        if self.windows.len() >= MAX_WINDOW_QUEUE {
+            self.window_error("too many pending window commands".into(), scope);
+        } else {
+            self.windows.push_back(WindowCommand {
+                name: command,
+                data,
+                scope: scope.cloned(),
+            });
+        }
+    }
+
+    fn cancel(&mut self, key: &str) {
+        if let Some(scope) = self.named.remove(key).and_then(|scope| scope.upgrade()) {
+            scope.cancel();
+        }
+    }
+}
+
+fn variant(value: &Value) -> Result<(u16, &[Value])> {
+    match value {
+        Value::Variant(value) => Ok((value.tag, &value.fields)),
+        _ => bail!("expected a host SDK variant"),
+    }
+}
+
+fn platform_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+fn saturating_add(now: Instant, mut duration: Duration) -> Instant {
+    loop {
+        if let Some(at) = now.checked_add(duration) {
+            return at;
+        }
+        duration /= 2;
+    }
+}

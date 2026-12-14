@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use anyhow::{Context, Result, bail, ensure};
-use ui_bytecode::{Builtin, Id, Program};
+use gleam_ui_bytecode::{Builtin, Id, Program};
 
 mod exec;
 mod sequence;

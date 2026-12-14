@@ -1311,7 +1311,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gleam-vm"
+name = "gleam-ui"
 version = "0.2.0"
 dependencies = [
  "accesskit",
@@ -1331,6 +1331,8 @@ dependencies = [
  "cap-std",
  "crc32fast",
  "futures-lite",
+ "gleam-ui-bytecode",
+ "gleam-ui-vm",
  "global-hotkey",
  "image",
  "junction",
@@ -1356,14 +1358,33 @@ dependencies = [
  "tempfile",
  "toml",
  "tray-icon",
- "ui-bytecode",
- "ui-vm",
  "unicode-segmentation",
  "ureq",
  "url",
  "vello",
  "wgpu_context",
  "winit",
+]
+
+[[package]]
+name = "gleam-ui-bytecode"
+version = "0.2.0"
+dependencies = [
+ "bincode",
+ "crc32fast",
+ "serde",
+]
+
+[[package]]
+name = "gleam-ui-vm"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "gleam-ui-bytecode",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4012,27 +4033,6 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ui-bytecode"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "crc32fast",
- "serde",
-]
-
-[[package]]
-name = "ui-vm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "serde_json",
- "ui-bytecode",
- "unicode-segmentation",
 ]
 
 [[package]]

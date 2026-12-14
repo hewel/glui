@@ -10,9 +10,9 @@ use crate::{
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
+use gleam_ui_bytecode::{Binary, Function, Op, Reg};
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
-use ui_bytecode::{Binary, Function, Op, Reg};
 
 #[path = "bits.rs"]
 mod bits;

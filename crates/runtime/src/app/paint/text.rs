@@ -1,0 +1,638 @@
+use std::{cell::RefCell, collections::HashMap, ops::Range};
+
+use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
+use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
+use parley::{
+    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontStyle, FontWeight,
+    Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem, Selection,
+    StyleProperty,
+};
+use peniko::{Blob, Color, Fill};
+use taffy::prelude::{AvailableSpace, Size};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::{AA, ValueForText};
+use crate::app::style::{TextAlign, TextStyle, TextWrap};
+
+#[derive(Default)]
+pub(super) struct Shaper {
+    fonts: FontContext,
+    #[cfg(target_os = "linux")]
+    latin_fallback_cached: bool,
+    faces: HashMap<String, Option<usize>>,
+    families: Vec<String>,
+    context: LayoutContext<()>,
+    scratch: String,
+    boundaries: Vec<usize>,
+    labels: HashMap<Box<str>, ShapedLabel>,
+}
+
+struct ShapedLabel {
+    style: TextStyle,
+    scale: f32,
+    layout: Layout<()>,
+}
+
+impl Shaper {
+    pub fn refresh_fonts(&mut self) {
+        self.labels.clear();
+        if !self.faces.is_empty() {
+            self.fonts = FontContext::default();
+            #[cfg(target_os = "linux")]
+            {
+                self.latin_fallback_cached = false;
+            }
+            self.faces.clear();
+            self.families.clear();
+        }
+    }
+
+    pub fn font(&mut self, name: &str) -> Option<usize> {
+        if let Some(&face) = self.faces.get(name) {
+            return face;
+        }
+        let id = self.families.len();
+        let family = if let Some(path) = name.strip_prefix("asset:") {
+            crate::resources::get(path).and_then(|bytes| {
+                if bytes.len() > 16 * 1024 * 1024 {
+                    return None;
+                }
+                // Bind to this packaged file, not an installed face that happens
+                // to use the same metadata family name.
+                let family = format!("Gleam Asset #{id}");
+                let info = parley::fontique::FontInfoOverride {
+                    family_name: Some(&family),
+                    ..Default::default()
+                };
+                let faces = self
+                    .fonts
+                    .collection
+                    .register_fonts(Blob::new(bytes), Some(info));
+                (!faces.is_empty()).then_some(family)
+            })
+        } else {
+            Some(name.to_owned())
+        };
+        let registered = family.map(|family| {
+            self.families.push(family);
+            id
+        });
+        self.faces.insert(name.to_owned(), registered);
+        registered
+    }
+
+    pub fn shape(
+        &mut self,
+        layout: &mut Layout<()>,
+        value: &str,
+        style: TextStyle,
+        scale: f32,
+        underline: Option<Range<usize>>,
+    ) {
+        #[cfg(target_os = "linux")]
+        if style.locale.is_some() && !self.latin_fallback_cached {
+            // Fontique 0.14 strips the locale from Latin fallback keys but
+            // doesn't cache those lookups. The script-only key selects the
+            // same family and caches it, avoiding FcFontMatch for every label.
+            let _ = self
+                .fonts
+                .collection
+                .fallback_families(parley::fontique::Script::from_bytes(*b"Latn"));
+            self.latin_fallback_cached = true;
+        }
+        let mut builder = self
+            .context
+            .ranged_builder(&mut self.fonts, value, scale, true);
+        let stack = style.font.map_or("Inter, system-ui, sans-serif", |id| {
+            self.families[id].as_str()
+        });
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(stack)));
+        if style.italic {
+            builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+        }
+        if style.tabular_nums {
+            builder.push_default(StyleProperty::FontFeatures("'tnum' 1".into()));
+        }
+        if let Some(locale) = style.locale {
+            builder.push_default(StyleProperty::Locale(Some(locale)));
+        }
+        builder.set_base_direction(style.base_direction);
+        builder.push_default(StyleProperty::FontSize(style.size));
+        builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
+        if style.tracking != 0.0 {
+            builder.push_default(StyleProperty::LetterSpacing(style.tracking * style.size));
+        }
+        if let Some(height) = style.line_height {
+            builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+                height,
+            )));
+        }
+        if matches!(style.wrap, TextWrap::Wrap) {
+            builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
+        }
+        if let Some(range) = underline {
+            builder.push(StyleProperty::Underline(true), range);
+        }
+        builder.build_into(layout, value);
+        layout.set_alignment(
+            match style.align {
+                TextAlign::Left => Alignment::Left,
+                TextAlign::Center => Alignment::Center,
+                TextAlign::Right => Alignment::Right,
+            },
+            AlignmentOptions::default(),
+        );
+    }
+
+    fn ellipsize(
+        &mut self,
+        label: &mut Layout<()>,
+        value: &str,
+        style: TextStyle,
+        scale: f32,
+        width: f32,
+    ) {
+        let value = value.split(['\n', '\r']).next().unwrap_or_default();
+        let mut boundaries = std::mem::take(&mut self.boundaries);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        boundaries.clear();
+        boundaries.extend(value.grapheme_indices(true).map(|(idx, _)| idx));
+        boundaries.push(value.len());
+        let mut lo = 0;
+        let mut hi = boundaries.len();
+        while lo < hi {
+            let at = (lo + hi) / 2;
+            scratch.clear();
+            scratch.push_str(&value[..boundaries[at]]);
+            scratch.push('…');
+            self.shape(label, &scratch, style, scale, None);
+            label.break_all_lines(None);
+            if label.full_width() <= width {
+                lo = at + 1;
+            } else {
+                hi = at;
+            }
+        }
+        scratch.clear();
+        scratch.push_str(&value[..boundaries[lo.saturating_sub(1)]]);
+        scratch.push('…');
+        self.shape(label, &scratch, style, scale, None);
+        label.break_all_lines(None);
+        self.boundaries = boundaries;
+        self.scratch = scratch;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TextBlock {
+    pub layout: Layout<()>,
+    ellipsis: Option<Layout<()>>,
+    use_ellipsis: bool,
+    frame_at: Option<Rect>,
+    line_width: Option<f32>,
+    broken: bool,
+    measurements: [Option<(Option<f32>, Size<f32>)>; 2],
+    min: f32,
+    max: f32,
+    pub offset: Vec2,
+    pub caret: Option<Rect>,
+    boundary_map: Vec<usize>,
+    original_len: usize,
+    pub placeholder: bool,
+    fragment: RefCell<Option<(Color, Scene)>>,
+}
+
+impl TextBlock {
+    pub fn rebuild(
+        &mut self,
+        shaper: &mut Shaper,
+        text: ValueForText<'_>,
+        style: TextStyle,
+        scale: f32,
+        cacheable: bool,
+    ) {
+        let ValueForText {
+            value,
+            password,
+            placeholder,
+        } = text;
+        self.original_len = if placeholder { 0 } else { value.len() };
+        self.placeholder = placeholder;
+        self.boundary_map.clear();
+        if password && !placeholder {
+            let mut display = std::mem::take(&mut shaper.scratch);
+            display.clear();
+            self.boundary_map
+                .extend(value.grapheme_indices(true).map(|(idx, _)| idx));
+            for _ in &self.boundary_map {
+                display.push('•');
+            }
+            self.boundary_map.push(value.len());
+            shaper.shape(&mut self.layout, &display, style, scale, None);
+            shaper.scratch = display;
+        } else if cacheable && value.len() <= 128 {
+            // A virtualized row may have a different identity but the same
+            // caption. Share shaping, not width-dependent line breaking.
+            if let Some(hit) = shaper.labels.get(value)
+                && hit.style == style
+                && hit.scale == scale
+            {
+                self.layout.clone_from(&hit.layout);
+            } else {
+                shaper.shape(&mut self.layout, value, style, scale, None);
+                if shaper.labels.len() == 256 {
+                    shaper.labels.clear();
+                }
+                shaper.labels.insert(
+                    value.into(),
+                    ShapedLabel {
+                        style,
+                        scale,
+                        layout: self.layout.clone(),
+                    },
+                );
+            }
+        } else {
+            shaper.shape(&mut self.layout, value, style, scale, None);
+        }
+        let widths = self.layout.calculate_content_widths();
+        self.min = widths.min;
+        self.max = widths.max;
+        self.broken = false;
+        self.frame_at = None;
+        self.measurements = [None; 2];
+        self.use_ellipsis = false;
+        self.caret = None;
+        *self.fragment.get_mut() = None;
+    }
+
+    pub fn to_shaped(&self, original: usize) -> usize {
+        if self.boundary_map.is_empty() {
+            original.min(self.original_len)
+        } else {
+            self.boundary_map
+                .partition_point(|&offset| offset <= original)
+                .saturating_sub(1)
+                * '•'.len_utf8()
+        }
+    }
+
+    fn from_shaped(&self, index: usize) -> usize {
+        if self.boundary_map.is_empty() {
+            index.min(self.original_len)
+        } else {
+            self.boundary_map[(index / '•'.len_utf8()).min(self.boundary_map.len() - 1)]
+        }
+    }
+
+    pub fn at_point(&self, point: Point) -> usize {
+        let point = point - self.offset;
+        let cursor = Cursor::from_point(&self.layout, point.x as f32, point.y as f32);
+        self.from_shaped(cursor.index())
+    }
+
+    pub fn move_lines(&self, byte: usize, lines: i32) -> usize {
+        let selection =
+            Selection::from_byte_index(&self.layout, self.to_shaped(byte), Affinity::Upstream);
+        let focus = selection
+            .move_lines(&self.layout, lines as isize, false)
+            .focus();
+        self.from_shaped(focus.index())
+    }
+
+    pub fn move_horizontal(
+        &self,
+        anchor: usize,
+        caret: usize,
+        direction: i32,
+        word: bool,
+        extend: bool,
+    ) -> Option<usize> {
+        let cursor =
+            |byte| Cursor::from_byte_index(&self.layout, self.to_shaped(byte), Affinity::Upstream);
+        let selection = Selection::new(cursor(anchor), cursor(caret));
+        let layout = &self.layout;
+        let result = match (direction, word) {
+            (-1, true) => selection.previous_visual_word(layout, extend),
+            (1, true) => selection.next_visual_word(layout, extend),
+            (-1, false) => selection.previous_visual(layout, extend),
+            (1, false) => selection.next_visual(layout, extend),
+            (-2, _) => selection.line_start(layout, extend),
+            (2, _) => selection.line_end(layout, extend),
+            _ => return None,
+        };
+        Some(self.from_shaped(result.focus().index()))
+    }
+
+    fn reflow(&mut self, width: Option<f32>) {
+        if !self.broken || self.line_width != width {
+            self.layout.break_all_lines(width);
+            self.line_width = width;
+            self.broken = true;
+        }
+    }
+
+    pub fn measure(
+        &mut self,
+        width: Option<f32>,
+        available: AvailableSpace,
+        wrap: bool,
+        scale: f32,
+        reserve_caret: bool,
+    ) -> Size<f32> {
+        let room = width.or(match available {
+            AvailableSpace::Definite(w) => Some(w),
+            _ => None,
+        });
+        let limit = if wrap {
+            match (room, available) {
+                (Some(w), _) => Some(w.max(0.0)),
+                (_, AvailableSpace::MinContent) => Some(self.min),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // Taffy snaps both edges to physical pixels. Don't hand back a
+        // fractional intrinsic width that can wrap to another line on paint.
+        let limit = limit.map(f32::floor);
+        let measured = if let Some((_, size)) = self
+            .measurements
+            .iter()
+            .flatten()
+            .find(|(width, _)| *width == limit)
+        {
+            *size
+        } else {
+            self.reflow(limit);
+            let size = Size {
+                width: self.layout.full_width().ceil(),
+                height: self.layout.height().ceil(),
+            };
+            self.measurements[1] = self.measurements[0];
+            self.measurements[0] = Some((limit, size));
+            size
+        };
+        Size {
+            width: room
+                .filter(|_| wrap)
+                .map_or(measured.width, |w| measured.width.min(w))
+                + if reserve_caret { scale } else { 0.0 },
+            height: measured.height,
+        }
+    }
+
+    pub fn needs_fit(&self, content: Rect, wrap: bool) -> bool {
+        self.frame_at != Some(content) || self.line_width != wrap.then_some(content.width() as f32)
+    }
+
+    pub fn fit(
+        &mut self,
+        shaper: &mut Shaper,
+        value: &str,
+        style: TextStyle,
+        scale: f32,
+        content: Rect,
+        wrap: bool,
+    ) {
+        let width = content.width() as f32;
+        let changed = self
+            .frame_at
+            .is_none_or(|rect| rect.width() as f32 != width);
+        self.reflow(wrap.then_some(width));
+        // Measuring an alternate width does not invalidate the painted glyphs
+        // if the final line breaks are restored before drawing.
+        if changed && (wrap || style.wrap == TextWrap::Truncate) {
+            *self.fragment.get_mut() = None;
+        }
+        if changed && style.wrap == TextWrap::Truncate {
+            self.use_ellipsis = self.max > width || self.layout.len() > 1;
+            if self.use_ellipsis {
+                shaper.ellipsize(
+                    self.ellipsis.get_or_insert_with(Layout::default),
+                    value,
+                    style,
+                    scale,
+                    width,
+                );
+            }
+        }
+        self.frame_at = Some(content);
+    }
+
+    pub fn draw(&self, target: &mut impl PaintScene, origin: Affine, ink: Color) {
+        let mut cache = self.fragment.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|(cached_ink, _)| *cached_ink != ink)
+        {
+            let mut fragment = cache
+                .take()
+                .map_or_else(Scene::new, |(_, fragment)| fragment);
+            fragment.reset();
+            draw_label(&mut fragment, self.visible(), Affine::IDENTITY, ink);
+            *cache = Some((ink, fragment));
+        }
+        if let Some((_, fragment)) = cache.as_ref() {
+            fragment.replay(target, origin);
+        }
+    }
+
+    pub fn visible(&self) -> &Layout<()> {
+        if self.use_ellipsis {
+            self.ellipsis.as_ref().unwrap()
+        } else {
+            &self.layout
+        }
+    }
+}
+
+pub(super) fn frame(
+    layout: &Layout<()>,
+    content: Rect,
+    style: TextStyle,
+    wrap: bool,
+    multiline: bool,
+    caret: Option<Rect>,
+) -> Vec2 {
+    let text_width = f64::from(layout.full_width());
+    let text_height = f64::from(layout.height());
+    let extra = (content.width() - text_width).max(0.0);
+    let mut x = content.x0
+        + if wrap {
+            0.0
+        } else {
+            match style.align {
+                TextAlign::Left => 0.0,
+                TextAlign::Center => extra / 2.0,
+                TextAlign::Right => extra,
+            }
+        };
+    let mut y = if multiline {
+        content.y0
+    } else {
+        content.y0 + (content.height() - text_height) / 2.0
+    };
+    if let Some(caret) = caret {
+        if x + caret.x0 < content.x0 {
+            x = content.x0 - caret.x0;
+        }
+        if x + caret.x1 > content.x1 {
+            x = content.x1 - caret.x1;
+        }
+        if y + caret.y0 < content.y0 {
+            y = content.y0 - caret.y0;
+        }
+        if y + caret.y1 > content.y1 {
+            y = content.y1 - caret.y1;
+        }
+    }
+    Vec2::new(x, y)
+}
+
+pub(super) fn caret_rect(
+    layout: &Layout<()>,
+    index: usize,
+    scale: f64,
+    size: f32,
+    placeholder: bool,
+) -> Rect {
+    let width = scale.max(1.0);
+    if !placeholder {
+        let caret = Cursor::from_byte_index(layout, index, Affinity::Upstream)
+            .geometry(layout, width as f32);
+        if caret.y1 > caret.y0 {
+            return Rect::new(caret.x0, caret.y0, caret.x1, caret.y1);
+        }
+    }
+    let height = f64::from(size) * scale;
+    let top = (f64::from(layout.height()) - height).max(0.0) / 2.0;
+    Rect::new(0.0, top, width, top + height)
+}
+
+pub(super) fn draw_selection(
+    target: &mut impl PaintScene,
+    label: &Layout<()>,
+    transform: Affine,
+    (anchor, caret): (usize, usize),
+    color: Color,
+) {
+    let anchor = Cursor::from_byte_index(label, anchor, Affinity::Downstream);
+    let caret = Cursor::from_byte_index(label, caret, Affinity::Upstream);
+    Selection::new(anchor, caret).geometry_with(label, |r, _| {
+        target.fill(
+            Fill::NonZero,
+            transform,
+            color,
+            None,
+            &Rect::new(r.x0, r.y0, r.x1, r.y1),
+            AA,
+        );
+    });
+}
+
+pub(super) fn draw_label(
+    target: &mut impl PaintScene,
+    label: &Layout<()>,
+    origin: Affine,
+    ink: Color,
+) {
+    for line in label.lines() {
+        for entry in line.items() {
+            if let PositionedLayoutItem::GlyphRun(glyphs) = entry {
+                let run = glyphs.run();
+                target.draw_glyphs(
+                    run.font(),
+                    run.font_size(),
+                    GlyphPixelSnap::Hinted,
+                    bytemuck::cast_slice(run.normalized_coords()),
+                    Vec2::ZERO,
+                    Fill::NonZero,
+                    ink,
+                    1.0,
+                    origin,
+                    run.synthesis()
+                        .skew()
+                        .map(|angle| Affine::skew(-f64::from(angle.to_radians().tan()), 0.0)),
+                    glyphs.positioned_glyphs().map(|glyph| Glyph {
+                        id: glyph.id.into(),
+                        x: glyph.x,
+                        y: glyph.y,
+                    }),
+                    AA,
+                );
+                if glyphs.style().underline.is_some() {
+                    let x0 = f64::from(glyphs.offset());
+                    let y = f64::from(glyphs.baseline() + run.font_size() * 0.1);
+                    let underline = Line::new((x0, y), (x0 + f64::from(glyphs.advance()), y));
+                    target.stroke(
+                        &Stroke::new(f64::from(run.font_size() * 0.06).max(1.0)),
+                        origin,
+                        ink,
+                        None,
+                        &underline,
+                        AA,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_intrinsic_measurement_preserves_wrapped_paint_layout() {
+        let mut shaper = Shaper::default();
+        let mut label = TextBlock::default();
+        let style = TextStyle {
+            wrap: TextWrap::Wrap,
+            ..TextStyle::default()
+        };
+        let value = "one two three four five six seven";
+        label.rebuild(
+            &mut shaper,
+            ValueForText {
+                value,
+                password: false,
+                placeholder: false,
+            },
+            style,
+            1.0,
+            false,
+        );
+        let narrow = label.measure(Some(32.0), AvailableSpace::MaxContent, true, 1.0, false);
+        let wide = Rect::new(0.0, 0.0, 440.0, 100.0);
+        label.fit(&mut shaper, value, style, 1.0, wide, true);
+        assert!(narrow.height > label.visible().height());
+        assert_eq!(
+            label.measure(Some(32.0), AvailableSpace::MaxContent, true, 1.0, false),
+            narrow
+        );
+        assert_eq!(label.visible().len(), 1);
+
+        let narrow = Rect::new(0.0, 0.0, 32.0, 100.0);
+        assert!(label.needs_fit(narrow, true));
+        label.fit(&mut shaper, value, style, 1.0, narrow, true);
+        assert!(label.visible().len() > 1);
+    }
+
+    #[test]
+    fn explicitly_selected_bundled_font_supplies_the_glyphs() {
+        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/lusx-grid.ttf"));
+        crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
+        let mut shaper = Shaper::default();
+        let style = TextStyle {
+            font: shaper.font("asset:test-grid.ttf"),
+            locale: Some(parley::Language::parse("en").unwrap()),
+            ..Default::default()
+        };
+        let mut layout = Layout::default();
+        shaper.shape(&mut layout, "COAST / 046", style, 1.0, None);
+        layout.break_all_lines(None);
+        let run = layout.lines().flat_map(|line| line.runs()).next().unwrap();
+        assert_eq!(run.font().data.data(), bytes);
+    }
+}

@@ -1,0 +1,700 @@
+use gleam_ui_bytecode::StyleRule;
+use gleam_ui_vm::Value;
+use kurbo::Point;
+
+use super::*;
+use crate::app::Identity;
+
+impl Painter {
+    fn rect(&self, id: NodeId) -> Option<Rect> {
+        let item = self.nodes.get(&id)?;
+        Some(self.world_transform(item).transform_rect_bbox(item.rect))
+    }
+}
+
+fn node(id: NodeId, kind: Kind, parent: Option<usize>, properties: &[(&str, i64)]) -> Node {
+    let mut style = gleam_ui_bytecode::Style::default();
+    for &(field, value) in properties {
+        style
+            .property(StyleRule::default(), field, [value, 0, 0, 0])
+            .unwrap();
+    }
+    Node {
+        id,
+        kind,
+        parent,
+        identity: Identity::Root,
+        style: style.into(),
+        text: String::new(),
+        placeholder: String::new(),
+        click: (kind == Kind::Button).then_some(Value::Int(0)),
+        input: None,
+        render: None,
+        attrs: Default::default(),
+    }
+}
+
+#[test]
+fn press_feedback_only_tints_controls_without_an_active_style() {
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+
+    let mut renderer = VelloCpuImageRenderer::new(40, 40);
+    let mut press = |mut target: Node, authored: bool| {
+        let mut style = gleam_ui_bytecode::Style::default();
+        let base = StyleRule::default();
+        style
+            .property(base, "background", [0xffffff, 0, 0, 0])
+            .unwrap();
+        if authored {
+            style
+                .property(
+                    base.and("active", 0).unwrap(),
+                    "background",
+                    [0xff0000, 0, 0, 0],
+                )
+                .unwrap();
+        }
+        if target.attrs.selected {
+            style
+                .property(
+                    base.and("selected", 0).unwrap(),
+                    "background",
+                    [0x00ff00, 0, 0, 0],
+                )
+                .unwrap();
+        }
+        target.style = style.into();
+        let mut scene = Scene {
+            nodes: vec![target],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (40, 40), 1.);
+        let hit = painter.hit_node(20., 20.);
+        let active = painter.set_pressed(&scene, hit);
+        let mut pixels = Vec::new();
+        renderer.reset();
+        renderer.render_to_vec(
+            |target| painter.paint(&scene, target, (40, 40), 1., hit, None, active),
+            &mut pixels,
+        );
+        let center = 4 * (20 * 40 + 20);
+        (
+            painter.interaction.active,
+            [pixels[center], pixels[center + 1], pixels[center + 2]],
+        )
+    };
+    let idle = (None, [255; 3]);
+    for kind in [Kind::Column, Kind::Row, Kind::Text] {
+        assert_eq!(press(node(1, kind, None, &[]), false), idle);
+    }
+    for name in ["wheel", "key_down", "click", "pointer_down"] {
+        let mut container = node(1, Kind::Column, None, &[]);
+        container.attrs.handlers.push(crate::app::events::Handler {
+            name: name.into(),
+            capture: false,
+            callback: Value::Int(0),
+        });
+        assert_eq!(press(container, false), idle);
+    }
+    for role in ["checkbox", "radio", "switch", "link", "slider"] {
+        let mut control = node(1, Kind::Button, None, &[]);
+        control.attrs.role = role.into();
+        assert_eq!(press(control, false), idle, "{role}");
+    }
+    let mut selected = node(1, Kind::Button, None, &[]);
+    selected.attrs.selected = true;
+    assert_eq!(press(selected, true), (Some(1), [0, 255, 0]));
+    let mut input = node(1, Kind::Input, None, &[]);
+    input.click = Some(Value::Int(0)); // Submit isn't a pointer activation.
+    assert_eq!(press(input, false), idle);
+    let mut disabled = node(1, Kind::Button, None, &[]);
+    disabled.attrs.disabled = true;
+    assert_eq!(press(disabled, true), idle);
+    let (active, rgb) = press(node(1, Kind::Button, None, &[]), false);
+    assert_eq!(active, Some(1));
+    assert!(rgb.iter().all(|v| (223..=225).contains(v)), "{rgb:?}");
+    for kind in [Kind::Button, Kind::Column] {
+        assert_eq!(
+            press(node(1, kind, None, &[]), true),
+            (Some(1), [255, 0, 0])
+        );
+    }
+}
+
+#[test]
+fn overlay_thumbs_paint_after_children_and_do_not_intercept_hits() {
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+    let mut scene = Scene {
+        nodes: vec![
+            node(
+                1,
+                Kind::Column,
+                None,
+                &[("start", 0), ("cross", 1), ("overflow", 2)],
+            ),
+            node(
+                2,
+                Kind::Button,
+                Some(0),
+                &[("width", 160), ("height", 160), ("background", 0xffffff)],
+            ),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let mut renderer = VelloCpuImageRenderer::new(80, 80);
+    let mut render = |hover| {
+        let mut pixels = Vec::new();
+        renderer.reset();
+        renderer.render_to_vec(
+            |target| painter.paint(&scene, target, (80, 80), 1., hover, None, None),
+            &mut pixels,
+        );
+        let sample = |x, y| pixels[4usize * (80usize * y + x)];
+        [sample(75usize, 15usize), sample(15, 75), sample(75, 60)]
+    };
+    let idle = render(None);
+    let hover = render(Some(2));
+    assert!(hover[0] < idle[0] && idle[0] < 255);
+    assert!(hover[1] < idle[1] && idle[1] < 255);
+    assert_eq!(hover[2], 255);
+    assert_eq!(painter.hit(75., 15.), Some(2));
+    let hit = painter.hit_scrollbar(&scene, 70., 15.).unwrap();
+    assert!(hit.vertical && hit.on_thumb);
+    let track = painter.hit_scrollbar(&scene, 60., 75.).unwrap();
+    assert!(!track.vertical && !track.on_thumb);
+    painter.drag_scrollbar(track, 60., 75.);
+    assert_eq!(painter.nodes[&1].scroll, Vec2::new(80., 0.));
+    assert!(painter.hit_scrollbar(&scene, 81., 15.).is_none());
+}
+
+#[test]
+fn scrollbar_respects_sibling_occlusion_and_modal_scope() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[("layout", 65)]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("overflow", 2), ("start", 0), ("height", 80), ("width", 80)],
+            ),
+            node(3, Kind::Button, Some(1), &[("width", 80), ("height", 200)]),
+            node(
+                4,
+                Kind::Button,
+                Some(0),
+                &[
+                    ("position", 1),
+                    ("top", 0),
+                    ("right", 0),
+                    ("width", 40),
+                    ("height", 30),
+                ],
+            ),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (80, 80), 1.);
+    assert_eq!(painter.nodes[&2].scroll_max.y, 120.);
+    assert_eq!(painter.hit_node(75., 60.), Some(3));
+    assert_eq!(painter.hit_node(75., 15.), Some(4));
+    assert!(painter.hit_scrollbar(&scene, 75., 15.).is_none());
+    assert_eq!(painter.hit_scrollbar(&scene, 75., 60.).unwrap().node, 2);
+    scene.modal = Some(3);
+    assert!(painter.hit_scrollbar(&scene, 75., 60.).is_none());
+}
+
+#[test]
+fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
+    let mut raw = gleam_ui_bytecode::Style::default();
+    let base = StyleRule::default();
+    for (name, n) in [
+        ("width", 20),
+        ("height", 20),
+        ("position", 1),
+        ("left", 120),
+        ("top", 10),
+    ] {
+        raw.property(base, name, [n, 0, 0, 0]).unwrap();
+    }
+    raw.shadow_layer(
+        base,
+        gleam_ui_bytecode::Utility::InsetShadow,
+        [-100, 0, 50, 10],
+        255,
+    )
+    .unwrap();
+    raw.shadow_layer(
+        base,
+        gleam_ui_bytecode::Utility::Outset,
+        [-2, 0, 3, -2],
+        255,
+    )
+    .unwrap();
+    let focus = base.and("focus", 0).unwrap();
+    raw.property(focus, "ring", [3, 18, 255, 0]).unwrap();
+    raw.shadow_layer(
+        base.and("active", 0).unwrap(),
+        gleam_ui_bytecode::Utility::Outset,
+        [-19, 0, 3, 2],
+        255,
+    )
+    .unwrap();
+    let mut child = node(2, Kind::Button, Some(0), &[]);
+    child.style = raw.into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[("overflow", 1)]), child],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (100, 60), 1.);
+    assert_eq!(
+        painter.nodes[&2].paint_bounds,
+        Rect::new(-10., -8., 26., 28.)
+    );
+    assert!(!painter.visible.contains(&2));
+    painter.set_focus(Some(2));
+    painter.prepare(&scene, (100, 60), 1.);
+    assert!(painter.visible.contains(&2));
+    assert_eq!(painter.nodes[&2].paint_bounds.x0, -22.);
+    assert_eq!(painter.hit(99., 20.), None);
+    painter.set_focus(None);
+    painter.set_pressed(&scene, Some(2));
+    painter.prepare(&scene, (100, 60), 1.);
+    assert_eq!(painter.nodes[&2].paint_bounds.x0, -27.);
+    assert!(painter.visible.contains(&2));
+}
+
+#[test]
+fn main_axis_start_does_not_collapse_stretched_cards_or_clip_natural_text() {
+    let mut label = node(5, Kind::Text, Some(0), &[("text_size", 15)]);
+    label.text = "4 行 · 43 个字符".into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[("cross", 4), ("start", 0)]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("layout", 2), ("cross", 4), ("start", 0)],
+            ),
+            node(3, Kind::Column, Some(1), &[]),
+            node(4, Kind::Column, Some(1), &[]),
+            label,
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (800, 400), 1.0);
+    assert_eq!(painter.rect(3).unwrap().width(), 400.0);
+    assert_eq!(painter.rect(4).unwrap().x1, 800.0);
+    scene.nodes[0].style = gleam_ui_bytecode::Style::default().into();
+    painter.invalidate(1);
+    painter.prepare(&scene, (800, 400), 1.0);
+    let text = painter.nodes[&5].label.as_ref().unwrap().visible();
+    assert_eq!(text.len(), 1);
+    assert!(f64::from(text.height().floor()) <= painter.rect(5).unwrap().height());
+}
+
+#[test]
+fn nested_scroll_moves_only_its_pane_and_clamps_after_unmount() {
+    let button = |id, parent| {
+        node(
+            id,
+            Kind::Button,
+            Some(parent),
+            &[("width", 40), ("height", 24)],
+        )
+    };
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Row, None, &[("start", 0), ("overflow", 1)]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("start", 0), ("width", 40), ("height", 48), ("overflow", 2)],
+            ),
+            button(3, 1),
+            button(4, 1),
+            button(5, 1),
+            node(
+                6,
+                Kind::Column,
+                Some(0),
+                &[("start", 0), ("width", 40), ("height", 48), ("overflow", 2)],
+            ),
+            button(7, 5),
+            button(8, 5),
+            button(9, 5),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (80, 48), 1.0);
+    assert_eq!(painter.hit(20.0, 12.0), Some(3));
+    assert_eq!(painter.hit(60.0, 12.0), Some(7));
+    assert_eq!(painter.scrollbar_owner(Some(3)), Some(2));
+    assert_eq!(painter.scrollbar_owner(Some(7)), Some(6));
+    assert_eq!(painter.scrollbar_owner(Some(1)), None);
+    assert!(painter.scroll_at(20.0, 36.0, 100.0));
+    assert_eq!(painter.hit(20.0, 36.0), Some(5));
+    assert_eq!(painter.hit(60.0, 12.0), Some(7));
+    assert_eq!(painter.visible_rect(3), None);
+
+    scene.nodes.remove(4);
+    for node in &mut scene.nodes[5..] {
+        node.parent = Some(4);
+    }
+    scene.reindex();
+    painter.structure_changed();
+    painter.prepare(&scene, (80, 48), 1.0);
+    assert_eq!(painter.hit(20.0, 12.0), Some(3));
+    assert!(!painter.scroll_at(20.0, 36.0, 100.0));
+}
+
+#[test]
+fn clipped_rows_can_be_revealed_and_hit_after_scrolling_both_ways() {
+    let mut scene = Scene::default();
+    scene.nodes.push(node(
+        1,
+        Kind::Column,
+        None,
+        &[("start", 0), ("cross", 1), ("overflow", 2)],
+    ));
+    for i in 0..1000 {
+        let parent = scene.nodes.len();
+        scene.nodes.push(node(
+            2 + i * 2,
+            Kind::Row,
+            Some(0),
+            &[("height", 24), ("start", 0)],
+        ));
+        scene.nodes.push(node(
+            3 + i * 2,
+            Kind::Button,
+            Some(parent),
+            &[("width", 64), ("height", 24)],
+        ));
+    }
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (100, 96), 1.0);
+    assert_eq!(painter.visible_rect(2001), None);
+    assert_eq!(painter.hit(10.0, 12.0), Some(3));
+    for (target, y) in [(2001, 84.0), (3, 12.0)] {
+        painter.reveal(target);
+        assert_eq!(painter.hit(10.0, y), Some(target));
+        assert_eq!(painter.hit_node(10.0, y), Some(target));
+        assert_eq!(painter.local_position(target, 10.0, y), Some((10.0, 12.0)));
+        assert!(painter.visible.len() <= 9);
+    }
+    assert!(painter.scroll_at(10.0, 12.0, 25.0));
+    assert_eq!(painter.visible_rect(3), None);
+    assert_eq!(painter.local_position(3, 10.0, 12.0), Some((10.0, 37.0)));
+}
+
+#[test]
+fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
+    let mut root = node(1, Kind::Row, None, &[("start", 0)]);
+    root.attrs.contrast = "normal".into();
+    let mut button = node(3, Kind::Button, Some(1), &[]);
+    button.text = "Open".into();
+    let mut modal = node(
+        4,
+        Kind::Column,
+        Some(0),
+        &[("width", 112), ("text_size", 32), ("text_color", 0x2478aa)],
+    );
+    modal.attrs.modal = true;
+    let mut scene = Scene {
+        nodes: vec![
+            root,
+            node(2, Kind::Column, Some(0), &[("width", 112)]),
+            button,
+            modal,
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (256, 108), 1.0);
+
+    let before = painter.rect(3).unwrap().height();
+    let (x, y) = painter.center(3);
+    assert_eq!(painter.hit(x, y), None);
+
+    scene.nodes.swap(2, 3);
+    scene.nodes[3].parent = Some(2);
+    scene.reindex();
+    painter.structure_changed();
+    painter.prepare(&scene, (256, 108), 1.0);
+
+    assert!(painter.rect(3).unwrap().height() > before);
+    assert_eq!(
+        painter.nodes[&3].style.ink,
+        Some(Color::from_rgb8(0x24, 0x78, 0xaa))
+    );
+    let (x, y) = painter.center(3);
+    assert_eq!(painter.hit(x, y), Some(3));
+
+    scene.nodes[2].attrs.disabled = true;
+    painter.invalidate(4);
+    painter.prepare(&scene, (256, 108), 1.0);
+    assert_eq!(painter.hit(x, y), None);
+}
+
+#[test]
+fn responsive_grid_uses_logical_width_and_transformed_hit_geometry() {
+    let child = |id| node(id, Kind::Button, Some(0), &[("width", 32), ("height", 20)]);
+    let mut root = node(1, Kind::Column, None, &[]);
+    let mut style = gleam_ui_bytecode::Style::default();
+    style
+        .property(StyleRule::default(), "layout", [1, 0, 0, 0])
+        .unwrap();
+    let wide = StyleRule::default().and("min_width", 80).unwrap();
+    style.property(wide, "layout", [2, 0, 0, 0]).unwrap();
+    root.style = style.into();
+    let mut scene = Scene {
+        nodes: vec![root, child(2), child(3)],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (100, 100), 2.0);
+    assert!(painter.rect(2).unwrap().y0 < painter.rect(3).unwrap().y0);
+    painter.prepare(&scene, (200, 100), 2.0);
+    let (first, second) = (painter.rect(2).unwrap(), painter.rect(3).unwrap());
+    assert_eq!(first.y0, second.y0);
+    assert!(first.x1 <= second.x0);
+    let mut translated = gleam_ui_bytecode::Style::default();
+    translated
+        .property(StyleRule::default(), "width", [32, 0, 0, 0])
+        .unwrap();
+    translated
+        .property(StyleRule::default(), "height", [20, 0, 0, 0])
+        .unwrap();
+    translated
+        .property(StyleRule::default(), "translate", [-8, 0, 0, 0])
+        .unwrap();
+    scene.nodes[2].style = translated.into();
+    painter.invalidate(3);
+    painter.prepare(&scene, (200, 100), 2.0);
+    let (x, y) = painter.center(3);
+    assert_eq!(painter.hit(x, y), Some(3));
+    assert_eq!(painter.rect(3).unwrap().x0, second.x0 - 16.0);
+}
+
+#[test]
+fn local_transform_can_bring_an_overflowing_child_back_into_view() {
+    let button = |dx| {
+        node(
+            3,
+            Kind::Button,
+            Some(2),
+            &[("width", 36), ("height", 24), ("translate", dx)],
+        )
+    };
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Row, None, &[("start", 0), ("overflow", 1)]),
+            node(4, Kind::Row, Some(0), &[("width", 140)]),
+            node(2, Kind::Row, Some(0), &[("width", 36), ("height", 24)]),
+            button(0),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (100, 24), 1.0);
+    assert_eq!(painter.visible_rect(3), None);
+    for (offset, expected) in [(-120, Some(3)), (0, None)] {
+        scene.nodes[3] = button(offset);
+        painter.mark_changed(3, false);
+        painter.prepare(&scene, (100, 24), 1.0);
+        assert_eq!(painter.hit(30.0, 12.0), expected);
+    }
+}
+
+#[test]
+fn hover_visual_change_respects_the_prepared_logical_viewport() {
+    let mut responsive = node(3, Kind::Button, Some(0), &[]);
+    let mut style = gleam_ui_bytecode::Style::default();
+    for (field, value) in [("width", 20), ("height", 20)] {
+        style
+            .property(StyleRule::default(), field, [value, 0, 0, 0])
+            .unwrap();
+    }
+    let hover_wide = StyleRule::default()
+        .and("hover", 0)
+        .unwrap()
+        .and("min_width", 80)
+        .unwrap();
+    style
+        .property(hover_wide, "translate", [12, 0, 0, 0])
+        .unwrap();
+    responsive.style = style.into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Row, None, &[]),
+            node(2, Kind::Button, Some(0), &[("width", 20), ("height", 20)]),
+            responsive,
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+
+    let mut painter = Painter::default();
+    assert!(painter.hover_affects_paint(2));
+    painter.prepare(&scene, (120, 80), 2.0);
+    assert!(!painter.hover_affects_paint(2));
+    assert!(!painter.hover_affects_paint(3));
+    assert!(painter.hover_affects_paint(99));
+
+    let before = painter.bounds_for(3);
+    painter.set_hover(Some(3));
+    painter.prepare(&scene, (120, 80), 2.0);
+    assert_eq!(painter.bounds_for(3), before);
+
+    painter.prepare(&scene, (200, 80), 2.0);
+    assert!(painter.hover_affects_paint(3));
+    let moved = painter.rect(3).unwrap();
+    painter.set_hover(None);
+    painter.prepare(&scene, (200, 80), 2.0);
+    let resting = painter.rect(3).unwrap();
+    assert_eq!(moved.x0 - resting.x0, 24.0);
+    let edge = Point::new(resting.x0 + 1.0, resting.center().y);
+    assert_eq!(painter.hit(edge.x, edge.y), Some(3));
+    painter.set_hover(Some(3));
+    painter.prepare(&scene, (200, 80), 2.0);
+    assert_ne!(painter.hit(edge.x, edge.y), Some(3));
+
+    painter.invalidate(2);
+    assert!(painter.hover_affects_paint(2));
+    painter.prepare(&scene, (200, 80), 2.0);
+    assert!(!painter.hover_affects_paint(2));
+}
+
+#[test]
+fn hover_ink_reaches_nested_text_and_focus_visible_changes_its_layout() {
+    let mut card = node(2, Kind::Column, Some(0), &[]);
+    card.click = Some(Value::Int(0));
+    let mut card_style = gleam_ui_bytecode::Style::default();
+    let hover = StyleRule::default().and("hover", 0).unwrap();
+    card_style
+        .property(hover, "text_color", [0xc03142, 0, 0, 0])
+        .unwrap();
+    card.style = card_style.into();
+    let mut caption = node(4, Kind::Button, Some(2), &[]);
+    let mut caption_style = gleam_ui_bytecode::Style::default();
+    let focus_visible = StyleRule::default().and("focus_visible", 0).unwrap();
+    caption_style
+        .property(focus_visible, "text_size", [32, 0, 0, 0])
+        .unwrap();
+    caption.style = caption_style.into();
+    caption.text = "Open details".into();
+    let mut root = node(1, Kind::Column, None, &[("start", 0), ("cross", 4)]);
+    root.attrs.contrast = "normal".into();
+    let mut scene = Scene {
+        nodes: vec![root, card, node(3, Kind::Column, Some(1), &[]), caption],
+        ..Scene::default()
+    };
+    scene.reindex();
+
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (260, 180), 1.0);
+    let resting = painter.rect(4).unwrap();
+    let original_ink = painter.nodes[&4].style.ink;
+    assert!(painter.hover_affects_paint(2));
+
+    painter.set_hover(Some(2));
+    painter.prepare(&scene, (260, 180), 1.0);
+    assert_eq!(painter.rect(4), Some(resting));
+    assert_eq!(
+        painter.nodes[&4].style.ink,
+        Some(Color::from_rgb8(0xc0, 0x31, 0x42))
+    );
+
+    painter.set_focus(Some(4));
+    painter.prepare(&scene, (260, 180), 1.0);
+    assert!(painter.rect(4).unwrap().height() > resting.height());
+
+    // Apply both changes before preparation, with one candidate below the other.
+    painter.set_hover(None);
+    painter.set_focus_visible(false);
+    painter.prepare(&scene, (260, 180), 1.0);
+    assert_eq!(painter.rect(4), Some(resting));
+    assert_eq!(painter.nodes[&4].style.ink, original_ink);
+}
+
+#[test]
+fn interaction_layout_updates_stacked_child_hits() {
+    let mut root = node(1, Kind::Column, None, &[]);
+    let mut style = gleam_ui_bytecode::Style::default();
+    let hover = StyleRule::default().and("hover", 0).unwrap();
+    style
+        .property(StyleRule::default(), "start", [0; 4])
+        .unwrap();
+    style.property(hover, "layout", [65, 0, 0, 0]).unwrap();
+    root.style = style.into();
+    root.click = Some(Value::Int(0));
+    let mut scene = Scene {
+        nodes: vec![
+            root,
+            node(2, Kind::Button, Some(0), &[("width", 36), ("height", 24)]),
+            node(3, Kind::Button, Some(0), &[("width", 36), ("height", 24)]),
+        ],
+        ..Scene::default()
+    };
+    scene.reindex();
+
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (72, 60), 1.0);
+    let (x, y) = painter.center(2);
+    assert_eq!(painter.hit(x, y), Some(2));
+    painter.set_hover(Some(1));
+    painter.prepare(&scene, (72, 60), 1.0);
+    assert_eq!(painter.rect(2), painter.rect(3));
+    let (x, y) = painter.center(2);
+    assert_eq!(painter.hit(x, y), Some(3));
+    painter.set_hover(None);
+    painter.prepare(&scene, (72, 60), 1.0);
+    let (x, y) = painter.center(2);
+    assert_eq!(painter.hit(x, y), Some(2));
+}
+
+#[test]
+fn password_geometry_reports_original_bytes_and_masks_composition() {
+    let mut input = node(2, Kind::Input, Some(0), &[("width", 116), ("height", 36)]);
+    input.attrs.mode = "password".into();
+    input.text = "中a👩‍💻".into();
+    let len = input.text.len();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), input],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.set_focus(Some(2));
+    painter.set_selection(2, 3, 4);
+    assert_eq!(painter.caret_rect(2), None);
+    painter.prepare(&scene, (160, 80), 1.0);
+    let (x, y) = painter.center(2);
+    assert_eq!(painter.text_position(2, x - 300.0, y), Some(0));
+    assert_eq!(painter.text_position(2, x + 300.0, y), Some(len));
+    painter.set_preedit(2, "事".into(), Some(3));
+    painter.prepare(&scene, (160, 80), 1.0);
+    assert_eq!(painter.preedit.as_ref().unwrap().combined, "•••");
+    assert!(painter.caret_rect(2).is_some());
+}

@@ -53,7 +53,7 @@ jobs:
           temp="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
           ./gleam-ui sdk "$temp/gleam-ui-sdk"
-      - name: Install precompiled SDK and exercise M12 tools
+      - name: Install precompiled SDK and verify CLI/packaging
         run: |
           temp="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$temp"); fi
@@ -77,7 +77,7 @@ jobs:
           mkdir -p "$project/priv/nested"
           printf 'embedded asset\n' > "$project/priv/nested/fixture.txt"
           "$cli" test --project "$project"
-          "$cli" test --project app
+          "$cli" test --project examples
           "$cli" inspect --project "$project"
           "$cli" snapshot "$work/counter.png" --project "$project"
           test -s "$work/counter.png"

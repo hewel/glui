@@ -1,8 +1,8 @@
 use super::{Execution, Registers, read, target};
 use crate::{Closure, Sequence, Value};
 use anyhow::{Context, Result};
+use gleam_ui_bytecode::{Builtin, Function, Id, Op, Program, Reg};
 use std::rc::Rc;
-use ui_bytecode::{Builtin, Function, Id, Op, Program, Reg};
 
 #[derive(Clone, Copy, PartialEq)]
 enum IntKey {

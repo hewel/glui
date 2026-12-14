@@ -4,7 +4,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
-use ui_bytecode::Native;
+use gleam_ui_bytecode::Native;
 
 impl Execution {
     pub(super) fn native_bits<'a>(

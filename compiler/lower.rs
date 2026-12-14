@@ -3,9 +3,9 @@ use crate::{
     ast::{TypedArg, TypedExpr as Expr, TypedFunction, TypedStatement},
     build::Module,
 };
+use gleam_ui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
 use src_span::SrcSpan;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use ui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
 
 mod contract;
 mod emit;

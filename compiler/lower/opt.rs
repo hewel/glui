@@ -1,10 +1,10 @@
 //! Optimize lowered code while virtual registers and source locations are intact.
+use gleam_ui_bytecode::{Binary, Function, Id, Op, Program, Reg};
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
     rc::Rc,
 };
-use ui_bytecode::{Binary, Function, Id, Op, Program, Reg};
 
 use super::registers::{operands, remap};
 

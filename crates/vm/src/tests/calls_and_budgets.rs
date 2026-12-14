@@ -1,0 +1,353 @@
+use super::*;
+
+#[test]
+fn tail_calls_parallel_copy_arguments_without_consuming_call_depth() {
+    let mut program = program(function(
+        "init",
+        0,
+        4,
+        vec![
+            Op::Int(0, 129),
+            Op::Int(1, 4),
+            Op::Int(2, 9),
+            Op::Call(3, 2, vec![0, 1, 2]),
+            Op::Sub(3, 3, 1),
+            Op::Return(3),
+        ],
+    ));
+    program.functions.push(function(
+        "swap",
+        3,
+        5,
+        vec![
+            Op::Int(3, 0),
+            Op::Le(4, 0, 3),
+            Op::SwitchTag(4, vec![(1, 6)], Some(3)),
+            Op::Int(3, 1),
+            Op::Sub(0, 0, 3),
+            Op::TailCall(2, vec![0, 2, 1]),
+            Op::Return(1),
+        ],
+    ));
+    let mut vm = Vm::new(program).unwrap();
+    assert_eq!(vm.call(0, &[]).unwrap().int().unwrap(), 5);
+}
+
+#[test]
+fn captures_precede_arguments_and_compare_structurally() {
+    let mut program = program(function(
+        "init",
+        0,
+        4,
+        vec![
+            Op::Int(0, 8),
+            Op::List(1, vec![0], None),
+            Op::Closure(2, 2, vec![1]),
+            Op::Int(0, 3),
+            Op::Apply(3, 2, vec![0]),
+            Op::Return(3),
+        ],
+    ));
+    program.functions[1].code = vec![Op::Closure(1, 2, vec![0]), Op::Return(1)];
+    program.functions.push(function(
+        "subtract_from_head",
+        2,
+        2,
+        vec![Op::Field(0, 0, 0), Op::Sub(0, 0, 1), Op::Return(0)],
+    ));
+    let mut vm = Vm::new(program).unwrap();
+    assert_eq!(vm.call(0, &[]).unwrap().int().unwrap(), 5);
+    let closure = |vm: &mut Vm, n| {
+        vm.call(
+            1,
+            &[
+                &Value::sequence(vec![Value::Int(n)]).unwrap(),
+                &Value::Int(0),
+            ],
+        )
+        .unwrap()
+    };
+    let a = closure(&mut vm, 8);
+    let b = closure(&mut vm, 8);
+    let c = closure(&mut vm, 2);
+    assert!(vm.same(&a, &b).unwrap());
+    assert!(!vm.same(&a, &c).unwrap());
+    assert_eq!(vm.apply(&b, &[&Value::Int(11)]).unwrap().int().unwrap(), -3);
+    assert!(vm.apply(&a, &[]).is_err());
+}
+
+#[test]
+fn higher_order_tail_calls_reuse_frames_and_keep_captures_first() {
+    let mut program = program(function(
+        "init",
+        0,
+        2,
+        vec![
+            Op::Int(0, 1000),
+            Op::Closure(1, 2, vec![0]),
+            Op::TailApply(1, vec![0, 1]),
+        ],
+    ));
+    program.functions.push(function(
+        "count",
+        3,
+        5,
+        vec![
+            Op::Int(3, 0),
+            Op::Le(4, 1, 3),
+            Op::SwitchTag(4, vec![(1, 6)], Some(3)),
+            Op::Int(3, 1),
+            Op::Sub(1, 1, 3),
+            Op::TailApply(2, vec![1, 2]),
+            Op::Return(0),
+        ],
+    ));
+    assert_eq!(
+        Vm::new(program)
+            .unwrap()
+            .call(0, &[])
+            .unwrap()
+            .int()
+            .unwrap(),
+        1000
+    );
+}
+
+#[test]
+fn long_prepend_and_tail_loops_fit_one_execution_budget() {
+    let mut program = program(function(
+        "init",
+        0,
+        5,
+        vec![
+            Op::Int(0, 20_000),
+            Op::Int(1, 1),
+            Op::List(2, vec![], None),
+            Op::Int(3, 0),
+            Op::List(2, vec![0], Some(2)),
+            Op::Sub(0, 0, 1),
+            Op::Le(4, 0, 3),
+            Op::SwitchTag(4, vec![(0, 4)], Some(8)),
+            Op::Return(2),
+        ],
+    ));
+    program.functions.push(function(
+        "last",
+        1,
+        3,
+        vec![
+            Op::Builtin(1, Builtin::Length, vec![0]),
+            Op::Int(2, 1),
+            Op::Le(2, 1, 2),
+            Op::SwitchTag(2, vec![(1, 6)], Some(4)),
+            Op::Field(0, 0, 1),
+            Op::Jump(0),
+            Op::Field(0, 0, 0),
+            Op::Return(0),
+        ],
+    ));
+    let mut vm = Vm::new(program).unwrap();
+    let list = vm.call(0, &[]).unwrap();
+    assert_eq!(list.list_iter().unwrap().len(), 20_000);
+    assert_eq!(vm.call(2, &[&list]).unwrap().int().unwrap(), 20_000);
+}
+
+#[test]
+fn detecting_closures_in_hot_reload_values_follows_the_logical_list_slice() {
+    let program = program(function(
+        "init",
+        0,
+        3,
+        vec![
+            Op::Closure(0, 1, vec![]),
+            Op::Int(1, 42),
+            Op::List(0, vec![0, 1], None),
+            Op::Field(1, 0, 1),
+            Op::MakeVariant(2, 0, vec![0, 1]),
+            Op::Return(2),
+        ],
+    ));
+    let value = Vm::new(program).unwrap().call(0, &[]).unwrap();
+    assert!(value.contains_closure());
+    assert!(value.field(0).unwrap().contains_closure());
+    assert!(!value.field(1).unwrap().contains_closure());
+}
+
+#[test]
+fn shared_subtrees_do_not_exhaust_the_budget_on_copy() {
+    let mut code = vec![Op::Int(0, 1)];
+    for _ in 0..24 {
+        code.push(Op::MakeVariant(0, 0, vec![0, 0]));
+    }
+    for _ in 0..24 {
+        code.push(Op::Field(0, 0, 1));
+    }
+    code.push(Op::Return(0));
+    let mut vm = Vm::new(program(function("shared_tree", 0, 1, code))).unwrap();
+    assert_eq!(vm.call(0, &[]).unwrap().int().unwrap(), 1);
+}
+
+#[test]
+fn list_nesting_is_limited_even_without_calls() {
+    let mut vm = Vm::new(program(function(
+        "nested",
+        0,
+        1,
+        vec![
+            Op::List(0, vec![], None),
+            Op::List(0, vec![0], None),
+            Op::Jump(1),
+        ],
+    )))
+    .unwrap();
+    let error = format!("{:#}", vm.call(0, &[]).unwrap_err());
+    assert!(error.contains("value nesting limit exceeded"), "{error}");
+}
+
+#[test]
+fn call_depth_errors_leave_the_vm_reusable() {
+    let mut recursive = function(
+        "non_tail",
+        0,
+        1,
+        vec![Op::Call(0, 0, vec![]), Op::Return(0)],
+    );
+    recursive.locations = vec![(0, "recursive.gleam:8".into())];
+    let mut vm = Vm::new(program(recursive)).unwrap();
+    let error = format!("{:#}", vm.call(0, &[]).unwrap_err());
+    assert!(error.contains("recursive.gleam:8"));
+    assert!(
+        error.ends_with("bytecode call depth limit exceeded"),
+        "{error}"
+    );
+    vm.begin();
+    assert_eq!(
+        vm.call(1, &[&Value::Int(21), &Value::Bool(false)])
+            .unwrap()
+            .int()
+            .unwrap(),
+        21
+    );
+}
+
+#[test]
+fn tail_apply_rebinds_a_capture_and_swapped_registers() {
+    let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    program.functions[1] = function(
+        "update",
+        2,
+        3,
+        vec![Op::Closure(2, 2, vec![0]), Op::TailApply(2, vec![1, 0])],
+    );
+    program.functions.push(function(
+        "compose",
+        3,
+        4,
+        vec![
+            Op::Int(3, 100),
+            Op::Mul(3, 0, 3),
+            Op::Add(3, 3, 1),
+            Op::Add(3, 3, 2),
+            Op::Return(3),
+        ],
+    ));
+    let mut vm = Vm::new(program).unwrap();
+    for (a, b) in [(3, 17), (2, 9)] {
+        assert_eq!(
+            vm.call(1, &[&Value::Int(a), &Value::Int(b)])
+                .unwrap()
+                .int()
+                .unwrap(),
+            a * 101 + b,
+        );
+    }
+}
+
+#[test]
+fn ui_reuse_distinguishes_signed_zero_inside_a_captured_model() {
+    let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    program.functions[1].code = vec![Op::Eq(0, 0, 1), Op::Return(0)];
+    program.functions.extend([
+        function(
+            "renderer",
+            1,
+            2,
+            vec![Op::Closure(1, 3, vec![0]), Op::Return(1)],
+        ),
+        function(
+            "render",
+            1,
+            1,
+            vec![
+                Op::Field(0, 0, 0),
+                Op::Field(0, 0, 0),
+                Op::Native(0, Native::FloatToString, vec![0]),
+                Op::Return(0),
+            ],
+        ),
+    ]);
+    let mut vm = Vm::new(program).unwrap();
+    let capture = |vm: &mut Vm, value| {
+        let model =
+            Value::variant(0, vec![Value::sequence(vec![Value::Float(value)]).unwrap()]).unwrap();
+        vm.call(2, &[&model]).unwrap()
+    };
+    let positive = capture(&mut vm, 0.0);
+    let negative = capture(&mut vm, -0.0);
+    assert_eq!(vm.apply(&positive, &[]).unwrap().text().unwrap(), "0.0");
+    assert_eq!(vm.apply(&negative, &[]).unwrap().text().unwrap(), "-0.0");
+    assert!(!vm.same(&positive, &negative).unwrap());
+    assert!(matches!(
+        vm.call(1, &[&positive, &negative]).unwrap(),
+        Value::Bool(true)
+    ));
+}
+
+#[test]
+fn deferred_rows_share_a_finite_turn_without_spending_the_event_budget() {
+    let mut p = program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Closure(0, 2, vec![]), Op::Return(0)],
+    ));
+    p.functions.push(function(
+        "row",
+        0,
+        4096,
+        vec![Op::Int(0, 42), Op::Return(0)],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let row = vm.call(0, &[]).unwrap();
+    // Together these rows cost more than a single call can spend.
+    for _ in 0..256 {
+        assert_eq!(vm.render_row(&row).unwrap().int().unwrap(), 42);
+    }
+    let err = (0..1024).find_map(|_| vm.render_row(&row).err()).unwrap();
+    assert!(format!("{err:#}").contains("execution budget exceeded"));
+    assert!(vm.same(&Value::Int(42), &Value::Int(42)).unwrap());
+    vm.begin();
+    assert_eq!(vm.render_row(&row).unwrap().int().unwrap(), 42);
+}
+
+#[test]
+fn exhausted_tail_call_budget_is_shared_until_begin() {
+    let mut vm = Vm::new(program(function(
+        "busy",
+        0,
+        u16::MAX,
+        vec![Op::TailCall(0, vec![])],
+    )))
+    .unwrap();
+    let error = format!("{:#}", vm.call(0, &[]).unwrap_err());
+    assert!(error.contains("execution budget exceeded"), "{error}");
+    assert!(vm.same(&Value::Int(7), &Value::Int(7)).is_err());
+    vm.begin();
+    assert_eq!(
+        vm.call(1, &[&Value::Int(7), &Value::Bool(false)])
+            .unwrap()
+            .int()
+            .unwrap(),
+        7
+    );
+}

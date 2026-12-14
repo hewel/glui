@@ -1,6 +1,6 @@
 use super::{Execution, Value, error_nil, ok, pair, size};
 use anyhow::{Context, Result};
-use ui_bytecode::Native;
+use gleam_ui_bytecode::Native;
 use unicode_segmentation::UnicodeSegmentation;
 
 impl Execution {

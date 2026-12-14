@@ -1,0 +1,862 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+};
+
+use accesskit::{
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler,
+    HasPopup, Invalid, Live, Node as Semantic, NodeId as SemanticId, Rect, Role, ScrollUnit,
+    TextDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
+};
+use anyhow::Result;
+use kurbo::Vec2;
+use winit::window::Window;
+
+use super::{
+    App, Kind, Node, NodeId, Scene,
+    window::{
+        focus::{can_activate, can_focus},
+        input::{self, Input},
+    },
+};
+
+mod platform;
+mod preferences;
+mod text;
+pub(super) use preferences::{is_rtl, system_high_contrast, system_locale};
+
+// Runtime IDs grow from zero and survive keyed scene updates. The synthetic
+// window root survives even when a hot reload replaces all application nodes.
+const ROOT: SemanticId = SemanticId(u64::MAX);
+const INACTIVE: u8 = 0;
+const INITIAL: u8 = 1;
+const ACTIVE: u8 = 2;
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+struct Activate(Arc<AtomicU8>, Wake);
+
+impl ActivationHandler for Activate {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        self.0.store(INITIAL, Ordering::Relaxed);
+        (self.1)();
+        // Never ask the VM or block for a UI-thread reply from an AT callback.
+        None
+    }
+}
+
+struct Deactivate(Arc<AtomicU8>, Wake);
+
+impl DeactivationHandler for Deactivate {
+    fn deactivate_accessibility(&mut self) {
+        self.0.store(INACTIVE, Ordering::Relaxed);
+        (self.1)();
+    }
+}
+
+struct Requests(Sender<ActionRequest>, Wake);
+
+impl ActionHandler for Requests {
+    fn do_action(&mut self, request: ActionRequest) {
+        if self.0.send(request).is_ok() {
+            (self.1)();
+        }
+    }
+}
+
+pub(super) struct Bridge {
+    native: platform::Platform,
+    state: Arc<AtomicU8>,
+    requests: Receiver<ActionRequest>,
+    published: HashMap<SemanticId, Semantic>,
+    runs: text::Runs,
+}
+
+pub(super) struct PendingAction {
+    request: ActionRequest,
+    selection: Option<(usize, usize, String)>,
+}
+
+impl Bridge {
+    /// Install before the window is visible and destroy before the native view.
+    pub(super) fn new(window: &dyn Window, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (tx, requests) = mpsc::channel();
+        let state = Arc::new(AtomicU8::new(INACTIVE));
+        let wake: Wake = Arc::new(wake);
+        let native = platform::Platform::new(
+            window,
+            Activate(Arc::clone(&state), Arc::clone(&wake)),
+            Requests(tx, Arc::clone(&wake)),
+            Deactivate(Arc::clone(&state), wake),
+        );
+        let mut bridge = Self {
+            native,
+            state,
+            requests,
+            published: HashMap::new(),
+            runs: text::Runs::default(),
+        };
+        bridge.focused(window.has_focus());
+        bridge
+    }
+
+    pub(super) fn position(&mut self, window: &dyn Window) {
+        self.native.position(window);
+    }
+
+    pub(super) fn focused(&mut self, focused: bool) {
+        self.native.focused(focused);
+    }
+
+    pub(super) fn needs_sync(&self) -> bool {
+        match self.state.load(Ordering::Relaxed) {
+            INITIAL => true,
+            INACTIVE => !self.published.is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn sync(&mut self, app: &App, window: &dyn Window) {
+        let size = window.surface_size();
+        self.native.size(window, size);
+        if self.state.load(Ordering::Relaxed) == INACTIVE {
+            self.published.clear();
+            self.runs.reset();
+            return;
+        }
+        // AppKit converts view-relative points itself. UIA and AT-SPI take pixels.
+        let unit = if cfg!(target_os = "macos") {
+            window.scale_factor()
+        } else {
+            1.0
+        };
+        self.native.update(|| {
+            let initial = self.state.swap(ACTIVE, Ordering::Relaxed) == INITIAL;
+            self.runs.prune(&app.scene);
+            let snapshot = build(
+                &app.scene,
+                &app.painter,
+                &app.title,
+                app.focused,
+                Rect::new(
+                    0.0,
+                    0.0,
+                    f64::from(size.width) / unit,
+                    f64::from(size.height) / unit,
+                ),
+                unit,
+                &mut self.runs,
+            );
+            let mut next = HashMap::with_capacity(snapshot.nodes.len());
+            let mut nodes = Vec::new();
+            for (id, node) in snapshot.nodes {
+                if initial || self.published.get(&id) != Some(&node) {
+                    nodes.push((id, node.clone()));
+                }
+                next.insert(id, node);
+            }
+            self.published = next;
+            TreeUpdate {
+                nodes,
+                tree: initial.then(|| {
+                    let mut tree = TreeInfo::new(ROOT);
+                    tree.toolkit_name = Some("Gleam UI".into());
+                    tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
+                    tree
+                }),
+                tree_id: TreeId::ROOT,
+                focus: snapshot.focus,
+            }
+        });
+    }
+
+    pub(super) fn requests(&self) -> impl Iterator<Item = PendingAction> + '_ {
+        self.requests.try_iter().filter_map(|request| {
+            if request.target_tree != TreeId::ROOT {
+                return None;
+            }
+            let node = self.published.get(&request.target_node)?;
+            if !node.supports_action(request.action) {
+                return None;
+            }
+            let selection = if let Some(ActionData::SetTextSelection(selection)) = &request.data {
+                let (anchor, caret) =
+                    text::resolve(&self.published, request.target_node, *selection)?;
+                Some((anchor, caret, node.value()?.to_owned()))
+            } else {
+                None
+            };
+            Some(PendingAction { request, selection })
+        })
+    }
+}
+
+struct Snapshot {
+    nodes: Vec<(SemanticId, Semantic)>,
+    focus: SemanticId,
+}
+
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    parent: usize,
+    locale: &'a str,
+    rtl: bool,
+    hidden: bool,
+    password: bool,
+    disabled: bool,
+    in_modal: bool,
+}
+
+fn build(
+    scene: &Scene,
+    painter: &super::paint::Painter,
+    title: &str,
+    focused: Option<NodeId>,
+    window_bounds: Rect,
+    unit: f64,
+    runs: &mut text::Runs,
+) -> Snapshot {
+    let locale = system_locale();
+    let base = Context {
+        parent: 0,
+        locale,
+        rtl: is_rtl(locale),
+        hidden: false,
+        password: false,
+        disabled: false,
+        in_modal: scene.modal.is_none(),
+    };
+    let mut root = Semantic::new(Role::Window);
+    root.set_label(title);
+    root.set_language(locale);
+    root.set_bounds(window_bounds);
+    let mut nodes = Vec::with_capacity(scene.nodes.len() + 1);
+    nodes.push((ROOT, root));
+    let mut ancestry = Vec::<Context<'_>>::with_capacity(scene.nodes.len());
+    let mut focus = ROOT;
+    for (index, view) in scene.nodes.iter().enumerate() {
+        let mut context = view.parent.map_or(base, |i| ancestry[i]);
+        let attrs = &view.attrs;
+        context.hidden |= context.password || omitted(view);
+        context.password = is_password(view);
+        context.disabled |= attrs.disabled;
+        let entering_modal = scene.modal == Some(index);
+        context.in_modal |= entering_modal;
+        let has_locale = !attrs.locale.is_empty();
+        if has_locale {
+            context.locale = &attrs.locale;
+        }
+        context.rtl = match attrs.direction.as_str() {
+            "ltr" => false,
+            "rtl" => true,
+            "auto" => is_rtl(context.locale),
+            _ if has_locale => is_rtl(context.locale),
+            _ => context.rtl,
+        };
+        if !context.hidden && context.in_modal {
+            let id = SemanticId(view.id);
+            let parent = if entering_modal { 0 } else { context.parent };
+            let duplicate_label = view.kind == Kind::Text
+                && attrs.role.is_empty()
+                && nodes[parent].1.label().is_some()
+                && named_control(nodes[parent].1.role());
+            if !duplicate_label {
+                let scroll = painter.access_scroll(view.id);
+                let role = role(view, scroll.is_some());
+                let mut semantic = properties(view, role);
+                semantic.set_language(context.locale);
+                let direction = if context.rtl {
+                    TextDirection::RightToLeft
+                } else {
+                    TextDirection::LeftToRight
+                };
+                semantic.set_text_direction(direction);
+                if let Some(rect) = painter.bounds_for(view.id) {
+                    semantic.set_bounds(Rect::new(
+                        rect.x0 / unit,
+                        rect.y0 / unit,
+                        rect.x1 / unit,
+                        rect.y1 / unit,
+                    ));
+                }
+                if let Some((offset, end)) = scroll {
+                    semantic.set_clips_children();
+                    set_scroll(&mut semantic, offset / unit, end / unit, !context.disabled);
+                }
+                if context.disabled {
+                    semantic.set_disabled();
+                } else {
+                    actions(&mut semantic, scene, view, focused);
+                    if focused == Some(view.id) {
+                        focus = id;
+                    }
+                }
+                nodes[parent].1.push_child(id);
+                context.parent = nodes.len();
+                nodes.push((id, semantic));
+                if text_editor(view, role) {
+                    runs.append(
+                        &mut nodes,
+                        context.parent,
+                        &view.text,
+                        painter.access_selection(view.id),
+                        direction,
+                    );
+                }
+            }
+        }
+        ancestry.push(context);
+    }
+    Snapshot { nodes, focus }
+}
+
+fn named_control(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::ComboBox
+            | Role::Tab
+            | Role::ListBoxOption
+            | Role::MenuItem
+    )
+}
+
+fn omitted(node: &Node) -> bool {
+    node.attrs.a11y_hidden
+        || node.attrs.a11y_private
+        || (node.attrs.image.starts_with("icon:")
+            && node.attrs.label.is_empty()
+            && !can_activate(node))
+}
+
+fn is_password(node: &Node) -> bool {
+    node.attrs.mode == "password" || node.attrs.role == "password"
+}
+
+fn editable(node: &Node) -> bool {
+    node.kind == Kind::Input && node.input.is_some() && !is_password(node)
+}
+
+fn text_editor(view: &Node, role: Role) -> bool {
+    editable(view)
+        && matches!(
+            role,
+            Role::TextInput | Role::MultilineTextInput | Role::SpinButton
+        )
+}
+
+fn ancestry(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node> {
+    std::iter::successors(scene.node(id), move |node| {
+        node.parent.map(|parent| &scene.nodes[parent])
+    })
+}
+
+pub(super) fn is_private(scene: &Scene, id: NodeId) -> bool {
+    ancestry(scene, id).any(|node| node.attrs.a11y_private || is_password(node))
+}
+
+fn role(view: &Node, scrollable: bool) -> Role {
+    let attrs = &view.attrs;
+    // An input's secure mode takes precedence over a custom role.
+    if is_password(view) {
+        return Role::PasswordInput;
+    }
+    match attrs.role.as_str() {
+        "alert" => Role::Alert,
+        "alertdialog" => Role::AlertDialog,
+        "article" => Role::Article,
+        "banner" => Role::Banner,
+        "button" => Role::Button,
+        "canvas" => Role::Canvas,
+        "cell" => Role::Cell,
+        "checkbox" => Role::CheckBox,
+        "columnheader" => Role::ColumnHeader,
+        "combobox" => Role::ComboBox,
+        "dialog" => Role::Dialog,
+        "document" => Role::Document,
+        "form" => Role::Form,
+        "grid" => Role::Grid,
+        "gridcell" => Role::GridCell,
+        "group" => Role::Group,
+        "heading" => Role::Heading,
+        "image" | "img" => Role::Image,
+        "label" => Role::Label,
+        "link" => Role::Link,
+        "list" => Role::List,
+        "listbox" => Role::ListBox,
+        "listitem" => Role::ListItem,
+        "main" => Role::Main,
+        "menu" => Role::Menu,
+        "menubar" => Role::MenuBar,
+        "menuitem" => Role::MenuItem,
+        "navigation" => Role::Navigation,
+        "option" => Role::ListBoxOption,
+        "paragraph" => Role::Paragraph,
+        "progressbar" => Role::ProgressIndicator,
+        "radio" => Role::RadioButton,
+        "radiogroup" => Role::RadioGroup,
+        "region" => Role::Region,
+        "row" => Role::Row,
+        "rowgroup" => Role::RowGroup,
+        "rowheader" => Role::RowHeader,
+        "search" => Role::Search,
+        "separator" => Role::Splitter,
+        "slider" => Role::Slider,
+        "spinbutton" => Role::SpinButton,
+        "status" => Role::Status,
+        "switch" => Role::Switch,
+        "tab" => Role::Tab,
+        "table" => Role::Table,
+        "tablist" => Role::TabList,
+        "tabpanel" => Role::TabPanel,
+        "textbox" if attrs.mode == "multiline" => Role::MultilineTextInput,
+        "textbox" => Role::TextInput,
+        "toolbar" => Role::Toolbar,
+        "tooltip" => Role::Tooltip,
+        "tree" => Role::Tree,
+        "treegrid" => Role::TreeGrid,
+        "treeitem" => Role::TreeItem,
+        _ if attrs.modal => Role::Dialog,
+        _ => match view.kind {
+            Kind::Text => Role::Label,
+            Kind::Button => Role::Button,
+            Kind::Input if attrs.mode == "multiline" => Role::MultilineTextInput,
+            Kind::Input if attrs.mode == "number" => Role::SpinButton,
+            Kind::Input => Role::TextInput,
+            _ if !attrs.image.is_empty() => Role::Image,
+            _ if can_activate(view) => Role::Button,
+            _ if scrollable => Role::ScrollView,
+            _ if !attrs.label.is_empty() => Role::Group,
+            _ => Role::GenericContainer,
+        },
+    }
+}
+
+fn properties(view: &Node, role: Role) -> Semantic {
+    let mut node = Semantic::new(role);
+    let attrs = &view.attrs;
+    if !attrs.label.is_empty() {
+        node.set_label(attrs.label.as_str());
+    } else if view.kind != Kind::Input && role != Role::PasswordInput && !view.text.is_empty() {
+        node.set_label(view.text.as_str());
+    }
+    if !attrs.description.is_empty() {
+        node.set_description(attrs.description.as_str());
+    }
+    if !attrs.id.is_empty() {
+        node.set_author_id(attrs.id.as_str());
+    }
+    if view.kind == Kind::Input {
+        if !view.placeholder.is_empty() {
+            node.set_placeholder(view.placeholder.as_str());
+        }
+        // No value, length approximation, selected text or text run for passwords.
+        if role != Role::PasswordInput {
+            node.set_value(view.text.as_str());
+        }
+        if view.input.is_none() {
+            node.set_read_only();
+        }
+    }
+    if role != Role::PasswordInput {
+        let value = attrs.a11y_value.or_else(|| {
+            (role == Role::SpinButton)
+                .then(|| view.text.parse::<f64>().ok())
+                .flatten()
+        });
+        if let Some(value) = value.filter(|value| value.is_finite()) {
+            node.set_numeric_value(value);
+        }
+        if let Some(min) = attrs.a11y_min.filter(|v| v.is_finite()) {
+            node.set_min_numeric_value(min);
+        }
+        if let Some(max) = attrs.a11y_max.filter(|v| v.is_finite()) {
+            node.set_max_numeric_value(max);
+        }
+        if matches!(role, Role::Slider | Role::SpinButton) {
+            node.set_numeric_value_step(1.0);
+        }
+    }
+    if let Some(expanded) = attrs.a11y_expanded {
+        node.set_expanded(expanded);
+    }
+    if let Some(level) = attrs.a11y_level.filter(|&level| level > 0) {
+        node.set_level(level);
+    }
+    if attrs.invalid {
+        node.set_invalid(Invalid::True);
+    }
+    if attrs.modal {
+        node.set_modal();
+    }
+    if matches!(
+        role,
+        Role::Tab | Role::ListBoxOption | Role::TreeItem | Role::GridCell | Role::Row
+    ) {
+        node.set_selected(attrs.selected);
+    }
+    if matches!(role, Role::CheckBox | Role::RadioButton | Role::Switch) {
+        node.set_toggled(if attrs.checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+    }
+    if role == Role::ComboBox {
+        node.set_has_popup(HasPopup::Listbox);
+    }
+    if matches!(role, Role::Alert | Role::Status) {
+        node.set_live(if role == Role::Alert {
+            Live::Assertive
+        } else {
+            Live::Polite
+        });
+        node.set_live_atomic();
+    }
+    node
+}
+
+fn actions(node: &mut Semantic, scene: &Scene, view: &Node, focus: Option<NodeId>) {
+    if can_focus(scene, view.id) {
+        node.add_action(Action::Focus);
+        if focus == Some(view.id) {
+            node.add_action(Action::Blur);
+        }
+    }
+    if node.role() != Role::Slider && can_activate(view) && node.role() != Role::PasswordInput {
+        node.add_action(Action::Click);
+    }
+    if node.role() != Role::PasswordInput && (editable(view) || handles(view, "set_value")) {
+        node.add_action(Action::SetValue);
+    }
+    if text_editor(view, node.role()) {
+        node.add_action(Action::SetTextSelection);
+        node.add_action(Action::ReplaceSelectedText);
+    }
+    if matches!(node.role(), Role::Slider | Role::SpinButton) && handles(view, "key_down") {
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+    }
+    if let Some(expanded) = view.attrs.a11y_expanded {
+        let (event, action) = if expanded {
+            ("collapse", Action::Collapse)
+        } else {
+            ("expand", Action::Expand)
+        };
+        if handles(view, event) || node.role() == Role::TreeItem && handles(view, "key_down") {
+            node.add_action(action);
+        }
+    }
+    node.add_action(Action::ScrollIntoView);
+}
+
+fn set_scroll(node: &mut Semantic, offset: Vec2, end: Vec2, enabled: bool) {
+    for (offset, end, set, min, max, positive, negative) in [
+        (
+            offset.x,
+            end.x,
+            Semantic::set_scroll_x as fn(&mut Semantic, f64),
+            Semantic::set_scroll_x_min as fn(&mut Semantic, f64),
+            Semantic::set_scroll_x_max as fn(&mut Semantic, f64),
+            Action::ScrollRight,
+            Action::ScrollLeft,
+        ),
+        (
+            offset.y,
+            end.y,
+            Semantic::set_scroll_y,
+            Semantic::set_scroll_y_min,
+            Semantic::set_scroll_y_max,
+            Action::ScrollDown,
+            Action::ScrollUp,
+        ),
+    ] {
+        if end == 0.0 {
+            continue;
+        }
+        set(node, offset);
+        min(node, end.min(0.0));
+        max(node, end.max(0.0));
+        if enabled {
+            if offset < end.max(0.0) {
+                node.add_action(positive);
+            }
+            if offset > end.min(0.0) {
+                node.add_action(negative);
+            }
+            node.add_action(Action::SetScrollOffset);
+        }
+    }
+}
+
+fn handles(node: &Node, event: &str) -> bool {
+    node.attrs
+        .handlers
+        .iter()
+        .any(|handler| handler.name == event)
+}
+
+/// Revalidate requests against current app state; queued actions must not
+/// activate a removed control, escape a new modal, or reveal a private value.
+pub(super) fn apply(
+    app: &mut App,
+    input: &mut Input,
+    window: &dyn Window,
+    PendingAction { request, selection }: PendingAction,
+) -> Result<bool> {
+    let id = request.target_node.0;
+    let Some(view) = app.scene.node(id) else {
+        return Ok(false);
+    };
+    if request.target_tree != TreeId::ROOT
+        || app.scene.blocked(id)
+        || omitted(view)
+        || ancestry(&app.scene, id)
+            .skip(1)
+            .any(|node| omitted(node) || is_password(node))
+    {
+        return Ok(false);
+    }
+    let scroll = app.painter.access_scroll(id);
+    let mut supported = Semantic::new(role(view, scroll.is_some()));
+    actions(&mut supported, &app.scene, view, app.focused);
+    if let Some((offset, end)) = scroll {
+        set_scroll(&mut supported, offset, end, true);
+    }
+    if !supported.supports_action(request.action) {
+        return Ok(false);
+    }
+    match request.action {
+        Action::Click => input::activate(app, id, "click", "")?,
+        Action::Focus => {
+            let accepted = input.access_focus(app, id, window)?;
+            if accepted && !window.has_focus() {
+                window.focus_window();
+            }
+            return Ok(accepted);
+        }
+        Action::Blur => return input.access_blur(app, id, window),
+        Action::SetValue => {
+            let value = match request.data {
+                Some(ActionData::Value(value)) => value.into_string(),
+                Some(ActionData::NumericValue(value)) if value.is_finite() => value.to_string(),
+                _ => return Ok(false),
+            };
+            if handles(view, "set_value") {
+                app.dispatch(id, "set_value", &value)?;
+            } else {
+                return input.access_set_value(app, id, &value);
+            }
+        }
+        Action::SetTextSelection => {
+            let Some((anchor, caret, expected)) = selection else {
+                return Ok(false);
+            };
+            if view.text != expected {
+                return Ok(false);
+            }
+            return input.access_selection(app, id, anchor, caret);
+        }
+        Action::ReplaceSelectedText => {
+            if let Some(ActionData::Value(value)) = request.data {
+                return input.access_replace(app, id, &value);
+            }
+            return Ok(false);
+        }
+        Action::Increment => {
+            app.dispatch(id, "key_down", "ArrowUp")?;
+        }
+        Action::Decrement => {
+            app.dispatch(id, "key_down", "ArrowDown")?;
+        }
+        Action::Expand | Action::Collapse => {
+            let (name, key) = if request.action == Action::Expand {
+                ("expand", "ArrowRight")
+            } else {
+                ("collapse", "ArrowLeft")
+            };
+            if handles(view, name) {
+                app.dispatch(id, name, "")?;
+            } else {
+                app.dispatch(id, "key_down", key)?;
+            }
+        }
+        Action::ScrollIntoView => app.painter.reveal(id),
+        Action::SetScrollOffset => {
+            let (Some((offset, _)), Some(ActionData::SetScrollOffset(point))) =
+                (scroll, request.data)
+            else {
+                return Ok(false);
+            };
+            let unit = if cfg!(target_os = "macos") {
+                window.scale_factor()
+            } else {
+                1.0
+            };
+            let delta = Vec2::new(point.x * unit - offset.x, point.y * unit - offset.y);
+            return Ok(delta.x.is_finite()
+                && delta.y.is_finite()
+                && app.painter.access_scroll_by(id, delta));
+        }
+        Action::ScrollUp | Action::ScrollDown | Action::ScrollLeft | Action::ScrollRight => {
+            let scale = window.scale_factor();
+            let page = matches!(request.data, Some(ActionData::ScrollUnit(ScrollUnit::Page)));
+            let horizontal = matches!(request.action, Action::ScrollLeft | Action::ScrollRight);
+            let span = if page {
+                app.painter.bounds_for(id).map_or(0.0, |rect| {
+                    if horizontal {
+                        rect.width()
+                    } else {
+                        rect.height()
+                    }
+                })
+            } else {
+                40.0 * scale
+            };
+            let delta = match request.action {
+                Action::ScrollUp => Vec2::new(0.0, -span),
+                Action::ScrollDown => Vec2::new(0.0, span),
+                Action::ScrollLeft => Vec2::new(-span, 0.0),
+                _ => Vec2::new(span, 0.0),
+            };
+            return Ok(app.painter.access_scroll_by(id, delta));
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{Style, events::Attributes, fragment::Identity};
+
+    #[test]
+    fn password_mode_never_exports_value_even_with_an_editable_role() {
+        let view = Node {
+            id: 1,
+            identity: Identity::Root,
+            parent: None,
+            kind: Kind::Input,
+            style: Style::from(gleam_ui_bytecode::Style::default()),
+            text: "do-not-export".into(),
+            placeholder: "Passphrase".into(),
+            click: None,
+            input: Some(gleam_ui_vm::Value::Bool(true)),
+            render: None,
+            attrs: Attributes {
+                mode: "password".into(),
+                role: "spinbutton".into(),
+                a11y_value: Some(123.0),
+                ..Attributes::default()
+            },
+        };
+        let role = role(&view, false);
+        let mut node = properties(&view, role);
+        let mut scene = Scene {
+            nodes: vec![view],
+            ..Scene::default()
+        };
+        scene.reindex();
+        actions(&mut node, &scene, &scene.nodes[0], Some(1));
+        assert_eq!(role, Role::PasswordInput);
+        assert_eq!(node.value(), None);
+        assert_eq!(node.numeric_value(), None);
+        assert!(node.supports_action(Action::Focus));
+        assert!(!node.supports_action(Action::SetValue));
+        assert!(!node.supports_action(Action::SetTextSelection));
+        assert!(!node.supports_action(Action::ReplaceSelectedText));
+        assert!(is_private(&scene, 1));
+    }
+
+    #[test]
+    fn active_modal_exposes_only_its_public_subtree() {
+        let make = |id, parent, kind, text: &str, attrs| Node {
+            id,
+            identity: Identity::Position(id as usize),
+            parent,
+            kind,
+            style: Style::from(gleam_ui_bytecode::Style::default()),
+            text: text.into(),
+            placeholder: String::new(),
+            click: None,
+            input: None,
+            render: None,
+            attrs,
+        };
+        let mut scene = Scene {
+            nodes: vec![
+                make(1, None, Kind::Column, "", Attributes::default()),
+                make(
+                    2,
+                    Some(0),
+                    Kind::Button,
+                    "background",
+                    Attributes::default(),
+                ),
+                make(
+                    3,
+                    Some(0),
+                    Kind::Column,
+                    "",
+                    Attributes {
+                        modal: true,
+                        locale: "ar".into(),
+                        ..Attributes::default()
+                    },
+                ),
+                make(
+                    4,
+                    Some(2),
+                    Kind::Column,
+                    "",
+                    Attributes {
+                        a11y_private: true,
+                        ..Attributes::default()
+                    },
+                ),
+                make(
+                    5,
+                    Some(3),
+                    Kind::Text,
+                    "private descendant",
+                    Attributes::default(),
+                ),
+                make(6, Some(2), Kind::Button, "accept", Attributes::default()),
+            ],
+            ..Scene::default()
+        };
+        scene.reindex();
+        let snapshot = build(
+            &scene,
+            &super::super::paint::Painter::default(),
+            "Window",
+            Some(2),
+            Rect::new(0.0, 0.0, 800.0, 500.0),
+            1.0,
+            &mut text::Runs::default(),
+        );
+        let nodes: HashMap<_, _> = snapshot.nodes.into_iter().collect();
+        assert_eq!(
+            snapshot.focus, ROOT,
+            "background focus must not escape the modal"
+        );
+        assert_eq!(nodes[&ROOT].children(), &[SemanticId(3)]);
+        assert_eq!(nodes[&SemanticId(3)].children(), &[SemanticId(6)]);
+        assert_eq!(nodes[&SemanticId(6)].language(), Some("ar"));
+        assert_eq!(
+            nodes[&SemanticId(6)].text_direction(),
+            Some(TextDirection::RightToLeft)
+        );
+        for id in [2, 4, 5] {
+            assert!(!nodes.contains_key(&SemanticId(id)));
+        }
+    }
+}

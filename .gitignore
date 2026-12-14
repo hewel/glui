@@ -1,5 +1,5 @@
 /build/
 /target/
-/app/build/
+/examples/build/
 /packages/*/build/
 /.gleam-ui.*/

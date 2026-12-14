@@ -1,0 +1,222 @@
+use kurbo::{Affine, Point, Rect, Vec2};
+
+use super::{Kind, Node, NodeId, PaintedNode, Painter, Resolved, TextWrap, ValueForText};
+use crate::app::paint::{Shaper, text};
+
+pub(in crate::app::paint) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
+    content_rect_parts(item.rect, &item.style, scale)
+}
+
+pub(in crate::app::paint) fn content_rect_parts(rect: Rect, style: &Resolved, scale: f64) -> Rect {
+    let p = style.padding;
+    let [top, right, bottom, left] = style.border_px(scale as f32).map(f64::from);
+    let x = rect.x0 + f64::from(p.left) * scale + left;
+    let y = rect.y0 + f64::from(p.top) * scale + top;
+    Rect::new(
+        x,
+        y,
+        (rect.x1 - f64::from(p.right) * scale - right).max(x),
+        (rect.y1 - f64::from(p.bottom) * scale - bottom).max(y),
+    )
+}
+
+pub(in crate::app::paint) fn positive(rect: Rect) -> bool {
+    rect.width() > 0.0 && rect.height() > 0.0
+}
+
+pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: f64) -> bool {
+    use kurbo::Shape;
+    let local = item.inverse * point;
+    if item.style.radius != [0.0; 4] {
+        item.rect
+            .to_rounded_rect(item.style.radii(scale))
+            .contains(local)
+    } else {
+        item.rect.contains(local)
+    }
+}
+
+impl Painter {
+    pub(super) fn update_geometry(&mut self) {
+        for index in (0..self.order.len()).rev() {
+            self.refresh_bounds(self.order[index]);
+        }
+        self.update_visible();
+    }
+
+    // Child bounds already include their local transforms. A clipping
+    // container bounds its descendants regardless of their scroll offset.
+    pub(super) fn refresh_bounds(&mut self, id: NodeId) -> bool {
+        let scale = self.viewport.unwrap().1;
+        let item = &self.nodes[&id];
+        let paint_bounds = item.local_paint_bounds(scale);
+        let mut bounds = paint_bounds;
+        if !item.clips {
+            let mut child = item.index + 1;
+            while child < item.subtree_end {
+                let next = &self.nodes[&self.order[child]];
+                bounds = bounds.union(next.subtree_bounds);
+                child = next.subtree_end;
+            }
+        }
+        let bounds = item.local_transform(scale).transform_rect_bbox(bounds);
+        let item = self.nodes.get_mut(&id).unwrap();
+        item.paint_bounds = paint_bounds;
+        if bounds == item.subtree_bounds {
+            return false;
+        }
+        item.subtree_bounds = bounds;
+        true
+    }
+
+    // Offscreen rows do not maintain world geometry on every wheel event.
+    // Focus reveal and captured pointers still need exact unculled coordinates.
+    pub(in crate::app::paint) fn world_transform(&self, item: &PaintedNode) -> Affine {
+        if positive(item.clip) {
+            return item.transform;
+        }
+        let mut transform = item.local_transform(self.viewport.unwrap().1);
+        let mut parent = item.parent;
+        while let Some(id) = parent {
+            let ancestor = &self.nodes[&id];
+            transform = Affine::translate(-ancestor.scroll) * transform;
+            if positive(ancestor.clip) {
+                return ancestor.transform * transform;
+            }
+            transform = ancestor.local_transform(self.viewport.unwrap().1) * transform;
+            parent = ancestor.parent;
+        }
+        transform
+    }
+
+    pub(in crate::app::paint) fn update_visible(&mut self) {
+        let scale = self.viewport.unwrap().1;
+        for id in self.visible.drain(..) {
+            if let Some(item) = self.nodes.get_mut(&id) {
+                item.clip = Rect::ZERO;
+            }
+        }
+        let mut popups = Vec::new();
+        let mut index = 0;
+        while index < self.order.len() {
+            let id = self.order[index];
+            let current = &self.nodes[&id];
+            let (base, clip, clip_parent) =
+                current
+                    .parent
+                    .map_or((Affine::IDENTITY, self.bounds, None), |parent| {
+                        let parent = &self.nodes[&parent];
+                        let clip = if parent.clips {
+                            parent.clip.intersect(parent.visual_rect)
+                        } else {
+                            parent.clip
+                        };
+                        (
+                            parent.transform * Affine::translate(-parent.scroll),
+                            clip,
+                            if parent.clips {
+                                current.parent
+                            } else {
+                                parent.clip_parent
+                            },
+                        )
+                    });
+            if !positive(clip)
+                || !positive(
+                    base.transform_rect_bbox(current.subtree_bounds)
+                        .intersect(clip),
+                )
+            {
+                index = current.subtree_end;
+                continue;
+            }
+            index += 1;
+            if current.popup {
+                popups.push(self.visible.len());
+            }
+            self.visible.push(id);
+            let transform = base * current.local_transform(scale);
+            let item = self.nodes.get_mut(&id).unwrap();
+            item.transform = transform;
+            item.inverse = transform.inverse();
+            item.visual_rect = transform.transform_rect_bbox(item.rect);
+            item.clip = clip;
+            if let Some(slot) = &item.asset {
+                self.assets
+                    .request_resolution(slot, content_rect(item, scale), transform);
+            }
+            item.clip_parent = clip_parent;
+        }
+        // Paint and hit-test floating controls last within their enclosing
+        // clip, opacity group or portal layer. Leave layout and tab order alone.
+        for start in popups.into_iter().rev() {
+            let popup = &self.nodes[&self.visible[start]];
+            let mut scope = popup;
+            while let Some(parent) = scope.parent {
+                scope = &self.nodes[&parent];
+                if scope.clips || scope.style.opacity.is_some() || scope.stacking {
+                    break;
+                }
+            }
+            let tail = &mut self.visible[start..];
+            let len = tail.partition_point(|id| self.nodes[id].index < popup.subtree_end);
+            let end = len
+                + tail[len..]
+                    .iter()
+                    .take_while(|id| {
+                        let next = &self.nodes[id];
+                        next.index < scope.subtree_end && !next.popup
+                    })
+                    .count();
+            tail[..end].rotate_left(len);
+        }
+        self.assets.start_pending();
+    }
+}
+
+impl PaintedNode {
+    pub(super) fn fit_label(&mut self, node: &Node, shaper: &mut Shaper, scale: f64) {
+        let Some(label) = &mut self.label else { return };
+        let content = content_rect_parts(self.rect, &self.style, scale);
+        if !label.needs_fit(content, self.wrap) {
+            return;
+        }
+        let actual_asset = self
+            .asset
+            .as_ref()
+            .is_some_and(|slot| slot.ready().is_some());
+        let value = ValueForText::new(node, actual_asset).map_or("", |v| v.value);
+        // Editable text keeps all its indices even when visually clipped.
+        let mut style = self.style.text;
+        if node.kind == Kind::Input && style.wrap == TextWrap::Truncate {
+            style.wrap = TextWrap::NoWrap;
+        }
+        label.fit(shaper, value, style, scale as f32, content, self.wrap);
+        label.offset = text::frame(
+            label.visible(),
+            content,
+            style,
+            self.wrap,
+            self.multiline,
+            None,
+        );
+    }
+
+    fn local_transform(&self, scale: f64) -> Affine {
+        let style = &self.style;
+        let translation = Vec2::new(
+            f64::from(style.translate.0) * scale,
+            f64::from(style.translate.1) * scale,
+        );
+        let mut transform = Affine::translate(self.location + translation);
+        if style.rotate != 0.0 || style.scale.is_some() {
+            let center = self.rect.center().to_vec2();
+            transform = transform
+                * Affine::translate(center)
+                * Affine::rotate(f64::from(style.rotate).to_radians())
+                * Affine::scale(f64::from(style.scale.unwrap_or(1.0)))
+                * Affine::translate(-center);
+        }
+        transform
+    }
+}

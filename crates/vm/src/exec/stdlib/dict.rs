@@ -1,9 +1,9 @@
 use super::{Execution, Value, error_nil, ok, target};
 use crate::exec::Comparison;
 use anyhow::{Result, bail, ensure};
+use gleam_ui_bytecode::{Native, Program};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use ui_bytecode::{Native, Program};
 
 /// The backing store for Gleam Dict (and, through its Gleam body, Set).
 /// A compressed binary hash trie shares every branch outside the updated path.

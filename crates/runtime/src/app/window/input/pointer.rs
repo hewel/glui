@@ -1,0 +1,810 @@
+use super::super::focus;
+use super::super::pointer::{Drag, Position, Press};
+use super::keyboard::editor;
+use super::{Input, activate, has_handler, prepare, prepare_pointer};
+use crate::app::paint::ScrollbarHit;
+use crate::app::{App, NodeId, Scene};
+use anyhow::{Result, ensure};
+use std::time::Instant;
+use winit::cursor::CursorIcon;
+use winit::event::{
+    ButtonSource, ElementState, FingerId, MouseButton, MouseScrollDelta, PointerKind,
+    PointerSource, TouchPhase, WindowEvent,
+};
+use winit::window::Window;
+
+#[derive(Clone, Copy)]
+pub(super) struct ScrollbarDrag {
+    hit: ScrollbarHit,
+    finger: Option<FingerId>,
+}
+
+impl Input {
+    pub(super) fn pointer_event(
+        &mut self,
+        app: &mut App,
+        window: &dyn Window,
+        event: WindowEvent,
+    ) -> Result<bool> {
+        let changed = match event {
+            WindowEvent::PointerEntered {
+                primary: true,
+                position,
+                ..
+            } => {
+                prepare(app, window, self.active);
+                self.update_hover(app, Some(position), window.scale_factor())?
+            }
+            WindowEvent::PointerMoved {
+                primary: true,
+                position,
+                source,
+                ..
+            } => {
+                prepare(app, window, self.active);
+                let finger = match source {
+                    PointerSource::Touch { finger_id, .. } => Some(finger_id),
+                    _ => None,
+                };
+                let changed = self.pointer_move(app, position, window.scale_factor(), finger)?;
+                // No handlers ran and no button capture needs reconciliation. In
+                // particular, don't sync the focused editor on every mouse sample.
+                if !changed && self.pointer.pressed.is_empty() && self.scrollbar_drag.is_none() {
+                    self.sync_cursor(app, window);
+                    return Ok(false);
+                }
+                changed
+            }
+            WindowEvent::PointerLeft {
+                primary: true,
+                position,
+                kind,
+                ..
+            } => {
+                let scale = window.scale_factor();
+                let mut changed = self.update_hover(app, None, scale)?;
+                if let PointerKind::Touch(finger) = kind {
+                    // Normal touch release is sent before PointerLeft. If the
+                    // capture remains, the backend cancelled this finger.
+                    if self
+                        .scrollbar_drag
+                        .is_some_and(|d| d.finger == Some(finger))
+                    {
+                        self.clear_scrollbar(app);
+                        changed = true;
+                    }
+                    if let Some(mut press) = self.pointer.release(MouseButton::Left, Some(finger)) {
+                        press.point = position.unwrap_or(press.point);
+                        cancel_press(app, press, scale)?;
+                        self.pointer.reset_click();
+                        changed = true;
+                    }
+                } else {
+                    // Mouse leaving does not end its native button grab.
+                    for press in self
+                        .pointer
+                        .pressed
+                        .iter_mut()
+                        .filter(|press| press.finger.is_none())
+                    {
+                        press.point = position.unwrap_or(press.point);
+                        changed |= set_drop_target(app, press, None, scale)?;
+                    }
+                }
+                changed
+            }
+            WindowEvent::PointerButton {
+                primary: true,
+                button,
+                position,
+                state,
+                ..
+            } => {
+                let Some((button, finger)) = pointer_button_id(button) else {
+                    return Ok(false);
+                };
+                if state == ElementState::Pressed {
+                    app.painter.set_focus_visible(false);
+                }
+                prepare(app, window, self.active);
+                self.pointer_button(app, Some(window), button, position, state, finger)?
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                prepare(app, window, self.active);
+                self.wheel(app, delta, window.scale_factor())?
+            }
+            WindowEvent::PinchGesture {
+                delta,
+                phase: TouchPhase::Started | TouchPhase::Moved,
+                ..
+            } if delta.is_finite() && delta != 0.0 => {
+                prepare(app, window, self.active);
+                let id = self
+                    .pointer
+                    .position
+                    .and_then(|position| Self::pointer_target(app, position))
+                    .or(app.focused);
+                if let Some(id) = id
+                    && has_handler(&app.scene, id, "zoom")
+                {
+                    let step = (delta * 100.0).round().clamp(-375.0, 375.0) as i64;
+                    let step = if delta > 0.0 {
+                        step.max(1)
+                    } else {
+                        step.min(-1)
+                    };
+                    app.dispatch(id, "zoom", &step.to_string())?;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => return Ok(false),
+        };
+        self.finish_event(app, window, changed)
+    }
+
+    pub(super) fn sync_cursor(&mut self, app: &App, window: &dyn Window) {
+        let icon = if self.scrollbar_hover.is_some() || self.scrollbar_drag.is_some() {
+            CursorIcon::Default
+        } else {
+            self.pointer.cursor(&app.scene)
+        };
+        if icon != self.cursor {
+            window.set_cursor(icon.into());
+            self.cursor = icon;
+        }
+    }
+
+    fn raw_target(app: &App, position: Position) -> Option<NodeId> {
+        app.painter
+            .hit_node(position.x, position.y)
+            .filter(|&id| !app.scene.blocked(id))
+    }
+
+    fn pointer_target(app: &App, position: Position) -> Option<NodeId> {
+        Self::raw_target(app, position).map(|id| Self::event_target(&app.scene, id))
+    }
+
+    fn event_target(scene: &Scene, id: NodeId) -> NodeId {
+        // A label or decoration within a control moves with the control's hit area.
+        // Use the control's own origin, not the origin of that incidental child.
+        focus::ancestors(scene, id)
+            .find(|node| {
+                node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
+            })
+            .map_or(id, |node| node.id)
+    }
+
+    pub(super) fn clear_scrollbar(&mut self, app: &mut App) {
+        self.scrollbar_drag = None;
+        self.scrollbar_hover = None;
+        app.painter.scrollbar_highlight = None;
+    }
+
+    pub(super) fn hit_hover(&mut self, app: &mut App, position: Option<Position>) {
+        self.pointer.position = position;
+        let bar = self.scrollbar_drag.map(|d| d.hit).or_else(|| {
+            let point = position?;
+            app.painter.hit_scrollbar(&app.scene, point.x, point.y)
+        });
+        self.scrollbar_hover = bar.map(|hit| (hit.node, hit.vertical));
+        app.painter.scrollbar_highlight = self.scrollbar_hover;
+        self.pointer.hit = position
+            .filter(|_| bar.is_none())
+            .and_then(|point| Self::raw_target(app, point));
+        self.pointer.hover = self
+            .pointer
+            .hit
+            .map(|id| Self::event_target(&app.scene, id));
+        app.hovered = self.pointer.hover;
+    }
+
+    pub(super) fn update_hover(
+        &mut self,
+        app: &mut App,
+        position: Option<Position>,
+        scale: f64,
+    ) -> Result<bool> {
+        self.silent_hover = false;
+        let last = self.pointer.position;
+        let old = self.pointer.hover;
+        let previous_bar = self.scrollbar_hover;
+        self.hit_hover(app, position);
+        let next = self.pointer.hover;
+        let bar_changed = previous_bar != self.scrollbar_hover;
+        if next == old {
+            return Ok(bar_changed);
+        }
+        let mut changed = bar_changed
+            || app.tools.inspecting_hover()
+            || app.painter.scrollbar_owner(old) != app.painter.scrollbar_owner(next)
+            || old.is_some_and(|id| app.painter.hover_affects_paint(id))
+            || next.is_some_and(|id| app.painter.hover_affects_paint(id));
+        if let Some(id) = old
+            && let Some(point) = position.or(last)
+            && has_handler(&app.scene, id, "pointer_leave")
+        {
+            app.dispatch(id, "pointer_leave", &pointer_data(app, id, point, scale))?;
+            changed = true;
+        }
+        // The leave handler may have changed the receiving subtree.
+        if let Some((id, point)) = next.zip(position)
+            && has_handler(&app.scene, id, "pointer_enter")
+        {
+            app.dispatch(id, "pointer_enter", &pointer_data(app, id, point, scale))?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn pointer_move(
+        &mut self,
+        app: &mut App,
+        position: Position,
+        scale: f64,
+        finger: Option<FingerId>,
+    ) -> Result<bool> {
+        if let Some(drag) = self.scrollbar_drag {
+            if drag.finger == finger {
+                self.pointer.position = Some(position);
+                self.reveal = false;
+                app.painter.drag_scrollbar(drag.hit, position.x, position.y);
+            }
+            return Ok(true);
+        }
+        let mut changed = self.update_hover(app, Some(position), scale)?;
+        if self.pointer.pressed.is_empty() {
+            if let Some(id) = self.pointer.hover
+                && has_handler(&app.scene, id, "pointer_move")
+            {
+                app.dispatch(id, "pointer_move", &pointer_data(app, id, position, scale))?;
+                changed = true;
+            }
+            return Ok(changed);
+        }
+        let mut last_target = None;
+        let mut prevented = false;
+        for press in self
+            .pointer
+            .pressed
+            .iter_mut()
+            .filter(|press| press.finger == finger)
+        {
+            press.point = position;
+            if press_blocked(app, press) {
+                continue;
+            }
+            if last_target != Some(press.target) {
+                changed |= focus::ancestors(&app.scene, press.target).any(|node| {
+                    node.input.is_some()
+                        || node.attrs.drag_source
+                        || node.attrs.handlers.iter().any(|handler| {
+                            matches!(
+                                handler.name.as_str(),
+                                "pointer_move" | "drag" | "drag_start"
+                            )
+                        })
+                });
+                prevented = dispatch_pointer(app, press.target, "pointer_move", position, scale)?;
+                last_target = Some(press.target);
+            }
+            if prevented || press_blocked(app, press) {
+                continue;
+            }
+            if update_drag(app, press, scale)?
+                && press.default
+                && app.focused == Some(press.target)
+                && let Some(byte) = app
+                    .painter
+                    .text_position(press.target, position.x, position.y)
+                && let Some((editor, _)) = editor(&mut self.editors, app, press.target)
+            {
+                editor.place(byte, true);
+                let (anchor, caret) = editor.selection();
+                app.painter.set_selection(press.target, anchor, caret);
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn pointer_button(
+        &mut self,
+        app: &mut App,
+        window: Option<&dyn Window>,
+        button: MouseButton,
+        position: Position,
+        state: ElementState,
+        finger: Option<FingerId>,
+    ) -> Result<bool> {
+        let scale = window.map_or(1.0, |window| window.scale_factor());
+        let physical_button = button;
+        let button = if cfg!(target_os = "macos")
+            && finger.is_none()
+            && button == MouseButton::Left
+            && self.modifiers.control_key()
+        {
+            MouseButton::Right
+        } else {
+            button
+        };
+        if physical_button == MouseButton::Left
+            && state == ElementState::Released
+            && self.scrollbar_drag.is_some_and(|d| d.finger == finger)
+        {
+            self.scrollbar_drag = None;
+            self.update_hover(app, Some(position), scale)?;
+            return Ok(true);
+        }
+        if button == MouseButton::Left
+            && state == ElementState::Pressed
+            && let Some(hit) = app
+                .painter
+                .hit_scrollbar(&app.scene, position.x, position.y)
+        {
+            self.pointer.reset_click();
+            self.scrollbar_drag = Some(ScrollbarDrag { hit, finger });
+            self.reveal = false;
+            if !hit.on_thumb {
+                app.painter.drag_scrollbar(hit, position.x, position.y);
+            }
+            self.update_hover(app, Some(position), scale)?;
+            return Ok(true);
+        }
+        let mut changed = self.update_hover(app, Some(position), scale)?;
+        let previous = (app.pressed, app.focused);
+        let hit = self.pointer.hover;
+        if state == ElementState::Pressed {
+            if button != MouseButton::Left {
+                self.pointer.reset_click();
+            }
+            if let Some(target) = hit {
+                changed |= has_handler(&app.scene, target, "pointer_down")
+                    || app
+                        .scene
+                        .node(target)
+                        .is_some_and(|node| node.input.is_some());
+                let drag_target = focus::ancestors(&app.scene, target)
+                    .find(|node| {
+                        node.attrs.handlers.iter().any(|handler| {
+                            matches!(
+                                handler.name.as_str(),
+                                "drag_start" | "drag" | "drag_end" | "drag_cancel"
+                            )
+                        })
+                    })
+                    .map_or(target, |node| node.id);
+                let mut press = Press::new(
+                    physical_button,
+                    finger,
+                    target,
+                    drag_target,
+                    position,
+                    local(app, drag_target, position, scale),
+                );
+                press.button = button;
+                press.default = !dispatch_pointer(app, target, "pointer_down", position, scale)?;
+                if !press.default {
+                    press.drag = Drag::Prevented;
+                }
+                if !press_blocked(app, &press) {
+                    if press.default && button == MouseButton::Left {
+                        if let Some(id) = focus::pointer_focus(&app.scene, target) {
+                            if let Some(window) = window
+                                && self.ime.field == Some(id)
+                                && app.painter.is_composing()
+                            {
+                                self.ime.reset(app, window);
+                            }
+                            self.request_focus(app, Some(id));
+                            prepare_pointer(app, window, self.active);
+                            if let Some(byte) =
+                                app.painter.text_position(id, position.x, position.y)
+                            {
+                                let extend = self.modifiers.shift_key();
+                                self.edit(app, id, |editor, _| {
+                                    editor.place(byte, extend);
+                                    false
+                                })?;
+                            }
+                        } else if !focus::ancestors(&app.scene, target).any(|node| {
+                            (node.attrs.tab_index < 0 && node.attrs.tab_index != i32::MIN)
+                                || node.attrs.modal
+                        }) {
+                            self.request_focus(app, None);
+                        }
+                    }
+                    self.pointer.press(press);
+                }
+            } else if button == MouseButton::Left
+                && app.scene.modal.is_none()
+                && app.painter.hit_node(position.x, position.y).is_none()
+            {
+                self.request_focus(app, None);
+                self.pointer.reset_click();
+            }
+        } else if let Some(mut press) = self.pointer.release(physical_button, finger) {
+            let button = press.button;
+            changed |= focus::ancestors(&app.scene, press.target).any(|node| {
+                node.click.is_some() || node.input.is_some() || !node.attrs.handlers.is_empty()
+            });
+            let moved_since_event = press.point != position;
+            press.point = position;
+            if !press_blocked(app, &press) {
+                if moved_since_event {
+                    update_drag(app, &mut press, scale)?;
+                }
+                let prevented = dispatch_pointer(app, press.target, "pointer_up", position, scale)?;
+                if prevented || press_blocked(app, &press) {
+                    finish_drag(app, &mut press, scale, true)?;
+                } else if press.drag == Drag::Started {
+                    prepare_pointer(app, window, self.active);
+                    finish_drag(app, &mut press, scale, false)?;
+                }
+                if press.default
+                    && press.drag == Drag::Pending
+                    && !press.moved(position, scale)
+                    && !prevented
+                    && hit == Some(press.target)
+                    && !app.scene.blocked(press.target)
+                {
+                    match button {
+                        MouseButton::Left => {
+                            let id = press.target;
+                            let double =
+                                self.pointer
+                                    .double_click(id, position, scale, Instant::now());
+                            let data = pointer_data(app, id, position, scale);
+                            activate(app, id, "click", &data)?;
+                            if double
+                                && !app.scene.blocked(id)
+                                && !app.dispatch(id, "double_click", &data)?
+                            {
+                                prepare_pointer(app, window, self.active);
+                                if let Some(byte) =
+                                    app.painter.text_position(id, position.x, position.y)
+                                {
+                                    self.edit(app, id, |editor, _| {
+                                        editor.select_word(byte);
+                                        false
+                                    })?;
+                                }
+                            }
+                        }
+                        MouseButton::Right => {
+                            context_menu(app, press.target, position, scale)?;
+                        }
+                        _ => {
+                            dispatch_pointer(app, press.target, "aux_click", position, scale)?;
+                        }
+                    }
+                } else if button == MouseButton::Left {
+                    self.pointer.reset_click();
+                }
+            } else {
+                cancel_press(app, press, scale)?;
+            }
+        }
+        self.update_pressed(app);
+        Ok(changed || previous != (app.pressed, app.focused))
+    }
+
+    pub(super) fn reconcile_pointer(&mut self, app: &mut App, scale: f64) -> Result<bool> {
+        let mut changed = false;
+        if self
+            .scrollbar_drag
+            .is_some_and(|d| app.scene.blocked(d.hit.node))
+        {
+            self.clear_scrollbar(app);
+            changed = true;
+        }
+        let mut index = 0;
+        while index < self.pointer.pressed.len() {
+            let press = &mut self.pointer.pressed[index];
+            if press_blocked(app, press) {
+                let press = self.pointer.pressed.remove(index);
+                cancel_press(app, press, scale)?;
+                self.pointer.reset_click();
+                changed = true;
+            } else {
+                if press.drop_target.is_some_and(|id| app.scene.blocked(id)) {
+                    changed |= set_drop_target(app, press, None, scale)?;
+                }
+                index += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn cancel_pointer(&mut self, app: &mut App, scale: f64) -> Result<()> {
+        self.clear_scrollbar(app);
+        let mut pressed = std::mem::take(&mut self.pointer.pressed);
+        self.pointer.reset_click();
+        self.update_pressed(app);
+        for press in pressed.drain(..) {
+            cancel_press(app, press, scale)?;
+        }
+        self.pointer.pressed = pressed;
+        Ok(())
+    }
+
+    pub(super) fn update_pressed(&self, app: &mut App) {
+        let press = self
+            .pointer
+            .pressed
+            .iter()
+            .find(|press| press.button == MouseButton::Left && press.default);
+        // Capture drives gestures and dispatch even when there is no pressed style.
+        let target = press.and_then(|press| {
+            if press.drag == Drag::Started && has_handler(&app.scene, press.drag_target, "drag") {
+                Some(press.drag_target)
+            } else {
+                app.hovered.filter(|&id| id == press.target)
+            }
+        });
+        app.pressed = app.painter.set_pressed(&app.scene, target);
+    }
+
+    fn wheel(&mut self, app: &mut App, delta: MouseScrollDelta, scale: f64) -> Result<bool> {
+        let Some(point) = self.pointer.position else {
+            return Ok(false);
+        };
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => {
+                (f64::from(x) * 40.0 * scale, f64::from(y) * 40.0 * scale)
+            }
+            MouseScrollDelta::PixelDelta(point) => (point.x, point.y),
+            _ => return Ok(false),
+        };
+        let Some(id) = Self::pointer_target(app, point) else {
+            return Ok(false);
+        };
+        let handler = has_handler(&app.scene, id, "wheel");
+        if handler
+            && app.dispatch(
+                id,
+                "wheel",
+                &format!("{},{}", logical(-dx, scale), logical(-dy, scale)),
+            )?
+        {
+            return Ok(true);
+        }
+        let moved = app.painter.scroll_xy_at(point.x, point.y, -dx, -dy);
+        if moved {
+            self.reveal = false;
+            self.update_hover(app, Some(point), scale)?;
+        }
+        Ok(handler || moved)
+    }
+}
+
+/// Drive the same captured path as a native drag without a window for smoke scenarios.
+pub(crate) fn drag(app: &mut App, from: NodeId, to: NodeId, cancelled: bool) -> Result<()> {
+    let mut input = Input {
+        active: true,
+        ..Input::default()
+    };
+    prepare_pointer(app, None, true);
+    let (x, y) = app.painter.center(from);
+    let start = Position::new(x, y);
+    let is_over = |app: &App, id, point| {
+        Input::raw_target(app, point)
+            .is_some_and(|hit| focus::ancestors(&app.scene, hit).any(|node| node.id == id))
+    };
+    ensure!(
+        is_over(app, from, start),
+        "drag source is not visible and hittable"
+    );
+    input.pointer_button(
+        app,
+        None,
+        MouseButton::Left,
+        start,
+        ElementState::Pressed,
+        None,
+    )?;
+    prepare_pointer(app, None, true);
+    let (x, y) = app.painter.center(to);
+    let end = Position::new(x, y);
+    ensure!(
+        is_over(app, to, end),
+        "drag destination is not visible and hittable"
+    );
+    input.pointer_move(app, end, 1.0, None)?;
+    ensure!(
+        input
+            .pointer
+            .pressed
+            .iter()
+            .any(|press| press.drag == Drag::Started),
+        "drag did not start (source and destination must be more than 4 px apart)"
+    );
+    if cancelled {
+        input.cancel_pointer(app, 1.0)?;
+    } else {
+        input.pointer_button(
+            app,
+            None,
+            MouseButton::Left,
+            end,
+            ElementState::Released,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn local(app: &App, id: NodeId, point: Position, scale: f64) -> (f64, f64) {
+    app.painter
+        .local_position(id, point.x, point.y)
+        .unwrap_or((point.x / scale, point.y / scale))
+}
+
+pub(super) fn pointer_data(app: &App, id: NodeId, point: Position, scale: f64) -> String {
+    let (x, y) = local(app, id, point, scale);
+    format!("{x},{y}")
+}
+
+fn dispatch_pointer(
+    app: &mut App,
+    id: NodeId,
+    name: &str,
+    point: Position,
+    scale: f64,
+) -> Result<bool> {
+    if !has_handler(&app.scene, id, name) {
+        return Ok(false);
+    }
+    app.dispatch(id, name, &pointer_data(app, id, point, scale))
+}
+
+pub(super) fn pointer_button_id(button: ButtonSource) -> Option<(MouseButton, Option<FingerId>)> {
+    let finger = match &button {
+        ButtonSource::Touch { finger_id, .. } => Some(*finger_id),
+        _ => None,
+    };
+    Some((button.mouse_button()?, finger))
+}
+
+fn logical(physical: f64, scale: f64) -> i64 {
+    (physical / scale).round() as i64
+}
+
+pub(super) fn context_menu(app: &mut App, id: NodeId, point: Position, scale: f64) -> Result<()> {
+    if has_handler(&app.scene, id, "context_menu") {
+        app.dispatch(
+            id,
+            "context_menu",
+            &format!("{},{}", logical(point.x, scale), logical(point.y, scale)),
+        )?;
+    }
+    Ok(())
+}
+
+fn press_blocked(app: &App, press: &Press) -> bool {
+    app.scene.blocked(press.target)
+        || (press.drag_target != press.target && app.scene.blocked(press.drag_target))
+}
+
+fn dispatch_drag(
+    app: &mut App,
+    id: NodeId,
+    name: &str,
+    press: &Press,
+    scale: f64,
+    drop: bool,
+) -> Result<bool> {
+    if !has_handler(&app.scene, id, name) {
+        return Ok(false);
+    }
+    let (x, y) = local(app, id, press.point, scale);
+    let dx = logical(press.point.x - press.start.x, scale);
+    let dy = logical(press.point.y - press.start.y, scale);
+    let (ox, oy) = press.origin;
+    let mut data = format!(
+        "{},{},{dx},{dy},{},{}",
+        x.round() as i64,
+        y.round() as i64,
+        ox.round() as i64,
+        oy.round() as i64
+    );
+    if drop {
+        data.push(',');
+        if let Some(node) = app.scene.node(press.drag_target) {
+            data.push_str(&node.attrs.id);
+        }
+    }
+    app.dispatch(id, name, &data)
+}
+
+fn drop_target(app: &App, press: &Press) -> Option<NodeId> {
+    if !app.scene.node(press.drag_target)?.attrs.drag_source {
+        return None;
+    }
+    let hit = Input::raw_target(app, press.point)?;
+    let mut target = None;
+    for node in focus::ancestors(&app.scene, hit) {
+        if node.id == press.drag_target {
+            return None;
+        }
+        if target.is_none()
+            && node
+                .attrs
+                .handlers
+                .iter()
+                .any(|handler| handler.name == "drop")
+        {
+            target = Some(node.id);
+        }
+    }
+    target.filter(|&id| !app.scene.blocked(id))
+}
+
+fn set_drop_target(
+    app: &mut App,
+    press: &mut Press,
+    next: Option<NodeId>,
+    scale: f64,
+) -> Result<bool> {
+    if press.drop_target == next {
+        return Ok(false);
+    }
+    if let Some(old) = press.drop_target.take() {
+        dispatch_drag(app, old, "drop_leave", press, scale, true)?;
+    }
+    if let Some(id) = next.filter(|&id| !app.scene.blocked(id)) {
+        press.drop_target = Some(id);
+        dispatch_drag(app, id, "drop_enter", press, scale, true)?;
+    }
+    Ok(true)
+}
+
+// True means the default text selection can follow this motion.
+fn update_drag(app: &mut App, press: &mut Press, scale: f64) -> Result<bool> {
+    if press.button != MouseButton::Left {
+        return Ok(false);
+    }
+    if press.drag == Drag::Pending && press.moved(press.point, scale) {
+        let prevented = dispatch_drag(app, press.drag_target, "drag_start", press, scale, false)?;
+        press.drag = if prevented && !press_blocked(app, press) {
+            Drag::Prevented
+        } else {
+            Drag::Started
+        };
+    }
+    if press.drag != Drag::Started || press_blocked(app, press) {
+        return Ok(false);
+    }
+    let prevented = dispatch_drag(app, press.drag_target, "drag", press, scale, false)?;
+    let next = (!press_blocked(app, press))
+        .then(|| drop_target(app, press))
+        .flatten();
+    set_drop_target(app, press, next, scale)?;
+    Ok(!prevented)
+}
+
+fn finish_drag(app: &mut App, press: &mut Press, scale: f64, cancelled: bool) -> Result<()> {
+    if press.drag != Drag::Started {
+        return Ok(());
+    }
+    let next = if cancelled {
+        None
+    } else {
+        drop_target(app, press)
+    };
+    set_drop_target(app, press, next, scale)?;
+    let cancelled = cancelled || press_blocked(app, press);
+    if cancelled {
+        set_drop_target(app, press, None, scale)?;
+    } else if let Some(id) = press.drop_target.take() {
+        dispatch_drag(app, id, "drop", press, scale, true)?;
+    }
+    let event = if cancelled { "drag_cancel" } else { "drag_end" };
+    dispatch_drag(app, press.drag_target, event, press, scale, false)?;
+    Ok(())
+}
+
+fn cancel_press(app: &mut App, mut press: Press, scale: f64) -> Result<()> {
+    dispatch_pointer(app, press.target, "pointer_cancel", press.point, scale)?;
+    finish_drag(app, &mut press, scale, true)
+}

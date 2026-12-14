@@ -3,13 +3,13 @@ use crate::{
     ast::{TypedCustomType, TypedFunction},
     type_::{Type, collapse_links},
 };
+use gleam_ui_bytecode::Symbols;
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
-use ui_bytecode::Symbols;
 
 pub(super) fn permissions(entry: &Module) -> Result<Vec<String>> {
     let Some(decl) = entry

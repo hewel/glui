@@ -1,7 +1,7 @@
 use super::{Execution, Registers, read, target};
 use crate::Value;
 use anyhow::{Result, ensure};
-use ui_bytecode::{Native, Program, Reg};
+use gleam_ui_bytecode::{Native, Program, Reg};
 
 mod bits;
 mod dict;

@@ -1,0 +1,480 @@
+use std::{
+    cell::Cell,
+    collections::{HashSet, VecDeque},
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, bail, ensure};
+use gleam_ui_vm::Value;
+
+use super::workers::{self, Cancellation, Error, Http, Outcome, Pending, Reply, Request, Task};
+use super::{
+    Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, Permissions, WORKER_POLL, database,
+    markdown, platform, saturating_add, variant,
+};
+
+pub(super) struct Budget {
+    pub(super) nodes: Cell<usize>,
+    pub(super) bytes: Cell<usize>,
+}
+
+impl Budget {
+    fn charge(&self, bytes: usize) -> Outcome<()> {
+        let remaining = self
+            .bytes
+            .get()
+            .checked_sub(bytes)
+            .ok_or_else(|| Error::InvalidRequest("effect payload budget exceeded".into()))?;
+        self.bytes.set(remaining);
+        Ok(())
+    }
+}
+
+pub(super) enum Job {
+    Done,
+    Batch(Vec<Job>),
+    Sequence(VecDeque<Job>),
+    Named(String, Box<Job>),
+    Scoped(Arc<Cancellation>, Box<Job>),
+    Cancel(String),
+    Focus(String),
+    Window(String, String),
+    Send(Value),
+    After(Duration, Value),
+    Timer(Instant, Value),
+    Post(Task, Value),
+    Waiting(Pending, Value),
+    Request(Request, Value, Option<Instant>),
+    Http(Http, Value, Instant),
+    Respond(Outcome<Reply>, Value),
+}
+
+impl Job {
+    pub(super) fn decode(
+        value: &Value,
+        depth: usize,
+        budget: &Budget,
+        permissions: Permissions,
+    ) -> Result<Self> {
+        let nodes = budget.nodes.get();
+        ensure!(
+            depth < MAX_DEPTH && nodes != 0,
+            "effect tree exceeds the size limit"
+        );
+        budget.nodes.set(nodes - 1);
+        let (tag, fields) = variant(value)?;
+        let text = |v: &Value| -> Result<String> {
+            let value = v.text()?;
+            ensure!(
+                value.len() <= MAX_EVENT_DATA,
+                "effect identifier or window payload exceeds the size limit"
+            );
+            budget
+                .charge(value.len())
+                .map_err(|_| anyhow::anyhow!("effect payload budget exceeded"))?;
+            Ok(value.to_owned())
+        };
+        let callback = |v: &Value| {
+            ensure!(
+                matches!(v, Value::Closure(_)),
+                "expected an effect callback"
+            );
+            Ok(v.clone())
+        };
+        let post = |task: Outcome<Task>, then: &Value| -> Result<Self> {
+            let then = callback(then)?;
+            Ok(
+                match task.and_then(|task| {
+                    if task
+                        .permission()
+                        .is_some_and(|name| !permissions.allows(name))
+                    {
+                        return Err(Error::PermissionDenied);
+                    }
+                    budget.charge(task.reply_budget())?;
+                    Ok(task)
+                }) {
+                    Ok(task) => Self::Post(task, then),
+                    Err(error) => Self::Respond(Err(error), then),
+                },
+            )
+        };
+        let path = |v| limited(v, 4096, Error::InvalidPath, budget);
+        let input = |v, max| {
+            limited(
+                v,
+                max,
+                Error::InvalidRequest("effect input exceeds the size limit".into()),
+                budget,
+            )
+        };
+        Ok(match (tag, fields) {
+            (0, []) => Self::Done,
+            (1, [children]) => Self::Batch(
+                children
+                    .list_iter()?
+                    .map(|child| Self::decode(child, depth + 1, budget, permissions))
+                    .collect::<Result<_>>()?,
+            ),
+            (2, [children]) => Self::Sequence(
+                children
+                    .list_iter()?
+                    .map(|child| Self::decode(child, depth + 1, budget, permissions))
+                    .collect::<Result<_>>()?,
+            ),
+            (3, [key, child]) => Self::Named(
+                text(key)?,
+                Box::new(Self::decode(child, depth + 1, budget, permissions)?),
+            ),
+            (4, [key]) => Self::Cancel(text(key)?),
+            (5, [message]) => Self::Send(message.clone()),
+            (6, [ms, message]) => Self::After(
+                Duration::from_millis(ms.int()?.max(0) as u64),
+                message.clone(),
+            ),
+            (7, [id]) => Self::Focus(text(id)?),
+            (8, [request, then]) => {
+                let then = callback(then)?;
+                if !permissions.allows("network") {
+                    return Ok(Self::Respond(Err(Error::PermissionDenied), then));
+                }
+                match decode_request(request, budget).and_then(|request| {
+                    budget.charge(workers::MAX_HTTP_BODY + MAX_EVENT_DATA)?;
+                    Ok(request)
+                }) {
+                    Ok(request) => Self::Request(request, then, None),
+                    Err(error) => Self::Respond(Err(error), then),
+                }
+            }
+            (9 | 12, [name, then]) => {
+                post(path(name).map(|name| Task::Read(tag == 9, name)), then)?
+            }
+            (10 | 13, [name, body, then]) => post(
+                (|| Ok(Task::Write(tag == 10, path(name)?, input(body, MAX_TEXT)?)))(),
+                then,
+            )?,
+            (11 | 14, [name, then]) => {
+                post(path(name).map(|name| Task::Remove(tag == 11, name)), then)?
+            }
+            (15, [then]) => post(Ok(Task::ReadClipboard), then)?,
+            (16, [body, then]) => post(
+                input(body, workers::MAX_CLIPBOARD).map(Task::WriteClipboard),
+                then,
+            )?,
+            (17, [command, data]) => Self::Window(text(command)?, text(data)?),
+            (18, [name, then]) => post(path(name).map(Task::ListFiles), then)?,
+            (19, [name, body, then]) => post(
+                (|| Ok(Task::CreateFile(path(name)?, input(body, MAX_TEXT)?)))(),
+                then,
+            )?,
+            (20, [name, then]) => post(path(name).map(Task::MakeDirectory), then)?,
+            (21, [name, then]) => post(path(name).map(Task::RemoveDirectory), then)?,
+            (22 | 23, [name, sql, params, then]) => post(
+                (|| {
+                    Ok(Task::Database(database::Command {
+                        name: limited(name, 255, Error::InvalidPath, budget)?,
+                        sql: input(sql, database::MAX_SQL)?,
+                        params: database::params(params, |bytes| budget.charge(bytes))?,
+                        operation: if tag == 22 {
+                            database::Operation::Execute
+                        } else {
+                            database::Operation::Query
+                        },
+                    }))
+                })(),
+                then,
+            )?,
+            (24, [name, sql, offset, limit, then]) => {
+                let (offset, limit) = (offset.int()?, limit.int()?);
+                post(
+                    (|| {
+                        Ok(Task::Database(database::Command {
+                            name: limited(name, 255, Error::InvalidPath, budget)?,
+                            sql: input(sql, database::MAX_SQL)?,
+                            params: Vec::new(),
+                            operation: database::Operation::Page { offset, limit },
+                        }))
+                    })(),
+                    then,
+                )?
+            }
+            (25, [title, body, then]) => post(
+                (|| {
+                    Ok(Task::Platform(platform::Command::Notify(
+                        input(title, 256)?,
+                        input(body, 4096)?,
+                    )))
+                })(),
+                then,
+            )?,
+            (26, [then]) => post(Ok(Task::Platform(platform::Command::PickFile)), then)?,
+            (27, [url, then]) => post(
+                input(url, 8192).map(|url| Task::Platform(platform::Command::OpenLink(url))),
+                then,
+            )?,
+            (28, [source, then]) => post(
+                input(source, 128 * 1024).map(|source| {
+                    Task::Compute(workers::Module::register(
+                        source,
+                        |text| markdown::parse(&text),
+                        Reply::Text,
+                        1024 * 1024,
+                    ))
+                }),
+                then,
+            )?,
+            _ => bail!("invalid Effect constructor {tag}/{}", fields.len()),
+        })
+    }
+
+    pub(super) fn starts_pending<'a>(
+        &'a self,
+        canceled_keys: &mut Vec<&'a str>,
+        credit: bool,
+    ) -> bool {
+        match self {
+            Self::Done | Self::Focus(_) | Self::Window(..) => false,
+            Self::Cancel(key) => {
+                if credit {
+                    canceled_keys.push(key);
+                }
+                false
+            }
+            Self::Named(key, child) => {
+                if credit {
+                    canceled_keys.push(key);
+                }
+                // A named child may cancel its own scope, suppressing later
+                // descendants. Do not count their capacity as reclaimed.
+                child.starts_pending(canceled_keys, false)
+            }
+            Self::Batch(children) => children.iter().fold(false, |pending, child| {
+                child.starts_pending(canceled_keys, credit) || pending
+            }),
+            Self::Sequence(children) => children
+                .iter()
+                .any(|child| child.starts_pending(canceled_keys, credit)),
+            _ => true,
+        }
+    }
+
+    pub(super) fn done_after_cancel(&self, scopes: &HashSet<*const Cancellation>) -> bool {
+        match self {
+            Self::Scoped(scope, child) => {
+                scope.cancelled()
+                    || scopes.contains(&Arc::as_ptr(scope))
+                    || child.done_after_cancel(scopes)
+            }
+            Self::Batch(children) => children.iter().all(|child| child.done_after_cancel(scopes)),
+            Self::Sequence(children) => {
+                children.iter().all(|child| child.done_after_cancel(scopes))
+            }
+            _ => self.done(),
+        }
+    }
+
+    pub(super) fn done(&self) -> bool {
+        match self {
+            Self::Done => true,
+            Self::Scoped(scope, child) => scope.cancelled() || child.done(),
+            Self::Batch(children) => children.iter().all(Self::done),
+            Self::Sequence(children) => children.iter().all(Self::done),
+            _ => false,
+        }
+    }
+
+    pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
+        match self {
+            Self::Done => None,
+            Self::Batch(children) => children.iter().filter_map(|job| job.deadline(now)).min(),
+            Self::Sequence(children) => children.iter().find_map(|job| job.deadline(now)),
+            Self::Scoped(scope, job) if !scope.cancelled() => job.deadline(now),
+            Self::Scoped(..) => Some(now),
+            Self::Timer(at, _) => Some(*at),
+            Self::Waiting(..) => Some(now + WORKER_POLL),
+            Self::Http(_, _, until) | Self::Request(_, _, Some(until)) => {
+                Some((*until).min(now + WORKER_POLL))
+            }
+            _ => Some(now),
+        }
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        actions: &mut Actions,
+        now: Instant,
+        scope: Option<&Arc<Cancellation>>,
+    ) {
+        if workers::cancelled(scope) {
+            *self = Self::Done;
+            return;
+        }
+        match self {
+            Self::Batch(children) => {
+                for child in children.iter_mut() {
+                    child.prepare(actions, now, scope);
+                }
+                children.retain(|job| !job.done());
+                return;
+            }
+            Self::Sequence(children) => {
+                while let Some(child) = children.front_mut() {
+                    child.prepare(actions, now, scope);
+                    if !child.done() {
+                        break;
+                    }
+                    children.pop_front();
+                }
+                return;
+            }
+            Self::Scoped(scope, child) => {
+                child.prepare(actions, now, Some(scope));
+                return;
+            }
+            Self::Named(..)
+            | Self::Cancel(_)
+            | Self::Focus(_)
+            | Self::Window(..)
+            | Self::After(..)
+            | Self::Post(..)
+            | Self::Request(..) => (),
+            _ => return,
+        }
+        *self = match std::mem::replace(self, Self::Done) {
+            Self::Named(key, mut child) => {
+                let scope = Cancellation::new(scope);
+                actions.cancel(&key);
+                actions.named.insert(key, Arc::downgrade(&scope));
+                child.prepare(actions, now, Some(&scope));
+                Self::Scoped(scope, child)
+            }
+            Self::Cancel(key) => {
+                actions.cancel(&key);
+                Self::Done
+            }
+            Self::Focus(id) => {
+                actions.focus = Some(id);
+                Self::Done
+            }
+            Self::Window(command, data) => {
+                actions.window(command, data, scope);
+                Self::Done
+            }
+            Self::After(duration, message) => Self::Timer(saturating_add(now, duration), message),
+            Self::Post(task, then)
+                if task
+                    .permission()
+                    .is_some_and(|p| !actions.permissions.allows(p)) =>
+            {
+                Self::Respond(Err(Error::PermissionDenied), then)
+            }
+            Self::Post(task, then) => match actions.workers.post(task, scope) {
+                Ok(pending) => Self::Waiting(pending, then),
+                Err(error) => Self::Respond(Err(error), then),
+            },
+            Self::Request(_, then, _) if !actions.permissions.allows("network") => {
+                Self::Respond(Err(Error::PermissionDenied), then)
+            }
+            Self::Request(request, then, deadline) => {
+                let until = deadline.unwrap_or_else(|| saturating_add(now, request.timeout));
+                if now >= until {
+                    Self::Respond(Err(Error::Timeout), then)
+                } else if !actions.workers.network_available() {
+                    Self::Request(request, then, Some(until))
+                } else {
+                    match actions.workers.http(request, until, scope) {
+                        Ok(http) => Self::Http(http, then, until),
+                        Err(error) => Self::Respond(Err(error), then),
+                    }
+                }
+            }
+            _ => unreachable!("only new jobs are started"),
+        };
+    }
+
+    pub(super) fn take(&mut self, now: Instant) -> Option<Delivery> {
+        let result = match self {
+            Self::Batch(children) => return children.iter_mut().find_map(|child| child.take(now)),
+            Self::Sequence(children) => return children.front_mut()?.take(now),
+            Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now),
+            Self::Waiting(pending, _) => Some(try_reply(&pending.rx)?),
+            Self::Http(http, _, until) => Some(match try_reply(&http.rx) {
+                Some(reply) => reply,
+                None if now >= *until => Err(Error::Timeout),
+                None => return None,
+            }),
+            Self::Timer(at, _) if now >= *at => None,
+            Self::Send(_) | Self::Respond(..) => None,
+            _ => return None,
+        };
+        match std::mem::replace(self, Self::Done) {
+            Self::Send(message) | Self::Timer(_, message) => Some(Delivery::Message(message)),
+            Self::Respond(result, then) => Some(Delivery::response(then, result)),
+            Self::Waiting(_, then) | Self::Http(_, then, _) => Some(Delivery::response(
+                then,
+                result.expect("worker returned a result"),
+            )),
+            _ => unreachable!("only ready jobs deliver messages"),
+        }
+    }
+}
+
+fn try_reply(rx: &Receiver<Outcome<Reply>>) -> Option<Outcome<Reply>> {
+    match rx.try_recv() {
+        Ok(reply) => Some(reply),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err(workers::disconnected())),
+    }
+}
+
+fn limited(value: &Value, limit: usize, error: Error, budget: &Budget) -> Outcome<String> {
+    let text = value
+        .text()
+        .map_err(|_| Error::InvalidRequest("expected text".into()))?;
+    if text.len() > limit {
+        return Err(error);
+    }
+    budget.charge(text.len())?;
+    Ok(text.to_owned())
+}
+
+fn decode_request(value: &Value, budget: &Budget) -> Outcome<Request> {
+    fn invalid() -> Error {
+        Error::InvalidRequest("invalid HTTP request or request exceeds its size limit".into())
+    }
+    let (0, [method, url, headers, body, timeout]) = variant(value).map_err(|_| invalid())? else {
+        return Err(invalid());
+    };
+    let headers = headers.list_iter().map_err(|_| invalid())?;
+    if headers.len() > 64 {
+        return Err(invalid());
+    }
+    let headers = headers
+        .map(|header| {
+            let (0, [name, value]) = variant(header).map_err(|_| invalid())? else {
+                return Err(invalid());
+            };
+            Ok((
+                limited(name, 128, invalid(), budget)?,
+                limited(value, 8192, invalid(), budget)?,
+            ))
+        })
+        .collect::<Outcome<_>>()?;
+    let timeout = timeout.int().map_err(|_| invalid())?;
+    if !(1..=120_000).contains(&timeout) {
+        return Err(Error::InvalidRequest(
+            "HTTP timeout must be 1 to 120000 ms".into(),
+        ));
+    }
+    Ok(Request {
+        method: limited(method, 32, invalid(), budget)?,
+        url: limited(url, 8192, invalid(), budget)?,
+        headers,
+        body: limited(body, workers::MAX_HTTP_BODY, invalid(), budget)?,
+        timeout: Duration::from_millis(timeout as u64),
+    })
+}

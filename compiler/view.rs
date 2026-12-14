@@ -11,8 +11,8 @@ use crate::{
     type_::{ModuleValueConstructor, ValueConstructorVariant},
 };
 use ecow::EcoString;
+use gleam_ui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
 use num_traits::ToPrimitive;
-use ui_bytecode::{Content, Kind, Site, Style, StyleRule, Template, Utility};
 
 /// Partial evaluation is an optimization, not a grammar for application code.
 /// Keep expressions with lexical scope (including a view with lets) intact.

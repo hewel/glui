@@ -1,0 +1,347 @@
+use anyrender::PaintScene;
+use peniko::{BlendMode, Fill};
+
+use super::text::{draw_label, draw_selection};
+use super::{
+    AA, Affine, Asset, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode, Painter,
+    Rect, Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
+};
+use crate::app::style::{TextAlign, TextStyle, TextWrap};
+
+impl Painter {
+    pub(crate) fn debug_text(
+        &mut self,
+        target: &mut impl PaintScene,
+        text: &str,
+        rect: Rect,
+        scale: f64,
+        ink: Color,
+    ) {
+        let mut layout = Layout::default();
+        self.shaper.shape(
+            &mut layout,
+            text,
+            TextStyle {
+                size: 13.0,
+                align: TextAlign::Left,
+                wrap: TextWrap::Wrap,
+                ..TextStyle::default()
+            },
+            scale as f32,
+            None,
+        );
+        layout.break_all_lines(Some(rect.width() as f32));
+        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+        draw_label(
+            target,
+            &layout,
+            Affine::translate(rect.origin().to_vec2()),
+            ink,
+        );
+        target.pop_layer();
+    }
+
+    pub(crate) fn paint(
+        &mut self,
+        scene: &Scene,
+        target: &mut impl PaintScene,
+        size: (u32, u32),
+        scale: f64,
+        hovered: Option<NodeId>,
+        focused: Option<NodeId>,
+        pressed: Option<NodeId>,
+    ) {
+        self.set_hover(hovered);
+        self.set_focus(focused);
+        self.interaction.active = pressed;
+        self.prepare(scene, size, scale);
+        let canvas = self
+            .order
+            .first()
+            .and_then(|id| self.nodes[id].style.canvas);
+        let transparent = scene
+            .nodes
+            .first()
+            .is_some_and(|root| root.attrs.transparent);
+        if let Some(canvas) = canvas.or((!transparent).then_some(Color::WHITE)) {
+            target.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                canvas,
+                None,
+                &self.bounds,
+                AA,
+            );
+        }
+        let mut layers = std::mem::take(&mut self.layers);
+        // The render target already clips to the viewport, including damage
+        // patches, which only cover a subrectangle of it.
+        for id in &self.visible {
+            let item = &self.nodes[id];
+            let node = &scene.nodes[item.index];
+            // A raised popup may follow a deeper sibling's open paint layers.
+            while layers.last().is_some_and(|(depth, ancestor)| {
+                *depth >= item.depth || (item.popup && self.nodes[ancestor].index > item.index)
+            }) {
+                self.finish_node(layers.pop().unwrap().1, target, scale);
+            }
+            if let Some(opacity) = item.style.opacity {
+                target.push_layer(
+                    Fill::NonZero,
+                    BlendMode::default(),
+                    opacity,
+                    Affine::IDENTITY,
+                    &item.clip,
+                    None,
+                    None,
+                );
+            }
+            let ink = if item.paint_bounds == item.rect {
+                item.visual_rect
+            } else {
+                item.transform.transform_rect_bbox(item.paint_bounds)
+            };
+            if positive(item.clip.intersect(ink)) {
+                self.paint_layer(node, item, target, scale);
+            }
+            let clip = item.needs_child_clip(scale);
+            if clip {
+                // A zero-radius RoundedRect still forces an isolated path layer
+                // in Vello CPU, including for the full-window root clip.
+                // Keep isolation for antialiased edges shared by several draws.
+                let shape = item.rect.to_rounded_rect(item.style.radii(scale));
+                if shape.radii().as_single_radius() == Some(0.)
+                    && item.visual_rect == item.visual_rect.round()
+                    && item.transform.as_coeffs()[1] == 0.
+                    && item.transform.as_coeffs()[2] == 0.
+                {
+                    target.push_clip_layer(Fill::NonZero, item.transform, &item.rect);
+                } else {
+                    target.push_clip_layer(Fill::NonZero, item.transform, &shape);
+                }
+            }
+            if clip
+                || item.has_scrollbars()
+                || item.style.opacity.is_some()
+                || item.style.ring.is_some()
+                || (self.interaction.focus_visible && self.interaction.focused == Some(*id))
+            {
+                layers.push((item.depth, *id));
+            }
+        }
+        while let Some((_, id)) = layers.pop() {
+            self.finish_node(id, target, scale);
+        }
+        self.layers = layers;
+        self.paint_diagnostic(target, scale);
+    }
+
+    fn paint_layer(
+        &self,
+        node: &Node,
+        item: &PaintedNode,
+        target: &mut impl PaintScene,
+        scale: f64,
+    ) {
+        // TextBlock caches its own glyphs. Recording its rectangular content
+        // clip as a path would force an isolated layer on CPU replay.
+        let cached = node.kind != Kind::Input
+            && item.label.is_none()
+            && (item.asset.is_some()
+                || !node.attrs.canvas.is_empty()
+                || !item.style.shadows.is_empty()
+                || item.style.gradient.is_some()
+                || item.style.border != [0.0; 4]
+                || item.style.opacity.is_some());
+        if !cached {
+            self.paint_node(node, item, target, scale, item.transform);
+            return;
+        }
+        let active = self.interaction.active == Some(node.id);
+        let mut layer = item.fragment.borrow_mut();
+        // A higher-resolution SVG replaces its pixels, not its layout.
+        let revision = item.asset.as_ref().map_or(0, |slot| slot.revision.get());
+        let (old_active, old_revision, fragment) =
+            layer.get_or_insert_with(|| (active, revision, PaintFragment::new()));
+        if *old_active != active || *old_revision != revision || fragment.commands.is_empty() {
+            *old_active = active;
+            *old_revision = revision;
+            fragment.reset();
+            self.paint_node(node, item, fragment, scale, Affine::IDENTITY);
+        }
+        fragment.replay(target, item.transform);
+    }
+
+    fn paint_node(
+        &self,
+        node: &Node,
+        item: &PaintedNode,
+        target: &mut impl PaintScene,
+        scale: f64,
+        transform: Affine,
+    ) {
+        let style = &item.style;
+        let rect = item.rect;
+        let shape = rect.to_rounded_rect(style.radii(scale));
+        let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
+        decorations::background(target, shape, style, transform, scale);
+        if self.interaction.active == Some(node.id)
+            && !item.blocked
+            && !style.active_rule
+            && node.press_overlay()
+        {
+            target.fill(
+                Fill::NonZero,
+                transform,
+                contrast_ink(style.surface()).with_alpha(0.12),
+                None,
+                &shape,
+                AA,
+            );
+        }
+        if style.border != [0.0; 4] {
+            decorations::border(target, shape, style, transform, scale);
+        }
+        let content = content_rect(item, scale);
+        if positive(content) {
+            if !node.attrs.canvas.is_empty() {
+                target.push_clip_layer(Fill::NonZero, transform, &shape);
+                crate::app::canvas::draw(target, &node.attrs.canvas, content, transform, scale);
+                target.pop_layer();
+            }
+            if let Some(slot) = item.asset.as_ref() {
+                target.push_clip_layer(Fill::NonZero, transform, &shape);
+                if let Some(asset) = slot.ready() {
+                    asset.draw(target, content, transform, ink, scale);
+                } else if item.label.is_none() {
+                    let icon = if slot.completed() { "warning" } else { "image" };
+                    let size = (24.0 * scale).min(content.width()).min(content.height());
+                    let center = content.center();
+                    let icon_rect = Rect::from_center_size(center, (size, size));
+                    Asset::Icon(icon).draw(
+                        target,
+                        icon_rect,
+                        transform,
+                        placeholder_ink(style),
+                        scale,
+                    );
+                }
+                target.pop_layer();
+            }
+            if let Some(label) = &item.label {
+                let focused = self.interaction.focused == Some(node.id);
+                let preedit = self.preedit.as_ref().filter(|p| focused && p.id == node.id);
+                let (layout, offset) =
+                    preedit.map_or((label.visible(), label.offset), |p| (&p.label, p.offset));
+                let origin = transform * Affine::translate(offset);
+                target.push_clip_layer(Fill::NonZero, transform, &content);
+                if let Some((_, anchor, caret)) = self
+                    .selection
+                    .filter(|s| focused && s.0 == node.id && s.1 != s.2)
+                    && preedit.is_none()
+                    && !label.placeholder
+                {
+                    let highlight = style.palette.color("selection").unwrap();
+                    draw_selection(
+                        target,
+                        layout,
+                        origin,
+                        (label.to_shaped(anchor), label.to_shaped(caret)),
+                        highlight,
+                    );
+                }
+                let ink = if preedit.is_none() && label.placeholder {
+                    placeholder_ink(style)
+                } else {
+                    ink
+                };
+                if preedit.is_none() {
+                    label.draw(target, origin, ink);
+                } else {
+                    draw_label(target, layout, origin, ink);
+                }
+                let caret = if focused {
+                    match preedit {
+                        Some(p) if p.cursor.is_some() => p.caret,
+                        Some(_) => None,
+                        None => label.caret,
+                    }
+                } else {
+                    None
+                };
+                if let Some(caret) = caret {
+                    target.fill(Fill::NonZero, transform, ink, None, &caret, AA);
+                }
+                target.pop_layer();
+            }
+        }
+    }
+
+    fn paint_diagnostic(&mut self, target: &mut impl PaintScene, scale: f64) {
+        let Some(diagnostic) = &mut self.diagnostic else {
+            return;
+        };
+        let pad = 14.0 * scale;
+        if self.bounds.width() <= 2.0 * pad || self.bounds.height() <= 2.0 * pad {
+            return;
+        }
+        if diagnostic.viewport != self.viewport {
+            let style = TextStyle {
+                size: 14.0,
+                align: TextAlign::Left,
+                wrap: TextWrap::Wrap,
+                ..TextStyle::default()
+            };
+            self.shaper.shape(
+                &mut diagnostic.layout,
+                &diagnostic.text,
+                style,
+                scale as f32,
+                None,
+            );
+            diagnostic
+                .layout
+                .break_all_lines(Some((self.bounds.width() - 2.0 * pad) as f32));
+            diagnostic.viewport = self.viewport;
+        }
+        let height =
+            (f64::from(diagnostic.layout.height()) + 2.0 * pad).min(self.bounds.height() * 0.45);
+        let panel = Rect::new(
+            self.bounds.x0,
+            self.bounds.y1 - height,
+            self.bounds.x1,
+            self.bounds.y1,
+        );
+        let bg = Color::from_rgb8(42, 25, 27);
+        let ink = Color::from_rgb8(255, 228, 222);
+        target.fill(Fill::NonZero, Affine::IDENTITY, bg, None, &panel, AA);
+        target.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Color::from_rgb8(228, 116, 111),
+            None,
+            &Rect::new(panel.x0, panel.y0, panel.x1, panel.y0 + 2.0 * scale),
+            AA,
+        );
+        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &panel);
+        draw_label(
+            target,
+            &diagnostic.layout,
+            Affine::translate((panel.x0 + pad, panel.y0 + pad)),
+            ink,
+        );
+        target.pop_layer();
+    }
+}
+
+fn placeholder_ink(style: &Resolved) -> Color {
+    if style.high_contrast {
+        return contrast_ink(style.surface());
+    }
+    let muted = style.palette.color("muted").unwrap();
+    if contrast(muted, style.surface()) >= 4.5 {
+        muted
+    } else {
+        contrast_ink(style.surface())
+    }
+}
