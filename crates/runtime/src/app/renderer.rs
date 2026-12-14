@@ -8,6 +8,25 @@ use kurbo::{Affine, Rect, Shape};
 #[cfg(feature = "gpu")]
 mod gpu;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PresentStatus {
+    Presented,
+    #[cfg(feature = "gpu")]
+    SkippedRetry,
+    #[cfg(feature = "gpu")]
+    DeviceLost,
+}
+
+#[cfg(feature = "gpu")]
+impl PresentStatus {
+    fn or_cpu(self, fallback: impl FnOnce() -> Result<()>) -> Result<Self> {
+        match self {
+            Self::DeviceLost => fallback().map(|()| Self::Presented),
+            Self::Presented | Self::SkippedRetry => Ok(self),
+        }
+    }
+}
+
 /// Native presentation uses Vello/wgpu when built with `gpu` and a hardware
 /// adapter is available, otherwise a Vello CPU rasterizer and softbuffer.
 /// GPU painting goes straight to Vello. Only CPU damage tracking needs a recording.
@@ -117,31 +136,54 @@ impl Renderer {
         self.size = (width, height);
     }
 
-    pub(super) fn render(&mut self, app: &mut super::App, scale: f64, active: bool) -> Result<()> {
-        let (width, height) = self.size;
+    pub(super) fn render(
+        &mut self,
+        app: &mut super::App,
+        scale: f64,
+        active: bool,
+        notify: impl Fn(),
+    ) -> Result<PresentStatus> {
         #[cfg(feature = "gpu")]
         if let Some(Backend::Gpu(gpu)) = &mut self.backend {
-            if gpu_call(|| {
-                gpu.render(width, height, |target| {
-                    paint(app, target, self.size, scale, active)
-                })
-            }) == Some(true)
-            {
-                return Ok(());
-            }
-            // Only repeat painting, never input processing or Gleam updates.
-            eprintln!("Glui: GPU rendering failed, switching to CPU rendering");
-            self.prefer_gpu = false;
-            self.backend = None;
-            if let Some(window) = self.window.take() {
-                self.backend = Some(Backend::Cpu(Cpu::new(window)?));
-            }
+            let (width, height) = self.size;
+            let status = gpu_call(|| {
+                gpu.render(
+                    width,
+                    height,
+                    |target| paint(app, target, self.size, scale, active),
+                    &notify,
+                )
+            })
+            .unwrap_or(PresentStatus::DeviceLost);
+            return status.or_cpu(|| {
+                // Only repeat painting, never input processing or Gleam updates.
+                eprintln!("Glui: GPU rendering failed, switching to CPU rendering");
+                self.prefer_gpu = false;
+                self.backend = None;
+                if let Some(window) = self.window.take() {
+                    self.backend = Some(Backend::Cpu(Cpu::new(window)?));
+                }
+                self.render_cpu(app, scale, active, notify)
+            });
         }
+        self.render_cpu(app, scale, active, notify)?;
+        Ok(PresentStatus::Presented)
+    }
+
+    fn render_cpu(
+        &mut self,
+        app: &mut super::App,
+        scale: f64,
+        active: bool,
+        notify: impl FnOnce(),
+    ) -> Result<()> {
+        let (width, height) = self.size;
         let Some(Backend::Cpu(cpu)) = &mut self.backend else {
             return Err(anyhow!("renderer has no active window surface"));
         };
         self.frame.reset();
         paint(app, &mut self.frame, self.size, scale, active);
+        notify();
         cpu.present(&mut self.frame, width, height, app.show_damage())
     }
 }
@@ -579,6 +621,23 @@ mod tests {
     use peniko::{Color, Fill};
 
     use super::*;
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn only_device_loss_repaints_and_cpu_errors_are_not_presentations() -> Result<()> {
+        use PresentStatus::*;
+        for status in [SkippedRetry, Presented] {
+            assert_eq!(status.or_cpu(|| panic!("unexpected fallback"))?, status);
+        }
+        let mut paints = 0;
+        let status = DeviceLost.or_cpu(|| {
+            paints += 1;
+            Ok(())
+        })?;
+        assert_eq!((paints, status), (1, Presented));
+        assert!(DeviceLost.or_cpu(|| Err(anyhow!("CPU failed"))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn repaint_covers_both_old_and_new_clipped_pixels() {

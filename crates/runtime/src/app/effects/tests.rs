@@ -358,7 +358,7 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
             .subscriptions
             .replace(
                 &clock,
-                &mut effects.actions.workers,
+                Some(&mut effects.actions.workers),
                 start + Duration::from_millis(elapsed),
                 true,
             )

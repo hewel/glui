@@ -14,7 +14,10 @@ use winit::{
     window::{ResizeDirection, Window, WindowAttributes, WindowId},
 };
 
-use super::{App, access, renderer::Renderer};
+use super::{
+    App, access,
+    renderer::{PresentStatus, Renderer},
+};
 use desktop::{Display, DropTransfer, Native, Notice, Placement};
 
 mod desktop;
@@ -87,6 +90,54 @@ struct Closing {
     destroyed: bool,
 }
 
+struct NativeWindow {
+    handle: Arc<Box<dyn Window>>,
+    chrome: Chrome,
+    placement: Placement,
+    placement_result: Result<()>,
+}
+
+#[derive(Default)]
+struct Presentation {
+    deadline: Option<Instant>,
+    #[cfg(feature = "gpu")]
+    skips: u32,
+}
+
+impl Presentation {
+    fn finish(
+        &mut self,
+        status: PresentStatus,
+        perf: Option<&mut perf::Metrics>,
+        gpu: bool,
+        started: Instant,
+        finished: Instant,
+    ) -> bool {
+        match status {
+            PresentStatus::Presented => {
+                *self = Self::default();
+                if let Some(perf) = perf {
+                    perf.presented(gpu, started, finished);
+                }
+                true
+            }
+            #[cfg(feature = "gpu")]
+            PresentStatus::SkippedRetry => {
+                // Keep the last update pending even through prolonged occlusion.
+                self.deadline = Some(finished + Duration::from_millis(16 << self.skips));
+                self.skips = (self.skips + 1).min(5);
+                false
+            }
+            #[cfg(feature = "gpu")]
+            PresentStatus::DeviceLost => unreachable!("renderer handles CPU fallback"),
+        }
+    }
+
+    fn retry_due(&mut self, now: Instant) -> bool {
+        self.deadline.take_if(|deadline| *deadline <= now).is_some()
+    }
+}
+
 struct Surface {
     key: String,
     app: App,
@@ -97,6 +148,7 @@ struct Surface {
     surface_size: Option<PhysicalSize<u32>>,
     input: input::Input,
     perf: Option<perf::Metrics>,
+    presentation: Presentation,
     chrome: Chrome,
     placement: Placement,
     display: Option<Display>,
@@ -109,8 +161,9 @@ struct Surface {
 impl ApplicationHandler for Driver {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if let Some(app) = self.initial.take() {
-            if let Err(error) = self.create(event_loop, PRIMARY.to_owned(), app) {
-                self.fatal(event_loop, error);
+            match NativeWindow::create(event_loop, PRIMARY, &app) {
+                Ok(window) => self.attach(event_loop, PRIMARY.to_owned(), app, window),
+                Err(error) => self.fatal(event_loop, error),
             }
         } else {
             for surface in self.windows.values() {
@@ -211,6 +264,9 @@ impl ApplicationHandler for Driver {
                 }
                 continue;
             }
+            if surface.presentation.retry_due(Instant::now()) {
+                surface.redraw();
+            }
             let result = surface.tick(&mut self.native, wayland);
             surface.recover(result);
             let result = surface.placement.flush(false);
@@ -257,15 +313,10 @@ impl ApplicationHandler for Driver {
     }
 }
 
-impl Driver {
-    fn create(
-        &mut self,
-        event_loop: &dyn ActiveEventLoop,
-        key: String,
-        mut app: App,
-    ) -> Result<()> {
-        let chrome = Chrome::read(&app);
-        let mut placement = Placement::new(chrome.persist.then(|| app.effects.storage()), &key);
+impl NativeWindow {
+    fn create(event_loop: &dyn ActiveEventLoop, key: &str, app: &App) -> Result<Self> {
+        let chrome = Chrome::read(app);
+        let mut placement = Placement::new(chrome.persist.then(|| app.effects.storage()), key);
         let (width, height) = app.size;
         let min_width = if width >= 540 { 540 } else { width.min(360) };
         let attributes = WindowAttributes::default()
@@ -281,6 +332,47 @@ impl Driver {
                 .create_window(attributes)
                 .context("creating native window")?,
         );
+        Ok(Self {
+            handle,
+            chrome,
+            placement,
+            placement_result,
+        })
+    }
+}
+
+fn open_secondary<T>(
+    caller: &mut App,
+    key: &str,
+    create: impl FnOnce(&App) -> Result<T>,
+) -> Option<(App, T)> {
+    match caller.secondary(key, create) {
+        Ok(child) => Some(child),
+        Err(error) => {
+            let message = format!("open {key}: {error:#}");
+            eprintln!("{message}");
+            if let Err(error) = caller.platform("window_error", &message) {
+                caller.handle_error(error);
+            }
+            None
+        }
+    }
+}
+
+impl Driver {
+    fn attach(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        key: String,
+        mut app: App,
+        native: NativeWindow,
+    ) {
+        let NativeWindow {
+            handle,
+            chrome,
+            placement,
+            placement_result,
+        } = native;
         let window = handle.as_ref().as_ref();
         let proxy = event_loop.create_proxy();
         let mut access = access::Bridge::new(window, move || proxy.wake_up());
@@ -294,6 +386,7 @@ impl Driver {
             access,
             renderer: Renderer::new(chrome.transparent),
             perf: perf::Metrics::from_env(window.id()),
+            presentation: Presentation::default(),
             handle,
             surface_size: None,
             input,
@@ -311,7 +404,6 @@ impl Driver {
         surface.recover(status);
         surface.redraw();
         self.windows.insert(surface.handle.id(), surface);
-        Ok(())
     }
 
     fn fatal(&mut self, event_loop: &dyn ActiveEventLoop, error: anyhow::Error) {
@@ -343,11 +435,14 @@ impl Driver {
                     surface.focus(wayland)?;
                 } else {
                     ensure!(self.windows.len() < 32, "too many open windows");
-                    let app = self.windows[&from].app.secondary(data)?;
-                    if let Err(error) = self.create(event_loop, data.to_owned(), app) {
-                        self.fatal(event_loop, error);
+                    let caller = self.windows.get_mut(&from).expect("live command source");
+                    let Some((app, window)) = open_secondary(&mut caller.app, data, |app| {
+                        NativeWindow::create(event_loop, data, app)
+                    }) else {
+                        caller.redraw();
                         return Ok(());
-                    }
+                    };
+                    self.attach(event_loop, data.to_owned(), app, window);
                 }
                 if let Some(surface) = self.windows.get_mut(&from) {
                     let result = surface.app.platform("window_opened", data);
@@ -632,14 +727,22 @@ impl Surface {
         }
         self.surface_size = Some(size);
         let app = &mut self.app;
-        window.pre_present_notify();
-        self.renderer
-            .render(app, window.scale_factor(), self.input.active)?;
+        let status = self
+            .renderer
+            .render(app, window.scale_factor(), self.input.active, || {
+                window.pre_present_notify()
+            })?;
         let finished = Instant::now();
-        app.frame_elapsed(finished - started);
-        if let Some(perf) = &mut self.perf {
-            perf.presented(self.renderer.is_gpu(), started, finished);
+        if !self.presentation.finish(
+            status,
+            self.perf.as_mut(),
+            self.renderer.is_gpu(),
+            started,
+            finished,
+        ) {
+            return Ok(());
         }
+        app.frame_elapsed(finished - started);
         self.access.sync(app, window);
         if self.chrome.transparent && !self.renderer.is_gpu() && !self.reported_transparency {
             self.reported_transparency = true;
@@ -651,6 +754,7 @@ impl Surface {
     }
 
     fn suspend_renderer(&mut self) {
+        self.presentation = Presentation::default();
         if self.surface_size.take().is_some() {
             self.renderer.suspend();
         }
@@ -853,6 +957,7 @@ impl Surface {
             .deadline()
             .into_iter()
             .chain(self.placement.deadline())
+            .chain(self.presentation.deadline)
             .min()
     }
 }
@@ -900,4 +1005,124 @@ fn require(app: &App, permission: &str) -> Result<()> {
         "permission denied: {permission}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Effects;
+    use glui_bytecode::{Content, Function, Kind, Op, Package, Program, Site, Template};
+
+    #[test]
+    fn failed_secondary_reports_to_caller_and_leaves_startup_unpublished() -> Result<()> {
+        let function = |name: &str, arity, code| Function {
+            name: name.into(),
+            arity,
+            registers: 4,
+            code,
+            locations: vec![],
+        };
+        // Init queues a title change; only window_error can change the model.
+        let package = Package {
+            namespace: "isolation".into(),
+            permissions: vec![],
+            symbols: Default::default(),
+            assets: Default::default(),
+            window: glui_bytecode::Window {
+                title: "Editor".into(),
+                width: 640,
+                height: 480,
+            },
+            template: Template {
+                sites: vec![Site {
+                    parent: None,
+                    content: Content::Element {
+                        kind: Kind::Column,
+                        style: 0,
+                        text: String::new(),
+                        placeholder: String::new(),
+                        binding: None,
+                        click: None,
+                        input: None,
+                    },
+                }],
+                styles: vec![Default::default()],
+            },
+            program: Program {
+                functions: vec![
+                    function(
+                        "init",
+                        0,
+                        vec![
+                            Op::Text(0, "unsaved".into()),
+                            Op::Text(1, "title".into()),
+                            Op::MakeVariant(2, 17, vec![1, 0]),
+                            Op::MakeVariant(3, 0, vec![0, 2]),
+                            Op::Return(3),
+                        ],
+                    ),
+                    function(
+                        "update",
+                        2,
+                        vec![
+                            Op::MakeVariant(2, 0, vec![]),
+                            Op::MakeVariant(3, 0, vec![1, 2]),
+                            Op::Return(3),
+                        ],
+                    ),
+                    function(
+                        "subscriptions",
+                        1,
+                        vec![
+                            Op::Text(1, "window_error".into()),
+                            Op::Closure(2, 3, vec![]),
+                            Op::MakeVariant(3, 12, vec![1, 2]),
+                            Op::Return(3),
+                        ],
+                    ),
+                    function("error", 1, vec![Op::Return(0)]),
+                ],
+                init: 0,
+                update: 1,
+                slots: vec![],
+                effects: true,
+                subscriptions: Some(2),
+                model_schema: String::new(),
+            },
+        };
+        let dir = tempfile::tempdir()?;
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        let parent = App::new(package, None, 1, effects, "parent")?;
+        let (mut caller, ()) = parent.secondary("caller", |_| Ok(()))?;
+        let failed = open_secondary(&mut caller, "draft", |candidate| -> Result<()> {
+            assert!(candidate.effects.is_idle());
+            bail!("native allocation failed")
+        });
+        assert!(failed.is_none());
+        assert_eq!(caller.model.text()?, "open draft: native allocation failed");
+        assert_eq!(parent.model.text()?, "unsaved");
+        assert_eq!(std::rc::Rc::strong_count(&parent.windows), 2);
+
+        caller.size.0 = 0;
+        assert!(
+            open_secondary(&mut caller, "draft", |_| -> Result<()> {
+                panic!("invalid app must not create a window")
+            })
+            .is_none()
+        );
+        assert!(
+            caller
+                .model
+                .text()?
+                .contains("window exceeds surface budget")
+        );
+        caller.size.0 = 640;
+        let (mut child, ()) = open_secondary(&mut caller, "draft", |_| Ok(())).unwrap();
+        assert_eq!(
+            child.effects.take_window(),
+            Some(("title".into(), "unsaved".into()))
+        );
+        assert!(child.effects.take_window().is_none());
+        Ok(())
+    }
 }

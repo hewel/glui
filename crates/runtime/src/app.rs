@@ -220,6 +220,28 @@ pub(super) fn headless(package: Package, path: Option<&Path>, mode: Headless<'_>
 
 impl App {
     fn new(
+        mut package: Package,
+        preserved: Option<Value>,
+        next_id: NodeId,
+        effects: Effects,
+        key: &str,
+    ) -> Result<Self> {
+        let assets = std::mem::take(&mut package.assets);
+        let mut app = Self::stage(package, preserved, next_id, effects, key)?;
+        app.commit_startup()?;
+        if key == "main" {
+            crate::resources::install(
+                assets,
+                app.permissions
+                    .iter()
+                    .any(|p| p == "filesystem")
+                    .then(|| app.effects.storage()),
+            );
+        }
+        Ok(app)
+    }
+
+    fn stage(
         package: Package,
         preserved: Option<Value>,
         next_id: NodeId,
@@ -291,24 +313,22 @@ impl App {
                 "normal"
             },
         )?;
-        // A candidate VM is disposable until every fallible startup transition
-        // has validated. In particular, a rejected reload must not issue writes.
-        let startup = app.startup.take().expect("staging initialization");
-        app.effects.submit_startup(startup)?;
-        app.apply_focus();
-        if key == "main" {
-            crate::resources::install(
-                package.assets,
-                app.permissions
-                    .iter()
-                    .any(|p| p == "filesystem")
-                    .then(|| app.effects.storage()),
-            );
-        }
         Ok(app)
     }
 
-    fn secondary(&self, key: &str) -> Result<Self> {
+    // Rejected reloads and failed native windows must never issue startup writes.
+    fn commit_startup(&mut self) -> Result<()> {
+        let startup = self.startup.take().expect("staging initialization");
+        self.effects.submit_startup(startup)?;
+        self.apply_focus();
+        Ok(())
+    }
+
+    fn secondary<T>(
+        &self,
+        key: &str,
+        create: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<(Self, T)> {
         ensure!(
             !key.is_empty() && key != "main",
             "secondary window needs a distinct ID"
@@ -326,18 +346,20 @@ impl App {
             symbols: self.symbols.clone(),
             assets: Default::default(),
         };
-        let mut child = Self::new(
+        let mut child = Self::stage(
             package,
             None,
             1,
             self.effects.replacement(&self.namespace)?,
             key,
         )?;
+        let window = create(&child)?;
+        child.commit_startup()?;
         child.windows = Rc::clone(&self.windows);
         if self.tools.enabled() {
             child.enable_tools();
         }
-        Ok(child)
+        Ok((child, window))
     }
 
     fn mount(&mut self, template: &Template) -> Result<()> {
@@ -611,7 +633,11 @@ impl App {
             .transpose()?;
         if let Some(id) = self.vm.program().subscriptions {
             let subscriptions = self.vm.call(id, &[model])?;
-            self.effects.subscribe(&subscriptions)?;
+            if self.startup.is_some() {
+                self.effects.stage_subscriptions(&subscriptions)?;
+            } else {
+                self.effects.subscribe(&subscriptions)?;
+            }
         }
         if let Some(effect) = prepared {
             if let Some(startup) = &mut self.startup {

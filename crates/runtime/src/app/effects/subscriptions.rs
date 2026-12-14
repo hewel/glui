@@ -60,7 +60,7 @@ impl Subscriptions {
     pub(super) fn replace(
         &mut self,
         value: &Value,
-        workers: &mut Workers,
+        mut workers: Option<&mut Workers>,
         now: Instant,
         allow_files: bool,
     ) -> Result<()> {
@@ -94,7 +94,7 @@ impl Subscriptions {
                         .and_then(VecDeque::pop_front)
                     {
                         *watch = old;
-                    } else {
+                    } else if let Some(workers) = workers.as_deref_mut() {
                         watch.start(workers, path, now);
                     }
                 }
@@ -106,6 +106,15 @@ impl Subscriptions {
             self.poll_start = 0;
         }
         Ok(())
+    }
+
+    pub(super) fn start_watches(&mut self, workers: &mut Workers) {
+        let now = Instant::now();
+        for entry in &mut self.entries {
+            if let Source::File(path, watch) = &mut entry.source {
+                watch.start(workers, path, now);
+            }
+        }
     }
 
     pub(super) fn drop_files(&mut self) {

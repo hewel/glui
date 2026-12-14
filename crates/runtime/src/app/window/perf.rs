@@ -125,6 +125,39 @@ mod tests {
         assert_eq!(m.inputs, [Duration::from_millis(5)]);
     }
 
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn skipped_frames_back_off_and_keep_the_oldest_input_until_presented() {
+        use super::super::{PresentStatus::*, Presentation};
+
+        let mut metrics = Metrics::new(WindowId::from_raw(1));
+        let mut state = Presentation::default();
+        let input = Instant::now();
+        metrics.queue_input(input);
+        let mut now = input;
+        let frame = Duration::from_millis(2);
+        let mut delay = Duration::ZERO;
+        for _ in 0..20 {
+            let end = now + frame;
+            assert!(!state.finish(SkippedRetry, Some(&mut metrics), true, now, end));
+            let due = state.deadline.unwrap();
+            assert!(due > end && due - end >= delay && due - end <= Duration::from_secs(1));
+            delay = due - end;
+            assert!(!state.retry_due(end));
+            assert!(state.retry_due(due));
+            assert!(!state.retry_due(due));
+            now = due;
+            metrics.queue_input(now);
+        }
+        assert!(metrics.frames.is_empty() && metrics.inputs.is_empty());
+        assert!(state.finish(Presented, Some(&mut metrics), true, now, now + frame));
+        assert_eq!(metrics.frames, [frame]);
+        assert_eq!(metrics.inputs, [now + frame - input]);
+        assert!(state.deadline.is_none());
+        assert!(!state.finish(SkippedRetry, None, true, now, now + frame));
+        assert!(state.deadline.unwrap() < now + frame + delay);
+    }
+
     #[test]
     fn nearest_rank_p95_excludes_the_slowest_of_twenty_frames() {
         let mut frames: Vec<_> = (1..=20).rev().map(Duration::from_millis).collect();

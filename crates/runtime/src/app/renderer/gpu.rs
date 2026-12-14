@@ -13,7 +13,7 @@ use wgpu_context::{
     WGPUContext,
 };
 
-use super::Handle;
+use super::{Handle, PresentStatus};
 
 mod pipeline;
 
@@ -105,20 +105,26 @@ impl Gpu {
         width: u32,
         height: u32,
         draw: impl FnOnce(&mut VelloScenePainter<'_, '_>),
-    ) -> bool {
+        notify: impl FnOnce(),
+    ) -> PresentStatus {
         if self.lost.load(Ordering::Acquire) {
-            return false;
+            return PresentStatus::DeviceLost;
         }
         let surface = &mut self.surface;
         if (surface.config.width, surface.config.height) != (width, height) {
             surface.resize(width, height);
         }
-        self.scene.reset();
-        draw(&mut VelloScenePainter::new(&mut self.scene));
+        // With an intermediate texture the blit normally acquires the surface.
+        // Acquire first: a Wayland frame callback must not wait on a skipped commit.
+        if surface.ensure_current_surface_texture().is_err() {
+            return self.finish(PresentStatus::SkippedRetry);
+        }
         let Ok(target) = surface.target_texture_view() else {
             surface.clear_surface_texture();
-            return !self.lost.load(Ordering::Acquire);
+            return self.finish(PresentStatus::SkippedRetry);
         };
+        self.scene.reset();
+        draw(&mut VelloScenePainter::new(&mut self.scene));
         if self
             .renderer
             .render_to_texture(
@@ -135,17 +141,23 @@ impl Gpu {
             )
             .is_err()
         {
-            return false;
+            return PresentStatus::DeviceLost;
         }
-        // A timeout or an occluded surface only skips this presentation.
-        if surface.maybe_blit_and_present().is_ok()
-            && surface
-                .device()
-                .poll(wgpu::PollType::wait_indefinitely())
-                .is_err()
+        notify();
+        if surface.maybe_blit_and_present().is_err() {
+            return self.finish(PresentStatus::SkippedRetry);
+        }
+        self.finish(PresentStatus::Presented)
+    }
+
+    fn finish(&self, status: PresentStatus) -> PresentStatus {
+        // The surface's frame latency limit provides backpressure, not a CPU fence.
+        if self.surface.device().poll(wgpu::PollType::Poll).is_err()
+            || self.lost.load(Ordering::Acquire)
         {
-            return false;
+            PresentStatus::DeviceLost
+        } else {
+            status
         }
-        !self.lost.load(Ordering::Acquire)
     }
 }

@@ -220,6 +220,7 @@ impl Effects {
             "startup effects must precede pending work"
         );
         Self::validate_startup(&staged)?;
+        self.subscriptions.start_watches(&mut self.actions.workers);
         for prepared in staged {
             self.submit_prepared(prepared);
         }
@@ -257,10 +258,19 @@ impl Effects {
         }
     }
 
+    pub(super) fn stage_subscriptions(&mut self, subscriptions: &Value) -> Result<()> {
+        self.subscriptions.replace(
+            subscriptions,
+            None,
+            Instant::now(),
+            self.actions.permissions.allows("filesystem"),
+        )
+    }
+
     pub(super) fn subscribe(&mut self, subscriptions: &Value) -> Result<()> {
         self.subscriptions.replace(
             subscriptions,
-            &mut self.actions.workers,
+            Some(&mut self.actions.workers),
             Instant::now(),
             self.actions.permissions.allows("filesystem"),
         )
