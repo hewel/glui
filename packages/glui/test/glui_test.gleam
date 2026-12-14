@@ -12,9 +12,132 @@ import glui/headless/menu
 import glui/headless/select
 import glui/i18n
 import glui/internal/sub
+import glui/markdown as md
 import glui/overlay
 import glui/overlay/choices
 import glui/theme
+import glui/window
+
+fn menu_bar() {
+  let file = window.Menu("File", [window.MenuItem("new", "New", True)])
+  let edit =
+    window.Menu("Edit", [
+      window.MenuItem("undo", "Undo", False),
+      window.MenuItem("cut", "Cut", True),
+      window.MenuItem("copy", "Copy", False),
+      window.MenuItem("paste", "Paste", True),
+      window.MenuItem("redo", "Redo", False),
+    ])
+  let menus = [file, edit]
+  let closed = menu.menu_bar("bar", "editor")
+  let step = fn(state, key) { menu.menu_bar_key(state, menus, key).state }
+  let active = step(closed, "F10")
+  assert step(closed, "Alt") == active
+  assert active.active == Some(0) && !active.open
+  assert menu.menu_bar_hover(active, 1, edit).action == menu.Ignore
+  let last = step(active, "ArrowLeft")
+  assert last.active == Some(1)
+  assert step(last, "ArrowRight") == active
+  let open = step(last, "ArrowDown")
+  assert open.highlighted == Some("cut")
+  let bottom = step(open, "End")
+  assert bottom.highlighted == Some("paste")
+  assert step(open, "ArrowDown") == bottom
+  assert step(open, "ArrowUp") == bottom
+  assert step(bottom, "Home") == open
+  let switched = step(open, "ArrowRight")
+  assert switched.open && switched.highlighted == Some("new")
+  assert menu.menu_bar_hover(switched, 1, edit).state == open
+  list.each(["Enter", "Space"], fn(key) {
+    let update = menu.menu_bar_key(open, menus, key)
+    assert update == menu.MenuBarUpdate(closed, menu.Activate("cut"))
+    assert overlay.menu_bar_effect(update, fn(id) { id })
+      == effect.batch([effect.focus("editor"), effect.send("cut")])
+  })
+  let escape = menu.menu_bar_key(open, menus, "Escape")
+  assert escape.state == closed
+  assert overlay.menu_bar_effect(escape, fn(id) { id })
+    == effect.focus("editor")
+  let disabled = [
+    file,
+    window.Menu("Edit", [window.MenuItem("cut", "Cut", False)]),
+  ]
+  assert menu.menu_bar_key(open, disabled, "Enter").action == menu.Ignore
+}
+
+fn markdown() {
+  let assert Ok(doc) =
+    md.decode(
+      "[[\"paragraph\",\"\",[[\"strong\",\"\",[[\"text\",\"ab\",[]]]],[\"strong\",\"\",[[\"text\",\"cd\",[]]]]]]]",
+    )
+  let assert Error(_) = md.decode("[[\"text\",1,[]]]")
+  let attrs = copy(md.view(doc))
+  assert list.contains(attrs, #("spans", "v1;4,b"))
+  assert list.contains(attrs, #("selectable", "true"))
+  let links =
+    md.Document([
+      md.Paragraph([
+        md.Link("https://example.org", [md.Text("visit")]),
+        md.Link("", [md.Text("inert")]),
+        md.Link("javascript:x", [md.Text("unsafe")]),
+        md.Image([md.Text("alt")]),
+      ]),
+    ])
+  assert clicks(md.view(links)) == []
+  let labels = i18n.chinese()
+  let opts = md.Options(labels, False, Some(fn(url) { url }))
+  let rendered = md.view_with(links, opts)
+  assert clicks(rendered) == ["https://example.org"]
+  let attrs = copy(rendered)
+  assert list.contains(attrs, #("role", "link"))
+  assert list.contains(attrs, #("selectable", "false"))
+  assert list.contains(attrs, #(
+    "text",
+    "inertunsafe" <> i18n.format(labels.markdown_image, [#("title", "alt")]),
+  ))
+  let huge =
+    string.repeat("€", 24_000) <> "a" <> string.repeat("\u{301}", 26_000)
+  let styled =
+    list.repeat([md.Strong([md.Text("a")]), md.Emphasis([md.Text("b")])], 160)
+    |> list.flatten
+  let nodes =
+    md.view(md.Document([md.Paragraph(styled), md.Paragraph([md.Text(huge)])]))
+    |> copy
+  let spans =
+    list.filter_map(nodes, fn(pair) {
+      case pair {
+        #("spans", data) -> Ok(data)
+        _ -> Error(Nil)
+      }
+    })
+  let texts =
+    list.filter_map(nodes, fn(pair) {
+      case pair {
+        #("text", text) -> Ok(text)
+        _ -> Error(Nil)
+      }
+    })
+  assert string.concat(texts) == string.repeat("ab", 160) <> huge
+  assert list.length(spans) >= 4
+  let assert Ok(chunks) = list.strict_zip(spans, texts)
+  list.each(chunks, fn(pair) {
+    assert list.length(string.split(pair.0, ";")) - 1 < 256
+    assert string.code_unit_size(pair.0) < 32_768
+    assert string.code_unit_size(pair.1) < 65_536
+  })
+}
+
+fn clicks(node: glui.Node(String)) {
+  case node {
+    glui.OnClick(_, url) -> [url]
+    glui.Styled(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> clicks(child)
+    glui.Column(children) | glui.Row(children) ->
+      list.flat_map(children, clicks)
+    _ -> []
+  }
+}
 
 fn system_accent() {
   let assert sub.Platform("accent", decode) =
@@ -162,6 +285,8 @@ fn live_regions() {
 }
 
 pub fn main() {
+  menu_bar()
+  markdown()
   system_accent()
   live_regions()
   localization()

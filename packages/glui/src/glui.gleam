@@ -59,7 +59,10 @@ pub type Span {
 /// Up to 256 spans, 64 KiB of UTF-8 text and 32 KiB of metadata.
 /// Use one color per span: a theme token or a packed `style.rgba` value.
 pub fn rich_text(spans: List(Span)) -> Node(msg) {
-  let content = spans |> list.map(fn(s) { s.text }) |> string.concat
+  let content = case spans {
+    [span] -> span.text
+    _ -> spans |> list.map(fn(s) { s.text }) |> string.concat
+  }
   let ranges = spans |> list.map(encode_span) |> string.concat
   attr(Text(content), "spans", "v1" <> ranges)
 }
@@ -83,7 +86,9 @@ fn encode_span(span: Span) -> String {
       }
     })
   // Native glui strings use UTF-8 code units.
-  ";" <> int.to_string(string.code_unit_size(span.text)) <> string.concat(styles)
+  ";"
+  <> int.to_string(string.code_unit_size(span.text))
+  <> string.concat(styles)
 }
 
 pub fn button(label: String) -> Node(msg) {

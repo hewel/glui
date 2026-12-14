@@ -223,6 +223,116 @@ fn compiled_overlay_widgets() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires the SDK fixture built by scripts/check-compiler.sh"]
+fn compiled_menu_markdown() -> Result<()> {
+    use accesskit::Role;
+    let dir = tempfile::tempdir()?;
+    let bytes = std::fs::read(std::env::var_os("GLUI_MENU_FIXTURE").unwrap())?;
+    let package = glui_bytecode::Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+    let effects = crate::app::Effects::at(&package.namespace, dir.path())?;
+    let mut app = App::new(package, None, 1, effects, "test", None)?;
+    app.size = (480, 320);
+    let mut text = String::new();
+    let mut chunks = 0;
+    for node in &app.scene.nodes {
+        if !node.attrs.spans.is_empty() {
+            assert!(node.attrs.selectable);
+            crate::app::paint::validate_spans(&node.text, &node.attrs.spans)?;
+            text.push_str(&node.text);
+            chunks += 1;
+        }
+    }
+    assert!(chunks >= 4);
+    assert_eq!(text, "ab".repeat(160) + &"€".repeat(24_000));
+
+    let find = |app: &App, name: &str| {
+        app.scene
+            .nodes
+            .iter()
+            .find(|n| n.attrs.id == name || n.attrs.role == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .id
+    };
+    let mut input = Input::headless();
+    let editor = find(&app, "editor");
+    input.focus_headless(&mut app, Some(editor))?;
+    for (key, target) in [
+        ("F10", "bar-trigger-0"),
+        ("ArrowRight", "bar-trigger-1"),
+        ("ArrowDown", "bar-item-copy"),
+    ] {
+        input.press(&mut app, key)?;
+        assert_eq!(app.focused, Some(find(&app, target)), "after {key}");
+    }
+    app.painter.prepare(&app.scene, app.size, 1.);
+    let tree = access::snapshot(&app);
+    for (name, role) in [
+        ("bar", Role::MenuBar),
+        ("menu", Role::Menu),
+        ("bar-trigger-1", Role::MenuItem),
+        ("bar-item-copy", Role::MenuItem),
+    ] {
+        let id = find(&app, name);
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(k, n)| k.0 == id && n.role() == role),
+            "{name}"
+        );
+    }
+    let trigger = app
+        .painter
+        .visible_rect(find(&app, "bar-trigger-1"))
+        .unwrap();
+    let panel = app.painter.visible_rect(find(&app, "menu")).unwrap();
+    assert_eq!(panel.y0, trigger.y1 + 4.);
+    assert_eq!(panel.x0, trigger.x0);
+    let first = find(&app, "bar-trigger-0");
+    let point = app.painter.visible_rect(first).unwrap().center();
+    assert_eq!(app.painter.hit(point.x, point.y), Some(first));
+    input.press(&mut app, "Enter")?;
+    app.tick(&mut input)?;
+    assert_eq!(app.focused, Some(find(&app, "editor")));
+    assert_eq!(
+        app.scene.node(find(&app, "editor")).unwrap().text.as_str(),
+        "copy"
+    );
+    input.press(&mut app, "Alt")?;
+    input.press(&mut app, "ArrowDown")?;
+    assert_eq!(app.focused, Some(find(&app, "bar-item-new")));
+    app.painter.prepare(&app.scene, app.size, 1.);
+    let edit = app
+        .painter
+        .visible_rect(find(&app, "bar-trigger-1"))
+        .unwrap()
+        .center();
+    input.pointer_move(&mut app, Position::new(edit.x, edit.y), 1., None)?;
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, Some(find(&app, "bar-item-copy")));
+    input.press(&mut app, "Escape")?;
+    assert_eq!(app.focused, Some(find(&app, "editor")));
+    assert!(!app.scene.nodes.iter().any(|n| n.attrs.role == "menu"));
+    input.press(&mut app, "F10")?;
+    input.press(&mut app, "ArrowDown")?;
+    app.painter.prepare(&app.scene, app.size, 1.);
+    let outside = Position::new(400., 200.);
+    for state in [ElementState::Pressed, ElementState::Released] {
+        input.pointer_button(&mut app, None, MouseButton::Left, outside, state, None)?;
+    }
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, Some(find(&app, "editor")));
+    assert!(!app.scene.nodes.iter().any(|n| n.attrs.role == "menu"));
+    let link = find(&app, "link");
+    input.focus_headless(&mut app, Some(link))?;
+    input.press(&mut app, "Enter")?;
+    assert_eq!(
+        app.scene.node(find(&app, "editor")).unwrap().text.as_str(),
+        "#section"
+    );
+    Ok(())
+}
+
+#[test]
 fn parent_popup_escapes_clip_and_scroll_updates_every_consumer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = editor_app(dir.path())?;

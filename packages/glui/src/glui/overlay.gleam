@@ -6,6 +6,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
 import glui/components as c
+import glui/effect
 import glui/forms
 import glui/headless/disclosure
 import glui/headless/menu as navigation
@@ -13,6 +14,7 @@ import glui/i18n
 import glui/overlay/anchor as wire
 import glui/overlay/choices
 import glui/style as s
+import glui/window
 
 /// Logical pixels relative to the root portal, not to the event's target node.
 pub type Rect {
@@ -323,6 +325,165 @@ pub fn context_trigger(
           _, _ -> #(ignore, False)
         }
       _ -> #(ignore, False)
+    }
+  })
+}
+
+/// Store `update.state` and return this effect from your update function.
+/// `on_action` can be the same callback passed to `window.on_menu`.
+pub fn menu_bar_effect(
+  update: navigation.MenuBarUpdate,
+  on_action: fn(String) -> msg,
+) -> effect.Effect(msg) {
+  case update.action {
+    navigation.Focus(id) -> effect.focus(id)
+    navigation.Activate(id) ->
+      effect.batch([
+        effect.focus(update.state.return_id),
+        effect.send(on_action(id)),
+      ])
+    navigation.Dismiss -> effect.focus(update.state.return_id)
+    navigation.Ignore -> effect.none()
+  }
+}
+
+/// Controlled in-window menu. Route global F10/Alt to `navigation.menu_bar_key`
+/// with `subscription.keys`; focused triggers and items handle keys directly.
+pub fn menu_bar(
+  menus: List(window.Menu),
+  state: navigation.MenuBarState,
+  change: fn(navigation.MenuBarUpdate) -> msg,
+) -> glui.Node(msg) {
+  menu_bar_localized(i18n.english(), menus, state, change)
+}
+
+pub fn menu_bar_localized(
+  labels: i18n.Labels,
+  menus: List(window.Menu),
+  state: navigation.MenuBarState,
+  change: fn(navigation.MenuBarUpdate) -> msg,
+) -> glui.Node(msg) {
+  let dismiss = change(navigation.close_bar(state, navigation.Dismiss))
+  let triggers =
+    list.index_map(menus, fn(section, index) {
+      let active = state.active == Some(index)
+      let expanded = active && state.open
+      let click = case expanded {
+        True -> dismiss
+        False -> change(navigation.open_menu(state, index, section))
+      }
+      let trigger =
+        c.compact_button(
+          navigation.trigger_id(state, index),
+          section.label,
+          c.Quiet,
+          False,
+          click,
+        )
+        |> glui.role("menuitem")
+        |> glui.attr("a11y_expanded", disclosure.expanded(expanded))
+        |> glui.tab_index(
+          case active || { state.active == None && index == 0 } {
+            True -> 0
+            False -> -1
+          },
+        )
+      case active, state.open {
+        True, _ -> trigger |> glui.style([s.bg_token("selection")])
+        False, True ->
+          trigger
+          |> glui.on("pointer_enter", fn(_) {
+            change(navigation.menu_bar_hover(state, index, section))
+          })
+        _, _ -> trigger
+      }
+    })
+    |> c.row
+    |> glui.style([s.gap(0)])
+  // Float the triggers above the full-window shield while open, so another
+  // trigger can receive pointer_enter. The thin rail keeps their origin fixed.
+  let rail =
+    glui.column([]) |> glui.id(state.id <> "-rail") |> glui.style([s.h_px(1)])
+  let layers = case state.active, state.open {
+    Some(index), True ->
+      case list.drop(menus, index) {
+        [section, ..] -> {
+          let origin = Placement(Bottom, Start, 0, 0, False, False)
+          let backdrop =
+            glui.column([])
+            |> glui.attr("anchor_backdrop", "true")
+            |> glui.tab_index(-1)
+            |> glui.on("click", fn(_) { dismiss })
+            |> anchor_parent(origin)
+          let items =
+            list.map(section.items, fn(item) {
+              let click = case item.enabled {
+                True ->
+                  change(navigation.close_bar(
+                    state,
+                    navigation.Activate(item.id),
+                  ))
+                False ->
+                  change(navigation.MenuBarUpdate(state, navigation.Ignore))
+              }
+              let button =
+                c.compact_button(
+                  navigation.item_id(state, item.id),
+                  item.label,
+                  c.Quiet,
+                  !item.enabled,
+                  click,
+                )
+                |> glui.role("menuitem")
+                |> glui.tab_index(-1)
+                |> glui.style([s.align_left(), s.truncate()])
+              case state.highlighted == Some(item.id) && item.enabled {
+                True -> button |> glui.style([s.bg_token("selection")])
+                False -> button
+              }
+            })
+          let panel =
+            c.column(items)
+            |> glui.role("menu")
+            |> glui.label(section.label)
+            |> glui.style([
+              s.w_px(208),
+              s.scroll(),
+              s.p(1),
+              s.gap(1),
+              s.bg_token("elevated"),
+              s.rounded_px(10),
+              s.border_px_token(1, "border_subtle"),
+              s.shadow_md(),
+              s.shadow_md_contact(),
+            ])
+            |> anchor_to(
+              navigation.trigger_id(state, index),
+              Placement(Bottom, Start, 4, 4, True, True),
+            )
+          [backdrop, anchor_to(triggers, state.id <> "-rail", origin), panel]
+        }
+        [] -> [triggers]
+      }
+    _, _ -> [triggers]
+  }
+  glui.column([rail, ..layers])
+  |> glui.style([s.h_px(33), s.w_percent(100), s.stretch()])
+  |> glui.id(state.id)
+  |> glui.role("menubar")
+  |> glui.label(labels.menu_bar)
+  |> glui.listen("key_down", False, fn(key) {
+    let current = case state.active == None && !navigation.activate_key(key) {
+      True -> navigation.MenuBarState(..state, active: Some(0))
+      False -> state
+    }
+    let update = navigation.menu_bar_key(current, menus, key)
+    case update.action {
+      navigation.Ignore -> #(
+        change(navigation.MenuBarUpdate(state, navigation.Ignore)),
+        False,
+      )
+      _ -> #(change(update), True)
     }
   })
 }

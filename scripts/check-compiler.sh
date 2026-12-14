@@ -96,6 +96,10 @@ project "$work/overlays"
 cp scripts/differential/overlays.gleam "$work/overlays/src/main.gleam"
 compile "$work/overlays" template
 GLUI_OVERLAY_FIXTURE="$work/overlays/application.glui" cargo test --locked -q -p glui --lib compiled_overlay_widgets -- --ignored
+project "$work/menu_markdown"
+cp scripts/differential/menu_markdown.gleam "$work/menu_markdown/src/main.gleam"
+compile "$work/menu_markdown" template
+GLUI_MENU_FIXTURE="$work/menu_markdown/application.glui" cargo test --locked -q -p glui --lib compiled_menu_markdown -- --ignored
 pair semantics scripts/differential/semantics.gleam
 jq -e '[.slots[] | select(.site == 2 or .site == 3) | [.site,.kind,.reads]]
     == [[2,"click",[0]], [3,"click",[1]]]' "$work/semantics-template/report.json" >/dev/null

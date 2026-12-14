@@ -87,6 +87,19 @@ pub(super) fn parse(source: &str) -> Outcome<String> {
         .map_err(|_| Error::Io("could not encode Markdown preview".into()))
 }
 
+fn safe_url(url: &str) -> &str {
+    if url.len() <= 2048
+        && ["https://", "http://", "mailto:", "#"]
+            .iter()
+            .any(|prefix| url.starts_with(prefix) && url.len() > prefix.len())
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        url
+    } else {
+        ""
+    }
+}
+
 fn tag_node(tag: Tag<'_>) -> Node {
     match tag {
         Tag::Heading { level, .. } => Node::new("heading", (level as u8).to_string()),
@@ -105,7 +118,7 @@ fn tag_node(tag: Tag<'_>) -> Node {
         Tag::Emphasis => Node::new("emphasis", ""),
         Tag::Strong => Node::new("strong", ""),
         Tag::Strikethrough => Node::new("strike", ""),
-        Tag::Link { .. } => Node::new("link", ""),
+        Tag::Link { dest_url, .. } => Node::new("link", safe_url(&dest_url)),
         Tag::Image { .. } => Node::new("image", ""),
         _ => Node::new("group", ""),
     }
@@ -113,7 +126,7 @@ fn tag_node(tag: Tag<'_>) -> Node {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{parse, safe_url};
     use serde_json::{Value, json};
 
     fn document(source: &str) -> Value {
@@ -121,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn reference_links_and_nested_emphasis_preserve_only_inert_label() {
+    fn reference_links_preserve_inert_destination_and_nested_emphasis() {
         assert_eq!(
             document("[**bold _and italic_**][x]\n\n[x]: https://example.test/private\n"),
             json!([[
@@ -129,7 +142,7 @@ mod tests {
                 "",
                 [[
                     "link",
-                    "",
+                    "https://example.test/private",
                     [[
                         "strong",
                         "",
@@ -141,6 +154,39 @@ mod tests {
                 ]]
             ]])
         );
+    }
+
+    #[test]
+    fn only_bounded_link_destinations_survive() {
+        for url in [
+            "https://example.org",
+            "http://example.org",
+            "mailto:a@b.org",
+            "#section",
+        ] {
+            assert_eq!(document(&format!("[label]({url})"))[0][2][0][1], url);
+            assert_eq!(
+                document(&format!("![alt]({url})"))[0][2][0],
+                json!(["image", "", [["text", "alt", []]]])
+            );
+        }
+        for url in [
+            "javascript:alert(1)",
+            "data:text/plain,abc",
+            "file:///tmp",
+            "vbscript:x",
+        ] {
+            assert_eq!(
+                document(&format!("[label]({url})"))[0][2][0],
+                json!(["link", "", [["text", "label", []]]])
+            );
+        }
+        for bad in [" ", "\n", "\r", "\t", "\0", "\u{7f}", "\u{a0}"] {
+            assert_eq!(safe_url(&format!("https://example.org/{bad}x")), "");
+        }
+        let limit = format!("#x{}", "é".repeat(1023));
+        assert_eq!(safe_url(&limit), limit);
+        assert_eq!(document(&format!("[x]({limit}z)"))[0][2][0][1], "");
     }
 
     #[test]

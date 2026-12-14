@@ -10,10 +10,10 @@ import glui/components as c
 import glui/effect.{type Effect}
 import glui/i18n
 import glui/json
+import glui/markdown
 import glui/style as s
 import glui/subscription
 import glui/theme
-import markdown/preview
 
 /// Initial writing workbench window.
 pub const window = #("Markdown 编辑器", 1120, 750)
@@ -96,7 +96,7 @@ pub opaque type Msg {
   Confirm
   Dismiss
   Parse(Int)
-  Parsed(Int, Result(String, effect.Error))
+  Parsed(Int, Result(markdown.Document, effect.Error))
   TogglePreview
   Flush
   Checkpointed(Int, Result(Nil, effect.Error))
@@ -172,12 +172,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Parsed(revision, result) ->
       case revision == model.revision && model.show_preview {
         True ->
-          case decode_preview(result) {
+          case result {
             Ok(document) ->
               unchanged(
                 Model(
                   ..model,
-                  preview: Some(preview.view(document)),
+                  preview: Some(preview_nodes(document)),
                   preview_status: Rendered,
                 ),
               )
@@ -543,16 +543,19 @@ fn parse_document(model: Model) -> Effect(Msg) {
   let revision = model.revision
   effect.named(
     preview_task,
-    effect.markdown(model.source, fn(result) { Parsed(revision, result) }),
+    markdown.parse(model.source, fn(result) { Parsed(revision, result) }),
   )
 }
 
-fn decode_preview(
-  result: Result(String, effect.Error),
-) -> Result(preview.Document, Nil) {
-  case result {
-    Ok(data) -> preview.decode(data)
-    Error(_) -> Error(Nil)
+fn preview_nodes(document: markdown.Document) -> List(glui.Node(Msg)) {
+  case document {
+    markdown.Document([]) -> [muted("文档为空。在左侧输入 Markdown 开始。")]
+    _ -> [
+      markdown.view_with(
+        document,
+        markdown.Options(..markdown.options(), labels: i18n.chinese()),
+      ),
+    ]
   }
 }
 

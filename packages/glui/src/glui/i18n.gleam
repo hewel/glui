@@ -43,6 +43,12 @@ pub type Labels {
     timeout: String,
     already_exists: String,
     invalid_desktop_response: String,
+    menu_bar: String,
+    markdown_image: String,
+    markdown_quote: String,
+    markdown_code: String,
+    markdown_table: String,
+    invalid_markdown: String,
   )
 }
 
@@ -76,6 +82,12 @@ pub fn english() -> Labels {
     timeout: "Request timed out",
     already_exists: "Already exists",
     invalid_desktop_response: "Invalid native desktop response",
+    menu_bar: "Menu bar",
+    markdown_image: "[Image: {title}]",
+    markdown_quote: "Block quote",
+    markdown_code: "Code or plain text",
+    markdown_table: "Table",
+    invalid_markdown: "Invalid Markdown document",
   )
 }
 
@@ -109,6 +121,12 @@ pub fn chinese() -> Labels {
     timeout: "请求超时",
     already_exists: "已存在",
     invalid_desktop_response: "原生桌面响应无效",
+    menu_bar: "菜单栏",
+    markdown_image: "[图片：{title}]",
+    markdown_quote: "引用",
+    markdown_code: "代码或纯文本",
+    markdown_table: "表格",
+    invalid_markdown: "Markdown 文档无效",
   )
 }
 
