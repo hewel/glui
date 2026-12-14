@@ -15,6 +15,7 @@ mod platform;
 mod reply;
 mod sidecar;
 pub(crate) mod storage;
+mod stream;
 mod subscriptions;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub use host::HostRegistry;
 use job::{Budget, Job};
 pub(super) use reply::Delivery;
 pub(in crate::app) use storage::Storage;
+pub(super) use stream::StreamBudget;
 use subscriptions::Subscriptions;
 pub use workers::{Cancellation as HostCancellation, Error as HostError};
 use workers::{Cancellation, Workers};
@@ -324,6 +326,7 @@ impl Effects {
         &mut self,
         vm: &mut Vm,
         deferred: &mut VecDeque<(String, String)>,
+        budget: &mut StreamBudget,
     ) -> Result<Option<Value>> {
         while self.messages.is_empty()
             && let Some((name, data)) = deferred.pop_front()
@@ -335,10 +338,14 @@ impl Effects {
                     scope: None,
                 }));
         }
-        self.poll(vm)
+        self.poll_with_budget(vm, budget)
     }
 
-    pub(super) fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>> {
+    fn poll_with_budget(
+        &mut self,
+        vm: &mut Vm,
+        budget: &mut StreamBudget,
+    ) -> Result<Option<Value>> {
         loop {
             while let Some(message) = self.messages.pop_front() {
                 if !workers::cancelled(message.scope.as_ref()) {
@@ -364,7 +371,7 @@ impl Effects {
             self.prefer_subscription = false;
             return message.deliver(vm).map(Some);
         }
-        if let Some(message) = self.poll_job(now) {
+        if let Some(message) = self.poll_job(now, budget) {
             self.prefer_subscription = true;
             return message.deliver(vm).map(Some);
         }
@@ -376,11 +383,11 @@ impl Effects {
         Ok(None)
     }
 
-    fn poll_job(&mut self, now: Instant) -> Option<Delivery> {
+    fn poll_job(&mut self, now: Instant, budget: &mut StreamBudget) -> Option<Delivery> {
         for _ in 0..self.jobs.len() {
             let Prepared(mut job, bytes) = self.jobs.pop_front().expect("known queue length");
             job.prepare(&mut self.actions, now, None);
-            let result = job.take(now);
+            let result = job.take(now, budget);
             if job.done() {
                 self.pending_bytes -= bytes;
             } else {

@@ -749,11 +749,12 @@ impl App {
     fn poll_effects(&mut self, until: Instant) -> Result<bool> {
         let mut changed = false;
         // Bound each turn, including chains of immediate effect completions.
+        let mut budget = effects::StreamBudget::default();
         for _ in 0..32 {
             self.vm.begin();
-            let Some(msg) = self
-                .effects
-                .poll_deferred(&mut self.vm, &mut self.tools.deferred)?
+            let Some(msg) =
+                self.effects
+                    .poll_deferred(&mut self.vm, &mut self.tools.deferred, &mut budget)?
             else {
                 break;
             };

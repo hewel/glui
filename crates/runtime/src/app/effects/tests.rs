@@ -7,6 +7,10 @@ use glui_bytecode::{Function, Op, Program};
 use super::*;
 
 impl Effects {
+    fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>> {
+        self.poll_with_budget(vm, &mut StreamBudget::default())
+    }
+
     fn submit(&mut self, effect: &Value) -> Result<()> {
         let prepared = self.prepare(effect)?;
         self.submit_prepared(prepared);
@@ -70,8 +74,101 @@ fn cancel(key: &str) -> Value {
 fn message(effects: &mut Effects, now: Instant, vm: &mut Vm) -> Option<Value> {
     vm.begin();
     effects
-        .poll_job(now)
+        .poll_job(now, &mut StreamBudget::default())
         .map(|message| message.deliver(vm).unwrap())
+}
+
+#[test]
+fn batch_rotates_between_streams_even_when_a_sibling_finishes() {
+    use stream::StreamItem::*;
+
+    let mut effects = Effects::new("stream-batch").unwrap();
+    let (mut vm, _) = runtime();
+    let now = Instant::now();
+    let branch = |name: &'static str| {
+        let (tx, rx) = effects.actions.workers.stream(None);
+        for _ in 0..3 {
+            tx.send(Event {
+                id: String::new(),
+                event: String::new(),
+                data: name.into(),
+            })
+            .unwrap();
+        }
+        tx.send(Terminal(Ok(()))).unwrap();
+        Job::Stream(
+            rx,
+            Box::new(move |item| {
+                Delivery::Message(Value::string(match item {
+                    Event { data, .. } => data,
+                    Terminal(Ok(())) => format!("{name}-done"),
+                    _ => panic!("unexpected stream item"),
+                }))
+            }),
+        )
+    };
+    let batch = Job::Batch {
+        children: vec![branch("a"), Job::Send(Value::string("once")), branch("b")],
+        next: 0,
+    };
+    effects.enqueue(Prepared(batch, 0), now);
+    for expected in ["a", "once", "b", "a", "b", "a", "b", "a-done", "b-done"] {
+        assert_eq!(
+            message(&mut effects, now, &mut vm).unwrap().text().unwrap(),
+            expected
+        );
+    }
+    assert!(effects.is_idle());
+}
+
+#[test]
+fn sequence_starts_following_timer_only_after_stream_terminal() {
+    use stream::StreamItem::*;
+
+    let (mut vm, _) = runtime();
+    for result in [Ok(()), Err(workers::Error::Timeout)] {
+        let mut effects = Effects::new("stream-sequence").unwrap();
+        let (tx, rx) = effects.actions.workers.stream(None);
+        let first = Job::Stream(
+            rx,
+            Box::new(|item| {
+                Delivery::Message(Value::string(match item {
+                    Text(_) => "data",
+                    Terminal(Ok(())) => "done",
+                    Terminal(Err(_)) => "failed",
+                    _ => unreachable!(),
+                }))
+            }),
+        );
+        let delay = Duration::from_secs(1);
+        let job = Job::Sequence([first, Job::After(delay, Value::string("next"))].into());
+        let now = Instant::now();
+        effects.enqueue(Prepared(job, 0), now);
+        tx.send(Text("chunk".into())).unwrap();
+        assert_eq!(
+            message(&mut effects, now, &mut vm).unwrap().text().unwrap(),
+            "data"
+        );
+        let later = now + delay * 2;
+        assert!(message(&mut effects, later, &mut vm).is_none());
+        let expected = if result.is_ok() { "done" } else { "failed" };
+        tx.send(Terminal(result)).unwrap();
+        assert_eq!(
+            message(&mut effects, later, &mut vm)
+                .unwrap()
+                .text()
+                .unwrap(),
+            expected
+        );
+        assert!(message(&mut effects, later, &mut vm).is_none());
+        assert_eq!(
+            message(&mut effects, later + delay, &mut vm)
+                .unwrap()
+                .text()
+                .unwrap(),
+            "next"
+        );
+    }
 }
 
 #[test]
@@ -334,6 +431,7 @@ fn http(url: &str, timeout: i64, callback: &Value) -> Value {
 
 #[test]
 fn http_delivers_non_success_status_and_timeout_without_external_network() {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
     let (mut vm, callback) = runtime();
     let mut effects = Effects::new("effects-test").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

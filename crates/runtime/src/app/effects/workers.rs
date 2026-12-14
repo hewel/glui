@@ -8,13 +8,28 @@ use std::time::{Duration, Instant};
 use rusqlite::types::Value as SqlValue;
 
 use super::storage::{FileEntry, Stamp, Storage};
-use super::{database, platform};
+use super::{database, platform, stream};
 
 pub(super) const MAX_CLIPBOARD: usize = 1024 * 1024;
 pub(super) const MAX_HTTP_BODY: usize = glui_vm::JSON_BYTE_LIMIT;
 const QUEUE_SIZE: usize = 32;
 const HTTP_CONCURRENCY: usize = 4;
 static HTTP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) static HTTP_TEST: Mutex<()> = Mutex::new(());
+
+#[test]
+fn long_connections_leave_all_short_request_slots_available() {
+    let _guard = HTTP_TEST.lock().unwrap();
+    let mut streams: Vec<_> = (0..8).map(|_| stream::claim_slot().unwrap()).collect();
+    assert!(stream::claim_slot().is_err());
+    let _short: Vec<_> = (0..4)
+        .map(|_| platform::Slot::claim(&HTTP_ACTIVE, HTTP_CONCURRENCY).unwrap())
+        .collect();
+    streams.pop();
+    assert!(stream::claim_slot().is_ok());
+}
 
 /// Recoverable operation failure, mapped one-to-one to `glui/effect.Error`.
 /// Use `InvalidRequest` for bad input and `Platform` for host-specific failures.
@@ -162,6 +177,7 @@ pub struct Cancellation {
     pub(super) generation: u64,
     flag: AtomicBool,
     parent: Option<Arc<Self>>,
+    streams: Mutex<Vec<std::sync::Weak<stream::Mailbox>>>,
 }
 
 impl Cancellation {
@@ -174,11 +190,37 @@ impl Cancellation {
             generation,
             flag: AtomicBool::new(false),
             parent: parent.cloned(),
+            streams: Mutex::default(),
         })
+    }
+
+    pub(super) fn register_stream(&self, mailbox: &Arc<stream::Mailbox>) {
+        // Register on every ancestor: cancelling an outer scope must also
+        // interrupt a producer asleep inside a nested named task.
+        let mut scope = Some(self);
+        while let Some(token) = scope {
+            let mut streams = token.streams.lock().unwrap();
+            if token.flag.load(Ordering::Acquire) {
+                mailbox.cancel();
+                return;
+            }
+            streams.retain(|entry| entry.strong_count() != 0);
+            streams.push(Arc::downgrade(mailbox));
+            scope = token.parent.as_deref();
+        }
     }
 
     pub(super) fn cancel(&self) {
         self.flag.store(true, Ordering::Release);
+        for mailbox in self
+            .streams
+            .lock()
+            .unwrap()
+            .drain(..)
+            .filter_map(|m| m.upgrade())
+        {
+            mailbox.cancel();
+        }
     }
 
     /// True after cancellation, replacement or teardown. Stop work promptly;
@@ -313,6 +355,7 @@ pub(super) struct Workers {
     pub(super) hosts: crate::HostRegistry,
     sidecars: Arc<Mutex<Lane<()>>>,
     pub(super) wakeup: Wakeup,
+    pub(super) streams: Arc<stream::Backlog>,
     idle_http: Arc<Mutex<Vec<(bool, ureq::Agent)>>>,
     pub(super) storage: Arc<Storage>,
     disk: Arc<Mutex<Lane<Disk>>>,
@@ -325,6 +368,7 @@ impl Workers {
             hosts: Default::default(),
             sidecars: Arc::new(Mutex::new(Lane { worker: None })),
             wakeup: Wakeup::default(),
+            streams: Arc::default(),
             idle_http: Default::default(),
             storage: Arc::new(storage),
             disk: Arc::new(Mutex::new(Lane { worker: None })),
@@ -339,6 +383,7 @@ impl Workers {
             hosts: self.hosts.clone(),
             sidecars: self.sidecars.clone(),
             wakeup: self.wakeup.clone(),
+            streams: self.streams.clone(),
             idle_http: self.idle_http.clone(),
             storage: self.storage.clone(),
             disk: self.disk.clone(),

@@ -39,7 +39,7 @@ pub(super) fn run(app: App) -> Result<()> {
         initial: Some(app),
         windows: HashMap::new(),
         ready: Vec::new(),
-        next_window: 0,
+        next_window: None,
         native: Native::new(notices),
         receiver,
         error: None,
@@ -58,7 +58,7 @@ struct Driver {
     initial: Option<App>,
     windows: HashMap<WindowId, Surface>,
     ready: Vec<WindowId>,
-    next_window: usize,
+    next_window: Option<WindowId>,
     native: Native,
     receiver: mpsc::Receiver<Notice>,
     error: Option<anyhow::Error>,
@@ -265,23 +265,25 @@ impl ApplicationHandler for Driver {
         let mut complete = Vec::new();
         let wayland = desktop::is_wayland(event_loop);
         ready.extend(self.windows.keys().copied());
-        rotate_windows(&mut ready, &mut self.next_window);
-        for &id in &ready {
+        let until = Instant::now() + super::TURN_BUDGET;
+        let served = tick_windows(&mut ready, &mut self.next_window, until, |id| {
             let surface = self.windows.get_mut(&id).unwrap();
             if surface.closing.is_some() {
-                if surface.close_ready() {
+                if surface.close_ready(until) {
                     complete.push(id);
                 }
-                continue;
+                return;
             }
             if surface.presentation.retry_due(Instant::now()) {
                 surface.redraw();
             }
-            let result = surface.tick(&mut self.native, wayland);
+            let result = surface.tick(&mut self.native, wayland, until);
             surface.recover(result);
             let result = surface.placement.flush(false);
             surface.report_result(result);
-        }
+        });
+        let unserved = served < ready.len();
+        ready.truncate(served);
         for id in complete {
             if let Some(mut surface) = self.windows.remove(&id) {
                 let result = self.native.clear(surface.handle.as_ref().as_ref());
@@ -317,7 +319,11 @@ impl ApplicationHandler for Driver {
             event_loop.exit();
             return;
         }
-        let deadline = self.windows.values().filter_map(Surface::deadline).min();
+        let deadline = if unserved {
+            Some(Instant::now())
+        } else {
+            self.windows.values().filter_map(Surface::deadline).min()
+        };
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -349,12 +355,25 @@ fn route_message<'a, I: Copy>(
     route().unwrap_or_else(|error| (from, "window_error", format!("send: {error:#}")))
 }
 
-fn rotate_windows(ids: &mut [WindowId], next: &mut usize) {
-    if !ids.is_empty() {
-        let start = *next % ids.len();
+fn tick_windows(
+    ids: &mut [WindowId],
+    next: &mut Option<WindowId>,
+    until: Instant,
+    mut tick: impl FnMut(WindowId),
+) -> usize {
+    if let Some(start) = ids.iter().position(|id| Some(*id) == *next) {
         ids.rotate_left(start);
-        *next = (start + 1) % ids.len();
     }
+    // Keep identity rather than a HashMap iteration index across opens/closes.
+    *next = ids.get(1).or(ids.first()).copied();
+    for (index, &id) in ids.iter().enumerate() {
+        if index != 0 && Instant::now() >= until {
+            *next = Some(id);
+            return index;
+        }
+        tick(id);
+    }
+    ids.len()
 }
 
 impl NativeWindow {
@@ -940,10 +959,10 @@ impl Surface {
         self.redraw();
     }
 
-    fn close_ready(&mut self) -> bool {
+    fn close_ready(&mut self, until: Instant) -> bool {
         let closing = self.closing.as_ref().expect("close in progress");
         let (limit, destroyed) = (closing.deadline, closing.destroyed);
-        if let Err(error) = self.app.poll_effects(Instant::now() + super::TURN_BUDGET) {
+        if let Err(error) = self.app.poll_effects(until) {
             self.app.handle_error(error);
             if !destroyed {
                 self.closing = None;
@@ -962,8 +981,8 @@ impl Surface {
         true
     }
 
-    fn tick(&mut self, native: &mut Native, wayland: bool) -> Result<()> {
-        let changed = self.app.tick()?;
+    fn tick(&mut self, native: &mut Native, wayland: bool, until: Instant) -> Result<()> {
+        let changed = self.app.tick_until(until)?;
         let window = self.handle.as_ref().as_ref();
         let remount = self.app.remount.take();
         let reopened = matches!(remount, Some(super::Remount::Reopen));
@@ -1102,17 +1121,31 @@ mod tests {
     #[test]
     fn window_order_rotates_and_survives_removals() {
         let [a, b, c] = [1, 2, 3].map(WindowId::from_raw);
-        let mut next = 0;
+        let mut next = None;
+        let until = Instant::now() + Duration::from_secs(60);
         for expected in [[a, b, c], [b, c, a], [c, a, b], [a, b, c]] {
             let mut ids = [a, b, c];
-            rotate_windows(&mut ids, &mut next);
+            assert_eq!(tick_windows(&mut ids, &mut next, until, |_| {}), 3);
             assert_eq!(ids, expected);
         }
-        rotate_windows(&mut [], &mut next);
+        tick_windows(&mut [], &mut next, until, |_| {});
         let mut ids = [c];
-        rotate_windows(&mut ids, &mut next);
+        tick_windows(&mut ids, &mut next, until, |_| {});
         assert_eq!(ids, [c]);
-        assert_eq!(next, 0);
+        assert_eq!(next, Some(c));
+    }
+
+    #[test]
+    fn expired_turn_serves_one_window_then_resumes_at_first_unserved() {
+        let [a, b, c] = [1, 2, 3].map(WindowId::from_raw);
+        let mut next = None;
+        let expired = Instant::now();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let served = tick_windows(&mut [a, b, c], &mut next, expired, |id| seen.push(id));
+            assert_eq!(served, 1);
+        }
+        assert_eq!(seen, [a, b, c, a]);
     }
 
     pub(super) fn editor_package() -> Package {

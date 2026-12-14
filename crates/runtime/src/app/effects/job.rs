@@ -12,6 +12,7 @@ use anyhow::{Result, bail, ensure};
 use glui_bytecode::abi::{self, Effect};
 use glui_vm::Value;
 
+use super::stream::{StreamBudget, StreamItem, StreamRx};
 use super::workers::{self, Cancellation, Error, Http, Outcome, Pending, Reply, Request, Task};
 use super::{
     Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, Permissions, ScopePath, TaskIdentity,
@@ -37,7 +38,13 @@ impl Budget {
 
 pub(super) enum Job {
     Done,
-    Batch(Vec<Job>),
+    Batch {
+        children: Vec<Job>,
+        next: usize,
+    },
+    // The protocol supplies its own VM mapping; the scheduler only owns lifetime.
+    #[allow(dead_code)]
+    Stream(StreamRx, Box<dyn Fn(StreamItem) -> Delivery>),
     Sequence(VecDeque<Job>),
     Owned(TaskIdentity, Box<Job>),
     Scoped(Arc<Cancellation>, Box<Job>),
@@ -119,12 +126,13 @@ impl Job {
         };
         Ok(match (tag, fields) {
             (Effect::None, []) => Self::Done,
-            (Effect::Batch, [children]) => Self::Batch(
-                children
+            (Effect::Batch, [children]) => Self::Batch {
+                children: children
                     .list_iter()?
                     .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
                     .collect::<Result<_>>()?,
-            ),
+                next: 0,
+            },
             (Effect::Sequence, [children]) => Self::Sequence(
                 children
                     .list_iter()?
@@ -325,7 +333,7 @@ impl Job {
                 // descendants. Do not count their capacity as reclaimed.
                 child.starts_pending(canceled_keys, false)
             }
-            Self::Batch(children) => children.iter().fold(false, |pending, child| {
+            Self::Batch { children, .. } => children.iter().fold(false, |pending, child| {
                 child.starts_pending(canceled_keys, credit) || pending
             }),
             Self::Sequence(children) => children
@@ -342,7 +350,9 @@ impl Job {
                     || scopes.contains(&scope.generation)
                     || child.done_after_cancel(scopes)
             }
-            Self::Batch(children) => children.iter().all(|child| child.done_after_cancel(scopes)),
+            Self::Batch { children, .. } => {
+                children.iter().all(|child| child.done_after_cancel(scopes))
+            }
             Self::Sequence(children) => {
                 children.iter().all(|child| child.done_after_cancel(scopes))
             }
@@ -354,7 +364,8 @@ impl Job {
         match self {
             Self::Done => true,
             Self::Scoped(scope, child) => scope.cancelled() || child.done(),
-            Self::Batch(children) => children.iter().all(Self::done),
+            Self::Batch { children, .. } => children.iter().all(Self::done),
+            Self::Stream(rx, _) => rx.cancelled(),
             Self::Sequence(children) => children.iter().all(Self::done),
             _ => false,
         }
@@ -363,8 +374,17 @@ impl Job {
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
         match self {
             Self::Done => None,
-            Self::Batch(children) => children.iter().filter_map(|job| job.deadline(now)).min(),
-            Self::Sequence(children) => children.iter().find_map(|job| job.deadline(now)),
+            Self::Batch { children, .. } => {
+                children.iter().filter_map(|job| job.deadline(now)).min()
+            }
+            Self::Stream(rx, _) => rx.deadline(now),
+            Self::Sequence(children) => children.front().and_then(|job| {
+                if job.done() {
+                    Some(now)
+                } else {
+                    job.deadline(now)
+                }
+            }),
             Self::Scoped(scope, job) if !scope.cancelled() => job.deadline(now),
             Self::Scoped(..) => Some(now),
             Self::Timer(at, _) => Some(*at),
@@ -387,11 +407,25 @@ impl Job {
             return;
         }
         match self {
-            Self::Batch(children) => {
+            Self::Batch { children, next } => {
                 for child in children.iter_mut() {
                     child.prepare(actions, now, scope);
                 }
-                children.retain(|job| !job.done());
+                // Compaction must not skip the successor of a completed child.
+                let mut index = 0;
+                let mut removed_before = 0;
+                children.retain(|job| {
+                    let done = job.done();
+                    if done && index < *next {
+                        removed_before += 1;
+                    }
+                    index += 1;
+                    !done
+                });
+                *next -= removed_before;
+                if *next == children.len() {
+                    *next = 0;
+                }
                 return;
             }
             Self::Sequence(children) => {
@@ -470,11 +504,29 @@ impl Job {
         };
     }
 
-    pub(super) fn take(&mut self, now: Instant) -> Option<Delivery> {
+    pub(super) fn take(&mut self, now: Instant, budget: &mut StreamBudget) -> Option<Delivery> {
         let result = match self {
-            Self::Batch(children) => return children.iter_mut().find_map(|child| child.take(now)),
-            Self::Sequence(children) => return children.front_mut()?.take(now),
-            Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now),
+            Self::Batch { children, next } => {
+                for _ in 0..children.len() {
+                    let index = *next;
+                    *next = (index + 1) % children.len();
+                    if let Some(delivery) = children[index].take(now, budget) {
+                        return Some(delivery);
+                    }
+                }
+                return None;
+            }
+            Self::Sequence(children) => return children.front_mut()?.take(now, budget),
+            Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now, budget),
+            Self::Stream(rx, deliver) => {
+                let item = rx.poll_next(budget)?;
+                let terminal = matches!(item, StreamItem::Terminal(_));
+                let delivery = deliver(item);
+                if terminal {
+                    *self = Self::Done;
+                }
+                return Some(delivery);
+            }
             Self::Waiting(pending, _) => Some(try_reply(&pending.rx)?),
             Self::Http(http, _, until) => Some(match try_reply(&http.rx) {
                 Some(reply) => {
