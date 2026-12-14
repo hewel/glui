@@ -112,8 +112,8 @@ impl<'a> Contract<'a> {
             types.vars.clear();
             let input = types.instantiate(&arg.type_);
             let output = types.instantiate(&function.return_type);
-            let subscription_message =
-                parameter(&output, "glui/subscription", "Subscription").ok_or((
+            let subscription_message = parameter(&output, "glui/subscription", "Subscription")
+                .ok_or((
                     function.location,
                     "Expected subscriptions(model) to return subscription.Subscription(message).",
                 ))?;
@@ -231,6 +231,8 @@ const EFFECT_ABI: &[(&str, usize)] = &[
     ("Markdown", 2),
     ("Scope", 2),
     ("CancelScope", 1),
+    ("Host", 4),
+    ("Sidecar", 4),
 ];
 
 type ConstructorAbi = &'static [(&'static str, usize)];

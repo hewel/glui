@@ -16,8 +16,11 @@ const QUEUE_SIZE: usize = 32;
 const HTTP_CONCURRENCY: usize = 4;
 static HTTP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+/// Recoverable operation failure, mapped one-to-one to `glui/effect.Error`.
+/// Use `InvalidRequest` for bad input and `Platform` for host-specific failures.
 #[derive(Debug)]
-pub(super) enum Error {
+#[non_exhaustive]
+pub enum Error {
     NotFound,
     InvalidPath,
     PermissionDenied,
@@ -111,6 +114,8 @@ pub(super) enum Task {
     Database(database::Command),
     Platform(platform::Command),
     Compute(Module),
+    Host(String, String, String),
+    Sidecar(super::sidecar::Request),
 }
 
 impl Task {
@@ -120,6 +125,7 @@ impl Task {
             Self::ReadClipboard => MAX_CLIPBOARD,
             Self::ListFiles(_) => 1024 * 1024,
             Self::Compute(module) => module.reply_bytes,
+            Self::Host(..) | Self::Sidecar(_) => glui_vm::JSON_BYTE_LIMIT,
             Self::Database(command)
                 if !matches!(command.operation, database::Operation::Execute) =>
             {
@@ -144,12 +150,15 @@ impl Task {
             Self::Platform(platform::Command::Notify(..)) => "notifications",
             Self::Platform(platform::Command::PickFile) => "file_picker",
             Self::Platform(platform::Command::OpenLink(_)) => "open_links",
+            Self::Host(..) => "host",
+            Self::Sidecar(_) => "sidecar",
             Self::Compute(_) => return None,
         })
     }
 }
 
-pub(super) struct Cancellation {
+/// Cooperative cancellation signal for a running host operation.
+pub struct Cancellation {
     pub(super) generation: u64,
     flag: AtomicBool,
     parent: Option<Arc<Self>>,
@@ -172,7 +181,9 @@ impl Cancellation {
         self.flag.store(true, Ordering::Release);
     }
 
-    pub(super) fn cancelled(&self) -> bool {
+    /// True after cancellation, replacement or teardown. Stop work promptly;
+    /// the runtime discards the result but cannot undo committed side effects.
+    pub fn cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire) || cancelled(self.parent.as_ref())
     }
 }
@@ -299,6 +310,8 @@ impl Disk {
 }
 
 pub(super) struct Workers {
+    pub(super) hosts: crate::HostRegistry,
+    sidecars: Arc<Mutex<Lane<()>>>,
     pub(super) wakeup: Wakeup,
     idle_http: Arc<Mutex<Vec<(bool, ureq::Agent)>>>,
     pub(super) storage: Arc<Storage>,
@@ -309,6 +322,8 @@ pub(super) struct Workers {
 impl Workers {
     pub(super) fn new(storage: Storage) -> Self {
         Self {
+            hosts: Default::default(),
+            sidecars: Arc::new(Mutex::new(Lane { worker: None })),
             wakeup: Wakeup::default(),
             idle_http: Default::default(),
             storage: Arc::new(storage),
@@ -321,6 +336,8 @@ impl Workers {
     // cannot overtake work submitted by the old one. Reply counts remain local.
     pub(super) fn fork(&self) -> Self {
         Self {
+            hosts: self.hosts.clone(),
+            sidecars: self.sidecars.clone(),
             wakeup: self.wakeup.clone(),
             idle_http: self.idle_http.clone(),
             storage: self.storage.clone(),
@@ -344,6 +361,31 @@ impl Workers {
                     || None,
                     move |clipboard| {
                         (!scope.cancelled()).then(|| access_clipboard(clipboard, task))
+                    },
+                )?;
+                return Ok(Pending::interactive(rx, cancellation));
+            }
+            Task::Sidecar(request) => {
+                let cancellation = Cancellation::new(scope);
+                let scope = cancellation.clone();
+                let rx = self.sidecars.lock().map_err(|_| disconnected())?.post(
+                    "glui-sidecar",
+                    self.wakeup.clone(),
+                    || (),
+                    move |_| (!scope.cancelled()).then(|| request.run(&scope).map(Reply::Text)),
+                )?;
+                return Ok(Pending::interactive(rx, cancellation));
+            }
+            Task::Host(module, operation, payload) => {
+                let handler = self.hosts.lookup(&module, &operation)?;
+                let cancellation = Cancellation::new(scope);
+                let scope = cancellation.clone();
+                let rx = CPU.lock().map_err(|_| disconnected())?.post(
+                    "glui-cpu",
+                    self.wakeup.clone(),
+                    || (),
+                    move |_| {
+                        (!scope.cancelled()).then(|| super::host::invoke(handler, &payload, &scope))
                     },
                 )?;
                 return Ok(Pending::interactive(rx, cancellation));

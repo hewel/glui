@@ -299,9 +299,10 @@ pub(super) fn run(
             app.event("close", "")?;
             wait_until(&mut app, None, |app| !app.effects.pending_io())?;
             ensure!(!app.scene.prevent_close(), "application declined to close");
+            let hosts = app.effects.hosts().clone();
             drop(app);
             let package = crate::application(package)?;
-            let effects = super::Effects::at(&package.namespace, storage)?;
+            let effects = super::Effects::at(&package.namespace, storage)?.with_hosts(hosts);
             app = App::new(package, None, 1, effects, "main")?;
             elapsed = Duration::ZERO;
             app.enable_tools();

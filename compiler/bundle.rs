@@ -58,6 +58,8 @@ pub(super) fn permissions(entry: &Module) -> Result<Vec<String>> {
                 | "tray"
                 | "global-shortcut"
                 | "file_drop"
+                | "host"
+                | "sidecar"
         ) {
             return Err((
                 *location,

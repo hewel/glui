@@ -8,20 +8,24 @@ use anyhow::{Result, bail, ensure};
 use glui_vm::{Value, Vm};
 
 mod database;
+mod host;
 mod job;
 mod markdown;
 mod platform;
 mod reply;
+mod sidecar;
 pub(crate) mod storage;
 mod subscriptions;
 #[cfg(test)]
 mod tests;
 mod workers;
 
+pub use host::HostRegistry;
 use job::{Budget, Job};
 pub(super) use reply::Delivery;
 pub(in crate::app) use storage::Storage;
 use subscriptions::Subscriptions;
+pub use workers::{Cancellation as HostCancellation, Error as HostError};
 use workers::{Cancellation, Workers};
 
 const WORKER_POLL: Duration = Duration::from_millis(16);
@@ -44,6 +48,8 @@ const PERMISSIONS: &[&str] = &[
     "tray",
     "global-shortcut",
     "file_drop",
+    "host",
+    "sidecar",
 ];
 
 #[derive(Clone, Copy)]
@@ -114,12 +120,21 @@ impl Effects {
         Self::with_storage(Storage::at(namespace, Some(data_dir.to_owned())))
     }
 
+    pub(super) fn hosts(&self) -> &HostRegistry {
+        &self.actions.workers.hosts
+    }
+
+    pub(super) fn with_hosts(mut self, hosts: HostRegistry) -> Self {
+        self.actions.workers.hosts = hosts;
+        self
+    }
+
     pub(super) fn replacement(&self, namespace: &str) -> Result<Self> {
         let current = &self.actions.workers;
         let mut replacement = if current.storage.namespace == namespace {
             Self::with_workers(current.fork())?
         } else {
-            Self::new(namespace)?
+            Self::new(namespace)?.with_hosts(current.hosts.clone())
         };
         replacement.actions.permissions = self.actions.permissions;
         replacement.actions.workers.wakeup = current.wakeup.clone();

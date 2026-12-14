@@ -87,6 +87,8 @@ pub opaque type Effect(msg) {
   Markdown(String, fn(Result(String, Error)) -> msg)
   Scope(String, Effect(msg))
   CancelScope(String)
+  Host(String, String, String, fn(Result(String, Error)) -> msg)
+  Sidecar(String, String, Int, fn(Result(String, Error)) -> msg)
 }
 
 pub fn none() -> Effect(msg) {
@@ -315,6 +317,29 @@ pub fn markdown(
   Markdown(source, then)
 }
 
+/// Call a statically registered Rust operation. Requires explicit `host`.
+/// Payload and reply are UTF-8 strings of at most 10 MiB each.
+pub fn host(
+  module: String,
+  operation: String,
+  payload: String,
+  on_result: fn(Result(String, Error)) -> msg,
+) -> Effect(msg) {
+  Host(module, operation, payload, on_result)
+}
+
+/// Run a trusted helper from GLUI_SIDECAR_DIR. Requires explicit `sidecar`.
+/// Use 1–64 ASCII letters, digits, underscores or hyphens and 1–120000 ms.
+/// Input and output are UTF-8 on stdin and stdout, up to 10 MiB each.
+pub fn sidecar(
+  helper: String,
+  input: String,
+  timeout_ms: Int,
+  on_result: fn(Result(String, Error)) -> msg,
+) -> Effect(msg) {
+  Sidecar(helper, input, timeout_ms, on_result)
+}
+
 /// Turn a recoverable failure into a short message suitable for display.
 pub fn error_message(error: Error) -> String {
   case error {
@@ -383,5 +408,9 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     OpenLink(url, then) -> OpenLink(url, fn(result) { transform(then(result)) })
     Markdown(source, then) ->
       Markdown(source, fn(result) { transform(then(result)) })
+    Host(module, operation, payload, then) ->
+      Host(module, operation, payload, fn(result) { transform(then(result)) })
+    Sidecar(helper, input, timeout_ms, then) ->
+      Sidecar(helper, input, timeout_ms, fn(result) { transform(then(result)) })
   }
 }

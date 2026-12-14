@@ -622,6 +622,92 @@ fn effect_reply(
     next(effects, vm)
 }
 
+#[test]
+fn host_scope_signals_running_handler_and_discards_its_reply() -> Result<()> {
+    let (mut vm, callback) = runtime();
+    let (started, running) = std::sync::mpsc::channel();
+    let (done, cancelled) = std::sync::mpsc::channel();
+    let mut hosts = HostRegistry::default();
+    hosts.register("test", "run", move |input, scope| {
+        if input == "old" {
+            let (resume, wait) = std::sync::mpsc::channel();
+            started.send(resume).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            done.send(scope.cancelled()).unwrap();
+        }
+        Ok(input.into())
+    });
+    let mut effects = Effects::new("host-test")?.with_hosts(hosts);
+    effects.set_permissions(&["host".into()]);
+    let call = |input: &str| {
+        value(
+            31,
+            vec![
+                Value::string("test"),
+                Value::string("run"),
+                Value::string(input),
+                callback.clone(),
+            ],
+        )
+    };
+    effects.submit(&value(29, vec![Value::string("owner"), call("old")]))?;
+    let worker = running.recv_timeout(Duration::from_secs(2))?;
+    effects.submit(&value(30, vec![Value::string("owner")]))?;
+    worker.send(())?;
+    assert!(cancelled.recv_timeout(Duration::from_secs(2))?);
+    let mut next_window = effects.replacement("host-test")?;
+    next_window.submit(&call("new"))?;
+    assert_eq!(ok(&next(&mut next_window, &mut vm)).text()?, "new");
+    assert!(effects.poll(&mut vm)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn extension_capabilities_and_size_limits_precede_execution() -> Result<()> {
+    let (mut vm, callback) = runtime();
+    let mut hosts = HostRegistry::default();
+    hosts.register("demo", "large", |_, _| {
+        Ok("x".repeat(glui_vm::JSON_BYTE_LIMIT + 1))
+    });
+    let mut effects = Effects::new("limits")?.with_hosts(hosts);
+    let sidecar = || {
+        vec![
+            Value::string("helper"),
+            Value::string("data"),
+            Value::Int(1000),
+        ]
+    };
+    assert_eq!(
+        error(&effect_reply(
+            &mut effects,
+            &mut vm,
+            &callback,
+            32,
+            sidecar()
+        )),
+        2
+    );
+    effects.set_permissions(&["host".into(), "sidecar".into()]);
+    for payload in [String::new(), "x".repeat(glui_vm::JSON_BYTE_LIMIT + 1)] {
+        let fields = vec![
+            Value::string("demo"),
+            Value::string("large"),
+            Value::string(payload),
+        ];
+        assert_eq!(
+            error(&effect_reply(&mut effects, &mut vm, &callback, 31, fields)),
+            7
+        );
+    }
+    let mut fields = sidecar();
+    fields[1] = Value::string("x".repeat(glui_vm::JSON_BYTE_LIMIT + 1));
+    assert_eq!(
+        error(&effect_reply(&mut effects, &mut vm, &callback, 32, fields)),
+        7
+    );
+    Ok(())
+}
+
 fn database_request(tag: u16, sql: &str, args: Vec<Value>, callback: &Value) -> Value {
     value(
         tag,

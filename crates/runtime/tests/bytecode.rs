@@ -46,6 +46,98 @@ fn fixture() -> Package {
 }
 
 #[test]
+fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Result<()> {
+    use glui::{HostCancellation, HostError, HostRegistry};
+    use glui_bytecode::{Content, Kind, Site, Slot, Style};
+    use std::sync::mpsc;
+
+    let mut package = fixture();
+    package.template.styles.push(Style::default());
+    for (kind, parent, binding) in [(Kind::Column, None, None), (Kind::Text, Some(0), Some(0))] {
+        package.template.sites.push(Site {
+            parent,
+            content: Content::Element {
+                kind,
+                style: 0,
+                text: String::new(),
+                placeholder: String::new(),
+                binding,
+                click: None,
+                input: None,
+            },
+        });
+    }
+    let program = &mut package.program;
+    program.effects = true;
+    program.slots.push(Slot {
+        function: 2,
+        reads: None,
+    });
+    program.functions.push(Function {
+        name: "identity".into(),
+        arity: 1,
+        registers: 1,
+        locations: vec![],
+        code: vec![Op::Return(0)],
+    });
+    program.functions[0].registers = 5;
+    program.functions[0].code = vec![
+        Op::Text(0, "pending".into()),
+        Op::Text(1, "demo".into()),
+        Op::Text(2, "echo".into()),
+        Op::Text(3, "hello".into()),
+        Op::Closure(4, 2, vec![]),
+        Op::MakeVariant(1, 31, vec![1, 2, 3, 4]),
+        Op::MakeVariant(0, 0, vec![0, 1]),
+        Op::Return(0),
+    ];
+    // Render the actual Ok payload or the two expected error constructors.
+    program.functions[1].code = vec![
+        Op::Field(0, 1, 0),
+        Op::SwitchTag(1, vec![(0, 6)], Some(2)),
+        Op::SwitchTag(0, vec![(0, 3), (2, 5)], None),
+        Op::Text(0, "missing".into()),
+        Op::Jump(6),
+        Op::Text(0, "denied".into()),
+        Op::MakeVariant(1, 0, vec![]),
+        Op::MakeVariant(0, 0, vec![0, 1]),
+        Op::Return(0),
+    ];
+
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("app.glui");
+    let scenario = root.path().join("app.smoke");
+    let (tx, rx) = mpsc::channel();
+    let mut registry = HostRegistry::default();
+    registry.register(
+        "demo",
+        "echo",
+        move |text, cancel: &HostCancellation| -> Result<_, HostError> {
+            assert!(!cancel.cancelled());
+            tx.send(std::thread::current().id()).unwrap();
+            Ok(format!("reply:{text}"))
+        },
+    );
+    for (granted, hosts, expected) in [
+        (false, registry.clone(), "denied"),
+        (true, HostRegistry::default(), "missing"),
+        (true, registry, "reply:hello"),
+    ] {
+        package.permissions = if granted { vec!["host".into()] } else { vec![] };
+        std::fs::write(&file, package.encode().unwrap())?;
+        std::fs::write(
+            &scenario,
+            format!("wait {expected}\nrestart\nwait {expected}\n"),
+        )?;
+        glui::smoke(&file, &scenario, hosts)?;
+    }
+    let calls: Vec<_> = rx.try_iter().collect();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|id| *id != std::thread::current().id()));
+    Ok(())
+}
+
+#[test]
 fn native_snapshot_matches_pixel_geometry_after_resize() {
     use glui_bytecode::{Content, Kind, Site, Style, StyleRule};
     let directory = tempfile::tempdir().unwrap();

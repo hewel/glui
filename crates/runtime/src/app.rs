@@ -191,8 +191,12 @@ struct App {
     pressed: Option<NodeId>,
 }
 
-pub(super) fn run(package: Package, dev: Option<crate::dev::Updates>) -> Result<()> {
-    let effects = Effects::new(&package.namespace)?;
+pub(super) fn run(
+    package: Package,
+    dev: Option<crate::dev::Updates>,
+    hosts: crate::HostRegistry,
+) -> Result<()> {
+    let effects = Effects::new(&package.namespace)?.with_hosts(hosts);
     let mut app = App::new(package, None, 1, effects, "main")?;
     if dev.is_some() || std::env::var_os("GLUI_INSPECT").is_some() {
         app.enable_tools();
@@ -208,11 +212,16 @@ pub(super) enum Headless<'a> {
     Bench,
 }
 
-pub(super) fn headless(package: Package, path: Option<&Path>, mode: Headless<'_>) -> Result<()> {
+pub(super) fn headless(
+    package: Package,
+    path: Option<&Path>,
+    mode: Headless<'_>,
+    hosts: crate::HostRegistry,
+) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let storage = std::env::var_os("GLUI_SMOKE_DIR").map(std::path::PathBuf::from);
     let storage = storage.as_deref().unwrap_or(temp.path());
-    let effects = Effects::at(&package.namespace, storage)?;
+    let effects = Effects::at(&package.namespace, storage)?.with_hosts(hosts);
     smoke::run(
         App::new(package, None, 1, effects, "main")?,
         path,

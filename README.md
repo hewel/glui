@@ -70,6 +70,8 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 
 在入口显式声明 `pub const permissions = ["filesystem", "database"]`，或 `pub const permissions: List(String) = []` 拒绝所有可选能力。没有声明的旧应用默认具备 `filesystem`、`network`、`clipboard`。其他可选能力是 `database`、`notifications`、`file_picker`、`open_links`、`menu`、`tray`、`global-shortcut`、`file_drop`。这些声明用于限制运行时提供的接口，不能替代 OS 进程隔离或应用签名。文件和数据库按项目、入口分区；用户选择或拖入一个路径并不授予任意绝对路径读写权限。用 `GLUI_DATA_DIR` 指向独立目录可切换数据根目录。
 
+两种本地扩展都必须显式授权，请只运行可信应用。`host` 允许 `effect.host` 调用 Rust 宿主用 `glui::HostRegistry::register` 注册的操作；将注册表传给 `glui::run`、`glui::smoke` 或 `glui::cli`。标准运行时没有预注册操作。`sidecar` 允许 `effect.sidecar` 直接启动 `GLUI_SIDECAR_DIR` 中的本机可执行文件（Windows 自动加 `.exe`），无需 Cargo。请使用应用不可写的专用目录，仅放入可信助手；助手以当前用户权限运行，不受应用权限清单限制。名称只允许 1–64 个 ASCII 字母、数字、`-` 或 `_`，不支持脚本或符号链接。助手从标准输入读取 UTF-8 至 EOF，向标准输出写回 UTF-8 并以 0 退出；超时范围为 1–120000 毫秒。两种接口的请求正文和回复各限 10 MiB。
+
 普通应用不需要注册 Rust 函数。维护定制运行时时，纯计算模块使用编译期注册，不从 `.glui` 读取动态库或符号名。可参考 Markdown：在 `glui/effect` 中声明带类型的请求和回调、在编译器 `EFFECT_TYPES` 校验构造器顺序和参数数目、在主机解码请求并通过 `workers::Module::register` 绑定 Rust 参数、函数、回复编码器与大小预算。只传递拥有所有权的数据，不把 VM、窗口或 Gleam 回调送到后台线程。涉及设备或存储的服务另走带权限的任务队列。
 
 ### 调试、测试与兼容性

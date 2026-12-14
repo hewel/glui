@@ -242,7 +242,12 @@ use junction::create as link_directory;
 #[cfg(unix)]
 use std::os::unix::fs::symlink as link_directory;
 
-pub(crate) fn run(binary: PathBuf, project: PathBuf, entry: String) -> Result<()> {
+pub(crate) fn run(
+    binary: PathBuf,
+    project: PathBuf,
+    entry: String,
+    hosts: crate::HostRegistry,
+) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let (out, results) = mpsc::sync_channel(1);
     let process = Arc::new(Mutex::new(Process::default()));
@@ -316,5 +321,5 @@ pub(crate) fn run(binary: PathBuf, project: PathBuf, entry: String) -> Result<()
             Err(error) => eprintln!("{error:#}\nGlui: waiting for a source change"),
         }
     };
-    app::run(package, Some(updates))
+    app::run(package, Some(updates), hosts)
 }

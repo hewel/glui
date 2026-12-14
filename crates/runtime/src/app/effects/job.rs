@@ -249,6 +249,36 @@ impl Job {
                 }),
                 then,
             )?,
+            (31, [module, operation, payload, then]) => post(
+                (|| {
+                    if !permissions.allows("host") {
+                        return Err(Error::PermissionDenied);
+                    }
+                    Ok(Task::Host(
+                        input(module, MAX_EVENT_DATA)?,
+                        input(operation, MAX_EVENT_DATA)?,
+                        input(payload, glui_vm::JSON_BYTE_LIMIT)?,
+                    ))
+                })(),
+                then,
+            )?,
+            (32, [helper, body, ms, then]) => {
+                if !permissions.allows("sidecar") {
+                    return Ok(Self::Respond(Err(Error::PermissionDenied), callback(then)?));
+                }
+                let timeout = ms.int()?;
+                post(
+                    (|| {
+                        let request = super::sidecar::Request::new(
+                            input(helper, 64)?,
+                            input(body, glui_vm::JSON_BYTE_LIMIT)?,
+                            timeout,
+                        )?;
+                        Ok(Task::Sidecar(request))
+                    })(),
+                    then,
+                )?
+            }
             _ => bail!("invalid Effect constructor {tag}/{}", fields.len()),
         })
     }
