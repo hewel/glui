@@ -26,6 +26,7 @@ wait 100%
 
 # Interrupt a chart tween and let the last selected period settle.
 click_id chart-last-week
+await_idle
 see 趋势更新中
 click_id chart-this-week
 see 合计 340 次
@@ -39,6 +40,7 @@ absent 单日峰值 66 次
 
 # A platform preference finishes in-flight work and disables new motion.
 click_id chart-this-week
+see 趋势更新中
 platform motion | reduced
 see 趋势已更新
 click_id chart-last-week

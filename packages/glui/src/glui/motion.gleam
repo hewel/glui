@@ -50,14 +50,14 @@ pub fn preference(change: fn(Bool) -> msg) -> subscription.Subscription(msg) {
   subscription.platform("motion", fn(value) { change(value == "reduced") })
 }
 
-/// Request elapsed-time samples only while a track is running. The callback
-/// receives Unix milliseconds; use successive differences with `advance`.
+/// Sample each redraw while a track is running. Use successive differences
+/// between monotonic millisecond samples with `advance`.
 pub fn ticks(
   running: Bool,
   tick: fn(Int) -> msg,
 ) -> subscription.Subscription(msg) {
   case running {
-    True -> subscription.every(16, tick)
+    True -> subscription.frame(tick)
     False -> subscription.none()
   }
 }

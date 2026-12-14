@@ -348,6 +348,33 @@ fn http_delivers_non_success_status_and_timeout_without_external_network() {
 }
 
 #[test]
+fn frames_share_monotonic_samples_without_timer_wakeups() -> Result<()> {
+    let (mut vm, callback) = runtime();
+    let mut effects = Effects::new("effects-test")?;
+    let frame = value(13, vec![callback]);
+    let batch = group(1, vec![frame.clone(), frame]);
+    let origin = Instant::now();
+    for ms in [0, 8, 17, 250] {
+        effects.subscribe(&batch)?;
+        assert!(effects.has_frame());
+        assert!(effects.is_idle());
+        assert!(effects.deadline().is_none());
+        assert!(effects.poll(&mut vm)?.is_none());
+        let now = origin + Duration::from_millis(ms);
+        let samples = effects.frame(&mut vm, now - origin)?;
+        assert_eq!(samples.len(), 2);
+        for sample in samples {
+            assert_eq!(sample.int()?, ms as i64);
+        }
+    }
+    effects.subscribe(&value(0, vec![]))?;
+    assert!(!effects.has_frame());
+    assert!(effects.deadline().is_none());
+    assert!(effects.frame(&mut vm, Duration::from_secs(1))?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
     let (mut vm, callback) = runtime();
     let mut effects = Effects::new("effects-test").unwrap();

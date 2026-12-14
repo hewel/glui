@@ -276,6 +276,26 @@ impl Effects {
         )
     }
 
+    // Resolve one deferred event against the current subscriptions. Keep its
+    // fan-out in the normal delivery queue so each update can yield separately.
+    pub(super) fn poll_deferred(
+        &mut self,
+        vm: &mut Vm,
+        deferred: &mut VecDeque<(String, String)>,
+    ) -> Result<Option<Value>> {
+        while self.messages.is_empty()
+            && let Some((name, data)) = deferred.pop_front()
+        {
+            let messages = self.platform(&name, &data, vm)?;
+            self.messages
+                .extend(messages.into_iter().map(|payload| ScopedMessage {
+                    payload,
+                    scope: None,
+                }));
+        }
+        self.poll(vm)
+    }
+
     pub(super) fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>> {
         loop {
             while let Some(message) = self.messages.pop_front() {
@@ -329,6 +349,14 @@ impl Effects {
             }
         }
         None
+    }
+
+    pub(super) fn has_frame(&self) -> bool {
+        self.subscriptions.has_frame()
+    }
+
+    pub(super) fn frame(&self, vm: &mut Vm, elapsed: Duration) -> Result<Vec<Value>> {
+        self.subscriptions.frame(vm, elapsed)
     }
 
     pub(super) fn event(&mut self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {

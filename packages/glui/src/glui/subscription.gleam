@@ -15,6 +15,7 @@ pub opaque type Subscription(msg) {
   Close(msg)
   Theme(fn(String) -> msg)
   Platform(String, fn(String) -> msg)
+  Frame(fn(Int) -> msg)
 }
 
 pub fn none() -> Subscription(msg) {
@@ -29,6 +30,12 @@ pub fn batch(subscriptions: List(Subscription(msg))) -> Subscription(msg) {
 /// Missed ticks are coalesced rather than replayed.
 pub fn every(milliseconds: Int, then: fn(Int) -> msg) -> Subscription(msg) {
   Every(milliseconds, then)
+}
+
+/// Receive monotonic milliseconds before each redraw. Use differences between
+/// samples for elapsed time; the origin is local to the window, not Unix time.
+pub fn frame(on_frame: fn(Int) -> msg) -> Subscription(msg) {
+  Frame(on_frame)
 }
 
 /// Watch an app-local file. Changes, creation, and removal emit the relative path.
@@ -104,5 +111,6 @@ pub fn map(
     Close(message) -> Close(transform(message))
     Theme(then) -> Theme(fn(theme) { transform(then(theme)) })
     Platform(name, then) -> Platform(name, fn(data) { transform(then(data)) })
+    Frame(then) -> Frame(fn(time) { transform(then(time)) })
   }
 }

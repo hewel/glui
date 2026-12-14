@@ -37,6 +37,7 @@ enum Source {
     Close,
     Theme,
     Platform(String),
+    Frame,
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -121,6 +122,19 @@ impl Subscriptions {
         self.entries
             .retain(|entry| !matches!(entry.source, Source::File(..)));
         self.poll_start = 0;
+    }
+
+    pub(super) fn has_frame(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e.source, Source::Frame))
+    }
+
+    pub(super) fn frame(&self, vm: &mut Vm, elapsed: Duration) -> Result<Vec<Value>> {
+        let ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+        let mut messages = Vec::new();
+        self.publish(vm, Event::Frame(ms), &mut messages)?;
+        Ok(messages)
     }
 
     pub(super) fn platform(&self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {
@@ -226,6 +240,7 @@ impl Subscriptions {
         for Entry { source, handler } in &self.entries {
             let message = match (source, event) {
                 (Source::Open, Event::Open) | (Source::Close, Event::Close) => handler.clone(),
+                (Source::Frame, Event::Frame(ms)) => vm.apply(handler, &[&Value::Int(ms)])?,
                 (Source::Key(expected), Event::Key(key)) if expected == key => handler.clone(),
                 (Source::Resize, Event::Resize(w, h)) => {
                     vm.apply(handler, &[&Value::Int(w), &Value::Int(h)])?
@@ -253,6 +268,7 @@ enum Event<'a> {
     Open,
     Close,
     Theme(&'a str),
+    Frame(i64),
 }
 
 impl Watch {
@@ -361,6 +377,7 @@ fn flatten(
             );
             (Source::Platform(name.to_owned()), callback(then)?)
         }
+        (13, [then]) => (Source::Frame, callback(then)?),
         _ => bail!("invalid Subscription constructor {tag}/{}", fields.len()),
     };
     entries.push(Entry { source, handler });

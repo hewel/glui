@@ -176,7 +176,7 @@ fn with_preference(model: Model) -> Model {
 
 fn tick(model: Model, now: Int) -> Model {
   let delta = case model.last_tick {
-    None -> 16
+    None -> 0
     Some(previous) -> int.max(now - previous, 0)
   }
   let sampled = map_tracks(model, fn(track) { motion.advance(track, delta) })

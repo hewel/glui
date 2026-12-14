@@ -11,6 +11,18 @@ use super::{App, Headless, Kind, NodeId, Scene, access};
 
 mod fixture;
 
+// Only explicit redraws and waits for visible state advance virtual time.
+// Settling I/O or awaiting idle must not drive a perpetual animation.
+const FRAME_STEP: Duration = Duration::from_millis(16);
+
+fn step_frame(app: &mut App, elapsed: &mut Duration) -> Result<()> {
+    if !app.wants_frame() {
+        return Ok(());
+    }
+    *elapsed += FRAME_STEP;
+    app.frame(*elapsed)
+}
+
 fn paint(app: &mut App, renderer: &mut VelloCpuImageRenderer, pixels: &mut Vec<u8>) {
     let start = Instant::now();
     renderer.reset();
@@ -39,7 +51,7 @@ fn snapshot(app: &App, pixels: &[u8], path: &Path) -> Result<()> {
 
 fn settled(app: &mut App, idle: bool) -> Result<()> {
     app.painter.prepare(&app.scene, app.size, 1.0);
-    wait_until(app, |app| {
+    wait_until(app, None, |app| {
         (!idle || (app.effects.is_idle() && app.tools.deferred.is_empty()))
             && !app.effects.pending_io()
             && app.painter.asset_deadline().is_none()
@@ -100,8 +112,13 @@ fn activate(app: &mut App, id: NodeId) -> Result<()> {
     Ok(())
 }
 
-fn wait_until(app: &mut App, ready: impl Fn(&App) -> bool) -> Result<()> {
+fn wait_until(
+    app: &mut App,
+    mut clock: Option<&mut Duration>,
+    ready: impl Fn(&App) -> bool,
+) -> Result<()> {
     let limit = Instant::now() + Duration::from_secs(5);
+    let mut next_frame = Instant::now() + FRAME_STEP;
     while !ready(app) {
         for _ in 0..64 {
             let Some((command, data)) = app.effects.take_window() else {
@@ -123,7 +140,19 @@ fn wait_until(app: &mut App, ready: impl Fn(&App) -> bool) -> Result<()> {
             break;
         }
         ensure!(Instant::now() < limit, "timed out waiting for application");
-        let next = app.deadline().context("no events pending")?;
+        let mut deadline = app.deadline();
+        if let Some(elapsed) = clock.as_deref_mut()
+            && app.wants_frame()
+        {
+            if Instant::now() >= next_frame {
+                step_frame(app, elapsed)?;
+                app.painter.prepare(&app.scene, app.size, 1.0);
+                next_frame = Instant::now() + FRAME_STEP;
+                continue;
+            }
+            deadline = Some(deadline.map_or(next_frame, |at| at.min(next_frame)));
+        }
+        let next = deadline.context("no events pending")?;
         std::thread::park_timeout(next.min(limit).saturating_duration_since(Instant::now()));
     }
     Ok(())
@@ -138,7 +167,9 @@ pub(super) fn run(
     if matches!(mode, Headless::Inspect | Headless::Smoke(Some(_))) {
         app.enable_tools();
     }
+    let mut elapsed = Duration::ZERO;
     app.event("open", "")?;
+    step_frame(&mut app, &mut elapsed)?;
     settled(&mut app, false)?;
     let mut renderer = VelloCpuImageRenderer::new(app.size.0, app.size.1);
     renderer.set_glyph_caching(true);
@@ -174,14 +205,15 @@ pub(super) fn run(
                 .iter()
                 .find(|n| n.attrs.handlers.iter().any(|h| h.name == "wheel"))
                 .map(|n| n.id);
-            for (i, elapsed) in times.iter_mut().enumerate() {
+            for (i, sample) in times.iter_mut().enumerate() {
                 let start = Instant::now();
                 app.hovered = control.filter(|_| i % 2 == 0);
                 if let Some(id) = scroll {
                     app.dispatch(id, "wheel", if i % 2 == 0 { "0,120" } else { "0,-120" })?;
                 }
+                step_frame(&mut app, &mut elapsed)?;
                 paint(&mut app, &mut renderer, &mut pixels);
-                *elapsed = start.elapsed().as_micros() as u64;
+                *sample = start.elapsed().as_micros() as u64;
             }
             times.sort_unstable();
             println!(
@@ -214,14 +246,16 @@ pub(super) fn run(
         let (action, arg) = step.split_once(' ').unwrap_or((step, ""));
         if action == "restart" {
             app.event("close", "")?;
-            wait_until(&mut app, |app| !app.effects.pending_io())?;
+            wait_until(&mut app, None, |app| !app.effects.pending_io())?;
             ensure!(!app.scene.prevent_close(), "application declined to close");
             drop(app);
             let package = crate::application(package)?;
             let effects = super::Effects::at(&package.namespace, storage)?;
             app = App::new(package, None, 1, effects, "main")?;
+            elapsed = Duration::ZERO;
             app.enable_tools();
             app.event("open", "")?;
+            step_frame(&mut app, &mut elapsed)?;
             settled(&mut app, false)?;
             renderer.resize(app.size.0, app.size.1);
             paint(&mut app, &mut renderer, &mut pixels);
@@ -230,7 +264,7 @@ pub(super) fn run(
         }
         let mut execute = || -> Result<()> {
             match action {
-                "wait" => wait_until(&mut app, |app| {
+                "wait" => wait_until(&mut app, Some(&mut elapsed), |app| {
                     app.scene
                         .nodes
                         .iter()
@@ -443,6 +477,9 @@ pub(super) fn run(
                 }
                 _ => bail!("unknown smoke action {action}"),
             }
+            if !matches!(action, "wait" | "await_idle") {
+                step_frame(&mut app, &mut elapsed)?;
+            }
             paint(&mut app, &mut renderer, &mut pixels);
             Ok(())
         };
@@ -450,7 +487,7 @@ pub(super) fn run(
         println!("{}: {action}", line + 1);
     }
     app.event("close", "")?;
-    wait_until(&mut app, |app| !app.effects.pending_io())?;
+    wait_until(&mut app, None, |app| !app.effects.pending_io())?;
     println!("Glui native smoke OK: {}", app.title);
     Ok(())
 }

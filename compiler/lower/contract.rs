@@ -281,6 +281,7 @@ const SUBSCRIPTION_ABI: &[(&str, usize)] = &[
     ("Close", 1),
     ("Theme", 1),
     ("Platform", 2),
+    ("Frame", 1),
 ];
 
 fn verify_abi(

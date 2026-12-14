@@ -38,6 +38,7 @@ pub(super) fn run(app: App) -> Result<()> {
         initial: Some(app),
         windows: HashMap::new(),
         ready: Vec::new(),
+        next_window: 0,
         native: Native::new(notices),
         receiver,
         error: None,
@@ -56,6 +57,7 @@ struct Driver {
     initial: Option<App>,
     windows: HashMap<WindowId, Surface>,
     ready: Vec<WindowId>,
+    next_window: usize,
     native: Native,
     receiver: mpsc::Receiver<Notice>,
     error: Option<anyhow::Error>,
@@ -149,6 +151,7 @@ struct Surface {
     input: input::Input,
     perf: Option<perf::Metrics>,
     presentation: Presentation,
+    frame_origin: Instant,
     chrome: Chrome,
     placement: Placement,
     display: Option<Display>,
@@ -257,7 +260,10 @@ impl ApplicationHandler for Driver {
         let mut ready = std::mem::take(&mut self.ready);
         let mut complete = Vec::new();
         let wayland = desktop::is_wayland(event_loop);
-        for (&id, surface) in &mut self.windows {
+        ready.extend(self.windows.keys().copied());
+        rotate_windows(&mut ready, &mut self.next_window);
+        for &id in &ready {
+            let surface = self.windows.get_mut(&id).unwrap();
             if surface.closing.is_some() {
                 if surface.close_ready() {
                     complete.push(id);
@@ -271,7 +277,6 @@ impl ApplicationHandler for Driver {
             surface.recover(result);
             let result = surface.placement.flush(false);
             surface.report_result(result);
-            ready.push(id);
         }
         for id in complete {
             if let Some(mut surface) = self.windows.remove(&id) {
@@ -310,6 +315,14 @@ impl ApplicationHandler for Driver {
         }
         let deadline = self.windows.values().filter_map(Surface::deadline).min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+fn rotate_windows(ids: &mut [WindowId], next: &mut usize) {
+    if !ids.is_empty() {
+        let start = *next % ids.len();
+        ids.rotate_left(start);
+        *next = (start + 1) % ids.len();
     }
 }
 
@@ -387,6 +400,7 @@ impl Driver {
             renderer: Renderer::new(chrome.transparent),
             perf: perf::Metrics::from_env(window.id()),
             presentation: Presentation::default(),
+            frame_origin: Instant::now(),
             handle,
             surface_size: None,
             input,
@@ -711,6 +725,12 @@ impl Surface {
             return Ok(());
         }
         let started = Instant::now();
+        if self.presentation.deadline.is_none()
+            && self.app.wants_frame()
+            && let Err(error) = self.app.frame(started - self.frame_origin)
+        {
+            self.app.handle_error(error);
+        }
         let mut prepare = || {
             if let Err(error) = self.input.prepare_frame(&mut self.app, window) {
                 self.app.handle_error(error);
@@ -744,6 +764,9 @@ impl Surface {
         }
         app.frame_elapsed(finished - started);
         self.access.sync(app, window);
+        if app.wants_frame() {
+            window.request_redraw();
+        }
         if self.chrome.transparent && !self.renderer.is_gpu() && !self.reported_transparency {
             self.reported_transparency = true;
             self.report(anyhow::anyhow!(
@@ -857,7 +880,7 @@ impl Surface {
     fn close_ready(&mut self) -> bool {
         let closing = self.closing.as_ref().expect("close in progress");
         let (limit, destroyed) = (closing.deadline, closing.destroyed);
-        if let Err(error) = self.app.poll_effects() {
+        if let Err(error) = self.app.poll_effects(Instant::now() + super::TURN_BUDGET) {
             self.app.handle_error(error);
             if !destroyed {
                 self.closing = None;
@@ -1014,7 +1037,22 @@ mod tests {
     use glui_bytecode::{Content, Function, Kind, Op, Package, Program, Site, Template};
 
     #[test]
-    fn failed_secondary_reports_to_caller_and_leaves_startup_unpublished() -> Result<()> {
+    fn window_order_rotates_and_survives_removals() {
+        let [a, b, c] = [1, 2, 3].map(WindowId::from_raw);
+        let mut next = 0;
+        for expected in [[a, b, c], [b, c, a], [c, a, b], [a, b, c]] {
+            let mut ids = [a, b, c];
+            rotate_windows(&mut ids, &mut next);
+            assert_eq!(ids, expected);
+        }
+        rotate_windows(&mut [], &mut next);
+        let mut ids = [c];
+        rotate_windows(&mut ids, &mut next);
+        assert_eq!(ids, [c]);
+        assert_eq!(next, 0);
+    }
+
+    fn editor_package() -> Package {
         let function = |name: &str, arity, code| Function {
             name: name.into(),
             arity,
@@ -1022,8 +1060,8 @@ mod tests {
             code,
             locations: vec![],
         };
-        // Init queues a title change; only window_error can change the model.
-        let package = Package {
+        // Init queues a title change; update replaces the model with the message.
+        Package {
             namespace: "isolation".into(),
             permissions: vec![],
             symbols: Default::default(),
@@ -1089,7 +1127,69 @@ mod tests {
                 subscriptions: Some(2),
                 model_schema: String::new(),
             },
-        };
+        }
+    }
+
+    #[test]
+    fn reduced_motion_can_stop_frames_before_the_next_redraw() -> Result<()> {
+        let mut package = editor_package();
+        // Subscribe to motion preferences, plus frames unless the model is "reduced".
+        package.program.functions[2].code = vec![
+            Op::Text(1, "motion".into()),
+            Op::Closure(2, 3, vec![]),
+            Op::MakeVariant(3, 12, vec![1, 2]),
+            Op::Text(1, "reduced".into()),
+            Op::Eq(1, 0, 1),
+            Op::SwitchTag(1, vec![(1, 9)], Some(6)),
+            Op::MakeVariant(2, 13, vec![2]),
+            Op::List(2, vec![3, 2], None),
+            Op::MakeVariant(3, 1, vec![2]),
+            Op::Return(3),
+        ];
+        let dir = tempfile::tempdir()?;
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        let mut app = App::new(package, None, 1, effects, "motion")?;
+        app.effects.take_window();
+        app.platform("motion", "full")?;
+        assert!(app.wants_frame());
+        app.frame(Duration::from_millis(8))?;
+        assert_eq!(app.model.int()?, 8);
+        app.platform("motion", "reduced")?;
+        assert_eq!(app.model.text()?, "reduced");
+        assert!(!app.wants_frame());
+        assert!(app.deadline().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn expired_tick_commits_one_message_and_wakes_for_the_rest() -> Result<()> {
+        use glui_vm::Value;
+
+        let package = editor_package();
+        let dir = tempfile::tempdir()?;
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        let mut app = App::new(package, None, 1, effects, "editor")?;
+        app.effects.take_window();
+        for text in ["first", "second", "third"] {
+            let send = Value::variant(5, vec![Value::string(text)])?;
+            let job = app.effects.prepare(&send)?;
+            app.effects.submit_prepared(job);
+        }
+        let expired = Instant::now();
+        for text in ["first", "second"] {
+            assert!(app.tick_until(expired)?);
+            assert_eq!(app.model.text()?, text);
+            assert!(app.deadline().is_some_and(|at| at <= Instant::now()));
+        }
+        assert!(app.tick()?);
+        assert_eq!(app.model.text()?, "third");
+        assert!(app.deadline().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_secondary_reports_to_caller_and_leaves_startup_unpublished() -> Result<()> {
+        let package = editor_package();
         let dir = tempfile::tempdir()?;
         let effects = Effects::at(&package.namespace, dir.path())?;
         let parent = App::new(package, None, 1, effects, "parent")?;

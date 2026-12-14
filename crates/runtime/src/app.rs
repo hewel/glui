@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -29,6 +29,7 @@ use style::Style;
 type NodeId = u64;
 
 const MAX_NODES: usize = 32_768;
+const TURN_BUDGET: Duration = Duration::from_millis(8);
 
 #[derive(Default)]
 struct Scene {
@@ -686,6 +687,18 @@ impl App {
         Ok(())
     }
 
+    fn wants_frame(&self) -> bool {
+        !self.tools.paused() && self.effects.has_frame()
+    }
+
+    fn frame(&mut self, elapsed: Duration) -> Result<()> {
+        self.vm.begin();
+        for msg in self.effects.frame(&mut self.vm, elapsed)? {
+            self.update(msg)?;
+        }
+        Ok(())
+    }
+
     fn deadline(&self) -> Option<Instant> {
         if self.tools.paused() {
             return self.painter.asset_deadline();
@@ -701,30 +714,37 @@ impl App {
             .min()
     }
 
-    fn poll_effects(&mut self) -> Result<bool> {
+    fn poll_effects(&mut self, until: Instant) -> Result<bool> {
         let mut changed = false;
         // Bound each turn, including chains of immediate effect completions.
         for _ in 0..32 {
             self.vm.begin();
-            let Some(msg) = self.effects.poll(&mut self.vm)? else {
+            let Some(msg) = self
+                .effects
+                .poll_deferred(&mut self.vm, &mut self.tools.deferred)?
+            else {
                 break;
             };
             self.update(msg)?;
             changed = true;
+            // Check only after commit. Queued work retains its immediate deadline.
+            if Instant::now() >= until {
+                break;
+            }
         }
         Ok(self.apply_focus() || changed)
     }
 
     fn tick(&mut self) -> Result<bool> {
+        self.tick_until(Instant::now() + TURN_BUDGET)
+    }
+
+    fn tick_until(&mut self, until: Instant) -> Result<bool> {
         let mut changed = self.painter.poll_assets();
         if self.tools.paused() {
             return Ok(changed);
         }
-        while let Some((name, data)) = self.tools.deferred.pop_front() {
-            self.platform(&name, &data)?;
-            changed = true;
-        }
-        changed |= self.poll_effects()?;
+        changed |= self.poll_effects(until)?;
         // Let pending writes and their callbacks settle before replacing the VM.
         if let Some(result) = self
             .dev
