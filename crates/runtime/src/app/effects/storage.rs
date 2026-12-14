@@ -314,6 +314,15 @@ impl Storage {
         Ok(())
     }
 
+    pub(super) fn watch_root(&self) -> Outcome<PathBuf> {
+        let _lease = self.claim()?;
+        self.directory("files", true)?;
+        let root = self.root.as_ref().expect("storage opened");
+        Ok(std::path::absolute(
+            root.join(&self.namespace).join("files"),
+        )?)
+    }
+
     pub(super) fn stamp(&self, path: &str) -> Outcome<Option<Stamp>> {
         let metadata = match self
             .parent(false, path, false)

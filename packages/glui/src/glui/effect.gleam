@@ -85,6 +85,8 @@ pub opaque type Effect(msg) {
   PickFile(fn(Result(String, Error)) -> msg)
   OpenLink(String, fn(Result(Nil, Error)) -> msg)
   Markdown(String, fn(Result(String, Error)) -> msg)
+  Scope(String, Effect(msg))
+  CancelScope(String)
 }
 
 pub fn none() -> Effect(msg) {
@@ -102,7 +104,18 @@ pub fn sequence(effects: List(Effect(msg))) -> Effect(msg) {
   Sequence(effects)
 }
 
-/// Replace any pending effect with the same key. Choose keys unique to your feature.
+/// Run a component's effects under one path segment. Nested scopes compose.
+pub fn scope(owner: String, effect: Effect(msg)) -> Effect(msg) {
+  Scope(owner, effect)
+}
+
+/// Cancel pending work in this child scope and all its descendants.
+/// Already committed writes cannot be undone.
+pub fn cancel_scope(owner: String) -> Effect(msg) {
+  CancelScope(owner)
+}
+
+/// Replace any pending effect with the same key in the current scope.
 pub fn named(key: String, effect: Effect(msg)) -> Effect(msg) {
   Named(key, effect)
 }
@@ -327,6 +340,8 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     Sequence(children) ->
       Sequence(list.map(children, fn(child) { map(child, transform) }))
     Named(key, child) -> Named(key, map(child, transform))
+    Scope(owner, child) -> Scope(owner, map(child, transform))
+    CancelScope(owner) -> CancelScope(owner)
     Cancel(key) -> Cancel(key)
     Send(message) -> Send(transform(message))
     After(milliseconds, message) -> After(milliseconds, transform(message))

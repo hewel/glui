@@ -13,8 +13,8 @@ use glui_vm::Value;
 
 use super::workers::{self, Cancellation, Error, Http, Outcome, Pending, Reply, Request, Task};
 use super::{
-    Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, Permissions, WORKER_POLL, database,
-    markdown, platform, saturating_add, variant,
+    Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, Permissions, ScopePath, TaskIdentity,
+    WORKER_POLL, database, markdown, platform, saturating_add, variant,
 };
 
 pub(super) struct Budget {
@@ -38,9 +38,9 @@ pub(super) enum Job {
     Done,
     Batch(Vec<Job>),
     Sequence(VecDeque<Job>),
-    Named(String, Box<Job>),
+    Owned(TaskIdentity, Box<Job>),
     Scoped(Arc<Cancellation>, Box<Job>),
-    Cancel(String),
+    Cancel(TaskIdentity),
     Focus(String),
     Window(String, String),
     Send(Value),
@@ -59,6 +59,7 @@ impl Job {
         depth: usize,
         budget: &Budget,
         permissions: Permissions,
+        owners: &mut ScopePath,
     ) -> Result<Self> {
         let nodes = budget.nodes.get();
         ensure!(
@@ -117,20 +118,41 @@ impl Job {
             (1, [children]) => Self::Batch(
                 children
                     .list_iter()?
-                    .map(|child| Self::decode(child, depth + 1, budget, permissions))
+                    .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
                     .collect::<Result<_>>()?,
             ),
             (2, [children]) => Self::Sequence(
                 children
                     .list_iter()?
-                    .map(|child| Self::decode(child, depth + 1, budget, permissions))
+                    .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
                     .collect::<Result<_>>()?,
             ),
-            (3, [key, child]) => Self::Named(
-                text(key)?,
-                Box::new(Self::decode(child, depth + 1, budget, permissions)?),
+            (3, [key, child]) => Self::Owned(
+                TaskIdentity {
+                    path: owners.clone(),
+                    key: Some(text(key)?),
+                },
+                Box::new(Self::decode(child, depth + 1, budget, permissions, owners)?),
             ),
-            (4, [key]) => Self::Cancel(text(key)?),
+            (4, [key]) => Self::Cancel(TaskIdentity {
+                path: owners.clone(),
+                key: Some(text(key)?),
+            }),
+            (29, [owner, child]) => {
+                owners.push(text(owner)?.into());
+                let id = TaskIdentity {
+                    path: owners.clone(),
+                    key: None,
+                };
+                let child = Self::decode(child, depth + 1, budget, permissions, owners)?;
+                owners.pop();
+                Self::Owned(id, Box::new(child))
+            }
+            (30, [owner]) => {
+                let mut path = owners.clone();
+                path.push(text(owner)?.into());
+                Self::Cancel(TaskIdentity { path, key: None })
+            }
             (5, [message]) => Self::Send(message.clone()),
             (6, [ms, message]) => Self::After(
                 Duration::from_millis(ms.int()?.max(0) as u64),
@@ -233,7 +255,7 @@ impl Job {
 
     pub(super) fn starts_pending<'a>(
         &'a self,
-        canceled_keys: &mut Vec<&'a str>,
+        canceled_keys: &mut Vec<&'a TaskIdentity>,
         credit: bool,
     ) -> bool {
         match self {
@@ -244,7 +266,10 @@ impl Job {
                 }
                 false
             }
-            Self::Named(key, child) => {
+            Self::Owned(key, child) => {
+                if key.key.is_none() {
+                    return child.starts_pending(canceled_keys, credit);
+                }
                 if credit {
                     canceled_keys.push(key);
                 }
@@ -262,11 +287,11 @@ impl Job {
         }
     }
 
-    pub(super) fn done_after_cancel(&self, scopes: &HashSet<*const Cancellation>) -> bool {
+    pub(super) fn done_after_cancel(&self, scopes: &HashSet<u64>) -> bool {
         match self {
             Self::Scoped(scope, child) => {
                 scope.cancelled()
-                    || scopes.contains(&Arc::as_ptr(scope))
+                    || scopes.contains(&scope.generation)
                     || child.done_after_cancel(scopes)
             }
             Self::Batch(children) => children.iter().all(|child| child.done_after_cancel(scopes)),
@@ -335,7 +360,7 @@ impl Job {
                 child.prepare(actions, now, Some(scope));
                 return;
             }
-            Self::Named(..)
+            Self::Owned(..)
             | Self::Cancel(_)
             | Self::Focus(_)
             | Self::Window(..)
@@ -345,10 +370,8 @@ impl Job {
             _ => return,
         }
         *self = match std::mem::replace(self, Self::Done) {
-            Self::Named(key, mut child) => {
-                let scope = Cancellation::new(scope);
-                actions.cancel(&key);
-                actions.named.insert(key, Arc::downgrade(&scope));
+            Self::Owned(key, mut child) => {
+                let scope = actions.start(key, scope);
                 child.prepare(actions, now, Some(&scope));
                 Self::Scoped(scope, child)
             }
@@ -357,7 +380,10 @@ impl Job {
                 Self::Done
             }
             Self::Focus(id) => {
-                actions.focus = Some(id);
+                actions.focus = Some(super::ScopedMessage {
+                    payload: id,
+                    scope: scope.cloned(),
+                });
                 Self::Done
             }
             Self::Window(command, data) => {
@@ -403,7 +429,12 @@ impl Job {
             Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now),
             Self::Waiting(pending, _) => Some(try_reply(&pending.rx)?),
             Self::Http(http, _, until) => Some(match try_reply(&http.rx) {
-                Some(reply) => reply,
+                Some(reply) => {
+                    if reply.is_ok() {
+                        http.recycle();
+                    }
+                    reply
+                }
                 None if now >= *until => Err(Error::Timeout),
                 None => return None,
             }),

@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -150,13 +150,19 @@ impl Task {
 }
 
 pub(super) struct Cancellation {
+    pub(super) generation: u64,
     flag: AtomicBool,
     parent: Option<Arc<Self>>,
 }
 
 impl Cancellation {
     pub(super) fn new(parent: Option<&Arc<Self>>) -> Arc<Self> {
+        Self::owned(parent, 0)
+    }
+
+    pub(super) fn owned(parent: Option<&Arc<Self>>, generation: u64) -> Arc<Self> {
         Arc::new(Self {
+            generation,
             flag: AtomicBool::new(false),
             parent: parent.cloned(),
         })
@@ -175,6 +181,26 @@ pub(super) fn cancelled(scope: Option<&Arc<Cancellation>>) -> bool {
     scope.is_some_and(|scope| scope.cancelled())
 }
 
+// Init can post work before the desktop event loop exists.
+#[derive(Clone, Default)]
+pub(super) struct Wakeup(Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>);
+
+impl Wakeup {
+    pub(super) fn install(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.0.get_or_init(|| Box::new(wake));
+    }
+
+    pub(super) fn installed(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    pub(super) fn wake(&self) {
+        if let Some(wake) = self.0.get() {
+            wake();
+        }
+    }
+}
+
 type Action<State> = Box<dyn FnOnce(&mut State) + Send>;
 
 struct Lane<State> {
@@ -185,6 +211,7 @@ impl<State: 'static> Lane<State> {
     fn post<T: Send + 'static>(
         &mut self,
         name: &str,
+        wakeup: Wakeup,
         initial: impl FnOnce() -> State + Send + 'static,
         action: impl FnOnce(&mut State) -> Option<Outcome<T>> + Send + 'static,
     ) -> Outcome<Receiver<Outcome<T>>> {
@@ -203,6 +230,7 @@ impl<State: 'static> Lane<State> {
         tx.try_send(Box::new(move |state| {
             if let Some(result) = action(state) {
                 let _ = replies.send(result);
+                wakeup.wake();
             }
         }))
         .map_err(|err| match err {
@@ -271,6 +299,8 @@ impl Disk {
 }
 
 pub(super) struct Workers {
+    pub(super) wakeup: Wakeup,
+    idle_http: Arc<Mutex<Vec<(bool, ureq::Agent)>>>,
     pub(super) storage: Arc<Storage>,
     disk: Arc<Mutex<Lane<Disk>>>,
     disk_pending: Arc<()>,
@@ -279,6 +309,8 @@ pub(super) struct Workers {
 impl Workers {
     pub(super) fn new(storage: Storage) -> Self {
         Self {
+            wakeup: Wakeup::default(),
+            idle_http: Default::default(),
             storage: Arc::new(storage),
             disk: Arc::new(Mutex::new(Lane { worker: None })),
             disk_pending: Arc::new(()),
@@ -289,6 +321,8 @@ impl Workers {
     // cannot overtake work submitted by the old one. Reply counts remain local.
     pub(super) fn fork(&self) -> Self {
         Self {
+            wakeup: self.wakeup.clone(),
+            idle_http: self.idle_http.clone(),
             storage: self.storage.clone(),
             disk: self.disk.clone(),
             disk_pending: Arc::new(()),
@@ -306,6 +340,7 @@ impl Workers {
                 let scope = cancellation.clone();
                 let rx = CLIPBOARD.lock().map_err(|_| disconnected())?.post(
                     "glui-clipboard",
+                    self.wakeup.clone(),
                     || None,
                     move |clipboard| {
                         (!scope.cancelled()).then(|| access_clipboard(clipboard, task))
@@ -318,12 +353,13 @@ impl Workers {
                 let scope = cancellation.clone();
                 let rx = CPU.lock().map_err(|_| disconnected())?.post(
                     "glui-cpu",
+                    self.wakeup.clone(),
                     || (),
                     move |_| (!scope.cancelled()).then(|| (module.invoke)()),
                 )?;
                 return Ok(Pending::interactive(rx, cancellation));
             }
-            Task::Platform(command) => return platform::start(command, scope),
+            Task::Platform(command) => return platform::start(command, scope, self.wakeup.clone()),
             task => task,
         };
         let scope = scope.cloned();
@@ -331,6 +367,7 @@ impl Workers {
         let ticket = self.disk_pending.clone();
         let rx = self.disk.lock().map_err(|_| disconnected())?.post(
             "glui-storage",
+            self.wakeup.clone(),
             || Disk::new(storage),
             move |Disk { storage, database }| {
                 let result = (!cancelled(scope.as_ref())).then(|| {
@@ -379,10 +416,24 @@ impl Workers {
         Arc::strong_count(&self.disk_pending) > 1
     }
 
+    pub(super) fn monitor(
+        &self,
+        start: impl FnOnce(&Storage) -> Outcome<notify::RecommendedWatcher> + Send + 'static,
+    ) -> Outcome<Receiver<Outcome<notify::RecommendedWatcher>>> {
+        let storage = self.storage.clone();
+        self.disk.lock().map_err(|_| disconnected())?.post(
+            "glui-storage",
+            self.wakeup.clone(),
+            || Disk::new(storage),
+            move |disk| Some(start(&disk.storage)),
+        )
+    }
+
     pub(super) fn watch(&mut self, path: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
         let storage = self.storage.clone();
         self.disk.lock().map_err(|_| disconnected())?.post(
             "glui-storage",
+            self.wakeup.clone(),
             || Disk::new(storage),
             move |Disk { storage, .. }| {
                 Some(storage.claim().and_then(|_lease| storage.stamp(&path)))
@@ -405,38 +456,56 @@ impl Workers {
         if timeout.is_zero() {
             return Err(Error::Timeout);
         }
-        let mut config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .allow_non_standard_methods(true)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .max_response_header_size(super::MAX_EVENT_DATA)
-            .timeout_global(Some(timeout));
-        // Local services must stay local even when the environment uses a proxy.
-        if request.uri().host().is_some_and(|host| {
+        // ureq shutdown interrupts every clone. Lease agents exclusively and
+        // return them to the pool only after consuming a completed response.
+        let slot = platform::Slot::claim(&HTTP_ACTIVE, HTTP_CONCURRENCY)?;
+        let local = request.uri().host().is_some_and(|host| {
             host.eq_ignore_ascii_case("localhost")
                 || host
                     .trim_matches(['[', ']'])
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
-        }) {
-            config = config.proxy(None);
+        });
+        let agent = {
+            let mut idle = self.idle_http.lock().map_err(|_| disconnected())?;
+            idle.iter()
+                .position(|(direct, _)| *direct == local)
+                .map(|index| idle.swap_remove(index).1)
         }
-        let agent = ureq::Agent::new_with_config(config.build());
+        .unwrap_or_else(|| {
+            let mut config = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .allow_non_standard_methods(true)
+                .max_redirects(0)
+                .max_redirects_will_error(false)
+                .max_response_header_size(super::MAX_EVENT_DATA);
+            if local {
+                config = config.proxy(None);
+            }
+            ureq::Agent::new_with_config(config.build())
+        });
+        let request = agent
+            .configure_request(request)
+            .timeout_global(Some(timeout))
+            .build();
         let worker_agent = agent.clone();
-        let slot = platform::Slot::claim(&HTTP_ACTIVE, HTTP_CONCURRENCY)?;
+        let wakeup = self.wakeup.clone();
         let (tx, rx) = mpsc::channel();
         let scope = scope.cloned();
         thread::Builder::new()
             .name("glui-http".into())
             .spawn(move || {
                 if !cancelled(scope.as_ref()) {
-                    let _ = tx.send(http(&worker_agent, request).map(Reply::Http));
+                    let reply = http(&worker_agent, request).map(Reply::Http);
+                    drop(slot);
+                    let _ = tx.send(reply);
+                    wakeup.wake();
                 }
-                drop(slot);
             })?;
         Ok(Http {
             agent: Some(agent),
+            local,
+            idle: self.idle_http.clone(),
             rx,
         })
     }
@@ -472,7 +541,20 @@ pub(super) fn disconnected() -> Error {
 
 pub(super) struct Http {
     agent: Option<ureq::Agent>,
+    local: bool,
+    idle: Arc<Mutex<Vec<(bool, ureq::Agent)>>>,
     pub(super) rx: Receiver<Outcome<Reply>>,
+}
+
+impl Http {
+    pub(super) fn recycle(&mut self) {
+        if let Ok(mut idle) = self.idle.lock()
+            && idle.len() < HTTP_CONCURRENCY
+            && let Some(agent) = self.agent.take()
+        {
+            idle.push((self.local, agent));
+        }
+    }
 }
 
 impl Drop for Http {

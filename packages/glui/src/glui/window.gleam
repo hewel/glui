@@ -80,6 +80,27 @@ pub fn open(id: String) -> Effect(msg) {
   effect.window("open", id)
 }
 
+/// Send text to an open window, including `main`. Channel names follow the
+/// same rules as window IDs. Invalid addresses and closed targets reach `on_error`.
+pub fn send(target: String, channel: String, payload: String) -> Effect(msg) {
+  effect.window(
+    "send",
+    json.encode(json.Array([
+      json.String(target),
+      json.String(channel),
+      json.String(payload),
+    ])),
+  )
+}
+
+/// Receive the sender's window ID and the payload on this channel.
+pub fn on_message(
+  channel: String,
+  handler: fn(String, String) -> msg,
+) -> Subscription(msg) {
+  subscription.window_message(channel, handler)
+}
+
 /// Request closing this window. Its regular close subscription and close veto run.
 pub fn close() -> Effect(msg) {
   effect.window("close", "")

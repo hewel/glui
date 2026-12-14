@@ -145,6 +145,48 @@ fn replacement_and_explicit_cancellation_skip_remaining_sequence_work() {
     assert!(effects.is_idle());
 }
 
+#[test]
+fn scoped_searches_are_independent_and_cancel_discards_completed_workers() -> Result<()> {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir()?;
+    let mut effects = Effects::at("owners", root.path())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    effects.set_wakeup(move || {
+        let _ = tx.send(());
+    });
+    let scope = |owner: &str, child| value(29, vec![Value::string(owner), child]);
+    let search = |owner: &str, child| scope(owner, named("search", child));
+    for owner in ["a", "b"] {
+        effects.submit(&search(owner, send(owner)))?;
+    }
+    for owner in ["a", "b"] {
+        assert_eq!(effects.poll(&mut vm)?.unwrap().text()?, owner);
+    }
+
+    for owner in ["a", "b"] {
+        effects.storage().write(false, owner, owner).unwrap();
+        effects.submit(&search(
+            owner,
+            value(12, vec![Value::string(owner), callback.clone()]),
+        ))?;
+        rx.recv_timeout(Duration::from_secs(2))?;
+    }
+    effects.submit(&scope("a", scope("nested", send("obsolete"))))?;
+    effects.submit(&value(30, vec![Value::string("a")]))?;
+    effects.submit(&search("a", send("fresh")))?;
+    assert_eq!(ok(&effects.poll(&mut vm)?.unwrap()).text()?, "b");
+    assert_eq!(effects.poll(&mut vm)?.unwrap().text()?, "fresh");
+    assert!(effects.poll(&mut vm)?.is_none());
+
+    effects.submit(&search("a", send("old")))?;
+    effects.submit(&search("b", send("other")))?;
+    effects.submit(&search("a", send("new")))?;
+    assert_eq!(effects.poll(&mut vm)?.unwrap().text()?, "other");
+    assert_eq!(effects.poll(&mut vm)?.unwrap().text()?, "new");
+    assert!(effects.poll(&mut vm)?.is_none());
+    Ok(())
+}
+
 fn next(effects: &mut Effects, vm: &mut Vm) -> Value {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
@@ -314,21 +356,33 @@ fn http_delivers_non_success_status_and_timeout_without_external_network() {
         connection
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
+        // Both requests must use this socket; following the redirect would
+        // consume the second response before the first callback.
         let mut reader = BufReader::new(&mut connection);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let bytes = reader.read_line(&mut line).unwrap();
-            if bytes == 0 || line == "\r\n" {
-                break;
+        for response in [
+            "HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing",
+        ] {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
             }
+            reader.get_mut().write_all(response.as_bytes()).unwrap();
         }
-        connection
-            .write_all(
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing",
-            )
-            .unwrap();
     });
+    effects.submit(&http(&url, 1500, &callback)).unwrap();
+    assert_eq!(
+        ok(&next(&mut effects, &mut vm))
+            .field(0)
+            .unwrap()
+            .int()
+            .unwrap(),
+        302
+    );
     effects.submit(&http(&url, 1000, &callback)).unwrap();
     let received = next(&mut effects, &mut vm);
     let response = ok(&received);
@@ -401,6 +455,101 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
     assert!(tick.deliver(&mut vm).unwrap().int().unwrap() > 0);
     effects.subscribe(&value(0, vec![])).unwrap();
     assert!(effects.deadline().is_none());
+}
+
+#[test]
+fn removing_a_scoped_timer_preserves_its_siblings_own_deadline() -> Result<()> {
+    let (_, callback) = runtime();
+    let mut effects = Effects::new("timer-test")?;
+    let timer = |owner: &str| {
+        value(
+            14,
+            vec![
+                Value::string(owner),
+                value(2, vec![Value::Int(100), callback.clone()]),
+            ],
+        )
+    };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let subs = &mut effects.subscriptions;
+    subs.replace(&timer("a"), None, at(0), true)?;
+    subs.replace(&group(1, vec![timer("a"), timer("b")]), None, at(30), true)?;
+    subs.replace(&timer("b"), None, at(70), true)?;
+    assert!(subs.poll(&mut effects.actions.workers, at(100)).is_none());
+    assert!(subs.poll(&mut effects.actions.workers, at(130)).is_some());
+    Ok(())
+}
+
+#[test]
+fn external_file_changes_wake_and_deliver_without_advancing_poll_time() -> Result<()> {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir()?;
+    let mut effects = Effects::at("events", root.path())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    effects.set_wakeup(move || {
+        let _ = tx.send(());
+    });
+    effects.subscribe(&value(3, vec![Value::string("notes"), callback]))?;
+    let now = Instant::now();
+    let wait = || rx.recv_timeout(Duration::from_secs(2));
+    // FIFO: watcher registration and initial absent stamp.
+    wait()?;
+    wait()?;
+    let mut poll = || {
+        effects
+            .subscriptions
+            .poll(&mut effects.actions.workers, now)
+    };
+    assert!(poll().is_none());
+    let path = root.path().join("events/files/notes");
+    for text in ["first", "second, longer"] {
+        std::fs::write(&path, text)?;
+        let delivery = loop {
+            wait()?;
+            if let Some(delivery) = poll() {
+                break delivery;
+            }
+        };
+        assert_eq!(delivery.deliver(&mut vm)?.text()?, "notes");
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_watcher_setup_falls_back_to_stamp_checks() -> Result<()> {
+    let (mut vm, callback) = runtime();
+    let root = tempfile::tempdir()?;
+    let files = root.path().join("fallback/files");
+    std::fs::create_dir(root.path().join("fallback"))?;
+    std::fs::write(&files, "not a directory")?;
+    let mut effects = Effects::at("fallback", root.path())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    effects.set_wakeup(move || {
+        let _ = tx.send(());
+    });
+    effects.subscribe(&value(3, vec![Value::string("note"), callback]))?;
+    let wait = || rx.recv_timeout(Duration::from_secs(2));
+    wait()?;
+    wait()?;
+    let now = Instant::now();
+    let mut poll = |ms| {
+        effects.subscriptions.poll(
+            &mut effects.actions.workers,
+            now + Duration::from_millis(ms),
+        )
+    };
+    assert!(poll(0).is_none());
+    std::fs::remove_file(&files)?;
+    std::fs::create_dir(&files)?;
+    assert!(poll(250).is_none());
+    wait()?;
+    assert!(poll(250).is_none());
+    std::fs::write(files.join("note"), "hello")?;
+    assert!(poll(500).is_none());
+    wait()?;
+    assert_eq!(poll(500).unwrap().deliver(&mut vm)?.text()?, "note");
+    Ok(())
 }
 
 #[test]

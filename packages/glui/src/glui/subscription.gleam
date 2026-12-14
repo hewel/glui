@@ -16,6 +16,8 @@ pub opaque type Subscription(msg) {
   Theme(fn(String) -> msg)
   Platform(String, fn(String) -> msg)
   Frame(fn(Int) -> msg)
+  Scope(String, Subscription(msg))
+  WindowMessage(String, fn(String, String) -> msg)
 }
 
 pub fn none() -> Subscription(msg) {
@@ -24,6 +26,19 @@ pub fn none() -> Subscription(msg) {
 
 pub fn batch(subscriptions: List(Subscription(msg))) -> Subscription(msg) {
   Batch(subscriptions)
+}
+
+/// Keep timers and file baselines independent of sibling components.
+pub fn scope(owner: String, subscription: Subscription(msg)) -> Subscription(msg) {
+  Scope(owner, subscription)
+}
+
+/// Receive the sender window ID and payload. See `window.on_message`.
+pub fn window_message(
+  channel: String,
+  handler: fn(String, String) -> msg,
+) -> Subscription(msg) {
+  WindowMessage(channel, handler)
 }
 
 /// Receive Unix epoch milliseconds at the given interval.
@@ -112,5 +127,8 @@ pub fn map(
     Theme(then) -> Theme(fn(theme) { transform(then(theme)) })
     Platform(name, then) -> Platform(name, fn(data) { transform(then(data)) })
     Frame(then) -> Frame(fn(time) { transform(then(time)) })
+    Scope(owner, child) -> Scope(owner, map(child, transform))
+    WindowMessage(channel, then) ->
+      WindowMessage(channel, fn(sender, data) { transform(then(sender, data)) })
   }
 }

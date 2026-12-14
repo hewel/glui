@@ -18,6 +18,7 @@ use super::{
     App, access,
     renderer::{PresentStatus, Renderer},
 };
+pub(super) use desktop::valid_key;
 use desktop::{Display, DropTransfer, Native, Notice, Placement};
 
 mod desktop;
@@ -318,6 +319,33 @@ impl ApplicationHandler for Driver {
     }
 }
 
+// Choose the recipient before borrowing its App. Only text crosses VM boundaries.
+fn route_message<'a, I: Copy>(
+    from: I,
+    sender: &str,
+    data: &str,
+    mut windows: impl Iterator<Item = (I, &'a str, bool)>,
+) -> (I, &'static str, String) {
+    let mut route = || -> Result<_> {
+        let [target, channel, payload]: [String; 3] =
+            serde_json::from_str(data).context("expected target, channel and payload")?;
+        ensure!(
+            valid_key(&target) && valid_key(&channel),
+            "invalid window ID or channel"
+        );
+        let (id, _, _) = windows
+            .find(|(_, key, closing)| *key == target && !closing)
+            .context("no window with that ID is open")?;
+        let envelope = serde_json::to_string(&[sender, &channel, &payload])?;
+        ensure!(
+            envelope.len() <= super::effects::MAX_EVENT_DATA,
+            "window message exceeds the size limit"
+        );
+        Ok((id, "window.message", envelope))
+    };
+    route().unwrap_or_else(|error| (from, "window_error", format!("send: {error:#}")))
+}
+
 fn rotate_windows(ids: &mut [WindowId], next: &mut usize) {
     if !ids.is_empty() {
         let start = *next % ids.len();
@@ -389,6 +417,8 @@ impl Driver {
         let window = handle.as_ref().as_ref();
         let proxy = event_loop.create_proxy();
         let mut access = access::Bridge::new(window, move || proxy.wake_up());
+        let proxy = event_loop.create_proxy();
+        app.effects.set_wakeup(move || proxy.wake_up());
         let mut input = input::Input::default();
         window.set_visible(true);
         let opened = input.open(&mut app, window);
@@ -440,6 +470,21 @@ impl Driver {
         wayland: bool,
     ) -> Result<()> {
         match command {
+            "send" => {
+                let (id, event, payload) = route_message(
+                    from,
+                    &self.windows[&from].key,
+                    data,
+                    self.windows.iter().map(|(&id, surface)| {
+                        (id, surface.key.as_str(), surface.closing.is_some())
+                    }),
+                );
+                let surface = self.windows.get_mut(&id).expect("live message recipient");
+                let result = surface.app.platform(event, &payload);
+                surface.recover(result);
+                surface.redraw();
+                return Ok(());
+            }
             "open" => {
                 ensure!(
                     desktop::valid_key(data),
@@ -1184,6 +1229,59 @@ mod tests {
         assert!(app.tick()?);
         assert_eq!(app.model.text()?, "third");
         assert!(app.deadline().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn messages_reach_only_the_addressed_window_and_errors_return_to_sender() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let package = editor_package();
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        let mut a = App::new(package, None, 1, effects, "a")?;
+        let mut package = editor_package();
+        package.program.functions[2].code = vec![
+            Op::Text(1, "chat".into()),
+            Op::Closure(2, 3, vec![]),
+            Op::MakeVariant(3, 15, vec![1, 2]),
+            Op::Return(3),
+        ];
+        let handler = &mut package.program.functions[3];
+        handler.arity = 2;
+        handler.code = vec![Op::MakeVariant(2, 0, vec![0, 1]), Op::Return(2)];
+        let effects = a.effects.replacement(&package.namespace)?;
+        let mut b = App::new(package, None, 1, effects, "b")?;
+        let route = |target: &str, channel: &str, closing| {
+            let data = serde_json::to_string(&[target, channel, "hello\nworld"]).unwrap();
+            route_message(
+                0,
+                "a",
+                &data,
+                [(0, "a", false), (1, "b", closing), (2, "main", false)].into_iter(),
+            )
+        };
+        assert_eq!(route("main", "chat", false).0, 2);
+        let (id, event, data) = route("b", "other", false);
+        assert_eq!(id, 1);
+        b.platform(event, &data)?;
+        assert_eq!(b.model.text()?, "unsaved");
+        let (id, event, data) = route("b", "chat", false);
+        assert_eq!(id, 1);
+        b.platform(event, &data)?;
+        assert_eq!(b.model.field(0)?.text()?, "a");
+        assert_eq!(b.model.field(1)?.text()?, "hello\nworld");
+        assert_eq!(a.model.text()?, "unsaved");
+        for (target, channel, closing) in [
+            ("missing", "chat", false),
+            ("b", "chat", true),
+            ("b", "", false),
+            ("?", "chat", false),
+        ] {
+            let (id, event, data) = route(target, channel, closing);
+            assert_eq!((id, event), (0, "window_error"));
+            a.platform(event, &data)?;
+            assert!(a.model.text()?.starts_with("send: "));
+        }
+        assert_eq!(b.model.field(0)?.text()?, "a");
         Ok(())
     }
 

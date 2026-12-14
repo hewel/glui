@@ -55,7 +55,7 @@ impl SendNotice {
     }
 }
 
-pub(super) fn valid_key(key: &str) -> bool {
+pub(in crate::app) fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 64
         && key

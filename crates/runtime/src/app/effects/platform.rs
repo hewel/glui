@@ -13,7 +13,11 @@ pub(super) enum Command {
     OpenLink(String),
 }
 
-pub(super) fn start(command: Command, parent: Option<&Arc<Cancellation>>) -> Outcome<Pending> {
+pub(super) fn start(
+    command: Command,
+    parent: Option<&Arc<Cancellation>>,
+    wakeup: super::workers::Wakeup,
+) -> Outcome<Pending> {
     let slot = match command {
         Command::PickFile => Slot::claim(&DIALOGS, 1)?,
         _ => Slot::claim(&LAUNCHERS, 4)?,
@@ -35,6 +39,7 @@ pub(super) fn start(command: Command, parent: Option<&Arc<Cancellation>>) -> Out
                 };
                 if !scope.cancelled() {
                     let _ = tx.send(result);
+                    wakeup.wake();
                 }
             }
             drop(slot);

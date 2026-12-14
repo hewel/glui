@@ -28,7 +28,7 @@ const WORKER_POLL: Duration = Duration::from_millis(16);
 const MAX_DEPTH: usize = 64;
 const MAX_EFFECTS: usize = 2048;
 const MAX_WINDOW_QUEUE: usize = 64;
-const MAX_EVENT_DATA: usize = 64 * 1024;
+pub(super) const MAX_EVENT_DATA: usize = 64 * 1024;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 
@@ -86,10 +86,20 @@ struct ScopedMessage<T> {
     scope: Option<Arc<Cancellation>>,
 }
 
+type ScopePath = Vec<Arc<str>>;
+
+#[derive(Eq, Hash, PartialEq)]
+struct TaskIdentity {
+    path: ScopePath,
+    // A scope owns all its concurrent branches; a name owns just one generation.
+    key: Option<String>,
+}
+
 struct Actions {
     workers: Workers,
-    named: HashMap<String, Weak<Cancellation>>,
-    focus: Option<String>,
+    tasks: HashMap<TaskIdentity, Vec<Weak<Cancellation>>>,
+    generation: u64,
+    focus: Option<ScopedMessage<String>>,
     windows: VecDeque<WindowCommand>,
     window_errors: VecDeque<ScopedMessage<String>>,
     permissions: Permissions,
@@ -112,7 +122,12 @@ impl Effects {
             Self::new(namespace)?
         };
         replacement.actions.permissions = self.actions.permissions;
+        replacement.actions.workers.wakeup = current.wakeup.clone();
         Ok(replacement)
+    }
+
+    pub(super) fn set_wakeup(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.actions.workers.wakeup.install(wake);
     }
 
     pub(super) fn inherit_lifecycle(&mut self, previous: &Self) {
@@ -133,7 +148,8 @@ impl Effects {
             pending_bytes: 0,
             actions: Actions {
                 workers,
-                named: HashMap::new(),
+                tasks: HashMap::new(),
+                generation: 0,
                 focus: None,
                 windows: VecDeque::new(),
                 window_errors: VecDeque::new(),
@@ -178,16 +194,26 @@ impl Effects {
             nodes: Cell::new(MAX_EFFECTS),
             bytes: Cell::new(MAX_PENDING_BYTES),
         };
-        let job = Job::decode(effect, 0, &budget, self.actions.permissions)?;
+        let job = Job::decode(
+            effect,
+            0,
+            &budget,
+            self.actions.permissions,
+            &mut Vec::new(),
+        )?;
         let bytes = MAX_PENDING_BYTES - budget.bytes.get();
         if !self.has_room(bytes) {
             // Evaluate only commands that run before this update would wait.
             // Existing work stays intact until submit_prepared commits the update.
             let mut canceled_keys = Vec::new();
             if job.starts_pending(&mut canceled_keys, true) {
-                let scopes: HashSet<_> = canceled_keys
-                    .into_iter()
-                    .filter_map(|key| self.actions.named.get(key).map(Weak::as_ptr))
+                let scopes: HashSet<_> = self
+                    .actions
+                    .tasks
+                    .iter()
+                    .filter(|(id, _)| canceled_keys.iter().any(|cancel| cancel.matches(id)))
+                    .flat_map(|(_, tasks)| tasks.iter().filter_map(Weak::upgrade))
+                    .map(|task| task.generation)
                     .collect();
                 let (jobs, reserved) = self
                     .jobs
@@ -245,9 +271,10 @@ impl Effects {
     }
 
     fn enqueue(&mut self, Prepared(mut job, bytes): Prepared, now: Instant) {
-        self.actions
-            .named
-            .retain(|_, scope| scope.strong_count() != 0);
+        self.actions.tasks.retain(|_, tasks| {
+            tasks.retain(|task| task.strong_count() != 0);
+            !tasks.is_empty()
+        });
         job.prepare(&mut self.actions, now, None);
         if !job.done() {
             if !self.has_room(bytes) {
@@ -365,7 +392,7 @@ impl Effects {
 
     pub(super) fn platform(&self, name: &str, data: &str, vm: &mut Vm) -> Result<Vec<Value>> {
         ensure!(
-            platform_event_name(name) && data.len() <= MAX_EVENT_DATA,
+            (platform_event_name(name) || name == "window.message") && data.len() <= MAX_EVENT_DATA,
             "invalid platform event name or payload"
         );
         let required = match name {
@@ -393,7 +420,11 @@ impl Effects {
     }
 
     pub(super) fn take_focus(&mut self) -> Option<String> {
-        self.actions.focus.take()
+        self.actions
+            .focus
+            .take()
+            .filter(|focus| !workers::cancelled(focus.scope.as_ref()))
+            .map(|focus| focus.payload)
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -402,6 +433,10 @@ impl Effects {
             .iter()
             .filter_map(|Prepared(job, _)| job.deadline(now))
             .chain(self.subscriptions.deadline(now))
+            .chain(
+                self.subscriptions
+                    .headless_deadline(&self.actions.workers, now),
+            )
             .chain(self.actions.focus.as_ref().map(|_| now))
             .chain(
                 (!self.actions.windows.is_empty()
@@ -431,8 +466,24 @@ impl Drop for Effects {
     fn drop(&mut self) {
         // Unnamed accepted disk operations still drain. A named operation is
         // scoped to this VM: abandon its callback and signal queued/active work.
-        for scope in self.actions.named.values().filter_map(Weak::upgrade) {
+        for scope in self
+            .actions
+            .tasks
+            .values()
+            .flatten()
+            .filter_map(Weak::upgrade)
+        {
             scope.cancel();
+        }
+    }
+}
+
+impl TaskIdentity {
+    fn matches(&self, other: &Self) -> bool {
+        if self.key.is_some() {
+            self == other
+        } else {
+            other.path.starts_with(&self.path)
         }
     }
 }
@@ -456,7 +507,7 @@ impl Actions {
             "menu.set" | "menu.clear" => Some("menu"),
             "tray.set" | "tray.clear" => Some("tray"),
             "shortcut.register" | "shortcut.unregister" => Some("global-shortcut"),
-            "open" | "close" | "title" | "minimize" | "maximize" | "toggle_maximize"
+            "open" | "send" | "close" | "title" | "minimize" | "maximize" | "toggle_maximize"
             | "restore" | "fullscreen" | "focus" | "displays" => None,
             _ => {
                 self.window_error("unknown window command".into(), scope);
@@ -485,9 +536,38 @@ impl Actions {
         }
     }
 
-    fn cancel(&mut self, key: &str) {
-        if let Some(scope) = self.named.remove(key).and_then(|scope| scope.upgrade()) {
-            scope.cancel();
+    fn start(&mut self, id: TaskIdentity, parent: Option<&Arc<Cancellation>>) -> Arc<Cancellation> {
+        if id.key.is_some() {
+            self.cancel(&id);
+        }
+        self.generation += 1;
+        let task = Cancellation::owned(parent, self.generation);
+        self.tasks
+            .entry(id)
+            .or_default()
+            .push(Arc::downgrade(&task));
+        task
+    }
+
+    fn cancel(&mut self, id: &TaskIdentity) {
+        self.generation += 1;
+        let invalidate = |tasks: &[Weak<Cancellation>]| {
+            for task in tasks.iter().filter_map(Weak::upgrade) {
+                task.cancel();
+            }
+        };
+        if id.key.is_some() {
+            if let Some(tasks) = self.tasks.remove(id) {
+                invalidate(&tasks);
+            }
+        } else {
+            self.tasks.retain(|other, tasks| {
+                if !id.matches(other) {
+                    return true;
+                }
+                invalidate(tasks);
+                false
+            });
         }
     }
 }

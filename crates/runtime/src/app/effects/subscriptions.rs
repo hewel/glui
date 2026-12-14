@@ -1,13 +1,16 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use notify::{RecommendedWatcher, Watcher};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use glui_vm::{Value, Vm};
 
+use super::ScopePath;
 use super::storage::{self, Stamp};
-use super::workers::{Outcome, Workers};
+use super::workers::{Error, Outcome, Workers};
 use super::{Delivery, MAX_DEPTH, WORKER_POLL, platform_event_name, saturating_add, variant};
 
 const FILE_POLL: Duration = Duration::from_millis(250);
@@ -16,11 +19,13 @@ const MAX_SUBSCRIPTIONS: usize = 256;
 #[derive(Default)]
 pub(super) struct Subscriptions {
     entries: Vec<Entry>,
+    monitor: Option<Monitor>,
     poll_start: usize,
     pub(super) background: bool,
 }
 
 struct Entry {
+    scope: ScopePath,
     source: Source,
     handler: Value,
 }
@@ -37,6 +42,7 @@ enum Source {
     Close,
     Theme,
     Platform(String),
+    WindowMessage(String),
     Frame,
 }
 
@@ -52,7 +58,7 @@ enum Progress {
 }
 
 struct Watch {
-    next: Instant,
+    next: Option<Instant>,
     last: Option<Option<Stamp>>,
     rx: Option<Receiver<Outcome<Option<Stamp>>>>,
 }
@@ -67,23 +73,42 @@ impl Subscriptions {
     ) -> Result<()> {
         let mut entries = Vec::new();
         let mut budget = MAX_SUBSCRIPTIONS;
-        flatten(value, now, &mut entries, 0, &mut budget, allow_files)?;
+        flatten(
+            value,
+            now,
+            &mut entries,
+            0,
+            &mut budget,
+            allow_files,
+            &mut Vec::new(),
+        )?;
+        if !entries
+            .iter()
+            .any(|entry| matches!(entry.source, Source::File(..)))
+        {
+            self.monitor = None;
+        } else if let Some(workers) = workers.as_deref_mut() {
+            self.monitor.get_or_insert_with(|| Monitor::start(workers));
+        }
         // Match repeating sources by identity and occurrence. Callbacks may capture a
         // new model, but re-rendering must not keep resetting the timer or baseline.
-        let mut previous = HashMap::<Key, VecDeque<Progress>>::new();
+        let mut previous = HashMap::<(ScopePath, Key), VecDeque<Progress>>::new();
         for entry in self.entries.drain(..) {
             let (key, progress) = match entry.source {
                 Source::Every(interval, next) => (Key::Every(interval), Progress::Every(next)),
                 Source::File(path, watch) => (Key::File(path), Progress::File(watch)),
                 _ => continue,
             };
-            previous.entry(key).or_default().push_back(progress);
+            previous
+                .entry((entry.scope, key))
+                .or_default()
+                .push_back(progress);
         }
         for entry in &mut entries {
             match &mut entry.source {
                 Source::Every(interval, next) => {
                     if let Some(Progress::Every(old)) = previous
-                        .get_mut(&Key::Every(*interval))
+                        .get_mut(&(entry.scope.clone(), Key::Every(*interval)))
                         .and_then(VecDeque::pop_front)
                     {
                         *next = old;
@@ -91,7 +116,7 @@ impl Subscriptions {
                 }
                 Source::File(path, watch) => {
                     if let Some(Progress::File(old)) = previous
-                        .get_mut(&Key::File(path.clone()))
+                        .get_mut(&(entry.scope.clone(), Key::File(path.clone())))
                         .and_then(VecDeque::pop_front)
                     {
                         *watch = old;
@@ -113,12 +138,14 @@ impl Subscriptions {
         let now = Instant::now();
         for entry in &mut self.entries {
             if let Source::File(path, watch) = &mut entry.source {
+                self.monitor.get_or_insert_with(|| Monitor::start(workers));
                 watch.start(workers, path, now);
             }
         }
     }
 
     pub(super) fn drop_files(&mut self) {
+        self.monitor = None;
         self.entries
             .retain(|entry| !matches!(entry.source, Source::File(..)));
         self.poll_start = 0;
@@ -138,23 +165,39 @@ impl Subscriptions {
     }
 
     pub(super) fn platform(&self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {
+        if name == "window.message" {
+            let [sender, channel, payload]: [String; 3] = serde_json::from_str(data)?;
+            let args = [Value::string(sender), Value::string(payload)];
+            return self.entries.iter()
+                .filter(|entry| matches!(&entry.source, Source::WindowMessage(expected) if expected == &channel))
+                .map(|entry| vm.apply(&entry.handler, &[&args[0], &args[1]]))
+                .collect();
+        }
         let mut text = None;
         self.entries
             .iter()
-            .filter_map(|Entry { source, handler }| {
-                if matches!(source, Source::Platform(expected) if expected == name) {
-                    Some(
-                        vm.apply(handler, &[text.get_or_insert_with(|| Value::string(data))])
-                            .context("running platform subscription callback"),
-                    )
-                } else {
-                    None
-                }
-            })
+            .filter_map(
+                |Entry {
+                     source, handler, ..
+                 }| {
+                    if matches!(source, Source::Platform(expected) if expected == name) {
+                        Some(
+                            vm.apply(handler, &[text.get_or_insert_with(|| Value::string(data))])
+                                .context("running platform subscription callback"),
+                        )
+                    } else {
+                        None
+                    }
+                },
+            )
             .collect()
     }
 
     pub(super) fn poll(&mut self, workers: &mut Workers, now: Instant) -> Option<Delivery> {
+        let fallback = self
+            .monitor
+            .as_mut()
+            .is_some_and(|monitor| monitor.drain(&mut self.entries, now));
         let count = self.entries.len();
         for index in (self.poll_start..count).chain(0..self.poll_start) {
             let entry = &mut self.entries[index];
@@ -169,7 +212,7 @@ impl Subscriptions {
                     Value::Int(time)
                 }
                 Source::File(path, watch) => {
-                    if !watch.poll(workers, path, now) {
+                    if !watch.poll(workers, path, now, fallback) {
                         continue;
                     }
                     Value::string(path.as_ref())
@@ -182,13 +225,18 @@ impl Subscriptions {
         None
     }
 
+    pub(super) fn headless_deadline(&self, workers: &Workers, now: Instant) -> Option<Instant> {
+        // Without a native proxy, bound the wait for hints, not filesystem reads.
+        (self.monitor.is_some() && !workers.wakeup.installed()).then_some(now + WORKER_POLL)
+    }
+
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
         self.entries
             .iter()
             .filter_map(|entry| match &entry.source {
                 Source::Every(_, next) => Some(*next),
                 Source::File(_, watch) if watch.rx.is_some() => Some(now + WORKER_POLL),
-                Source::File(_, watch) => Some(watch.next),
+                Source::File(_, watch) => watch.next,
                 _ => None,
             })
             .min()
@@ -237,7 +285,10 @@ impl Subscriptions {
 
     fn publish(&self, vm: &mut Vm, event: Event<'_>, messages: &mut Vec<Value>) -> Result<()> {
         let mut text = None;
-        for Entry { source, handler } in &self.entries {
+        for Entry {
+            source, handler, ..
+        } in &self.entries
+        {
             let message = match (source, event) {
                 (Source::Open, Event::Open) | (Source::Close, Event::Close) => handler.clone(),
                 (Source::Frame, Event::Frame(ms)) => vm.apply(handler, &[&Value::Int(ms)])?,
@@ -271,13 +322,131 @@ enum Event<'a> {
     Frame(i64),
 }
 
+// Only hints cross the notify boundary. Never open an OS-supplied path.
+#[derive(Default)]
+struct Changes {
+    paths: HashSet<PathBuf>,
+    all: bool,
+}
+
+struct Monitor {
+    pending: Option<Receiver<Outcome<RecommendedWatcher>>>,
+    watcher: Option<RecommendedWatcher>,
+    changes: Arc<Mutex<Changes>>,
+}
+
+impl Monitor {
+    fn start(workers: &Workers) -> Self {
+        let changes = Arc::new(Mutex::new(Changes::default()));
+        let hints = changes.clone();
+        let wakeup = workers.wakeup.clone();
+        // Install on the same FIFO as the first baseline and subsequent writes.
+        let pending = workers
+            .monitor(move |storage| {
+                let root = storage.watch_root()?;
+                let prefix = root.clone();
+                let callback = move |event: notify::Result<notify::Event>| {
+                    let mut dirty = hints.lock().unwrap();
+                    let empty = !dirty.all && dirty.paths.is_empty();
+                    match event {
+                        Ok(event) if !event.need_rescan() => {
+                            if event.kind.is_access() {
+                                return;
+                            }
+                            for path in event.paths {
+                                let Ok(relative) = path.strip_prefix(&prefix) else {
+                                    continue;
+                                };
+                                if relative.as_os_str().is_empty()
+                                    || dirty.paths.len() >= MAX_SUBSCRIPTIONS
+                                {
+                                    dirty.all = true;
+                                    break;
+                                }
+                                if relative
+                                    .iter()
+                                    .all(|part| part.to_str().is_some_and(storage::component))
+                                {
+                                    dirty.paths.insert(relative.to_owned());
+                                }
+                            }
+                        }
+                        _ => dirty.all = true,
+                    }
+                    if empty && (dirty.all || !dirty.paths.is_empty()) {
+                        drop(dirty);
+                        wakeup.wake();
+                    }
+                };
+                let io = |err: notify::Error| Error::Io(err.to_string());
+                let mut watcher = RecommendedWatcher::new(
+                    callback,
+                    notify::Config::default().with_follow_symlinks(false),
+                )
+                .map_err(io)?;
+                watcher
+                    .watch(&root, notify::RecursiveMode::Recursive)
+                    .map_err(io)?;
+                Ok(watcher)
+            })
+            .ok();
+        Self {
+            pending,
+            watcher: None,
+            changes,
+        }
+    }
+
+    fn drain(&mut self, entries: &mut [Entry], now: Instant) -> bool {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => return false,
+                Ok(Ok(watcher)) => self.watcher = Some(watcher),
+                _ => {
+                    for entry in entries.iter_mut() {
+                        if let Source::File(_, watch) = &mut entry.source {
+                            watch.next.get_or_insert(now + FILE_POLL);
+                        }
+                    }
+                }
+            }
+            self.pending = None;
+        }
+        if self.watcher.is_none() {
+            return true;
+        }
+        let mut dirty = self.changes.lock().unwrap();
+        if dirty.all || !dirty.paths.is_empty() {
+            for entry in entries {
+                if let Source::File(path, watch) = &mut entry.source
+                    && (dirty.all
+                        || Path::new(path.as_ref())
+                            .ancestors()
+                            .any(|p| dirty.paths.contains(p)))
+                {
+                    watch.next = Some(now);
+                }
+            }
+            dirty.paths.clear();
+            dirty.all = false;
+        }
+        false
+    }
+}
+
 impl Watch {
     fn start(&mut self, workers: &mut Workers, path: &Arc<str>, now: Instant) {
         self.rx = workers.watch(path.clone()).ok();
-        self.next = now + FILE_POLL;
+        self.next = self.rx.is_none().then_some(now + WORKER_POLL);
     }
 
-    fn poll(&mut self, workers: &mut Workers, path: &Arc<str>, now: Instant) -> bool {
+    fn poll(
+        &mut self,
+        workers: &mut Workers,
+        path: &Arc<str>,
+        now: Instant,
+        fallback: bool,
+    ) -> bool {
         if let Some(rx) = &self.rx {
             let stamp = match rx.try_recv() {
                 Ok(Ok(stamp)) => Some(stamp),
@@ -286,13 +455,15 @@ impl Watch {
                 Err(TryRecvError::Empty) => return false,
             };
             self.rx = None;
-            self.next = now + FILE_POLL;
+            if fallback {
+                self.next.get_or_insert(now + FILE_POLL);
+            }
             if let Some(stamp) = stamp {
                 let changed = self.last.as_ref().is_some_and(|last| *last != stamp);
                 self.last = Some(stamp);
                 return changed;
             }
-        } else if now >= self.next {
+        } else if self.next.is_some_and(|next| now >= next) {
             self.start(workers, path, now);
         }
         false
@@ -306,6 +477,7 @@ fn flatten(
     depth: usize,
     budget: &mut usize,
     allow_files: bool,
+    scope: &mut ScopePath,
 ) -> Result<()> {
     ensure!(
         depth < MAX_DEPTH && *budget > 0,
@@ -324,7 +496,7 @@ fn flatten(
         (0, []) => return Ok(()),
         (1, [children]) => {
             for child in children.list_iter()? {
-                flatten(child, now, entries, depth + 1, budget, allow_files)?;
+                flatten(child, now, entries, depth + 1, budget, allow_files, scope)?;
             }
             return Ok(());
         }
@@ -349,7 +521,7 @@ fn flatten(
                 Source::File(
                     path.into(),
                     Watch {
-                        next: now,
+                        next: Some(now),
                         last: None,
                         rx: None,
                     },
@@ -378,8 +550,31 @@ fn flatten(
             (Source::Platform(name.to_owned()), callback(then)?)
         }
         (13, [then]) => (Source::Frame, callback(then)?),
+        (14, [owner, child]) => {
+            let owner = owner.text()?;
+            ensure!(
+                owner.len() <= super::MAX_EVENT_DATA,
+                "subscription scope exceeds the size limit"
+            );
+            scope.push(owner.into());
+            flatten(child, now, entries, depth + 1, budget, allow_files, scope)?;
+            scope.pop();
+            return Ok(());
+        }
+        (15, [channel, then]) => {
+            let channel = channel.text()?;
+            ensure!(
+                crate::app::window::valid_key(channel),
+                "invalid window message channel"
+            );
+            (Source::WindowMessage(channel.to_owned()), callback(then)?)
+        }
         _ => bail!("invalid Subscription constructor {tag}/{}", fields.len()),
     };
-    entries.push(Entry { source, handler });
+    entries.push(Entry {
+        source,
+        handler,
+        scope: scope.clone(),
+    });
     Ok(())
 }

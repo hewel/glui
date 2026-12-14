@@ -66,6 +66,7 @@ impl Tools {
                 | "shortcut_unregistered"
                 | "window_error"
                 | "window_opened"
+                | "window.message"
                 | "displays"
         ) {
             ensure!(

@@ -229,6 +229,8 @@ const EFFECT_ABI: &[(&str, usize)] = &[
     ("PickFile", 1),
     ("OpenLink", 2),
     ("Markdown", 2),
+    ("Scope", 2),
+    ("CancelScope", 1),
 ];
 
 type ConstructorAbi = &'static [(&'static str, usize)];
@@ -282,6 +284,8 @@ const SUBSCRIPTION_ABI: &[(&str, usize)] = &[
     ("Theme", 1),
     ("Platform", 2),
     ("Frame", 1),
+    ("Scope", 2),
+    ("WindowMessage", 2),
 ];
 
 fn verify_abi(
