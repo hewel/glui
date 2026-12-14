@@ -74,13 +74,17 @@ fn checked(fault: String) {
   }
 }
 
+fn action(label, msg) {
+  glui.button(label) |> glui.on_click(msg)
+}
+
 pub fn view(m: Model) -> glui.Node(Msg) {
   let Model(result:, fault:, ..) = m
   let header = glui.text(result)
   glui.column([
     header,
-    glui.button("Select") |> glui.on_click(Select(m.left.id)),
-    glui.button("Select") |> glui.on_click(Select(m.right.id)),
+    action("Select", Select(m.left.id)),
+    action("Select", Select(m.right.id)),
     glui.input(
       m.left.value,
       placeholder: "",

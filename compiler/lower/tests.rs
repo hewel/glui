@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 const UI: &str = r#"
 pub type Node {
   Text(String)
+  Button(String)
   Column(List(Node))
   Row(List(Node))
   Styled(Node, List(Int))
@@ -124,7 +125,11 @@ pub fn view(m: Model) {
     let scoped = ScopedSlot {
         module: &entry,
         expr,
-        env: ScopeEnv::ScopedExpr { bindings },
+        env: ScopeEnv::ScopedExpr(vec![super::super::view::SlotFrame {
+            module: &entry,
+            bindings,
+            arguments: vec![],
+        }]),
     };
     let (expected, block_slot) = emit(&entry, block, true);
     let (actual, slot) = emit(&entry, &scoped, true);
@@ -302,6 +307,193 @@ pub fn style(node, styles) { Styled(node, styles) }"#,
 }
 
 #[test]
+fn imported_style_layers_follow_the_inner_to_outer_order() {
+    let style = r#"pub type Style { Padding(Int) Gap(Int) }
+pub fn gap(n) { Gap(n * 4) }"#;
+    let ui = r#"import glui/style
+pub type Node { Column(List(Node)) Styled(Node, List(style.Style)) }"#;
+    let wrappers = r#"import glui
+import glui/style as s
+fn space(n) { [s.gap(n)] }
+pub fn column(children) {
+  let items = children
+  glui.Styled(glui.Column(items), space(2))
+}
+pub fn segmented(node) { glui.Styled(node, space(3)) }"#;
+    let styles = module("glui/style", style, vec![]);
+    let deps = vec![("glui", "glui/style", style), ("glui", "glui", ui)];
+    let sdk = module("glui/components", wrappers, deps.clone());
+    let mut deps = deps;
+    deps.push(("glui", "glui/components", wrappers));
+    let entry = module(
+        "example",
+        r#"import glui
+import glui/style as s
+import glui/components as c
+pub fn view(_) {
+  let n = 7
+  c.column([]) |> c.segmented |> glui.Styled([s.gap(n)])
+}"#,
+        deps,
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let (template, slots) = View::analyze(&entry, view, false, &[&entry, &styles, &sdk])
+        .unwrap()
+        .emit(None);
+    assert!(slots.is_empty());
+    let mut expected = glui_bytecode::Style::default();
+    for gap in [8, 12, 28] {
+        expected
+            .legacy(glui_bytecode::Utility::Gap, gap, Default::default())
+            .unwrap();
+    }
+    assert_eq!(template.styles, vec![expected]);
+}
+
+#[test]
+fn wrappers_preserve_caller_scope_and_independent_sites() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(a: String, b: String, save: Int, cancel: Int) }
+fn action(label, msg) { glui.OnClick(glui.Button(label), msg) }
+fn inner(x, y) {
+  let label = x
+  glui.Column([glui.Text(label), glui.Text(y), glui.Text(x <> y)])
+}
+fn wrap(x, y) { inner(x, y) }
+pub fn view(model: Model) {
+  let x = model.a
+  glui.Column([wrap(model.b, x), action("Same", model.save), action("Same", model.cancel)])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["static_elements"], 7);
+    assert_eq!(
+        result["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| json!([s["site"], s["kind"], s["reads"]]))
+            .collect::<Vec<_>>(),
+        [
+            json!([2, "label", [1]]),
+            json!([3, "label", [0]]),
+            json!([4, "label", [0, 1]]),
+            json!([5, "click", [2]]),
+            json!([6, "click", [3]])
+        ]
+    );
+}
+
+#[test]
+fn imported_layout_keeps_private_helpers_and_localizes_unsupported_children() {
+    let components = r#"import glui
+fn private_label(s) { s <> "!" }
+pub fn text(s) { glui.Text(private_label(s)) }
+pub fn heading(s) { glui.Decorated(glui.Text(s), 1) }
+pub fn column(children) { glui.Column(children) }
+pub fn row(children) { glui.Row(children) }
+pub fn segmented(node) { glui.Styled(node, []) }"#;
+    let sdk = module("glui/components", components, vec![("glui", "glui", UI)]);
+    let entry = module(
+        "example",
+        r#"import glui/components as c
+pub type Model { Model(a: String, b: String) }
+pub fn view(model: Model) {
+  c.column([c.heading("T"), c.row([c.text(model.b)]) |> c.segmented])
+}"#,
+        vec![
+            ("glui", "glui", UI),
+            ("glui", "glui/components", components),
+        ],
+    );
+    let modules = [&entry, &sdk];
+    let view = find_function(&entry, "view").unwrap();
+    let mut report = Report::default();
+    let (template, scoped) = View::analyze(&entry, view, false, &modules)
+        .unwrap()
+        .emit(Some(&mut report));
+    let (_, slots) = emit_jobs(
+        Worklist::new(&modules),
+        view,
+        &scoped,
+        true,
+        &mut &entry,
+        Some(&mut report),
+    )
+    .unwrap();
+    let result = report.json(&entry, &template, &slots);
+    assert_eq!(result["summary"]["static_elements"], 3);
+    assert_eq!(result["summary"]["fragments"], 1);
+    assert_eq!(result["fallbacks"][0]["callee"], "glui/components.heading");
+    assert_eq!(result["fallbacks"][0]["parent"], 0);
+    assert_eq!(result["slots"][1]["reads"], json!([1]));
+    assert!(
+        result["slots"][1]["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("glui/components.gleam:")
+    );
+}
+
+#[test]
+fn unsafe_calls_roll_back_every_speculative_child() {
+    for call in [
+        "direct()",
+        "left()",
+        "reverse(fail(), fail())",
+        "unused(fail())",
+        "duplicate(fail())",
+        "repeat(glui.Text(fail()))",
+        "after(fail())",
+        "glui.OnClick(action(1), 2)",
+    ] {
+        let result = report(
+            &format!(
+                r#"import glui
+fn direct() -> glui.Node {{ glui.Column([direct()]) }}
+fn left() -> glui.Node {{ right() }}
+fn right() -> glui.Node {{ left() }}
+fn fail() -> String {{ panic }}
+fn reverse(a,b) {{ glui.Row([glui.Text(b), glui.Text(a)]) }}
+fn unused(a) {{ glui.Column([]) }}
+fn duplicate(a) {{ glui.Column([glui.Text(a), glui.Text(a)]) }}
+fn repeat(n) {{ glui.Column([n, n]) }}
+fn after(a) {{ glui.Column([glui.Text(fail()), glui.Text(a)]) }}
+fn action(msg) {{ glui.OnClick(glui.Button("go"), msg) }}
+pub fn view(m: String) {{ glui.Column([{call}, glui.Text(m)]) }}"#
+            ),
+            true,
+        );
+        assert_eq!(result["summary"]["sites"], 3, "{call}");
+        assert_eq!(result["summary"]["fragments"], 1, "{call}");
+        assert_eq!(result["slots"][0]["kind"], "fragment", "{call}");
+        assert_eq!(result["slots"][1]["site"], 2);
+    }
+}
+
+#[test]
+fn expansion_limits_keep_a_single_call_site_fragment() {
+    for fanout in [1, 4] {
+        let depth = if fanout == 1 { 9 } else { 8 };
+        let mut src = String::from("import glui\nfn w0() { glui.Column([]) }\n");
+        for i in 1..depth {
+            let call = format!("w{}()", i - 1);
+            let body = if fanout == 1 {
+                call
+            } else {
+                format!("glui.Column([{}])", vec![call; fanout].join(","))
+            };
+            src.push_str(&format!("fn w{i}() {{ {body} }}\n"));
+        }
+        src.push_str(&format!("pub fn view(_) {{ w{}() }}", depth - 1));
+        let result = report(&src, true);
+        assert_eq!(result["summary"]["sites"], 1);
+        assert_eq!(result["summary"]["root_fragment"], true);
+    }
+}
+
+#[test]
 fn unsafe_prefixes_keep_the_whole_body() {
     for prefix in [
         r#"let _ = panic as "boom""#,
@@ -340,7 +532,7 @@ fn reports_triggers_at_emitted_slots_not_site_indices() {
         r#"
 import glui
 pub type Model { Model(text: String, styles: List(Int), children: List(glui.Node)) }
-fn helper(s) { glui.Text(s) }
+fn helper(s) { glui.Decorated(glui.Text(s), 1) }
 fn wrap(n) { n }
 pub fn view(m: Model) {
   glui.Column([

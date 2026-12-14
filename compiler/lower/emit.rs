@@ -57,11 +57,22 @@ impl<'w, 'a> Emitter<'w, 'a> {
         }
         match &slot.env {
             ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
-            ScopeEnv::ScopedExpr { bindings } => {
-                for binding in bindings {
-                    *error_module = binding.module;
-                    self.frame.set_source(binding.module);
-                    let _ = self.assignment(binding)?;
+            ScopeEnv::ScopedExpr(frames) => {
+                for (index, frame) in frames.iter().enumerate() {
+                    if index != 0 {
+                        // All RHSs see the same caller, including closure captures.
+                        // Keep Operand::Model aliases intact for field projection.
+                        let mut locals = Vec::with_capacity(frame.arguments.len());
+                        for &(name, value) in &frame.arguments {
+                            locals.push((name, self.expr(value)?));
+                        }
+                        self.frame.locals = locals;
+                    }
+                    *error_module = frame.module;
+                    self.frame.set_source(frame.module);
+                    for binding in &frame.bindings {
+                        let _ = self.assignment(binding)?;
+                    }
                 }
                 *error_module = slot.module;
                 self.frame.set_source(slot.module);

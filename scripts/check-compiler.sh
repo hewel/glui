@@ -93,6 +93,8 @@ for mode in template fragment; do
     grep -q 'UI nesting limit exceeded' "$work/error"
 done
 pair semantics scripts/differential/semantics.gleam
+jq -e '[.slots[] | select(.site == 2 or .site == 3) | [.site,.kind,.reads]]
+    == [[2,"click",[0]], [3,"click",[1]]]' "$work/semantics-template/report.json" >/dev/null
 jq -e '.slots[0].kind == "label" and .slots[0].reads == [2]' \
     "$work/semantics-template/report.json" >/dev/null
 jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
@@ -112,12 +114,16 @@ pub fn init() { Model(4_000_000_000, 4_000_000_000) }
 pub fn update(m, _: Nil) { m }
 fn fail(reason: String) -> String { panic as reason }
 fn ignore(_: Model) { "constant" }
+fn reverse(x, y) { glui.column([glui.text(y), glui.text(x)]) }
+fn twice(x) { glui.column([glui.text(x), glui.text(x)]) }
+fn drop(x) { glui.column([]) }
+fn action(msg) { glui.button("Select") |> glui.on_click(msg) }
 pub fn view(model: Model) -> glui.Node(Nil) {
   $3
 }
 EOF
         compile "$dir" "$mode"
-        reason=scoped_view
+        reason=${4:-scoped_view}
         if [ "$mode" = fragment ]; then reason=forced_fragment; fi
         jq -e --arg reason "$reason" '.summary.root_fragment and .fallbacks[0].reason == $reason' \
             "$dir/report.json" >/dev/null
@@ -139,6 +145,45 @@ trap_pair assertion 'let assert pattern did not match' 'let assert True = model.
 trap_pair reordered 'first failure' 'let a = glui.text(fail("first failure"))
   let b = glui.text(fail("second failure"))
   glui.column([b, a])'
+trap_pair reverse 'first failure' 'let x = "second failure"
+  reverse(fail("first failure"), fail(x))' non_primitive_call
+trap_pair twice 'once' 'twice(fail("once"))' non_primitive_call
+trap_pair drop 'strict' 'drop(fail("strict"))' non_primitive_call
+trap_pair duplicate 'duplicate on_click' 'action(Nil) |> glui.on_click(Nil)' non_primitive_call
+cat > "$work/layout.gleam" <<'EOF'
+import glui
+import glui/components as c
+import glui/style as s
+pub type Model { Model(a: String, b: String) }
+pub fn init() { Model("outer", "inner") }
+pub fn update(m, _: Nil) { m }
+fn wrap(x, y) { c.row([c.text(x <> y), c.muted(y)]) }
+pub fn view(model: Model) -> glui.Node(Nil) {
+  let x = model.a
+  c.column([
+    c.heading("Title", 1),
+    wrap(model.b, x) |> c.segmented |> glui.style([s.gap(7)]),
+    c.stack([c.card([c.text(model.a)])]),
+    c.section([c.panel([c.spacer()])]),
+    c.box([c.segmented(c.row([]))]),
+    c.grid(0, [c.text("static")]),
+  ])
+}
+EOF
+pair layout "$work/layout.gleam"
+jq -e '.summary.static_elements == 14 and .summary.fragments == 1
+    and .fallbacks[0].callee == "glui/components.heading"
+    and [.slots[] | select(.kind == "label") | .reads] == [[0,1],[0],[0]]' \
+    "$work/layout-template/report.json" >/dev/null
+for mode in template fragment; do
+    dir="$work/layout-$mode"
+    "$vm" "$dir/application.glui" --inspect > "$dir/inspect"
+    jq -S '[.nodes[] | del(.source)]' "$dir/inspect" > "$dir/scene"
+    "$vm" "$dir/application.glui" --smoke > "$dir/text"
+    grep -qx innerouter "$dir/text"
+done
+diff -u "$work/layout-template/text" "$work/layout-fragment/text"
+diff -u "$work/layout-template/scene" "$work/layout-fragment/scene"
 pair keyed scripts/differential/keyed.gleam
 smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/application.glui" \
     scripts/differential/keyed.smoke
@@ -162,7 +207,7 @@ pub fn update(m: helper.Model, swap: Bool) {
 fn outer(m: helper.Model) { helper.format_user(m) }
 pub fn view(m: helper.Model) {
   glui.column([
-    glui.text(helper.format_user(m)),
+    helper.label(m),
     glui.text("outer:" <> outer(m)),
     glui.button("swap") |> glui.on_click(True),
     glui.button("email") |> glui.on_click(False),
@@ -170,8 +215,10 @@ pub fn view(m: helper.Model) {
 }
 EOF
     cat > src/helper.gleam <<'EOF'
+import glui
 pub type Model { Model(name: String, email: String) }
 pub fn format_user(m: Model) { m.name }
+pub fn label(m: Model) { glui.text(m.name) }
 EOF
     touch -t 202001010000 src/helper.gleam
     mkfifo requests responses
@@ -208,9 +255,11 @@ GLUI_SLOT_TRACE="$work/turns" "$vm" "$work/incremental/before.glui" --smoke "$wo
 jq -se '.[-2].executed_slots == [] and .[-1].executed_slots == [0, 1]' "$work/turns" >/dev/null
 printf 'see second\nabsent first\nclick swap\nsee first\nabsent second\n' > "$work/helper.smoke"
 smoke_pair "$work/clean/application.glui" "$work/incremental/application.glui" "$work/helper.smoke"
+GLUI_SLOT_TRACE="$work/edited-turns" "$vm" "$work/incremental/application.glui" --smoke "$work/helper.smoke"
+jq -se '.[-1].executed_slots == [0, 1]' "$work/edited-turns" >/dev/null
 echo 'Incremental helper edit and clean compilation agree'
 
-for entry in counter todos grid gallery; do
+for entry in counter todos grid gallery notepad; do
     GLUI_REPO="$PWD" GLUI_COMPILER="$compiler" GLUI_BUILD_OUTPUT="$work/reference-build" \
         GLUI_FORCE_FRAGMENT=1 "$vm" --sdk build --project examples --entry "$entry" >/dev/null
     smoke_pair "build/$entry.glui" "$work/reference-build/$entry.glui" "examples/test/$entry.smoke"
@@ -223,8 +272,11 @@ done
 } > "$work/trace.smoke"
 "$vm" build/devtools.glui --smoke "$work/trace.smoke"
 # Keep the reference build independent of any local Gleam cache or priv links.
-mkdir "$work/examples"
+mkdir -p "$work/examples/build/packages"
 cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$work/examples/"
+# Both projects use the same path dependency and locked manifest. Carry only
+# its config fingerprint so Gleam doesn't re-resolve locked versions via Hex.
+cp "$work/clean/build/packages/glui.config_fingerprint" "$work/examples/build/packages/"
 for module in standard language; do
     (cd "$work/examples" && gleam run --target erlang -m "$module") > "$work/reference"
     "$vm" "build/$module.glui" --smoke > "$work/native"
