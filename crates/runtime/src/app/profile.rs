@@ -10,6 +10,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
     Update,
+    SlotEval,
     RowEval,
     Fragment,
     SceneCommit,
@@ -37,10 +38,14 @@ pub(super) struct StageCounters {
 }
 
 impl StageCounters {
+    pub fn elapsed_since(&self, before: &Self, stage: Stage) -> Duration {
+        self.times[stage as usize] - before.times[stage as usize]
+    }
+
     pub fn us(&self, stage: Stage) -> u64 {
         let time = |s: Stage| self.times[s as usize];
         let nested = match stage {
-            Update => time(RowEval) + time(Fragment) + time(SceneCommit),
+            Update => time(SlotEval) + time(RowEval) + time(Fragment) + time(SceneCommit),
             Layout => time(Style) + time(Taffy) + time(Geometry),
             _ => Duration::ZERO,
         };
@@ -104,6 +109,11 @@ impl FrameProfile {
         if let Some(state) = &self.0 {
             f(&mut state.borrow_mut().counters);
         }
+    }
+
+    // A trace can share live frame counters but must never reset them.
+    pub fn snapshot_or_enable(&mut self) -> StageCounters {
+        self.0.get_or_insert_with(Rc::default).borrow().counters
     }
 
     pub fn take(&self) -> StageCounters {

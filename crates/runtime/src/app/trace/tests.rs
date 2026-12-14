@@ -1,0 +1,219 @@
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+};
+
+use anyhow::Result;
+use glui_bytecode::{Content, Function, Kind, Op, Package, Site, Slot, ViewTag};
+use serde_json::{Value as Json, json};
+
+use super::*;
+use crate::app::{Effects, FrameProfile, window::tests::editor_package};
+
+// Count only allocations on the calling test thread, never other parallel tests.
+thread_local! {
+    static ALLOCS: Cell<Option<usize>> = const { Cell::new(None) };
+}
+struct Counting;
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+// SAFETY: all allocations and frees forward the original layout to System.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.with(|n| n.set(n.get().map(|v| v + 1)));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+fn package() -> Package {
+    let mut package = editor_package();
+    package.program.effects = false;
+    package.program.subscriptions = None;
+    package.program.functions[0].code = vec![Op::Text(0, "initial".into()), Op::Return(0)];
+    package.program.functions[1].code = vec![Op::Return(1)];
+    package
+}
+
+fn stage(package: Package, model: Value, dir: &tempfile::TempDir) -> Result<App> {
+    let effects = Effects::at(&package.namespace, dir.path())?;
+    let mut app = App::stage(package, Some(model), 1, effects, "main", None)?;
+    app.commit_startup()?;
+    Ok(app)
+}
+
+impl App {
+    fn attach_trace(&mut self) -> Result<tempfile::NamedTempFile> {
+        let file = tempfile::NamedTempFile::new()?;
+        self.slot_trace = Some(SlotTrace::new(file.as_file().try_clone()?));
+        Ok(file)
+    }
+}
+
+fn records(file: &tempfile::NamedTempFile) -> Vec<Json> {
+    let text = std::fs::read_to_string(file.path()).unwrap();
+    assert!(!text.contains("private"));
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn disabled_update_allocates_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = stage(package(), Value::Int(0), &dir)?;
+    app.update(Value::Int(1))?; // warm VM registers
+    ALLOCS.set(Some(0));
+    let result = app.update(Value::Int(2));
+    let count = ALLOCS.replace(None);
+    result?;
+    assert_eq!(count, Some(0));
+    assert!(app.painter.profile().enter(Stage::Update).is_none());
+    Ok(())
+}
+
+fn labels() -> Package {
+    let mut package = package();
+    for (slot, (reads, field)) in [(Some(vec![0, 1]), 0), (Some(vec![1]), 1), (None, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        package.program.slots.push(Slot {
+            function: package.program.functions.len() as u16,
+            reads,
+        });
+        package.program.functions.push(Function {
+            name: format!("label{slot}"),
+            arity: 1,
+            registers: 1,
+            code: vec![Op::Field(0, 0, field), Op::Return(0)],
+            locations: vec![],
+        });
+        package.template.sites.push(Site {
+            parent: Some(0),
+            content: Content::Element {
+                kind: Kind::Text,
+                style: 0,
+                text: String::new(),
+                placeholder: String::new(),
+                binding: Some(slot),
+                click: None,
+                input: None,
+            },
+        });
+    }
+    package
+}
+
+fn model(first: impl Into<String>) -> Value {
+    Value::variant(
+        0,
+        vec![Value::string(first), Value::string("private second")],
+    )
+    .unwrap()
+}
+
+#[test]
+fn committed_slots_distinguish_evaluation_from_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = stage(labels(), model("private"), &dir)?;
+    let file = app.attach_trace()?;
+    app.update(model("private"))?;
+    let invalid = Value::variant(0, vec![Value::Int(1), Value::string("private second")])?;
+    assert!(app.update(invalid).is_err());
+    app.update(model("private edit"))?;
+    let lines = records(&file);
+    assert_eq!(lines.len(), 2);
+    for key in [
+        "scheduled_slots",
+        "executed_slots",
+        "changed_targets",
+        "changed_fields",
+    ] {
+        assert_eq!(lines[0][key], json!([]));
+    }
+    assert_eq!(lines[0]["whole_model_changed"], false);
+    let update = &lines[1];
+    assert_eq!(update["turn"], 2);
+    assert_eq!(update["whole_model_changed"], true);
+    assert_eq!(update["whole_model_conservative"], false);
+    assert_eq!(update["changed_fields"], json!([0]));
+    assert_eq!(update["conservative_fields"], json!([]));
+    assert_eq!(update["scheduled_slots"], json!([0, 2]));
+    assert_eq!(update["executed_slots"], json!([0, 2]));
+    assert_eq!(update["changed_targets"], json!(["Label@1"]));
+    Ok(())
+}
+
+#[test]
+fn exhausted_comparisons_are_conservative_not_proven_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let expensive = || model("x".repeat(1_100_000));
+    let mut app = stage(labels(), expensive(), &dir)?;
+    let file = app.attach_trace()?;
+    app.update(expensive())?;
+    let line = &records(&file)[0];
+    assert_eq!(line["whole_model_changed"], true);
+    assert_eq!(line["whole_model_conservative"], true);
+    assert_eq!(line["changed_fields"], json!([0]));
+    assert_eq!(line["conservative_fields"], json!([0]));
+    assert_eq!(line["executed_slots"], json!([0, 2]));
+    assert_eq!(line["changed_targets"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut package = package();
+    package.template.sites[0].content = Content::Fragment(0);
+    package.program.slots.push(Slot {
+        function: 3,
+        reads: None,
+    });
+    package.program.functions[2].code = vec![Op::Closure(0, 3, vec![0]), Op::Return(0)];
+    let empty = Value::variant(ViewTag::Keyed as u16, vec![Value::sequence(vec![])?])?;
+    let mut app = stage(package, empty, &dir)?;
+    let row = Value::variant(ViewTag::Text as u16, vec![Value::string("private row")])?;
+    let renderer = app.vm.call(2, &[&row])?;
+    let keyed = |keys: &[i64]| {
+        let rows = keys
+            .iter()
+            .map(|&key| Value::variant(0, vec![Value::Int(key), renderer.clone()]).unwrap())
+            .collect();
+        Value::variant(ViewTag::Keyed as u16, vec![Value::sequence(rows).unwrap()]).unwrap()
+    };
+    let file = app.attach_trace()?;
+    let profile = FrameProfile::enabled();
+    app.painter.set_profile(profile.clone());
+    app.update(keyed(&[1, 2]))?;
+    app.update(keyed(&[2, 3]))?;
+    let lines = records(&file);
+    assert_eq!(lines[0]["fragment_nodes"], 3);
+    assert_eq!(lines[1]["fragment_nodes"], 2);
+    assert_eq!(lines[1]["rows_created"], 1);
+    assert_eq!(lines[1]["rows_removed"], 1);
+    assert_eq!(lines[1]["rows_reused"], 1);
+    assert_eq!(lines[1]["changed_targets"], json!(["Fragment@0"]));
+    assert_eq!(profile.take().rows_created, 3);
+    Ok(())
+}
+
+#[test]
+fn secondary_windows_share_turn_order_and_use_their_own_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = stage(package(), Value::Int(0), &dir)?;
+    let file = app.attach_trace()?;
+    let (mut child, ()) = app.secondary("editor", |_| Ok(()))?;
+    child.update(Value::Int(1))?;
+    app.update(Value::Int(2))?;
+    let lines = records(&file);
+    assert_eq!(lines[0]["window"], "editor");
+    assert_eq!(lines[1]["window"], "main");
+    assert_eq!(lines[1]["turn"], 2);
+    Ok(())
+}

@@ -369,6 +369,14 @@ impl Vm {
         result.ok()
     }
 
+    /// Inspect retained callbacks without consuming execution or reuse work.
+    pub fn same_for_inspection(&mut self, a: &Value, b: &Value, budget: usize) -> Option<bool> {
+        let saved = self.execution.swap_allowance(budget);
+        let result = self.same(a, b);
+        self.execution.swap_allowance(saved);
+        result.ok()
+    }
+
     /// Compares values for retained UI reuse, distinguishing observable
     /// representations such as `0.0` and `-0.0`, including inside captures.
     /// This does not implement Gleam's `==` operator.

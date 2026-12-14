@@ -76,7 +76,7 @@ struct Retain {
 // Keep ranges separate so retaining a row doesn't reserve space for a Node.
 #[derive(Default)]
 pub(super) struct Fragment {
-    placed: Vec<Node>,
+    pub(super) placed: Vec<Node>,
     retained: Vec<Retain>,
     moved: bool,
     pub(super) len: usize,
@@ -142,6 +142,27 @@ impl Fragment {
     pub(super) fn mount(self, nodes: &mut Vec<Node>) {
         debug_assert!(self.retained.is_empty());
         nodes.extend(self.placed);
+    }
+
+    pub(super) fn changed(&self, site: usize, scene: &Scene, vm: &mut Vm) -> bool {
+        use super::trace::binding_changed;
+
+        self.moved
+            || self.len != scene.range(site).len()
+            || self.placed.iter().any(|node| {
+                let old = &scene.nodes[scene.index[&node.id]];
+                old.parent != node.parent
+                || old.text != node.text
+                || old.placeholder != node.placeholder
+                || old.style != node.style
+                || old.attrs != node.attrs
+                || binding_changed(vm, old.click.as_ref(), node.click.as_ref())
+                || binding_changed(vm, old.input.as_ref(), node.input.as_ref())
+                // Handler equality deliberately ignores callbacks for paint.
+                || old.attrs.handlers.iter().zip(&node.attrs.handlers).any(|(a, b)| {
+                    binding_changed(vm, Some(&a.callback), Some(&b.callback))
+                })
+            })
     }
 
     pub(super) fn commit(self, site: usize, scene: &mut Scene, painter: &mut Painter) -> bool {

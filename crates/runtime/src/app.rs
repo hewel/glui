@@ -24,6 +24,7 @@ mod style;
 #[path = "../../test_seed.rs"]
 mod test_seed;
 mod tools;
+mod trace;
 mod window;
 
 use effects::Effects;
@@ -31,6 +32,7 @@ use events::Attributes;
 use fragment::{Fragment, Identity};
 use profile::{FrameProfile, Stage};
 use style::Style;
+use trace::{Observer, SlotTrace};
 type NodeId = u64;
 
 const MAX_NODES: usize = 32_768;
@@ -143,17 +145,34 @@ impl Dependencies {
         deps
     }
 
-    fn schedule(&mut self, vm: &mut Vm, previous: &Value, next: &Value) -> Result<()> {
+    fn schedule(
+        &mut self,
+        vm: &mut Vm,
+        previous: &Value,
+        next: &Value,
+        observer: &mut impl Observer,
+    ) -> Result<()> {
         self.dirty.clear();
         if !self.whole.is_empty() {
-            if vm.same_bounded(previous, next, REUSE_WORK) == Some(true) {
+            let same = vm.same_bounded(previous, next, REUSE_WORK);
+            if let Some(turn) = observer.turn() {
+                turn.whole_model_changed = same != Some(true);
+                turn.whole_model_conservative = same.is_none();
+            }
+            if same == Some(true) {
                 return Ok(());
             }
             self.dirty.extend_from_slice(&self.whole);
         }
         for (&field, users) in &self.fields {
-            if vm.same_bounded(previous.field(field)?, next.field(field)?, REUSE_WORK) != Some(true)
-            {
+            let same = vm.same_bounded(previous.field(field)?, next.field(field)?, REUSE_WORK);
+            if same != Some(true) {
+                if let Some(turn) = observer.turn() {
+                    turn.changed_fields.push(field);
+                    if same.is_none() {
+                        turn.conservative_fields.push(field);
+                    }
+                }
                 self.dirty.extend_from_slice(users);
             }
         }
@@ -185,6 +204,7 @@ struct App {
     template: Rc<Template>,
     windows: Rc<()>,
     tools: tools::Tools,
+    slot_trace: Option<SlotTrace>,
     title: String,
     size: (u32, u32),
     vm: Vm,
@@ -211,7 +231,7 @@ pub(super) fn run(
     hosts: crate::HostRegistry,
 ) -> Result<()> {
     let effects = Effects::new(&package.namespace)?.with_hosts(hosts);
-    let mut app = App::new(package, None, 1, effects, "main")?;
+    let mut app = App::new(package, None, 1, effects, "main", SlotTrace::from_env())?;
     if dev.is_some() || std::env::var_os("GLUI_INSPECT").is_some() {
         app.enable_tools();
     }
@@ -237,7 +257,7 @@ pub(super) fn headless(
     let storage = storage.as_deref().unwrap_or(temp.path());
     let effects = Effects::at(&package.namespace, storage)?.with_hosts(hosts);
     smoke::run(
-        App::new(package, None, 1, effects, "main")?,
+        App::new(package, None, 1, effects, "main", SlotTrace::from_env())?,
         path,
         storage,
         mode,
@@ -251,9 +271,10 @@ impl App {
         next_id: NodeId,
         effects: Effects,
         key: &str,
+        slot_trace: Option<SlotTrace>,
     ) -> Result<Self> {
         let assets = std::mem::take(&mut package.assets);
-        let mut app = Self::stage(package, preserved, next_id, effects, key)?;
+        let mut app = Self::stage(package, preserved, next_id, effects, key, slot_trace)?;
         app.commit_startup()?;
         if key == "main" {
             crate::resources::install(
@@ -273,6 +294,7 @@ impl App {
         next_id: NodeId,
         mut effects: Effects,
         key: &str,
+        slot_trace: Option<SlotTrace>,
     ) -> Result<Self> {
         let width = u32::from(package.window.width);
         let height = u32::from(package.window.height);
@@ -300,6 +322,7 @@ impl App {
             template: Rc::clone(&template),
             windows: Rc::new(()),
             tools: tools::Tools::default(),
+            slot_trace,
             title: package.window.title,
             size: (width, height),
             vm,
@@ -346,6 +369,9 @@ impl App {
     fn commit_startup(&mut self) -> Result<()> {
         let startup = self.startup.take().expect("staging initialization");
         self.effects.submit_startup(startup)?;
+        if let Some(trace) = &mut self.slot_trace {
+            trace.commit_startup();
+        }
         self.apply_focus();
         Ok(())
     }
@@ -378,6 +404,7 @@ impl App {
             1,
             self.effects.replacement(&self.namespace)?,
             key,
+            self.slot_trace.as_ref().map(|trace| trace.window(key)),
         )?;
         let window = create(&child)?;
         child.commit_startup()?;
@@ -537,16 +564,28 @@ impl App {
     }
 
     fn update(&mut self, msg: Value) -> Result<()> {
+        if self.slot_trace.is_some() {
+            self.traced_update(msg)
+        } else {
+            self.update_inner(msg, &mut ())
+        }
+    }
+
+    fn update_inner(&mut self, msg: Value, observer: &mut impl Observer) -> Result<()> {
         let _update = self.painter.profile().enter(Stage::Update);
         let start = self.tools.enabled().then(Instant::now);
         let transition = self
             .vm
             .call(self.vm.program().update, &[&self.model, &msg])?;
         let (next, command) = split_transition(&self.vm, transition)?;
-        self.plan(&next)?;
+        self.plan(&next, observer)?;
         let trace = start.map(|_| self.describe_event(&msg, command.as_ref()));
         self.schedule_for(&next, command)?;
-        self.publish(next);
+        let commit = observer.turn().map(|_| Instant::now());
+        self.publish(next, observer);
+        if let Some(start) = commit {
+            observer.turn().unwrap().commit_us = start.elapsed().as_micros() as u64;
+        }
         self.apply_focus();
         if let (Some(start), Some(event)) = (start, trace) {
             self.record(event, start.elapsed());
@@ -554,8 +593,9 @@ impl App {
         Ok(())
     }
 
-    fn plan(&mut self, next: &Value) -> Result<()> {
-        self.deps.schedule(&mut self.vm, &self.model, next)?;
+    fn plan(&mut self, next: &Value, observer: &mut impl Observer) -> Result<()> {
+        self.deps
+            .schedule(&mut self.vm, &self.model, next, observer)?;
         // Plan and validate every binding before publishing the model and scene.
         self.pending.clear();
         let mut next_id = self.next_id;
@@ -578,12 +618,21 @@ impl App {
         }
         let mut budget = budget::Budget::new(count, bytes)?;
         budget.profile = self.painter.profile().clone();
+        let before = observer.turn().map(|turn| {
+            turn.scheduled_slots.extend_from_slice(&self.deps.dirty);
+            budget.profile.snapshot_or_enable()
+        });
         for &slot in &self.deps.dirty {
             let function = self.vm.program().slots[slot].function;
+            let eval = observer.turn().map(|turn| {
+                turn.executed_slots.push(slot);
+                budget.profile.enter(Stage::SlotEval)
+            });
             let value = self
                 .vm
                 .call(function, &[next])
                 .with_context(|| format!("refreshing slot {slot}"))?;
+            drop(eval);
             self.pending.push(match self.targets[slot] {
                 Target::Label(site) => {
                     budget.charge_bytes(value.text()?.len())?;
@@ -608,12 +657,17 @@ impl App {
                 }
             });
         }
+        if let Some(before) = before {
+            budget
+                .profile
+                .count(|after| observer.turn().unwrap().measure(&before, after));
+        }
         self.next_id = next_id;
         self.pending_bytes = budget.bytes();
         Ok(())
     }
 
-    fn publish(&mut self, next: Value) {
+    fn publish(&mut self, next: Value, observer: &mut impl Observer) {
         let _commit = self.painter.profile().enter(Stage::SceneCommit);
         self.model = next;
         self.scene.bytes = self.pending_bytes;
@@ -628,6 +682,9 @@ impl App {
         });
         let mut structural = false;
         for change in self.pending.drain(..) {
+            if let Some(turn) = observer.turn() {
+                turn.observe_change(&change, &self.scene, &mut self.vm);
+            }
             match change {
                 Change::Label(site, value) => {
                     let node = &mut self.scene.nodes[self.scene.offsets[site]];
@@ -815,7 +872,8 @@ impl App {
                 );
                 let previous = compatible.then(|| self.model.clone());
                 let effects = self.effects.replacement(&package.namespace)?;
-                let mut next = Self::new(package, previous, self.next_id, effects, "main")?;
+                let trace = self.slot_trace.as_ref().map(|trace| trace.window("main"));
+                let mut next = Self::new(package, previous, self.next_id, effects, "main", trace)?;
                 next.windows = Rc::clone(&self.windows);
                 next.painter.set_profile(self.painter.profile().clone());
                 next.enable_tools();

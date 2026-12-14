@@ -218,7 +218,7 @@ mod tests {
             fields: [(0, vec![1]), (1, vec![2])].into(),
             ..Default::default()
         };
-        deps.schedule(&mut vm, &old, &new).unwrap();
+        deps.schedule(&mut vm, &old, &new, &mut ()).unwrap();
         assert_eq!(deps.dirty, [0, 1]);
 
         let mut scene = Scene::default();

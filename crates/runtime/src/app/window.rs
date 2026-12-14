@@ -1113,7 +1113,7 @@ fn require(app: &App, permission: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::app::Effects;
     use glui_bytecode::{Content, Function, Kind, Op, Package, Program, Site, Template};
@@ -1148,7 +1148,7 @@ mod tests {
         assert_eq!(seen, [a, b, c, a]);
     }
 
-    pub(super) fn editor_package() -> Package {
+    pub(in crate::app) fn editor_package() -> Package {
         let function = |name: &str, arity, code| Function {
             name: name.into(),
             arity,
@@ -1244,7 +1244,7 @@ mod tests {
         ];
         let dir = tempfile::tempdir()?;
         let effects = Effects::at(&package.namespace, dir.path())?;
-        let mut app = App::new(package, None, 1, effects, "motion")?;
+        let mut app = App::new(package, None, 1, effects, "motion", None)?;
         app.effects.take_window();
         app.platform("motion", "full")?;
         assert!(app.wants_frame());
@@ -1264,7 +1264,7 @@ mod tests {
         let package = editor_package();
         let dir = tempfile::tempdir()?;
         let effects = Effects::at(&package.namespace, dir.path())?;
-        let mut app = App::new(package, None, 1, effects, "editor")?;
+        let mut app = App::new(package, None, 1, effects, "editor", None)?;
         app.effects.take_window();
         for text in ["first", "second", "third"] {
             let send = Value::variant(5, vec![Value::string(text)])?;
@@ -1288,7 +1288,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let package = editor_package();
         let effects = Effects::at(&package.namespace, dir.path())?;
-        let mut a = App::new(package, None, 1, effects, "a")?;
+        let mut a = App::new(package, None, 1, effects, "a", None)?;
         let mut package = editor_package();
         package.program.functions[2].code = vec![
             Op::Text(1, "chat".into()),
@@ -1300,7 +1300,7 @@ mod tests {
         handler.arity = 2;
         handler.code = vec![Op::MakeVariant(2, 0, vec![0, 1]), Op::Return(2)];
         let effects = a.effects.replacement(&package.namespace)?;
-        let mut b = App::new(package, None, 1, effects, "b")?;
+        let mut b = App::new(package, None, 1, effects, "b", None)?;
         let route = |target: &str, channel: &str, closing| {
             let data = serde_json::to_string(&[target, channel, "hello\nworld"]).unwrap();
             route_message(
@@ -1341,7 +1341,7 @@ mod tests {
         let package = editor_package();
         let dir = tempfile::tempdir()?;
         let effects = Effects::at(&package.namespace, dir.path())?;
-        let parent = App::new(package, None, 1, effects, "parent")?;
+        let parent = App::new(package, None, 1, effects, "parent", None)?;
         let (mut caller, ()) = parent.secondary("caller", |_| Ok(()))?;
         let failed = open_secondary(&mut caller, "draft", |candidate| -> Result<()> {
             assert!(candidate.effects.is_idle());

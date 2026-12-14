@@ -262,8 +262,8 @@ impl App {
                 return Err(error);
             }
         } else {
-            self.plan(&next)?;
-            self.publish(next);
+            self.plan(&next, &mut ())?;
+            self.publish(next, &mut ());
         }
         self.tools.cursor = Some(index);
         Ok(())

@@ -61,7 +61,7 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
         });
     }
     let effects = crate::app::Effects::at(&package.namespace, storage)?;
-    let mut app = App::new(package, None, 1, effects, "test")?;
+    let mut app = App::new(package, None, 1, effects, "test", None)?;
     app.scene.nodes[1].attrs.id = "title".into();
     app.scene.nodes[1].attrs.label = "Title".into();
     app.scene.nodes[2].attrs.id = "body".into();
@@ -141,7 +141,7 @@ fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<Ap
         locations: vec![],
     });
     let effects = crate::app::Effects::at(&package.namespace, storage)?;
-    App::new(package, None, 1, effects, "test")
+    App::new(package, None, 1, effects, "test", None)
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn scroll_app(storage: &std::path::Path, stop: bool) -> Result<App> {
         },
     };
     let effects = crate::app::Effects::at("scroll", storage)?;
-    App::new(package, None, 1, effects, "test")
+    App::new(package, None, 1, effects, "test", None)
 }
 
 fn wheel_app(storage: &std::path::Path, stop: bool) -> Result<(App, Input)> {
