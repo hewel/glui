@@ -34,7 +34,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
 
 fn plan(model: Model) -> ui.Node(Msg) {
   c.grid(2, [settings(model), preview(model)])
-  |> lusx.inline([s.gap(5), s.at_max_width(860, [s.grid(1)])])
+  |> lusx.inline([s.gap(5), s.at_max_width(1072, [s.grid(1)])])
 }
 
 fn settings(model: Model) -> ui.Node(Msg) {
@@ -104,7 +104,7 @@ fn preview(model: Model) -> ui.Node(Msg) {
       c.spacer(),
       c.badge(int.to_string(draft.zoom) <> "%", c.Neutral),
     ]),
-    c.slider("preview-zoom", "显示比例", 50, 100, draft.zoom, 244, False, Zoom),
+    c.slider("preview-zoom", "显示比例", 50, 100, draft.zoom, 360, False, Zoom),
     c.row(case progress.2 < 0 {
       True -> [muted(progress.0)]
       False -> [c.spinner(progress.0, progress.2), muted(progress.0)]
@@ -119,7 +119,7 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
     True -> "未命名评审"
     False -> draft.name
   }
-  c.panel([
+  c.column([
     c.column([
       c.heading(title, 2)
         |> lusx.inline([
@@ -133,7 +133,7 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
           c.text("评审环境预览")
           |> lusx.inline([
             s.text_px(13),
-            s.text_color(0xe1eee6),
+            s.text_token_alpha("on_accent", 88),
             s.align_center(),
           ])
         False -> c.box([]) |> lusx.inline([s.h(4)])
@@ -146,6 +146,7 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
         s.center(),
         s.gap(2),
         s.bg_token("accent"),
+        s.shadow_md(),
         s.rounded_px(10),
       ]),
     case draft.reminder {
@@ -153,7 +154,15 @@ fn projection(draft: Draft) -> ui.Node(Msg) {
       False -> c.box([])
     },
   ])
-  |> lusx.inline([s.h(37), s.center(), s.items_center(), s.gap(2)])
+  |> lusx.inline([
+    s.h(42),
+    s.p(4),
+    s.rounded_px(10),
+    s.bg_token("sunken"),
+    s.center(),
+    s.items_center(),
+    s.gap(2),
+  ])
 }
 
 fn fact(title: String, value: String) -> ui.Node(msg) {

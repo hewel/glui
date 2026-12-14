@@ -289,7 +289,8 @@ pub fn view(model: Model) -> ui.Node(Msg) {
         s.clip(),
         s.gap(0),
         s.rounded_px(14),
-        s.border(1, 0xd3ded6),
+        s.border_px_token(1, "border_subtle"),
+        s.shadow_xs(),
         s.bg_token("panel"),
       ]),
     hint(model.mode),
@@ -306,11 +307,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     s.text_token("text"),
     s.at_max_width(620, [s.px(4), s.py(4), s.gap(3)]),
     theme.light(),
-    theme.token("accent", 0x235c50),
-    theme.token("surface", 0xf3f5f0),
-    theme.token("selection", 0xe1ede5),
-    theme.token("border", 0xd3ded6),
-    theme.token("muted", 0x50665d),
   ])
 }
 
@@ -321,7 +317,7 @@ fn masthead() -> ui.Node(Msg) {
       muted("浏览档案编号、入库批次与复核状态。"),
     ])
       |> lusx.inline([s.gap(1)]),
-    c.badge("示例数据 · 100,000 条", c.Info),
+    c.badge("示例数据 · 100,000 条", c.Neutral) |> lusx.inline([s.tabular_nums()]),
   ])
   |> lusx.inline([s.w_percent(100), s.between(), s.wrap(), s.gap(2)])
 }
@@ -334,6 +330,7 @@ fn mode_bar(current: Mode) -> ui.Node(Msg) {
     mode_button("cards", "卡片网格", Cards, current),
     mode_button("tree", "分类目录", Tree, current),
   ])
+  |> c.segmented()
 }
 
 fn mode_button(
@@ -343,10 +340,8 @@ fn mode_button(
   current: Mode,
 ) -> ui.Node(Msg) {
   c.button("archive-mode-" <> id, title, c.Quiet, False, Switch(mode))
-  |> ui.selected(mode == current)
-  |> lusx.inline([
-    s.selected([s.bg_token("selection"), s.text_token("accent"), s.weight(600)]),
-  ])
+  |> c.segment(mode == current)
+  |> lusx.inline([s.grow()])
 }
 
 fn toolbar(model: Model) -> ui.Node(Msg) {
@@ -376,8 +371,15 @@ fn toolbar(model: Model) -> ui.Node(Msg) {
     ])
       |> lusx.inline([s.wrap(), s.gap(3)]),
     c.row([
-      c.label("已选 " <> int.to_string(count) <> " 条"),
-      c.button("archive-clear", "清空选择", c.Quiet, count == 0, ClearSelection),
+      c.label("已选 " <> int.to_string(count) <> " 条")
+        |> lusx.inline([s.tabular_nums()]),
+      c.compact_button(
+        "archive-clear",
+        "清空选择",
+        c.Quiet,
+        count == 0,
+        ClearSelection,
+      ),
     ])
       |> lusx.inline([s.gap(2)]),
   ])
@@ -516,12 +518,15 @@ fn column_width(model: Model, field: Field) -> Int {
 
 fn field_cell(field: Field, record: Record) -> ui.Node(Msg) {
   let node = case field {
-    Number -> c.label(record.code) |> lusx.inline([s.text_px(13)])
+    Number -> c.label(record.code) |> lusx.inline([s.tabular_nums()])
     Title -> c.text(record.title)
     Batch -> muted(record.batch)
     Review -> review_badge(record.reviewed)
   }
-  node |> lusx.inline([s.px(3)])
+  case field {
+    Review -> node |> lusx.inline([s.margin_sides(0, 0, 0, 12)])
+    _ -> node |> lusx.inline([s.px(3)])
+  }
 }
 
 fn review_badge(reviewed: Bool) -> ui.Node(msg) {
@@ -545,7 +550,7 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
     c.row([
       cursor_mark(model.cursor == rank),
       marker(selected),
-      c.label(record.code),
+      c.label(record.code) |> lusx.inline([s.tabular_nums()]),
     ])
     |> lusx.inline([s.gap(2)])
   let node = case card {
@@ -556,7 +561,8 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
         s.p(3),
         s.gap(1),
         s.rounded_px(8),
-        s.border(1, 0xd3ded6),
+        s.border_px_token(1, "border_subtle"),
+        s.shadow_xs(),
       ])
     False ->
       c.row([
@@ -576,13 +582,9 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> ui.Node(Msg) {
   |> lusx.inline([
     s.clip(),
     s.min_w(0),
-    s.bg_token(case model.cursor == rank, card, rank % 2 {
-      True, _, _ -> "disabled"
-      False, False, 1 -> "surface"
-      _, _, _ -> "panel"
-    }),
-    s.hover([s.bg_token("subtle")]),
-    s.selected([s.bg_token("selection")]),
+    s.bg_token("panel"),
+    s.hover([s.bg_token("hover")]),
+    s.selected([s.bg_token("selected_surface")]),
   ])
 }
 
@@ -610,7 +612,7 @@ fn marker(selected: Bool) -> ui.Node(msg) {
     s.center(),
     s.items_center(),
     s.rounded_px(5),
-    s.border(1, 0x769d91),
+    s.border_px_token(1, "border_strong"),
     s.checked([s.bg_token("accent"), s.text_token("on_accent")]),
   ])
 }
@@ -636,14 +638,14 @@ fn footer(model: Model, windowed: data.Viewport) -> ui.Node(Msg) {
       let lanes = lanes(model)
       let commands =
         c.button_group("定位档案", [
-          c.button(
+          c.compact_button(
             "archive-first",
             "首条",
             c.Quiet,
             model.cursor == 0 && data.offset(windowed) == 0,
             Browse(data.Move(data.First)),
           ),
-          c.button(
+          c.compact_button(
             "archive-last",
             "末条",
             c.Quiet,
@@ -703,7 +705,7 @@ fn hint(mode: Mode) -> ui.Node(msg) {
 }
 
 fn muted(value: String) -> ui.Node(msg) {
-  c.text(value) |> lusx.inline([s.text_token("muted"), s.text_px(13)])
+  c.muted(value) |> lusx.inline([s.tabular_nums()])
 }
 
 fn tree_roots() -> List(data.TreeItem) {

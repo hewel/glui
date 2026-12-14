@@ -332,10 +332,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     s.bg_token("surface"),
     s.text_token("text"),
     theme.light(),
-    theme.token("surface", 0xf3f5f0),
-    theme.token("accent", 0x235c50),
-    theme.token("selection", 0xe1ede5),
-    theme.token("muted", 0x50665d),
     s.at_max_width(674, [s.p(4)]),
   ])
 }
@@ -379,8 +375,8 @@ fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
   let moving = model.dragging == Some(card.id)
   let surface = case model.over == Some(target), moving, selected {
     True, _, _ -> target_styles(True)
-    _, True, _ -> [s.bg_token("subtle"), s.border(1, 0x337c6d)]
-    _, _, True -> [s.border(1, 0x337c6d)]
+    _, True, _ -> [s.bg_token("subtle"), s.border_px_token(1, "accent")]
+    _, _, True -> [s.border_px_token(1, "accent")]
     _, _, _ -> target_styles(False)
   }
   c.column([
@@ -411,16 +407,16 @@ fn card_view(model: Model, stage: Stage, card: Card) -> ui.Node(Msg) {
     s.gap(1),
     s.rounded_px(10),
     s.bg_token("panel"),
-    s.hover([s.bg_token("selection")]),
-    s.focus([s.border(2, 0x337c6d)]),
+    s.hover([s.bg_token("hover")]),
+    s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
     ..surface
   ])
 }
 
 fn target_styles(active: Bool) -> List(s.Style) {
   case active {
-    True -> [s.bg_token("selection"), s.border(1, 0x337c6d)]
-    False -> [s.border(1, 0xc9d7cf)]
+    True -> [s.bg_token("selected_surface"), s.border_px_token(1, "accent")]
+    False -> [s.border_px_token(1, "border")]
   }
 }
 

@@ -69,11 +69,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     s.bg_token("surface"),
     s.text_token("text"),
     theme.light(),
-    theme.token("accent", 0x235c50),
-    theme.token("surface", 0xf3f5f0),
-    theme.token("selection", 0xe1ede5),
-    theme.token("border", 0xd3ded6),
-    theme.token("muted", 0x50665d),
   ])
 }
 
@@ -105,14 +100,6 @@ fn navigation(current: Page) -> ui.Node(Msg) {
 
 fn page(model: Model) -> ui.Node(Msg) {
   let title = state.page_title(model.page)
-  let breadcrumb = case model.page {
-    Workbench -> c.breadcrumb([], title)
-    _ ->
-      c.breadcrumb(
-        [#("breadcrumb-workbench", "评审工作台", Navigate(Workbench))],
-        title,
-      )
-  }
   let #(description, content) = case model.page {
     Workbench -> #("设置评审环境、生成预览，并导出可分享的摘要。", workbench.view(model))
     Forms -> #("这些字段与工作台同步。试试方向键、切换评审方式，或提交不完整的设置。", forms.view(model))
@@ -120,12 +107,21 @@ fn page(model: Model) -> ui.Node(Msg) {
     Media -> #("以一份评审邀请为例，查看正文、图标和图片如何各自传达信息。", specimens.media())
     Feedback -> #("在同一场景下比较常驻提示、按需说明和短时通知。", specimens.feedback(model))
   }
-  c.column([
-    breadcrumb,
+  let sections = [
     c.column([c.heading(title, 1), muted(description)])
       |> lusx.inline([s.gap(2)]),
     content,
-  ])
+  ]
+  c.column(case model.page {
+    Workbench -> sections
+    _ -> [
+      c.breadcrumb(
+        [#("breadcrumb-workbench", "评审工作台", Navigate(Workbench))],
+        title,
+      ),
+      ..sections
+    ]
+  })
   |> ui.attr("role", "main")
   |> lusx.inline([
     s.h_percent(100),

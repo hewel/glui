@@ -157,7 +157,14 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       change: Edit,
       submit: Save,
     )
-      |> lusx.inline([s.grow(), s.shrink(), s.p(5), s.text_px(18)]),
+      |> lusx.inline([
+        s.grow(),
+        s.shrink(),
+        s.p(5),
+        s.text_px(16),
+        s.line_height(150),
+        s.bg_token("elevated"),
+      ]),
     ui.row([
       c.text(case model.too_large {
         True -> "笔记最大 128 KiB，未载入超限内容"
@@ -169,7 +176,7 @@ pub fn view(model: Model) -> ui.Node(Msg) {
           || model.status == Saving
           || model.status == WriteFailed,
         ),
-      c.text(counts(model.text)),
+      c.muted(counts(model.text)) |> lusx.inline([s.tabular_nums()]),
     ])
       |> lusx.inline([s.w_percent(100), s.between(), s.wrap()]),
   ])

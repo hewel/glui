@@ -12,7 +12,7 @@ import ui/components as c
 
 pub fn muted(value: String) -> ui.Node(msg) {
   c.text(value)
-  |> lusx.inline([s.text_px(14), s.text_token("muted"), s.text_wrap()])
+  |> lusx.inline([s.text_px(13), s.text_token("muted"), s.text_wrap()])
 }
 
 pub fn field(

@@ -4,6 +4,7 @@ import gleam/int
 import gleam/list
 import lusx
 import lusx/style as s
+import lusx/theme
 import subscription
 import task_import
 import task_store.{type Task}
@@ -12,6 +13,7 @@ import tasks.{
   Import, NewTask, Open, Retry, ReverseOrder, SetAll, Show, Toggle,
 }
 import ui
+import ui/components as c
 
 pub const window = #("我的待办", 560, 704)
 
@@ -30,59 +32,50 @@ pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
 pub fn view(model: Model) -> ui.Node(Msg) {
   ui.column([
     ui.row([
-      ui.text("我的待办") |> lusx.inline([s.start(), s.weight(600), s.text_px(30)]),
-      ui.text(summary(model.tasks))
-        |> lusx.inline([s.w(41), s.text_px(15), s.text_color(0x336354)]),
+      c.heading("我的待办", 1),
+      c.muted(summary(model.tasks)) |> lusx.inline([s.tabular_nums()]),
     ])
-      |> lusx.inline([s.h(12), s.w_percent(100), s.between()]),
+      |> lusx.inline([s.h(10), s.w_percent(100), s.between(), s.items_center()]),
     ui.row([
-      ui.input(
+      c.input(
+        "draft",
+        "新任务",
         model.draft,
         placeholder: "写下新任务，按回车添加",
-        on_change: Edit,
+        disabled: tasks.locked(model.storage),
+        invalid: False,
+        change: Edit,
         submit: Add,
       )
-        |> ui.id("draft")
-        |> ui.label("新任务")
-        |> ui.disabled(tasks.locked(model.storage))
         |> lusx.inline([
-          s.start(),
+          s.basis_px(0),
           s.grow(),
-          s.shrink(),
-          s.h(12),
-          s.p(4),
-          s.bg(0xffffff),
-          s.rounded_px(12),
-          s.text_px(17),
-          s.text_color(0x203831),
+          s.min_w(0),
+          s.h_px(40),
+          s.text_px(15),
+          s.shadow_xs(),
         ]),
-      ui.button("添加")
-        |> ui.on_click(Add)
-        |> ui.disabled(tasks.locked(model.storage))
-        |> lusx.inline([
-          s.w(22),
-          s.h(12),
-          s.bg(0x235c50),
-          s.hover([s.bg(0x194b41)]),
-          s.rounded_px(12),
-          s.text_px(17),
-          s.text_color(0xffffff),
-        ]),
+      c.button("add", "添加", c.Primary, tasks.locked(model.storage), Add)
+        |> lusx.inline([s.w(22), s.h_px(40), s.text_px(15)]),
     ])
       |> lusx.inline([s.gap(3), s.w_percent(100)]),
-    ui.row([
-      controls.action("全部", Show(All), 17, model.filter == All),
-      controls.action("待完成", Show(Open), 20, model.filter == Open),
-      controls.action("已完成", Show(Completed), 20, model.filter == Completed),
-      ui.text("") |> lusx.inline([s.grow()]),
+    c.row([
+      c.row([
+        filter_button("全部", All, model.filter),
+        filter_button("待完成", Open, model.filter),
+        filter_button("已完成", Completed, model.filter),
+      ])
+        |> c.segmented(),
+      c.spacer(),
       controls.quiet(
         case model.newest_first {
           True -> "最新在前"
           False -> "最早在前"
         },
         ReverseOrder,
-        30,
-      ),
+        20,
+      )
+        |> lusx.inline([s.align_right(), s.px(0)]),
     ])
       |> ui.disabled(tasks.locked(model.storage))
       |> lusx.inline([s.w_percent(100), s.gap(2)]),
@@ -101,9 +94,18 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     s.start(),
     s.gap(5),
     s.p(8),
-    s.bg(0xf3f5f0),
-    s.text_color(0x1c342e),
+    theme.light(),
+    s.bg_token("surface"),
+    s.text_token("text"),
   ])
+}
+
+fn filter_button(
+  title: String,
+  filter: tasks.Filter,
+  selected: tasks.Filter,
+) -> ui.Node(Msg) {
+  controls.quiet(title, Show(filter), 18) |> c.segment(filter == selected)
 }
 
 fn summary(items: List(Task)) -> String {
@@ -121,7 +123,7 @@ fn results(
     tasks.ReadFailed(reason), _ ->
       ui.text(reason)
       |> ui.role("alert")
-      |> lusx.inline([s.text_px(16), s.text_color(0x9a302c)])
+      |> lusx.inline([s.text_px(14), s.text_token("danger")])
     _, True -> {
       let hint = case filter {
         All -> "还没有任务，添加第一条吧"
@@ -132,8 +134,8 @@ fn results(
       |> lusx.inline([
         s.w_percent(100),
         s.h(32),
-        s.text_px(17),
-        s.text_color(0x536861),
+        s.text_px(14),
+        s.text_token("muted"),
       ])
     }
     _, False ->
@@ -155,18 +157,19 @@ fn task_row(task: Task) -> ui.Node(Msg) {
     False -> "完成"
   }
   let ink = case task.done {
-    True -> 0x64716b
-    False -> 0x1c342e
+    True -> "muted"
+    False -> "text"
   }
   ui.row([
-    controls.action(label, Toggle(task.id), 20, !task.done),
+    controls.action(label, Toggle(task.id), 15, False),
     ui.text(task.title)
       |> lusx.inline([
         s.grow(),
         s.shrink(),
         s.start(),
-        s.text_px(17),
-        s.text_color(ink),
+        s.align_left(),
+        s.text_px(15),
+        s.text_token(ink),
       ]),
     controls.quiet("删除", Delete(task.id), 16),
   ])
@@ -174,8 +177,11 @@ fn task_row(task: Task) -> ui.Node(Msg) {
     s.w_percent(100),
     s.p(2),
     s.gap(2),
-    s.bg(0xffffff),
-    s.rounded_px(14),
+    s.items_center(),
+    s.bg_token("panel"),
+    s.border_px_token(1, "border_subtle"),
+    s.shadow_xs(),
+    s.rounded_px(10),
   ])
 }
 
@@ -191,10 +197,13 @@ fn actions(items: List(Task)) -> ui.Node(Msg) {
             False -> "全部完成"
           },
           SetAll(!finished),
-          24,
-        ),
+          20,
+        )
+          |> lusx.inline([s.align_left(), s.px(0)]),
         case list.any(items, fn(task) { task.done }) {
-          True -> controls.quiet("清除已完成", ClearCompleted, 30)
+          True ->
+            controls.quiet("清除已完成", ClearCompleted, 22)
+            |> lusx.inline([s.align_right(), s.px(0)])
           False -> ui.text("") |> lusx.inline([s.w(30)])
         },
       ])
@@ -228,10 +237,20 @@ fn status(
               "", _ -> "自动保存到本机"
               _, _ -> notice
             })
-              |> lusx.inline([s.text_color(0x52655e), s.text_px(14)]),
+              |> lusx.inline([
+                s.text_token("muted"),
+                s.text_px(13),
+                s.align_left(),
+              ]),
             panel,
           ])
-          |> lusx.inline([s.w_percent(100), s.between()])
+          |> lusx.inline([
+            s.w_percent(100),
+            s.between(),
+            s.items_center(),
+            s.border_top_token(-1, "border_subtle"),
+            s.padding(8, 0, 0, 0),
+          ])
         _ -> panel
       }
     }

@@ -204,11 +204,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
       s.bg_token("surface"),
       s.text_token("text"),
       theme.light(),
-      theme.token("accent", 0x235c50),
-      theme.token("surface", 0xf3f5f0),
-      theme.token("selection", 0xe1ede5),
-      theme.token("border", 0xd3ded6),
-      theme.token("muted", 0x50665d),
       s.at_max_width(600, [s.px(4), s.py(4), s.gap(4)]),
     ])
     |> i18n.apply(locale)

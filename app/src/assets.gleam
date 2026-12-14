@@ -133,10 +133,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
     s.at_max_width(650, [s.px(4), s.py(4)]),
     s.bg_token("surface"),
     theme.light(),
-    theme.token("accent", 0x235c50),
-    theme.token("surface", 0xf3f5f0),
-    theme.token("selection", 0xe1ede5),
-    theme.token("border", 0xd3ded6),
   ])
 }
 

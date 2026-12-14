@@ -212,14 +212,40 @@ fn clipped_window(
   rows: List(ui.Node(msg)),
   on_wheel: fn(Int) -> msg,
 ) -> ui.Node(msg) {
-  ui.column([
+  let content = window.total * window.row_height
+  let thumb = case content > window.height && window.height > 0 {
+    False -> []
+    True -> {
+      let height =
+        int.min(
+          window.height,
+          int.max(28, window.height * window.height / content),
+        )
+      let y =
+        window.offset * { window.height - height } / { content - window.height }
+      [
+        ui.row([])
+        |> lusx.inline([
+          s.absolute(),
+          s.right(3),
+          s.top(y),
+          s.w_px(5),
+          s.h_px(height),
+          s.rounded_px(3),
+          s.bg_token_alpha("muted", 58),
+        ]),
+      ]
+    }
+  }
+  c.stack([
     ui.column(rows)
-    |> lusx.inline([
-      s.w_percent(100),
-      s.start(),
-      s.stretch(),
-      s.translate(0, first * window.row_height - window.offset),
-    ]),
+      |> lusx.inline([
+        s.w_percent(100),
+        s.start(),
+        s.stretch(),
+        s.translate(0, first * window.row_height - window.offset),
+      ]),
+    ..thumb
   ])
   |> ui.id(id)
   |> lusx.inline([
@@ -268,11 +294,11 @@ pub fn table(
   let body = case rows {
     [] -> [empty_rows("没有记录")]
     _ ->
-      list.index_map(rows, fn(row, index) {
+      list.map(rows, fn(row) {
         ui.row(row_cells(columns, row.value, "cell"))
         |> ui.role("row")
         |> ui.id(id <> "-row-" <> row.id)
-        |> decorate_row(index, False)
+        |> decorate_row(False)
         |> fixed_row(40)
       })
   }
@@ -385,13 +411,13 @@ fn grid_header(grid: Grid(row, msg), column: Column(row, msg)) -> ui.Node(msg) {
   let key = column.id
   let #(sort_label, indicator) = case grid.sort {
     Some(Sort(id, direction)) if id == column.id -> {
-      let #(label, rotation) = case direction {
-        Ascending -> #("升序", 180)
-        Descending -> #("降序", 0)
+      let #(label, glyph) = case direction {
+        Ascending -> #("升序", "chevron_up")
+        Descending -> #("降序", "chevron_down")
       }
       #(column.title <> "，" <> label, [
-        c.icon("chevron_down", "")
-        |> lusx.inline([s.w(4), s.h(4), s.rotate(rotation)]),
+        c.icon(glyph, "")
+        |> lusx.inline([s.w(4), s.h(4), s.text_token("accent")]),
       ])
     }
     _ -> #(column.title, [])
@@ -409,7 +435,7 @@ fn grid_header(grid: Grid(row, msg), column: Column(row, msg)) -> ui.Node(msg) {
         s.start(),
         s.gap(1),
         s.h(10),
-        s.hover([s.bg_token("selection")]),
+        s.hover([s.bg_token("hover")]),
         s.clip(),
       ])
     False -> header_text(column.title)
@@ -469,7 +495,7 @@ fn resize_handle(
     s.h(10),
     s.center(),
     s.items_center(),
-    s.hover([s.bg_token("selection")]),
+    s.hover([s.bg_token("hover")]),
     s.active([s.bg_token("control_pressed")]),
   ])
 }
@@ -483,38 +509,31 @@ fn grid_row(grid: Grid(row, msg), index: Int) -> ui.Node(msg) {
       False -> []
     })
     |> lusx.inline([
-      s.w(5),
-      s.h(5),
+      s.w_px(18),
+      s.h_px(18),
       s.rounded_px(5),
       s.center(),
       s.items_center(),
-      s.border(1, 0x769d91),
+      s.border_px_token(1, "border_strong"),
       s.checked([s.bg_token("accent"), s.text_token("on_accent")]),
     ])
     |> ui.checked(selected)
   let cursor = grid.cursor == index
-  let mark =
-    ui.row([])
-    |> lusx.inline([
-      s.w_px(2),
-      s.h(4),
-      ..case cursor {
-        True -> [s.bg_token("accent")]
-        False -> []
-      }
-    ])
   let gutter =
-    ui.row([mark, toggle])
+    ui.row([toggle])
     |> ui.role("gridcell")
     |> gutter_style()
-    |> lusx.inline([s.gap(1)])
+    |> lusx.inline(case cursor {
+      True -> [s.border_left_token(3, "accent"), s.padding(0, 3, 0, 0)]
+      False -> []
+    })
   ui.row([gutter, ..row_cells(grid.columns, row.value, "gridcell")])
   |> ui.id(grid.id <> "-row-" <> row.id)
   |> ui.role("row")
   |> ui.selected(selected)
   |> ui.tab_index(-1)
   |> ui.on("click", fn(_) { send(ToggleAt(index)) })
-  |> decorate_row(index, cursor)
+  |> decorate_row(cursor)
   |> fixed_row(grid.window.row_height)
 }
 
@@ -541,11 +560,24 @@ fn header_line(cells: List(ui.Node(msg))) -> ui.Node(msg) {
   ui.row(cells)
   |> ui.role("row")
   |> fixed_row(44)
-  |> lusx.inline([s.start(), s.items_center(), s.bg_token("subtle"), s.clip()])
+  |> lusx.inline([
+    s.start(),
+    s.items_center(),
+    s.bg_token("subtle"),
+    s.border_bottom_token(-1, "border_subtle"),
+    s.clip(),
+  ])
 }
 
 fn header_text(label: String) -> ui.Node(msg) {
-  c.label(label) |> lusx.inline([s.px(3), s.truncate(), s.shrink()])
+  c.label(label)
+  |> lusx.inline([
+    s.px(3),
+    s.text_px(12),
+    s.text_token("muted"),
+    s.truncate(),
+    s.shrink(),
+  ])
 }
 
 fn cell_box(width: Int, node: ui.Node(msg)) -> ui.Node(msg) {
@@ -572,19 +604,19 @@ fn row_cells(
   })
 }
 
-fn decorate_row(node: ui.Node(msg), index: Int, cursor: Bool) -> ui.Node(msg) {
-  let surface = case cursor, index % 2 {
-    True, _ -> "disabled"
-    False, 0 -> "panel"
-    False, _ -> "surface"
+fn decorate_row(node: ui.Node(msg), cursor: Bool) -> ui.Node(msg) {
+  let surface = case cursor {
+    True -> "subtle"
+    False -> "panel"
   }
   node
   |> lusx.inline([
     s.start(),
     s.items_center(),
     s.bg_token(surface),
-    s.hover([s.bg_token("subtle")]),
-    s.selected([s.bg_token("selection")]),
+    s.border_bottom_token(-1, "border_subtle"),
+    s.hover([s.bg_token("hover")]),
+    s.selected([s.bg_token("selected_surface")]),
   ])
 }
 
@@ -627,12 +659,30 @@ pub fn pagination(
     _ -> page.index + 1
   }
   c.row([
-    c.button(id <> "-first", "首页", c.Quiet, first, on_page(0)),
-    c.button(id <> "-previous", "上一页", c.Quiet, first, on_page(page.index - 1)),
-    c.text(int.to_string(current) <> " / " <> int.to_string(page.count))
-      |> lusx.inline([s.text_px(13), s.text_token("muted"), s.px(2), s.nowrap()]),
-    c.button(id <> "-next", "下一页", c.Quiet, last, on_page(page.index + 1)),
-    c.button(id <> "-last", "末页", c.Quiet, last, on_page(page.count - 1)),
+    c.compact_button(id <> "-first", "首页", c.Quiet, first, on_page(0)),
+    c.compact_button(
+      id <> "-previous",
+      "上一页",
+      c.Quiet,
+      first,
+      on_page(page.index - 1),
+    ),
+    c.muted(int.to_string(current) <> " / " <> int.to_string(page.count))
+      |> lusx.inline([s.tabular_nums(), s.px(2), s.nowrap()]),
+    c.compact_button(
+      id <> "-next",
+      "下一页",
+      c.Quiet,
+      last,
+      on_page(page.index + 1),
+    ),
+    c.compact_button(
+      id <> "-last",
+      "末页",
+      c.Quiet,
+      last,
+      on_page(page.count - 1),
+    ),
   ])
   |> ui.id(id)
   |> ui.role("navigation")
@@ -761,9 +811,14 @@ fn tree_row(
     let action = tree_key(key, branch, branches, index)
     #(on_action(action), action != IgnoreTreeAction)
   })
-  |> fixed_row(40)
-  |> decorate_row(index, False)
-  |> lusx.inline([s.padding(0, 12, 0, 12 + branch.depth * 20), s.min_w(0)])
+  |> fixed_row(36)
+  |> decorate_row(False)
+  |> lusx.inline([
+    s.gap(2),
+    s.padding(0, 12, 0, 16 + branch.depth * 20),
+    s.min_w(0),
+    s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
+  ])
 }
 
 fn tree_key(

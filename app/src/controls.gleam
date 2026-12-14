@@ -1,39 +1,38 @@
 import lusx
 import lusx/style as s
 import ui
+import ui/components as c
 
 pub fn action(
   label: String,
   message: msg,
   width: Int,
-  selected: Bool,
+  primary: Bool,
 ) -> ui.Node(msg) {
-  let colors = case selected {
-    True -> #(0x235c50, 0xffffff, 0x194b41)
-    False -> #(0xe5ebe6, 0x2d4940, 0xd4dfd8)
-  }
-  ui.button(label)
-  |> ui.on_click(message)
-  |> lusx.inline([
-    s.w(width),
-    s.h(10),
-    s.text_px(15),
-    s.rounded_px(10),
-    s.bg(colors.0),
-    s.text_color(colors.1),
-    s.hover([s.bg(colors.2)]),
-  ])
+  compact(label, message, width, case primary {
+    True -> c.Primary
+    False -> c.Secondary
+  })
 }
 
 pub fn quiet(label: String, message: msg, width: Int) -> ui.Node(msg) {
+  compact(label, message, width, c.Quiet)
+}
+
+fn compact(
+  label: String,
+  message: msg,
+  width: Int,
+  emphasis: c.Emphasis,
+) -> ui.Node(msg) {
   ui.button(label)
   |> ui.on_click(message)
+  |> lusx.inline(c.action_styles(emphasis))
   |> lusx.inline([
     s.w(width),
-    s.h(10),
-    s.text_px(15),
-    s.rounded_px(10),
-    s.text_color(0x52655e),
-    s.hover([s.bg(0xe1e9e3)]),
+    s.h_px(32),
+    s.px(2),
+    s.text_px(13),
+    s.rounded_px(7),
   ])
 }

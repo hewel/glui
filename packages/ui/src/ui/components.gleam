@@ -5,6 +5,7 @@ import gleam/string
 import lusx
 import lusx/style as s
 import ui
+import ui/canvas.{CubicTo, Point}
 
 pub type Emphasis {
   Primary
@@ -51,32 +52,51 @@ pub fn spacer() -> ui.Node(msg) {
 
 pub fn text(value: String) -> ui.Node(msg) {
   ui.text(value)
-  |> lusx.inline([s.text_px(15), s.text_token("text"), s.align_left()])
+  |> lusx.inline([
+    s.text_px(14),
+    s.line_height(145),
+    s.text_token("text"),
+    s.align_left(),
+  ])
+}
+
+pub fn muted(value: String) -> ui.Node(msg) {
+  text(value) |> lusx.inline([s.text_px(13), s.text_token("muted")])
 }
 
 pub fn heading(value: String, level: Int) -> ui.Node(msg) {
   let size = case level {
-    1 -> 31
-    2 -> 22
-    _ -> 17
+    1 -> 24
+    2 -> 18
+    _ -> 15
   }
   text(value)
   |> ui.attr("role", "heading")
   |> ui.attr("a11y_level", int.to_string(int.clamp(level, 1, 6)))
   |> ui.label(value)
-  |> lusx.inline([s.text_px(size), s.bold()])
+  |> lusx.inline([s.text_px(size), s.weight(600), s.line_height(130)])
 }
 
 pub fn label(value: String) -> ui.Node(msg) {
   text(value)
   |> ui.attr("role", "label")
-  |> lusx.inline([s.text_px(14), s.weight(600)])
+  |> lusx.inline([s.text_px(13), s.weight(600)])
 }
 
 pub fn link(id: String, title: String, message: msg) -> ui.Node(msg) {
-  button(id, title, Quiet, False, message)
-  |> ui.attr("role", "link")
-  |> lusx.inline([s.text_token("accent"), s.weight(600)])
+  ui.button(title)
+  |> ui.on_click(message)
+  |> control(id, "link", title, False)
+  |> lusx.inline([
+    s.h_px(28),
+    s.px(0),
+    s.align_left(),
+    s.text_px(13),
+    s.weight(600),
+    s.text_token("accent"),
+    s.hover([s.text_token("accent_hover")]),
+    focus_ring(),
+  ])
 }
 
 pub fn button(
@@ -92,6 +112,17 @@ pub fn button(
   |> lusx.inline(action_styles(emphasis))
 }
 
+pub fn compact_button(
+  id: String,
+  title: String,
+  emphasis: Emphasis,
+  disabled: Bool,
+  message: msg,
+) -> ui.Node(msg) {
+  button(id, title, emphasis, disabled, message)
+  |> lusx.inline([s.h_px(32), s.px(2), s.text_px(13), s.rounded_px(7)])
+}
+
 pub fn icon_button(
   id: String,
   name: String,
@@ -103,7 +134,7 @@ pub fn icon_button(
   |> ui.on("click", fn(_) { message })
   |> control(id, "button", title, disabled)
   |> lusx.inline(action_styles(Quiet))
-  |> lusx.inline([s.w(10), s.p(2), s.center()])
+  |> lusx.inline([s.w_px(32), s.h_px(32), s.p(1), s.center()])
 }
 
 pub fn button_group(
@@ -131,35 +162,45 @@ fn control(
   |> ui.disabled(disabled)
 }
 
-fn action_styles(emphasis: Emphasis) -> List(s.Style) {
+fn focus_ring() -> s.Style {
+  s.focus_visible([s.ring_token(2, 2, "focus_ring")])
+}
+
+pub fn action_styles(emphasis: Emphasis) -> List(s.Style) {
   let colors = case emphasis {
     Primary -> [
       s.bg_token("accent"),
       s.text_token("on_accent"),
+      s.shadow_xs(),
+      s.weight(600),
       s.hover([s.bg_token("accent_hover")]),
       s.active([s.bg_token("accent_pressed")]),
     ]
     Secondary -> [
       s.bg_token("panel"),
       s.text_token("text"),
-      s.border(1, 0xc9d7cf),
-      s.hover([s.bg_token("selection")]),
+      s.border_px_token(1, "border"),
+      s.shadow_xs(),
+      s.hover([s.bg_token("hover")]),
       s.active([s.bg_token("control_pressed")]),
     ]
     Quiet -> [
       s.text_token("muted"),
-      s.hover([s.bg_token("selection")]),
+      s.hover([s.bg_token("hover"), s.text_token("text")]),
       s.active([s.bg_token("control_pressed")]),
     ]
   }
   [
-    s.h(10),
+    s.h_px(36),
     s.px(3),
     s.text_px(14),
     s.nowrap(),
     s.rounded_px(8),
-    s.focus([s.border(2, 0x337c6d)]),
-    s.disabled([s.bg_token("disabled"), s.text_token("muted")]),
+    focus_ring(),
+    case emphasis {
+      Quiet -> s.disabled([s.text_token("disabled_ink")])
+      _ -> s.disabled([s.bg_token("disabled"), s.text_token("disabled_ink")])
+    },
     ..colors
   ]
 }
@@ -260,19 +301,23 @@ fn editor(
   |> ui.invalid(invalid)
   |> lusx.inline([
     s.w_percent(100),
-    s.h(11),
+    s.h_px(38),
     s.px(3),
     s.py(2),
-    s.text_px(15),
+    s.text_px(14),
     s.align_left(),
     s.text_token("text"),
     s.bg_token("panel"),
     s.rounded_px(8),
-    s.border(1, 0xc9d7cf),
-    s.hover([s.border(1, 0x769d91)]),
-    s.focus([s.border(2, 0x337c6d)]),
-    s.disabled([s.bg_token("disabled"), s.text_token("muted")]),
-    s.invalid([s.border(2, 0xb24c41)]),
+    s.border_px_token(1, "border_input"),
+    s.shadow_inset(0, 1, 0, 0, s.rgba(0, 0, 0, 12)),
+    s.hover([s.border_token("border_strong")]),
+    s.focus_visible([
+      s.border_token("focus_ring"),
+      s.ring_token(2, 2, "focus_ring"),
+    ]),
+    s.disabled([s.bg_token("disabled"), s.text_token("disabled_ink")]),
+    s.invalid([s.border_token("danger")]),
   ])
 }
 
@@ -284,7 +329,9 @@ pub fn checkbox(
   change: fn(Bool) -> msg,
 ) -> ui.Node(msg) {
   let indicator = case checked {
-    True -> icon("check", "") |> lusx.inline([s.text_token("on_accent")])
+    True ->
+      icon("check", "")
+      |> lusx.inline([s.w(4), s.h(4), s.text_token("on_accent")])
     False -> ui.column([])
   }
   toggle(
@@ -330,17 +377,23 @@ pub fn switch(
   let mark =
     row([
       ui.column([])
-      |> lusx.inline([s.w(4), s.h(4), s.rounded_px(8), s.bg_token("panel")]),
+      |> lusx.inline([
+        s.w_px(18),
+        s.h_px(18),
+        s.rounded_px(9),
+        s.bg_token("thumb"),
+        s.shadow_xs(),
+      ]),
     ])
     |> lusx.inline([
       s.gap(0),
-      s.w(10),
-      s.h(6),
-      s.p(1),
+      s.w_px(38),
+      s.h_px(22),
+      s.padding(2, 2, 2, 2),
       s.rounded_px(12),
       s.bg_token(case checked {
         True -> "accent"
-        False -> "control_pressed"
+        False -> "border_strong"
       }),
       case checked {
         True -> s.end()
@@ -357,13 +410,13 @@ fn checkbox_mark(
 ) -> ui.Node(msg) {
   row([indicator])
   |> lusx.inline([
-    s.w(5),
-    s.h(5),
+    s.w_px(18),
+    s.h_px(18),
     s.rounded_px(radius),
     s.center(),
     case checked {
       True -> s.bg_token("accent")
-      False -> s.border(1, 0x769d91)
+      False -> s.border_px_token(1, "border_strong")
     },
   ])
 }
@@ -390,8 +443,15 @@ fn toggle(
   |> ui.on("click", fn(_) { message })
   |> control(id, role, title, disabled)
   |> ui.checked(checked)
-  |> lusx.inline(action_styles(Quiet))
-  |> lusx.inline([s.start(), s.min_w(27)])
+  |> lusx.inline([
+    s.start(),
+    s.px(0),
+    s.h_px(32),
+    s.gap(2),
+    s.rounded_px(6),
+    focus_ring(),
+    s.disabled([s.opacity(60)]),
+  ])
 }
 
 pub opaque type SelectState(value) {
@@ -452,14 +512,18 @@ pub fn select(
     })
     |> ui.on("blur", fn(_) { change(select_state(state.value)) })
     |> lusx.inline(action_styles(Secondary))
-    |> lusx.inline([s.w_percent(100)])
+    |> lusx.inline([
+      s.h_px(38),
+      s.w_percent(100),
+      s.border_token("border_input"),
+    ])
   let children = case state.open && !disabled {
     False -> [trigger]
     True -> [
       trigger,
       column(
         list.map(options, fn(item) {
-          button(
+          compact_button(
             id <> "-" <> item.id,
             item.label,
             Quiet,
@@ -469,7 +533,7 @@ pub fn select(
           |> ui.attr("role", "option")
           |> ui.attr("tab_index", "-1")
           |> ui.selected(item.value == state.cursor)
-          |> lusx.inline([s.w_percent(100), s.start(), selection_style()])
+          |> lusx.inline([s.w_percent(100), s.align_left(), selection_style()])
         }),
       )
         |> ui.attr("role", "listbox")
@@ -477,13 +541,19 @@ pub fn select(
         |> lusx.inline([
           s.gap(1),
           s.p(1),
-          s.border(1, 0xc9d7cf),
-          s.bg_token("panel"),
+          s.absolute(),
+          s.left(0),
+          s.top(42),
+          s.w_percent(100),
+          s.border_px_token(1, "border_subtle"),
+          s.bg_token("elevated"),
+          s.shadow_md(),
           s.rounded_px(10),
         ]),
     ]
   }
-  column(children) |> lusx.inline([s.gap(1), s.w_percent(100)])
+  stack(children)
+  |> lusx.inline([s.h_px(38), s.w_percent(100), s.overflow_visible()])
 }
 
 fn toggle_select(state: SelectState(value)) -> SelectState(value) {
@@ -584,14 +654,14 @@ pub fn slider(
     row([])
       |> lusx.inline([
         s.absolute(),
-        s.inset(17, 0, 17, 0),
+        s.inset(18, 0, 18, 0),
         s.rounded_px(3),
         s.bg_token("disabled"),
       ]),
     row([])
       |> lusx.inline([
         s.absolute(),
-        s.inset(17, width - stop - diameter / 2, 17, 0),
+        s.inset(18, width - stop - diameter / 2, 18, 0),
         s.rounded_px(3),
         s.bg_token("accent"),
       ]),
@@ -600,8 +670,9 @@ pub fn slider(
         s.absolute(),
         s.inset(12, width - stop - diameter, 12, stop),
         s.rounded_px(8),
-        s.bg_token("accent"),
-        s.border(2, 0xffffff),
+        s.bg_token("panel"),
+        s.border_px_token(2, "accent"),
+        s.shadow_xs(),
       ]),
   ])
   |> control(id, "slider", title, disabled || min == max)
@@ -633,7 +704,7 @@ pub fn slider(
     s.w_px(width),
     s.h(10),
     s.rounded_px(8),
-    s.focus([s.border(2, 0x337c6d)]),
+    focus_ring(),
   ])
 }
 
@@ -663,35 +734,23 @@ pub fn progress(title: String, value: Int) -> ui.Node(msg) {
 }
 
 pub fn spinner(title: String, phase: Int) -> ui.Node(msg) {
-  let positions = [
-    #(8, 0),
-    #(15, 3),
-    #(18, 8),
-    #(15, 15),
-    #(8, 18),
-    #(3, 15),
-    #(0, 8),
-    #(3, 3),
-  ]
-  stack(
-    list.index_map(positions, fn(point, index) {
-      let color = case { index + 8 - phase % 8 } % 8 {
-        0 -> "accent"
-        1 | 7 -> "control_pressed"
-        _ -> "disabled"
-      }
-      ui.row([])
-      |> lusx.inline([
-        s.absolute(),
-        s.inset(point.1, 18 - point.0, 18 - point.1, point.0),
-        s.rounded_px(2),
-        s.bg_token(color),
-      ])
-    }),
-  )
+  let arc =
+    canvas.path(Point(20.0, 11.0), [
+      CubicTo(Point(20.0, 15.97), Point(15.97, 20.0), Point(11.0, 20.0)),
+      CubicTo(Point(6.03, 20.0), Point(2.0, 15.97), Point(2.0, 11.0)),
+      CubicTo(Point(2.0, 6.03), Point(6.03, 2.0), Point(11.0, 2.0)),
+    ])
+  ui.row([])
+  |> canvas.draw(canvas.Logical, [
+    canvas.stroke(
+      arc,
+      canvas.StrokeStyle(2.5, canvas.RoundCap, canvas.RoundJoin),
+      canvas.Solid(canvas.rgb(0x238d79)),
+    ),
+  ])
   |> ui.attr("role", "status")
   |> ui.label(title)
-  |> lusx.inline([s.w_px(22), s.h_px(22)])
+  |> lusx.inline([s.w_px(22), s.h_px(22), s.rotate(phase % 8 * 45)])
 }
 
 pub fn image(source: String, description: String) -> ui.Node(msg) {
@@ -703,7 +762,7 @@ pub fn image(source: String, description: String) -> ui.Node(msg) {
     s.w_percent(100),
     s.aspect(30, 13),
     s.rounded_px(8),
-    s.border(1, 0xd5dfd8),
+    s.border_px_token(1, "border_subtle"),
   ])
 }
 
@@ -729,7 +788,7 @@ pub fn avatar(initials: String, name: String) -> ui.Node(msg) {
     s.w(11),
     s.h(11),
     s.rounded_px(22),
-    s.bg_token("selection"),
+    s.bg_token("selected_surface"),
     s.center(),
   ])
 }
@@ -737,7 +796,7 @@ pub fn avatar(initials: String, name: String) -> ui.Node(msg) {
 fn tone_tokens(tone: Tone) -> #(String, String, String) {
   case tone {
     Neutral -> #("disabled", "text", "info")
-    Info -> #("selection", "accent", "info")
+    Info -> #("info_surface", "info_ink", "info")
     Success -> #("success_surface", "success_ink", "check")
     Warning -> #("warning_surface", "warning_ink", "warning")
     Danger -> #("danger_surface", "danger", "warning")
@@ -749,9 +808,8 @@ pub fn badge(value: String, tone: Tone) -> ui.Node(msg) {
   ui.text(value)
   |> lusx.inline([
     s.text_px(12),
-    s.weight(600),
-    s.px(2),
-    s.py(1),
+    s.weight(500),
+    s.padding(2, 8, 2, 8),
     s.rounded_px(6),
     s.bg_token(surface),
     s.text_token(ink),
@@ -762,22 +820,28 @@ pub fn badge(value: String, tone: Tone) -> ui.Node(msg) {
 pub fn divider() -> ui.Node(msg) {
   ui.row([])
   |> ui.attr("role", "separator")
-  |> lusx.inline([s.w_percent(100), s.h_px(1), s.bg_token("border")])
+  |> lusx.inline([s.w_percent(100), s.h_px(1), s.bg_token("border_subtle")])
 }
 
 pub fn card(children: List(ui.Node(msg))) -> ui.Node(msg) {
   column(children)
   |> lusx.inline([
     s.p(5),
-    s.rounded_px(14),
+    s.rounded_px(12),
     s.bg_token("panel"),
-    s.border(1, 0xd5dfd8),
+    s.border_px_token(1, "border_subtle"),
+    s.shadow_xs(),
   ])
 }
 
 pub fn panel(children: List(ui.Node(msg))) -> ui.Node(msg) {
   column(children)
-  |> lusx.inline([s.p(4), s.rounded_px(12), s.bg_token("subtle")])
+  |> lusx.inline([
+    s.p(4),
+    s.rounded_px(10),
+    s.bg_token("subtle"),
+    s.border_px_token(1, "border_subtle"),
+  ])
 }
 
 pub fn scroll_area(
@@ -793,12 +857,44 @@ pub fn scroll_area(
     s.h_px(height),
     s.w_percent(100),
     s.scroll(),
-    s.focus([s.border(2, 0x337c6d)]),
+    s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
   ])
 }
 
 fn selection_style() -> s.Style {
-  s.selected([s.bg_token("selection"), s.text_token("accent"), s.weight(600)])
+  s.selected([
+    s.bg_token("selected_surface"),
+    s.text_token("selected_ink"),
+    s.weight(600),
+  ])
+}
+
+pub fn segmented(node: ui.Node(msg)) -> ui.Node(msg) {
+  node
+  |> lusx.inline([
+    s.gap(1),
+    s.wrap(),
+    s.p(1),
+    s.bg_token("sunken"),
+    s.rounded_px(10),
+    s.border_px_token(1, "border_subtle"),
+  ])
+}
+
+pub fn segment(node: ui.Node(msg), active: Bool) -> ui.Node(msg) {
+  node
+  |> ui.selected(active)
+  |> lusx.inline([
+    s.h_px(32),
+    s.text_px(13),
+    s.rounded_px(7),
+    s.selected([
+      s.bg_token("panel"),
+      s.text_token("text"),
+      s.weight(600),
+      s.shadow_xs(),
+    ]),
+  ])
 }
 
 pub fn tabs(
@@ -824,8 +920,8 @@ pub fn tabs(
         True -> "0"
         False -> "-1"
       })
-      |> ui.selected(item.value == selected)
-      |> lusx.inline([selection_style()])
+      |> segment(item.value == selected)
+      |> lusx.inline([s.grow()])
       |> ui.listen("key_down", False, fn(key) {
         case key {
           "ArrowLeft" | "ArrowRight" | "Home" | "End" -> {
@@ -842,7 +938,7 @@ pub fn tabs(
   )
   |> ui.attr("role", "tablist")
   |> ui.label(title)
-  |> lusx.inline([s.gap(1), s.wrap()])
+  |> segmented()
 }
 
 pub fn breadcrumb(
@@ -871,12 +967,22 @@ pub fn sidebar(
     list.map(options, fn(item) {
       button(item.0, item.1, Quiet, False, change(item.2))
       |> ui.selected(item.2 == selected)
-      |> lusx.inline([s.start(), s.w_percent(100), selection_style()])
+      |> lusx.inline([
+        s.align_left(),
+        s.h_px(34),
+        s.w_percent(100),
+        selection_style(),
+      ])
     })
   column([header, column(items) |> lusx.inline([s.gap(1)]), spacer(), footer])
   |> ui.attr("role", "navigation")
   |> ui.label(title)
-  |> lusx.inline([s.p(4), s.gap(6), s.bg_token("subtle")])
+  |> lusx.inline([
+    s.p(4),
+    s.gap(6),
+    s.bg_token("subtle"),
+    s.border_right_token(-1, "border_subtle"),
+  ])
 }
 
 pub fn alert(tone: Tone, title: String, message: String) -> ui.Node(msg) {
@@ -943,8 +1049,14 @@ pub fn tooltip(
         |> ui.attr("role", "tooltip")
         |> ui.label(value)
         |> lusx.inline([
-          s.text_token("on_accent"),
-          s.bg_token("accent_pressed"),
+          s.absolute(),
+          s.left(0),
+          s.top(42),
+          s.nowrap(),
+          s.text_token("text"),
+          s.bg_token("elevated"),
+          s.shadow_md(),
+          s.border_px_token(1, "border_subtle"),
           s.text_px(13),
           s.px(3),
           s.py(2),
@@ -953,7 +1065,7 @@ pub fn tooltip(
     ]
     False -> [trigger]
   }
-  row(children) |> lusx.inline([s.h(11), s.wrap()])
+  stack(children) |> lusx.inline([s.overflow_visible(), s.items_start()])
 }
 
 pub fn toast(
@@ -979,6 +1091,7 @@ pub fn toast(
     s.p(3),
     s.rounded_px(12),
     s.bg_token(surface),
-    s.border(1, 0xc9d7cf),
+    s.border_px_token(1, "border_subtle"),
+    s.shadow_md(),
   ])
 }

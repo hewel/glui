@@ -48,13 +48,13 @@ const toolbar_left = 16
 
 const toolbar_gap = 8
 
-const toolbar_height = 64
+const toolbar_height = 52
 
 const help_width = 80
 
 const ops_width = 80
 
-const toolbar_button_height = 40
+const toolbar_button_height = 32
 
 fn toolbar_anchor(x: Int, width: Int) -> o.Rect {
   o.Rect(
@@ -105,11 +105,6 @@ pub fn view(model: state.Model) -> ui.Node(state.Msg) {
     theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
-    theme.token("accent", 0x235c50),
-    theme.token("surface", 0xf3f5f0),
-    theme.token("selection", 0xe1ede5),
-    theme.token("border", 0xd3ded6),
-    theme.token("muted", 0x50665d),
   ])
 }
 
@@ -126,7 +121,8 @@ fn toolbar() -> ui.Node(state.Msg) {
     s.h_px(toolbar_height),
     s.gap_x(toolbar_gap / 4),
     s.padding(0, toolbar_left, 0, toolbar_left),
-    s.bg_token("subtle"),
+    s.bg_token("panel"),
+    s.border_bottom_token(1, "border_subtle"),
     s.scroll(),
   ])
 }
@@ -137,13 +133,12 @@ fn toolbar_button(
   panel: state.Panel,
   width: Int,
 ) -> ui.Node(state.Msg) {
-  c.button(id, title, c.Secondary, False, state.Open(panel, id))
+  c.compact_button(id, title, c.Quiet, False, state.Open(panel, id))
   |> lusx.inline([s.w_px(width), s.h_px(toolbar_button_height), s.px(1)])
 }
 
 fn muted(value: String) -> ui.Node(msg) {
-  c.text(value)
-  |> lusx.inline([s.text_px(14), s.text_token("muted"), s.text_wrap()])
+  c.muted(value) |> lusx.inline([s.text_wrap()])
 }
 
 fn editor(model: state.Model) -> ui.Node(state.Msg) {
@@ -283,7 +278,7 @@ fn picker_button(
 
 fn agenda(draft: state.Draft, issues: List(forms.Issue)) -> ui.Node(state.Msg) {
   let add =
-    c.button(
+    c.compact_button(
       "studio-add-agenda",
       "添加议程",
       c.Secondary,
@@ -321,7 +316,7 @@ fn agenda_row(
       change: fn(value) { state.EditAgenda(row.key, value) },
       submit: state.Apply,
     )
-    |> lusx.inline([s.basis_px(0), s.grow(), s.min_w(0)])
+    |> lusx.inline([s.basis_px(0), s.grow(), s.min_w(0), s.h_px(34), s.py(1)])
   let remove =
     c.icon_button(
       id <> "-remove",
@@ -354,7 +349,7 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
   let draft = model.draft
   let context_id = "studio-preview-actions"
   let menu_button =
-    c.button(
+    c.compact_button(
       context_id,
       "预览选项",
       c.Secondary,
@@ -378,9 +373,9 @@ fn preview(model: state.Model) -> ui.Node(state.Msg) {
             s.bg(p.rgb(draft.color)),
           ]),
         c.heading(title, 2) |> lusx.inline([s.text_wrap()]),
-        c.label(state.schedule(draft)),
+        c.label(state.schedule(draft)) |> lusx.inline([s.tabular_nums()]),
       ])
-        |> lusx.inline([s.gap(2)]),
+        |> lusx.inline([s.gap(2), s.bg_token("elevated"), s.shadow_sm()]),
       facts(draft),
       case draft.pinned {
         True -> c.badge("已固定摘要", c.Info) |> lusx.inline([s.start()])

@@ -319,11 +319,6 @@ pub fn view(model: Model) -> ui.Node(Msg) {
   |> ui.role("main")
   |> lusx.inline([
     theme.light(),
-    theme.token("accent", 0x235c50),
-    theme.token("surface", 0xf2f4ef),
-    theme.token("border", 0xd3ded6),
-    theme.token("muted", 0x50665d),
-    theme.token("selection", 0xe1ede5),
     s.bg_token("surface"),
     s.w_percent(100),
     s.h_percent(100),
@@ -387,8 +382,8 @@ fn artboard(model: Model) -> ui.Node(Msg) {
       |> lusx.inline([
         s.w_percent(100),
         s.h_px(294),
-        s.bg(0xeef3ed),
-        s.border(1, 0xd1e0d5),
+        s.bg_token("subtle"),
+        s.border_px_token(1, "border_subtle"),
         s.rounded_px(10),
       ]),
     c.row([

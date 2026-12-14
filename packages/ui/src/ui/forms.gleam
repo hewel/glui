@@ -282,7 +282,7 @@ fn lookup_options(
   let more = case count > 4 {
     True -> [
       c.row([
-        c.button(
+        c.compact_button(
           id <> "-previous",
           "上一组",
           c.Quiet,
@@ -304,7 +304,7 @@ fn lookup_options(
             s.grow(),
             s.align_center(),
           ]),
-        c.button(
+        c.compact_button(
           id <> "-next",
           "下一组",
           c.Quiet,
@@ -319,7 +319,7 @@ fn lookup_options(
   }
   let buttons =
     list.map(visible, fn(item) {
-      c.button(
+      c.compact_button(
         id <> "-" <> item.id,
         item.label,
         c.Quiet,
@@ -333,8 +333,8 @@ fn lookup_options(
         s.align_left(),
         s.truncate(),
         s.selected([
-          s.bg_token("selection"),
-          s.text_token("accent"),
+          s.bg_token("selected_surface"),
+          s.text_token("selected_ink"),
           s.weight(600),
         ]),
       ])
@@ -343,7 +343,14 @@ fn lookup_options(
   |> ui.role("listbox")
   |> ui.tab_index(-1)
   |> ui.label(title)
-  |> lusx.inline([s.bg_token("subtle"), s.rounded_px(10), s.p(1), s.gap(1)])
+  |> lusx.inline([
+    s.bg_token("elevated"),
+    s.border_px_token(1, "border_subtle"),
+    s.shadow_sm(),
+    s.rounded_px(10),
+    s.p(1),
+    s.gap(1),
+  ])
 }
 
 fn lookup_page(

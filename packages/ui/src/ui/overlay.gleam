@@ -184,12 +184,17 @@ pub fn context_menu(
   menu(viewport, At(x, y), surface, dismiss, items, focus, choose)
 }
 
-/// The ID of the first enabled menu item, or the close control in an empty menu.
+/// Focus the first enabled item, the menu itself if all are disabled, or
+/// the close control if no items are present.
 /// Pass it to `effect.focus` when opening the menu.
 pub fn menu_focus(surface: Surface, items: List(c.Choice(value))) -> String {
   case choices.step(items, None, "Home") {
     Some(id) -> menu_item_id(surface, id)
-    None -> close_id(surface)
+    None ->
+      case items {
+        [] -> close_id(surface)
+        _ -> surface.id
+      }
   }
 }
 
@@ -213,7 +218,7 @@ fn menu(
 ) -> ui.Node(msg) {
   let actions =
     list.map(items, fn(item) {
-      c.button(
+      c.compact_button(
         menu_item_id(surface, item.id),
         item.label,
         c.Quiet,
@@ -277,7 +282,12 @@ fn floating(
   dismiss: Dismiss(msg),
   body: List(ui.Node(msg)),
 ) -> ui.Node(msg) {
-  let rect = place(viewport, position, surface.width, surface.height)
+  let menu = role == "menu"
+  let height = case menu && body != [] {
+    True -> int.min(surface.height, 6 + 36 * list.length(body))
+    False -> surface.height
+  }
+  let rect = place(viewport, position, surface.width, height)
   let backdrop =
     c.box([])
     |> lusx.inline([s.absolute(), s.inset(0, 0, 0, 0)])
@@ -288,24 +298,63 @@ fn floating(
     None -> backdrop
   }
   let backdrop = case modal {
-    True -> backdrop |> lusx.inline([s.bg_token("text"), s.opacity(38)])
+    True -> backdrop |> lusx.inline([s.bg_token("scrim")])
     False -> backdrop
   }
-  let title =
-    c.row([
-      c.heading(surface.title, 3)
-        |> lusx.inline([s.grow(), s.min_w(0), s.truncate()]),
-      c.icon_button(
-        close_id(surface),
-        "close",
-        "关闭 " <> surface.title,
-        False,
-        dismiss.escape,
-      ),
-    ])
-    |> lusx.inline([s.gap(1)])
+  let children = case menu && body != [] {
+    True -> body
+    False -> {
+      let header =
+        c.row([
+          c.heading(surface.title, 3)
+            |> lusx.inline([s.grow(), s.min_w(0), s.truncate()]),
+          c.icon_button(
+            close_id(surface),
+            "close",
+            "关闭 " <> surface.title,
+            False,
+            dismiss.escape,
+          ),
+        ])
+        |> lusx.inline(case modal {
+          True -> [
+            s.padding(0, 0, 8, 0),
+            s.border_bottom_token(-1, "border_subtle"),
+          ]
+          False -> [s.gap(1)]
+        })
+      [header, ..body]
+    }
+  }
+  let chrome = case position {
+    RightEdge -> [
+      s.rounded_left(14),
+      s.border_left_token(1, "border_subtle"),
+      s.shadow_lg(),
+      s.p(5),
+      s.gap(3),
+    ]
+    Center -> [
+      s.rounded_px(14),
+      s.border_px_token(1, "border_subtle"),
+      s.shadow_lg(),
+      s.shadow_contact(0, 2, 6, -1, s.rgba(0, 0, 0, 24)),
+      s.p(4),
+      s.gap(2),
+    ]
+    _ -> [
+      s.rounded_px(10),
+      s.border_px_token(1, "border_subtle"),
+      s.shadow_md(),
+      s.shadow_contact(0, 1, 3, 0, s.rgba(0, 0, 0, 18)),
+      ..case menu {
+        True -> [s.p(1), s.gap(1)]
+        False -> [s.p(3), s.gap(2)]
+      }
+    ]
+  }
   let panel =
-    c.column([title, ..body])
+    c.column(children)
     |> ui.id(surface.id)
     |> ui.role(role)
     |> ui.label(surface.title)
@@ -324,12 +373,9 @@ fn floating(
       s.top(rect.y),
       s.w_px(rect.width),
       s.h_px(rect.height),
-      s.p(3),
-      s.gap(2),
       s.scroll(),
-      s.bg_token("panel"),
-      s.rounded_px(12),
-      s.border(1, 0xc9d7cf),
+      s.bg_token("elevated"),
+      ..chrome
     ])
   c.stack([backdrop, panel])
   |> ui.modal(modal)

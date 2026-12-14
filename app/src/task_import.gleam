@@ -6,6 +6,7 @@ import lusx
 import lusx/style as s
 import task_store
 import ui
+import ui/components as c
 
 pub type Model {
   Closed
@@ -75,39 +76,36 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), List(String)) {
 
 pub fn view(model: Model) -> ui.Node(Msg) {
   case model {
-    Closed -> controls.quiet("从网址导入", Open, 30) |> ui.id("import")
+    Closed ->
+      controls.quiet("从网址导入", Open, 22)
+      |> ui.id("import")
+      |> lusx.inline([s.align_right(), s.px(0)])
     Editing(url, error) ->
       ui.column([
         ui.row([
-          ui.input(
+          c.input(
+            "address",
+            "任务列表网址",
             url,
             placeholder: "https://…/tasks.json",
-            on_change: Address,
+            disabled: False,
+            invalid: error != "",
+            change: Address,
             submit: Fetch,
           )
-            |> ui.id("address")
-            |> ui.label("任务列表网址")
-            |> ui.invalid(error != "")
-            |> lusx.inline([
-              s.w(81),
-              s.h(11),
-              s.p(3),
-              s.start(),
-              s.bg(0xffffff),
-              s.rounded_px(10),
-            ]),
+            |> lusx.inline([s.w(81)]),
           controls.action("导入", Fetch, 20, True),
           controls.quiet("取消", Close, 19),
         ])
-          |> lusx.inline([s.gap(2)]),
+          |> lusx.inline([s.items_center(), s.gap(2)]),
         case error {
           "" ->
             ui.text("导入 JSON 字符串数组，保留现有任务。")
-            |> lusx.inline([s.text_color(0x52655e), s.text_px(14)])
+            |> lusx.inline([s.text_token("muted"), s.text_px(14)])
           _ ->
             ui.text(error)
             |> ui.role("alert")
-            |> lusx.inline([s.text_color(0x9a302c), s.text_px(14)])
+            |> lusx.inline([s.text_token("danger"), s.text_px(14)])
         },
       ])
       |> lusx.inline([s.start(), s.gap(2)])

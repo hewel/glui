@@ -184,7 +184,7 @@ pub fn date_picker(
     })
   c.column([
     c.row([
-      c.button(
+      c.compact_button(
         id <> "-previous",
         labels.previous,
         c.Secondary,
@@ -192,7 +192,7 @@ pub fn date_picker(
         navigate(previous, False),
       ),
       c.label(month_text(cursor)) |> lusx.inline([s.grow(), s.align_center()]),
-      c.button(
+      c.compact_button(
         id <> "-next",
         labels.next,
         c.Secondary,
@@ -218,7 +218,13 @@ fn calendar_day(
   select: fn(Date) -> msg,
   ignore: msg,
 ) -> ui.Node(msg) {
-  c.button(day_id(id, day), int.to_string(day.day), c.Quiet, False, select(day))
+  c.compact_button(
+    day_id(id, day),
+    int.to_string(day.day),
+    c.Quiet,
+    False,
+    select(day),
+  )
   |> ui.label(date_text(day))
   |> ui.tab_index(case day == cursor {
     True -> 0
@@ -228,7 +234,12 @@ fn calendar_day(
   |> lusx.inline([
     s.px(0),
     s.min_w(0),
-    s.selected([s.bg_token("selection"), s.text_token("accent"), s.weight(600)]),
+    s.tabular_nums(),
+    s.selected([
+      s.bg_token("selected_surface"),
+      s.text_token("selected_ink"),
+      s.weight(600),
+    ]),
   ])
   |> ui.listen("key_down", False, fn(key) {
     let next = case key {
@@ -356,7 +367,7 @@ pub fn time_picker(
   let selected = parse_clock(draft)
   let presets =
     list.map(presets, fn(item) {
-      c.button(
+      c.compact_button(
         id <> "-preset-" <> item.id,
         item.label,
         c.Secondary,
@@ -365,7 +376,10 @@ pub fn time_picker(
       )
       |> ui.selected(selected == Ok(item.value))
       |> lusx.inline([
-        s.selected([s.bg_token("selection"), s.text_token("accent")]),
+        s.selected([
+          s.bg_token("selected_surface"),
+          s.text_token("selected_ink"),
+        ]),
       ])
     })
   c.column([
@@ -468,7 +482,7 @@ pub fn color_picker(
   }
   let actions =
     list.map(swatches, fn(item) {
-      c.button(
+      c.compact_button(
         id <> "-" <> item.id,
         item.label,
         c.Secondary,
@@ -478,7 +492,10 @@ pub fn color_picker(
       |> ui.label(item.label <> " " <> color_text(item.value))
       |> ui.selected(parsed == Ok(item.value))
       |> lusx.inline([
-        s.selected([s.bg_token("selection"), s.text_token("accent")]),
+        s.selected([
+          s.bg_token("selected_surface"),
+          s.text_token("selected_ink"),
+        ]),
       ])
     })
   c.column([
