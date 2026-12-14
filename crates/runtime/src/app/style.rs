@@ -32,6 +32,7 @@ struct Styles {
 
 thread_local! {
     static STYLES: RefCell<Styles> = RefCell::default();
+    static EMPTY: Style = Style::from(glui_bytecode::Style::default());
 }
 
 fn intern(raw: Cow<'_, glui_bytecode::Style>) -> Style {
@@ -103,8 +104,13 @@ pub(super) fn apply_styles<'a>(
     layers: impl IntoIterator<Item = &'a Value>,
     budget: &mut Budget,
 ) -> Result<Style> {
+    let mut layers = layers.into_iter();
+    let Some(first) = layers.next() else {
+        return Ok(EMPTY.with(Clone::clone));
+    };
     let mut style = glui_bytecode::Style::default();
     let previous = budget.bytes();
+    apply(&mut style, first, StyleRule::default(), 0, budget)?;
     for layer in layers {
         apply(&mut style, layer, StyleRule::default(), 0, budget)?;
     }

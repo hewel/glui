@@ -169,8 +169,30 @@ impl Fragment {
             return interaction_changed;
         }
 
-        if self.retained.is_empty() {
-            scene.nodes.splice(range.clone(), self.placed);
+        // A prefix edit (e.g. toolbar insertion or filtering the first
+        // rows) can slide a contiguous retained tail with one Vec splice.
+        let mut old_end = range.end;
+        let mut new_end = self.len;
+        let retained_tail = self.retained.iter().rev().all(|row| {
+            if row.old.end != old_end || row.at + row.old.len() != new_end {
+                return false;
+            }
+            old_end = row.old.start;
+            new_end = row.at;
+            true
+        });
+        if retained_tail {
+            scene.nodes.splice(range.start..old_end, self.placed);
+            for row in self.retained {
+                let start = range.start + row.at;
+                scene.nodes[start].parent = Some(row.parent);
+                if start != row.old.start {
+                    for node in &mut scene.nodes[start + 1..start + row.old.len()] {
+                        let parent = node.parent.as_mut().expect("descendant");
+                        *parent = start + (*parent - row.old.start);
+                    }
+                }
+            }
         } else {
             let mut replacement = Vec::with_capacity(self.len);
             let mut old_nodes: Vec<_> = scene.nodes.drain(range.clone()).map(Some).collect();

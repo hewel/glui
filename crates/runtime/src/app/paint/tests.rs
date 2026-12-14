@@ -478,46 +478,59 @@ fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
 }
 
 fn check_resize(painter: &mut Painter, scene: &Scene, size: (u32, u32), scale: f64, styled: u64) {
-    use parley::PositionedLayoutItem;
-
     let profile = crate::app::FrameProfile::enabled();
     painter.set_profile(profile.clone());
     painter.prepare(scene, size, scale);
     assert_eq!(profile.take().nodes_styled, styled, "{size:?} at {scale}");
+    painter.assert_fresh(scene, size, scale);
+}
 
-    let mut fresh = Painter::default();
-    fresh.set_system_dark(painter.system_dark);
-    fresh.prepare(scene, size, scale);
-    assert_eq!(painter.visible, fresh.visible);
-    for &id in &fresh.order {
-        let (a, b) = (&painter.nodes[&id], &fresh.nodes[&id]);
-        assert_eq!(a.style, b.style, "style of {id}");
-        assert_eq!(a.state_mask, b.state_mask);
-        assert_eq!(a.rect, b.rect);
-        assert_eq!(a.location, b.location);
-        assert_eq!(a.subtree_bounds, b.subtree_bounds);
-        assert_eq!(a.clip, b.clip);
-        assert_eq!(painter.rect(id), fresh.rect(id));
-        assert_eq!((a.scroll_min, a.scroll_max), (b.scroll_min, b.scroll_max));
-        let text = |label: &TextBlock| {
-            let layout = label.visible();
-            let mut glyphs = Vec::new();
-            for line in layout.lines() {
-                for entry in line.items() {
-                    if let PositionedLayoutItem::GlyphRun(run) = entry {
-                        glyphs.extend(run.positioned_glyphs().map(|g| (g.id, g.x, g.y)));
+impl Painter {
+    pub(in crate::app) fn refresh_visits(&self) -> usize {
+        self.refresh_visits
+    }
+
+    pub(in crate::app) fn assert_fresh(&self, scene: &Scene, size: (u32, u32), scale: f64) {
+        use parley::PositionedLayoutItem;
+        let painter = self;
+
+        let mut fresh = Painter::default();
+        fresh.set_system_dark(painter.system_dark);
+        fresh.prepare(scene, size, scale);
+        assert_eq!(painter.order, fresh.order);
+        assert_eq!(painter.visible, fresh.visible);
+        for &id in &fresh.order {
+            let (a, b) = (&painter.nodes[&id], &fresh.nodes[&id]);
+            assert_eq!(a.style, b.style, "style of {id}");
+            assert_eq!(a.state_mask, b.state_mask);
+            assert_eq!(a.rect, b.rect);
+            assert_eq!(a.location, b.location);
+            assert_eq!(a.subtree_bounds, b.subtree_bounds);
+            assert_eq!(a.clip, b.clip);
+            assert_eq!(painter.rect(id), fresh.rect(id));
+            assert_eq!((a.scroll_min, a.scroll_max), (b.scroll_min, b.scroll_max));
+            let text = |label: &TextBlock| {
+                let layout = label.visible();
+                let mut glyphs = Vec::new();
+                for line in layout.lines() {
+                    for entry in line.items() {
+                        if let PositionedLayoutItem::GlyphRun(run) = entry {
+                            glyphs.extend(run.positioned_glyphs().map(|g| (g.id, g.x, g.y)));
+                        }
                     }
                 }
-            }
-            (
-                label.offset,
-                layout.len(),
-                layout.full_width(),
-                layout.height(),
-                glyphs,
-            )
-        };
-        assert_eq!(a.label.as_deref().map(text), b.label.as_deref().map(text));
+                (
+                    label.offset,
+                    layout.len(),
+                    layout.full_width(),
+                    layout.height(),
+                    glyphs,
+                )
+            };
+            assert_eq!(a.label.as_deref().map(text), b.label.as_deref().map(text));
+            assert_eq!(a.blocked, b.blocked);
+            assert_eq!(a.interactive, b.interactive);
+        }
     }
 }
 

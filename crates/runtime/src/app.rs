@@ -106,13 +106,14 @@ impl Scene {
 
     fn reindex(&mut self) {
         self.index.clear();
-        self.modal = self.nodes.iter().rposition(|n| n.attrs.modal);
-        self.index.extend(
-            self.nodes
-                .iter()
-                .enumerate()
-                .map(|(index, node)| (node.id, index)),
-        );
+        self.index.reserve(self.nodes.len());
+        self.modal = None;
+        for (index, node) in self.nodes.iter().enumerate() {
+            self.index.insert(node.id, index);
+            if node.attrs.modal {
+                self.modal = Some(index);
+            }
+        }
     }
 
     fn range(&self, site: usize) -> std::ops::Range<usize> {

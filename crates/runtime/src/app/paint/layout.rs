@@ -65,7 +65,24 @@ struct LayoutPass {
 
 impl Painter {
     fn sync_tree(&mut self, scene: &Scene) -> bool {
+        // Queued offsets are stale; dirty flags belong to stable IDs. Rebuild
+        // the queue in new preorder while synchronizing the tree.
+        // Parent links form the stack of open subtrees. Close each once,
+        // rather than walking the entire tree backwards to propagate ends.
+        let mut open: Option<NodeId> = None;
+        let mut depth = 0;
+        self.invalidated.clear();
         for (index, node) in scene.nodes.iter().enumerate() {
+            let parent = node.parent.map(|index| scene.nodes[index].id);
+            while open != parent {
+                let item = self
+                    .nodes
+                    .get_mut(&open.expect("preorder ancestor"))
+                    .unwrap();
+                item.subtree_end = index;
+                open = item.parent;
+                depth -= 1;
+            }
             let item = self.nodes.entry(node.id).or_insert_with(|| {
                 PaintedNode::new(
                     self.tree
@@ -75,26 +92,24 @@ impl Painter {
             });
             item.seen = true;
             item.children.clear();
-            let id = item.taffy;
-            let parent = node.parent.map(|index| scene.nodes[index].id);
-            let depth = parent.map_or(0, |parent| {
-                let item = self.nodes.get_mut(&parent).unwrap();
-                item.children.push(id);
-                item.depth + 1
-            });
-            let item = self.nodes.get_mut(&node.id).unwrap();
+            item.depth = depth;
+            item.subtree_end = if scene
+                .nodes
+                .get(index + 1)
+                .is_some_and(|n| n.parent == Some(index))
+            {
+                open = Some(node.id);
+                depth += 1;
+                scene.nodes.len()
+            } else {
+                index + 1
+            };
             item.parent_changed = item.parent != parent;
             item.parent = parent;
-            item.depth = depth;
             item.index = index;
-            item.subtree_end = index + 1;
-        }
-        for node in scene.nodes.iter().rev() {
-            let item = &self.nodes[&node.id];
-            if let Some(parent) = item.parent {
-                let end = item.subtree_end;
-                let item = self.nodes.get_mut(&parent).unwrap();
-                item.subtree_end = item.subtree_end.max(end);
+            let id = item.taffy;
+            if let Some(parent) = parent {
+                self.nodes.get_mut(&parent).unwrap().children.push(id);
             }
         }
         let mut changed = self.order.first().copied() != scene.nodes.first().map(|node| node.id);
@@ -126,9 +141,17 @@ impl Painter {
             }
         });
         self.order.clear();
+        let modal = scene
+            .modal
+            .map(|start| start..self.nodes[&scene.nodes[start].id].subtree_end);
         for node in &scene.nodes {
             self.order.push(node.id);
             let item = &self.nodes[&node.id];
+            // A modal can block an otherwise untouched sibling subtree.
+            let blocked = item.disabled || modal.as_ref().is_some_and(|r| !r.contains(&item.index));
+            if item.dirty || item.parent_changed || item.blocked != blocked {
+                self.invalidated.push(item.index);
+            }
             if !item.children.is_empty() && self.tree.child_count(item.taffy) == 0 {
                 self.tree.set_children(item.taffy, &item.children).unwrap();
                 changed = true;
@@ -144,7 +167,11 @@ impl Painter {
         let logical_width = f64::from(size.0) / scale;
         let resolve_all = self.viewport.is_none_or(|(_, old)| old != scale)
             || self.system_dark != self.resolved_dark;
-        let refresh_all = std::mem::take(&mut self.refresh_all) || structure_changed || resolve_all;
+        let refresh_all = std::mem::take(&mut self.refresh_all) || resolve_all;
+        #[cfg(test)]
+        {
+            self.refresh_visits = 0;
+        }
         let width_changed = self.viewport.is_some_and(|(old, _)| old.0 != size.0);
         let previous = std::mem::replace(&mut self.styled_interaction, self.interaction);
         self.resolved_dark = self.system_dark;
@@ -158,7 +185,6 @@ impl Painter {
         self.viewport = Some((size, scale));
         self.bounds = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
         if refresh_all {
-            // Queued preorder indices describe the old tree.
             self.invalidated.clear();
         }
         let Some(&root) = self.order.first() else {
@@ -176,7 +202,7 @@ impl Painter {
                 .modal
                 .map(|start| start..self.nodes[&scene.nodes[start].id].subtree_end),
             viewport_changed,
-            refresh_sources: refresh_all || !self.invalidated.is_empty(),
+            refresh_sources: structure_changed || refresh_all || !self.invalidated.is_empty(),
             resolve_all,
             layout_changed: tree_changed || viewport_changed,
             geometry_changed: false,
@@ -307,7 +333,8 @@ impl Painter {
         );
         indices.sort_unstable();
         indices.dedup();
-        for index in indices.drain(..) {
+        let mut pending = indices.drain(..).peekable();
+        while let Some(index) = pending.next() {
             let node = &scene.nodes[index];
             if !self.refresh_node(node, pass, false) {
                 continue;
@@ -318,6 +345,7 @@ impl Painter {
             let end = self.nodes[&node.id].subtree_end;
             while at < end {
                 let child = &scene.nodes[at];
+                pending.next_if_eq(&at);
                 if self.refresh_node(child, pass, true) {
                     at += 1;
                 } else {
@@ -325,10 +353,15 @@ impl Painter {
                 }
             }
         }
+        drop(pending);
         self.invalidated = indices;
     }
 
     fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, visited_parent: bool) -> bool {
+        #[cfg(test)]
+        {
+            self.refresh_visits += 1;
+        }
         let old = &self.nodes[&node.id];
         let parent = old.parent.map(|id| &self.nodes[&id]);
         let parent_style = parent.map(|item| &item.style);
@@ -496,7 +529,7 @@ impl Painter {
                 label.rebuild(
                     &mut self.shaper,
                     value,
-                    style.text,
+                    style,
                     pass.zoom,
                     node.kind != Kind::Input && !node.attrs.a11y_private,
                 );

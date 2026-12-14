@@ -20,6 +20,143 @@ fn container(tag: ViewTag, children: Vec<Value>) -> Value {
     variant(tag as u16, vec![list(children)])
 }
 
+#[test]
+fn dashboard_transitions() {
+    run_dashboard(true);
+}
+
+#[test]
+#[ignore = "release FrameProfile harness without interleaved reference paints"]
+fn profile_dashboard() {
+    run_dashboard(false);
+}
+
+fn run_dashboard(parity: bool) {
+    use crate::app::{FrameProfile, Stage::*};
+    let mut program = runtime().0.program().clone();
+    program.functions[1].code = vec![Op::Closure(1, 2, vec![0, 1]), Op::Return(1)];
+    let row = &mut program.functions[2];
+    row.arity = 2;
+    row.registers = 6;
+    row.code.clear();
+    for i in 0..4 {
+        let r = i + 2;
+        row.code.extend([
+            Op::Field(r, 0, i),
+            Op::MakeVariant(r, ViewTag::Text as u16, vec![r]),
+            Op::MakeVariant(r, ViewTag::Styled as u16, vec![r, 1]),
+        ]);
+    }
+    row.code.extend([
+        Op::List(0, vec![2, 3, 4, 5], None),
+        Op::MakeVariant(0, ViewTag::Row as u16, vec![0]),
+        Op::Return(0),
+    ]);
+    let mut vm = Vm::new(program).unwrap();
+    let style = list(vec![variant(Utility::Gap as u16, vec![Value::Int(4)])]);
+    let rows: Vec<_> = (0..1000)
+        .map(|i| {
+            let cells = variant(
+                TUPLE,
+                vec![
+                    Value::string(format!("Project {i}")),
+                    Value::string(format!("Owner {}", i % 60)),
+                    Value::string(format!("${}", i * 13)),
+                    Value::string(if i % 2 == 0 { "Active" } else { "Paused" }),
+                ],
+            );
+            let render = vm.call(1, &[&cells, &style]).unwrap();
+            variant(TUPLE, vec![Value::Int(i), render])
+        })
+        .collect();
+    let profile = FrameProfile::enabled();
+    let mut painter = Painter::default();
+    painter.set_profile(profile.clone());
+    let mut scene = Scene {
+        offsets: vec![0, 0],
+        ..Default::default()
+    };
+    let mut next = 1;
+    for (name, skip) in [
+        ("mount", 0),
+        ("hide", 1000),
+        ("restore", 0),
+        ("quarter", 250),
+        ("refill", 0),
+        ("away", 1000),
+        ("back", 0),
+        ("toolbar", 0),
+        ("remove", 0),
+    ] {
+        vm.begin();
+        let text = |s: &str| variant(ViewTag::Text as u16, vec![Value::string(s)]);
+        let toolbar = container(
+            ViewTag::Row,
+            if name == "toolbar" {
+                vec![text("Tools")]
+            } else {
+                vec![]
+            },
+        );
+        let page = if name == "away" {
+            text("Settings")
+        } else {
+            container(ViewTag::Keyed, rows[skip..].to_vec())
+        };
+        let view = container(ViewTag::Column, vec![toolbar, page]);
+        let mut budget = Budget::new(0, 0).unwrap();
+        budget.profile = profile.clone();
+        let fragment = profile.enter(Fragment);
+        let plan = crate::app::fragment::Fragment::plan(
+            &mut vm,
+            &mut next,
+            &scene.nodes,
+            scene.range(0),
+            None,
+            &view,
+            &mut budget,
+        )
+        .unwrap();
+        drop(fragment);
+        let commit = profile.enter(SceneCommit);
+        if plan.commit(0, &mut scene, &mut painter) {
+            scene.reindex();
+            painter.structure_changed(&scene);
+        }
+        drop(commit);
+        let mut target = anyrender::Scene::new();
+        let encode = profile.enter(SceneEncode);
+        painter.paint(&scene, &mut target, (1280, 800), 1., None, None, None);
+        drop(encode);
+        let c = profile.take();
+        println!(
+            "{name} {:?} {} {}",
+            [
+                RowEval,
+                Fragment,
+                SceneCommit,
+                Style,
+                Taffy,
+                Geometry,
+                SceneEncode,
+                Layout
+            ]
+            .map(|s| c.us(s)),
+            c.nodes_styled,
+            c.text_shaped
+        );
+        if matches!(name, "toolbar" | "remove") {
+            assert!(c.nodes_styled <= 1 && painter.refresh_visits() <= 1);
+        }
+        if matches!(name, "restore" | "refill" | "back") {
+            assert_eq!(c.text_shaped, 0);
+        }
+        if parity {
+            painter.assert_fresh(&scene, (1280, 800), 1.);
+        }
+    }
+}
+
 fn resolved(scene: &Scene) -> Vec<crate::app::style::Resolved> {
     let mut styles = Vec::new();
     for node in &scene.nodes {

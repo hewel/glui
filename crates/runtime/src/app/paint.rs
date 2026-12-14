@@ -197,6 +197,8 @@ pub(crate) struct Painter {
     viewport: Option<((u32, u32), f64)>,
     bounds: Rect,
     structure_dirty: bool,
+    #[cfg(test)]
+    refresh_visits: usize,
     refresh_all: bool,
     invalidated: Vec<usize>,
     // Sparse by stable ID so reordering the scene doesn't move breakpoints.
@@ -226,6 +228,8 @@ impl Default for Painter {
             viewport: None,
             bounds: Rect::ZERO,
             structure_dirty: false,
+            #[cfg(test)]
+            refresh_visits: 0,
             refresh_all: false,
             invalidated: Vec::new(),
             responsive: HashMap::new(),
@@ -278,14 +282,14 @@ impl Painter {
             self.clear_preedit();
         }
         self.structure_dirty = true;
-        self.refresh_all = true;
     }
 
     /// Whether toggling hover may change this node or its descendants in the
     /// prepared viewport. Call after preparing for the current scene and size.
     /// Pointer effects and the pressed overlay are handled by the caller.
     pub(crate) fn hover_affects_paint(&self, id: NodeId) -> bool {
-        self.refresh_all
+        self.structure_dirty
+            || self.refresh_all
             || !self.invalidated.is_empty()
             || self.viewport.is_none()
             || self.interaction != self.styled_interaction
@@ -432,7 +436,8 @@ impl Painter {
                 diagnostic.viewport = None;
             }
         }
-        if self.refresh_all
+        if self.structure_dirty
+            || self.refresh_all
             || !self.invalidated.is_empty()
             || self.viewport != Some((size, scale))
             || self.interaction != self.styled_interaction

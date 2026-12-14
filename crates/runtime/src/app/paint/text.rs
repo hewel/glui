@@ -1,4 +1,9 @@
-use std::{cell::RefCell, collections::HashMap, ops::Range};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    hash::{BuildHasher, Hash, Hasher},
+    ops::Range,
+};
 
 use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
 use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
@@ -12,10 +17,10 @@ use taffy::prelude::{AvailableSpace, Size};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{AA, Resolved, ValueForText, contrast};
-use crate::app::style::{TextAlign, TextStyle, TextWrap};
+use crate::app::style::{Dimension, TextAlign, TextStyle, TextWrap};
 use anyhow::{Result, bail, ensure};
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Span {
     range: Range<usize>,
     bold: bool,
@@ -103,18 +108,60 @@ pub(super) struct Shaper {
     context: LayoutContext<Option<Color>>,
     scratch: String,
     boundaries: Vec<usize>,
-    labels: HashMap<Box<str>, ShapedLabel>,
+    labels: LabelCache,
+}
+
+const LABEL_LIMIT: usize = 8192;
+const LABEL_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct LabelCache {
+    entries: HashMap<u64, ShapedLabel>,
+    fifo: VecDeque<u64>,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct LabelStyle {
+    text: TextStyle,
+    ink: Option<Color>,
+    max_width: Dimension,
+    scale_bits: u32,
 }
 
 struct ShapedLabel {
-    style: TextStyle,
-    scale: f32,
+    value: Box<str>,
+    spans: Box<[Span]>,
+    style: LabelStyle,
     layout: Layout<Option<Color>>,
+    bytes: usize,
+}
+
+impl LabelCache {
+    // Parley doesn't expose allocation sizes. Charge both text copies and
+    // reserve space for runs, clusters, glyphs and style records. Only clone
+    // unbroken layouts: measured widths and editor data stay in TextBlock.
+    fn charge(value: &str, spans: &[Span]) -> usize {
+        size_of::<ShapedLabel>()
+            + 1024
+            + value.len() * 514
+            + spans.len() * (size_of::<Span>() + 512)
+    }
+
+    fn insert(&mut self, key: u64, entry: ShapedLabel) {
+        while self.entries.len() >= LABEL_LIMIT || self.bytes + entry.bytes > LABEL_BYTES {
+            let oldest = self.fifo.pop_front().unwrap();
+            self.bytes -= self.entries.remove(&oldest).unwrap().bytes;
+        }
+        self.bytes += entry.bytes;
+        self.fifo.push_back(key);
+        self.entries.insert(key, entry);
+    }
 }
 
 impl Shaper {
     pub fn refresh_fonts(&mut self) {
-        self.labels.clear();
+        self.labels = LabelCache::default();
         if !self.faces.is_empty() {
             self.fonts = FontContext::default();
             #[cfg(target_os = "linux")]
@@ -158,6 +205,86 @@ impl Shaper {
         });
         self.faces.insert(name.to_owned(), registered);
         registered
+    }
+
+    fn shape_label(
+        &mut self,
+        layout: &mut Layout<Option<Color>>,
+        value: &str,
+        resolved: &Resolved,
+        scale: f32,
+        spans: &[Span],
+    ) {
+        let style = LabelStyle {
+            text: resolved.text,
+            ink: resolved.ink,
+            max_width: resolved.max_width,
+            scale_bits: scale.to_bits(),
+        };
+        // Hash only for indexing. Always compare every input on a hit;
+        // a collision simply bypasses insertion rather than aliasing styles.
+        let text = style.text;
+        let mut hash = self.labels.entries.hasher().build_hasher();
+        (
+            value,
+            text.font,
+            text.size.to_bits(),
+            text.weight.to_bits(),
+            text.base_direction as u8,
+            text.wrap as u8,
+            style.scale_bits,
+            style.ink.map(|c| c.components.map(f32::to_bits)),
+            match style.max_width {
+                Dimension::Auto => None,
+                Dimension::Px(w) => Some((false, w.to_bits())),
+                Dimension::Percent(w) => Some((true, w.to_bits())),
+            },
+            (
+                text.italic,
+                text.tabular_nums,
+                text.tracking.to_bits(),
+                text.line_height.map(f32::to_bits),
+                text.align as u8,
+                text.locale.as_ref().map(|l| l.as_str()),
+            ),
+        )
+            .hash(&mut hash);
+        for span in spans {
+            (
+                &span.range,
+                span.bold,
+                span.italic,
+                span.underline,
+                span.strike,
+                span.code,
+                span.color.map(|c| c.components.map(f32::to_bits)),
+            )
+                .hash(&mut hash);
+        }
+        let key = hash.finish();
+        let hit = self.labels.entries.get(&key);
+        if let Some(label) = hit
+            && label.style == style
+            && &*label.value == value
+            && &*label.spans == spans
+        {
+            layout.clone_from(&label.layout);
+            return;
+        }
+        let insert = hit.is_none();
+        self.shape(layout, value, text, scale, None, spans);
+        if insert {
+            self.labels.insert(
+                key,
+                ShapedLabel {
+                    value: value.into(),
+                    spans: spans.into(),
+                    style,
+                    layout: layout.clone(),
+                    bytes: LabelCache::charge(value, spans),
+                },
+            );
+        }
     }
 
     pub fn shape(
@@ -362,7 +489,7 @@ impl TextBlock {
         &mut self,
         shaper: &mut Shaper,
         text: ValueForText<'_>,
-        style: TextStyle,
+        resolved: &Resolved,
         scale: f32,
         cacheable: bool,
     ) {
@@ -371,6 +498,7 @@ impl TextBlock {
             password,
             placeholder,
         } = text;
+        let style = resolved.text;
         self.original_len = if placeholder { 0 } else { value.len() };
         self.placeholder = placeholder;
         self.boundary_map.clear();
@@ -385,28 +513,8 @@ impl TextBlock {
             self.boundary_map.push(value.len());
             shaper.shape(&mut self.layout, &display, style, scale, None, &[]);
             shaper.scratch = display;
-        } else if cacheable && value.len() <= 128 && self.spans.is_empty() {
-            // A virtualized row may have a different identity but the same
-            // caption. Share shaping, not width-dependent line breaking.
-            if let Some(hit) = shaper.labels.get(value)
-                && hit.style == style
-                && hit.scale == scale
-            {
-                self.layout.clone_from(&hit.layout);
-            } else {
-                shaper.shape(&mut self.layout, value, style, scale, None, &self.spans);
-                if shaper.labels.len() == 256 {
-                    shaper.labels.clear();
-                }
-                shaper.labels.insert(
-                    value.into(),
-                    ShapedLabel {
-                        style,
-                        scale,
-                        layout: self.layout.clone(),
-                    },
-                );
-            }
+        } else if cacheable && value.len() <= 512 {
+            shaper.shape_label(&mut self.layout, value, resolved, scale, &self.spans);
         } else {
             shaper.shape(&mut self.layout, value, style, scale, None, &self.spans);
         }
@@ -800,6 +908,98 @@ mod tests {
     }
 
     #[test]
+    fn cached_shapes_isolate_styles_and_rebreak_at_the_current_width() {
+        let mut shaper = Shaper::default();
+        shaper.profile = crate::app::FrameProfile::enabled();
+        let font = shaper.font("monospace");
+        let mut label = TextBlock::default();
+        let value = "one two three";
+        let base = Resolved::default();
+        let mut rebuild = |shaper: &mut Shaper, style: &Resolved, scale, spans: &str, width| {
+            label.set_spans(spans, style, value);
+            label.rebuild(
+                shaper,
+                ValueForText {
+                    value,
+                    password: false,
+                    placeholder: false,
+                },
+                style,
+                scale,
+                true,
+            );
+            label.fit(
+                shaper,
+                value,
+                style.text,
+                scale,
+                Rect::new(0., 0., width, 200.),
+                true,
+            );
+            (shaper.profile.take().text_shaped, label.visible().len())
+        };
+        assert_eq!(rebuild(&mut shaper, &base, 1., "", 400.), (1, 1));
+        let (shaped, lines) = rebuild(&mut shaper, &base, 1., "", 30.);
+        assert_eq!(shaped, 0);
+        assert!(lines > 1);
+        for change in [
+            |s: &mut Resolved| s.text.size += 5.,
+            |s: &mut Resolved| s.text.base_direction = parley::BaseDirection::Rtl,
+            |s: &mut Resolved| s.ink = Some(Color::BLACK),
+            |s: &mut Resolved| s.max_width = Dimension::Px(60.),
+            |s: &mut Resolved| s.text.wrap = TextWrap::Wrap,
+        ] {
+            let mut style = base.clone();
+            change(&mut style);
+            assert_eq!(rebuild(&mut shaper, &style, 1., "", 400.).0, 1);
+            assert_eq!(rebuild(&mut shaper, &style, 1., "", 400.).0, 0);
+        }
+        let mut other = base.clone();
+        other.text.font = font;
+        assert_eq!(rebuild(&mut shaper, &other, 1., "", 400.).0, 1);
+        assert_eq!(rebuild(&mut shaper, &base, 2., "", 400.).0, 1);
+        for spans in ["v1;13,b", "v1;13,i", "v1;13,#4278190335", "v1;13,#255"] {
+            assert_eq!(rebuild(&mut shaper, &base, 1., spans, 400.).0, 1);
+            assert_eq!(rebuild(&mut shaper, &base, 1., spans, 400.).0, 0);
+        }
+        shaper.refresh_fonts();
+        assert_eq!(rebuild(&mut shaper, &base, 1., "", 400.).0, 1);
+    }
+
+    #[test]
+    fn label_ring_evicts_oldest_at_either_bound() {
+        for width in [1, 512] {
+            let value = "x".repeat(width);
+            let bytes = LabelCache::charge(&value, &[]);
+            let capacity = LABEL_LIMIT.min(LABEL_BYTES / bytes);
+            let mut cache = LabelCache::default();
+            for key in 0..=capacity as u64 {
+                cache.insert(
+                    key,
+                    ShapedLabel {
+                        value: value.as_str().into(),
+                        spans: Box::default(),
+                        style: LabelStyle {
+                            text: TextStyle::default(),
+                            ink: None,
+                            max_width: Dimension::Auto,
+                            scale_bits: 1f32.to_bits(),
+                        },
+                        layout: Layout::default(),
+                        bytes,
+                    },
+                );
+            }
+            assert!(!cache.entries.contains_key(&0));
+            assert!(cache.entries.contains_key(&1));
+            assert_eq!(cache.entries.len(), capacity);
+            assert_eq!(cache.fifo.len(), capacity);
+            assert_eq!(cache.bytes, bytes * capacity);
+            assert!(cache.bytes <= LABEL_BYTES);
+        }
+    }
+
+    #[test]
     fn rich_paragraph_preserves_ranges_across_wrap_and_truncation() {
         let mut shaper = Shaper::default();
         let mut label = TextBlock::default();
@@ -815,7 +1015,7 @@ mod tests {
                 password: false,
                 placeholder: false,
             },
-            style.text,
+            &style,
             1.,
             true,
         );
@@ -861,10 +1061,9 @@ mod tests {
     fn repeated_intrinsic_measurement_preserves_wrapped_paint_layout() {
         let mut shaper = Shaper::default();
         let mut label = TextBlock::default();
-        let style = TextStyle {
-            wrap: TextWrap::Wrap,
-            ..TextStyle::default()
-        };
+        let mut resolved = Resolved::default();
+        resolved.text.wrap = TextWrap::Wrap;
+        let style = resolved.text;
         let value = "one two three four five six seven";
         label.rebuild(
             &mut shaper,
@@ -873,7 +1072,7 @@ mod tests {
                 password: false,
                 placeholder: false,
             },
-            style,
+            &resolved,
             1.0,
             false,
         );
