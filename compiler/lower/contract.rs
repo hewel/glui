@@ -18,7 +18,7 @@ pub(super) struct Contract<'a> {
     pub subscriptions: Option<&'a TypedFunction>,
     pub effects: bool,
     pub model_schema: String,
-    pub project_model: bool,
+    pub project_model: Projection,
 }
 
 impl<'a> Contract<'a> {
@@ -141,15 +141,7 @@ impl<'a> Contract<'a> {
         };
 
         let model = collapse_links(model);
-        // A slot may project a model field inside a closure only if it is safe
-        // to read that field before the closure's matching branch is evaluated.
-        let project_model = match model.as_ref() {
-            Type::Tuple { .. } => true,
-            Type::Named { module, name, .. } => {
-                definition(work, module, name).is_some_and(|type_| type_.constructors.len() == 1)
-            }
-            _ => false,
-        };
+        let project_model = projection(work, &model);
         Ok(Self {
             init,
             update,
@@ -158,6 +150,32 @@ impl<'a> Contract<'a> {
             model_schema: Schema::for_model(work, entry, &model).unwrap_or_default(),
             project_model,
         })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Projection {
+    Unproven,
+    // Existing direct-call summaries can still track reads of an opaque model
+    // with a known layout, but never lift its fields across a closure boundary.
+    Opaque,
+    Total,
+}
+
+pub(super) fn projection(work: &Worklist<'_>, ty: &Arc<Type>) -> Projection {
+    match collapse_links(ty.clone()).as_ref() {
+        Type::Tuple { .. } => Projection::Total,
+        Type::Named { module, name, .. } => match definition(work, module, name) {
+            Some(ty) if ty.constructors.len() == 1 => {
+                if ty.opaque {
+                    Projection::Opaque
+                } else {
+                    Projection::Total
+                }
+            }
+            _ => Projection::Unproven,
+        },
+        _ => Projection::Unproven,
     }
 }
 

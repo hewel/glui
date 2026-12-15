@@ -18,7 +18,7 @@ enum ParamRead {
     #[default]
     Unused,
     Fields(BTreeSet<u16>),
-    Whole,
+    Whole(Id, &'static str),
 }
 
 impl ParamRead {
@@ -40,12 +40,12 @@ impl ParamRead {
                     reads.extend(fields);
                 }
             }
-            Self::Whole => *self = Self::Whole,
+            Self::Whole(id, reason) => *self = Self::Whole(*id, reason),
         }
     }
 }
 
-fn parameters(function: &mut Function, summaries: &[Vec<ParamRead>]) -> Vec<ParamRead> {
+fn parameters(owner: Id, function: &mut Function, summaries: &[Vec<ParamRead>]) -> Vec<ParamRead> {
     let mut reads = vec![ParamRead::Unused; usize::from(function.registers)];
     // Emission has only forward branches. A case result can have several
     // defining moves, all before its consumers. Propagate demand back through
@@ -66,13 +66,20 @@ fn parameters(function: &mut Function, summaries: &[Vec<ParamRead>]) -> Vec<Para
             Op::Call(_, id, args) | Op::TailCall(id, args) => {
                 let callee = &summaries[usize::from(*id)];
                 for (index, &arg) in args.iter().enumerate() {
-                    reads[usize::from(arg)].join(callee.get(index).unwrap_or(&ParamRead::Whole));
+                    reads[usize::from(arg)].join(&callee[index]);
                 }
             }
-            // Includes captures, indirect calls, comparisons and all stores.
             _ => {
+                let reason = match op {
+                    Op::Closure(..) => "closure_capture",
+                    Op::Apply(..) | Op::TailApply(..) => "indirect_call",
+                    Op::Return(_) => "return",
+                    Op::SwitchTag(..) => "variant_match",
+                    Op::MakeVariant(..) | Op::List(..) => "store",
+                    _ => "value",
+                };
                 for src in registers::operands(op).1 {
-                    reads[usize::from(*src)] = ParamRead::Whole;
+                    reads[usize::from(*src)] = ParamRead::Whole(owner, reason);
                 }
             }
         }
@@ -117,9 +124,9 @@ pub(super) fn resolve<'a>(
                 let index = usize::from(id);
                 let function = &mut functions[index];
                 summaries[index] = if recursive {
-                    vec![ParamRead::Whole; usize::from(function.arity)]
+                    vec![ParamRead::Whole(id, "recursion"); usize::from(function.arity)]
                 } else {
-                    parameters(function, &summaries)
+                    parameters(id, function, &summaries)
                 };
             }
         }
@@ -128,12 +135,14 @@ pub(super) fn resolve<'a>(
         .into_iter()
         .enumerate()
         .map(|(index, (function, mut reads))| {
+            let mut detail = None;
             for (id, param, reason) in reads.calls {
                 match &summaries[usize::from(id)][param] {
                     ParamRead::Unused => (),
                     ParamRead::Fields(fields) => reads.fields.extend(fields),
-                    ParamRead::Whole => {
+                    ParamRead::Whole(owner, cause) => {
                         reads.whole = Some(reason);
+                        detail = Some((functions[usize::from(*owner)].name.as_str(), *cause));
                         break;
                     }
                 }
@@ -141,7 +150,7 @@ pub(super) fn resolve<'a>(
             let reads = match reads.whole {
                 Some(reason) => {
                     if let Some(report) = report.as_deref_mut() {
-                        report.degrade(index, reason);
+                        report.degrade(index, reason, detail);
                     }
                     None
                 }

@@ -20,7 +20,7 @@ mod summaries;
 #[cfg(test)]
 mod tests;
 
-use contract::Contract;
+use contract::{Contract, Projection};
 use emit::Emitter;
 use summaries::Reads;
 
@@ -67,7 +67,7 @@ fn emit_jobs<'a>(
     mut work: Worklist<'a>,
     view: &'a TypedFunction,
     slots: &[ScopedSlot<'a>],
-    project_model: bool,
+    project_model: Projection,
     error_module: &mut &'a Module,
     report: Option<&mut Report<'a>>,
 ) -> Result<(Vec<Function>, Vec<Slot>)> {
@@ -90,13 +90,12 @@ fn emit_jobs<'a>(
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
-                    false,
                     None,
                     module,
                     &function.arguments,
                     function.location,
                 )?;
-                emitter.function_body(function.body.iter(), function.location)?;
+                emitter.named(function)?;
                 emitter
                     .finish(format!("{}.{name}", module.name), function.location)?
                     .0
@@ -108,13 +107,12 @@ fn emit_jobs<'a>(
                 let mut emitter = Emitter::new(
                     &mut work,
                     &mut reads,
-                    project_model,
                     None,
                     scoped.module,
                     &view.arguments,
                     view.location,
                 )?;
-                emitter.slot(scoped, error_module)?;
+                emitter.slot(scoped, project_model, error_module)?;
                 let (function, _) =
                     emitter.finish(format!("view$slot{index}"), scoped.expr.location())?;
                 slot_entries.push((id, reads));

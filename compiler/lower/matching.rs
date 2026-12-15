@@ -134,8 +134,7 @@ impl<'a> Emitter<'_, 'a> {
                 arguments,
                 ..
             } => {
-                if failures.is_some() && !(matches!(operand, Operand::Model) && self.project_model)
-                {
+                if failures.is_some() && !matches!(operand, Operand::Param(p) if p.projectable()) {
                     let src = self.materialize(operand, span, ModelUse::VariantMatch)?;
                     let tag = Intrinsic::record(
                         (constructor.module.as_str(), constructor.name.as_str()),
@@ -243,13 +242,17 @@ impl<'a> Emitter<'_, 'a> {
         failures: &mut Option<Vec<usize>>,
     ) -> Result<()> {
         if !matches!(pattern, Pattern::Discard { .. }) {
-            let field = if failures.is_none() && self.project_model && matches!(src, Operand::Model)
+            let field = if let Operand::Param(param) = src
+                && param.projectable()
             {
-                Operand::ModelField(narrow(
-                    index,
-                    pattern.location(),
-                    "Field index is too large for bytecode.",
-                )?)
+                Operand::ParamField(
+                    param,
+                    narrow(
+                        index,
+                        pattern.location(),
+                        "Field index is too large for bytecode.",
+                    )?,
+                )
             } else {
                 Operand::Register(self.field(src, index, pattern.location())?)
             };

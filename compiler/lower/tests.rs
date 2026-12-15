@@ -50,6 +50,14 @@ fn module(name: &str, source: &str, deps: Vec<(&str, &str, &str)>) -> Module {
     }
 }
 
+fn model_projection(project: bool) -> Projection {
+    if project {
+        Projection::Total
+    } else {
+        Projection::Unproven
+    }
+}
+
 fn emit<'a>(entry: &'a Module, scoped: &ScopedSlot<'a>, project_model: bool) -> (Function, Slot) {
     let view = find_function(entry, "view").unwrap();
     let mut source = scoped.module;
@@ -57,7 +65,7 @@ fn emit<'a>(entry: &'a Module, scoped: &ScopedSlot<'a>, project_model: bool) -> 
         Worklist::new(&[entry]),
         view,
         std::slice::from_ref(scoped),
-        project_model,
+        model_projection(project_model),
         &mut source,
         None,
     )
@@ -66,22 +74,26 @@ fn emit<'a>(entry: &'a Module, scoped: &ScopedSlot<'a>, project_model: bool) -> 
 }
 
 fn report(source: &str, project_model: bool) -> Value {
-    let entry = example(source);
-    let view = find_function(&entry, "view").unwrap();
+    lower(&example(source), project_model).1
+}
+
+fn lower(entry: &Module, project_model: bool) -> (Vec<Function>, Value) {
+    let view = find_function(entry, "view").unwrap();
+    let mut source = entry;
     let mut report = Report::default();
-    let (template, scoped) = View::analyze(&entry, view, false, &[&entry])
+    let (template, scoped) = View::analyze(entry, view, false, &[entry])
         .unwrap()
         .emit(Some(&mut report));
-    let (_, slots) = emit_jobs(
-        Worklist::new(&[&entry]),
+    let (functions, slots) = emit_jobs(
+        Worklist::new(&[entry]),
         view,
         &scoped,
-        project_model,
-        &mut &entry,
+        model_projection(project_model),
+        &mut source,
         Some(&mut report),
     )
     .unwrap();
-    report.json(&entry, &template, &slots)
+    (functions, report.json(entry, &template, &slots))
 }
 
 #[test]
@@ -417,7 +429,7 @@ pub fn view(model: Model) {
         Worklist::new(&modules),
         view,
         &scoped,
-        true,
+        Projection::Total,
         &mut &entry,
         Some(&mut report),
     )
@@ -631,6 +643,148 @@ pub fn view(m: Model) {
 }
 
 #[test]
+fn filter_captures_only_one_copy_of_the_projected_field() {
+    let entry = module(
+        "example",
+        r#"import glui
+import gleam/list
+pub type Model { Model(rows: List(Int), hidden: Int, unrelated: String) }
+fn allows(hidden, i) { hidden != i }
+fn table(m: Model) {
+  let alias = m
+  list.filter(m.rows, fn(i) {
+    let Model(hidden:, ..) = alias
+    allows(m.hidden, i) && allows(hidden, i)
+  })
+}
+pub fn view(m: Model) {
+  glui.Column([glui.Text(case table(m) { [] -> "empty" _ -> "rows" })])
+}"#,
+        vec![
+            ("glui", "glui", UI),
+            (
+                "gleam_stdlib",
+                "gleam/list",
+                "pub fn filter(xs: List(a), _: fn(a) -> Bool) { xs }",
+            ),
+        ],
+    );
+    let (functions, result) = lower(&entry, true);
+    assert_eq!(result["slots"][0]["reads"], json!([0, 1]));
+    let table = functions
+        .iter()
+        .find(|f| f.name == "example.table")
+        .unwrap();
+    let mut fields = table
+        .code
+        .iter()
+        .enumerate()
+        .filter_map(|(pc, op)| match op {
+            Op::Field(dst, 0, 1) => Some((pc, *dst)),
+            _ => None,
+        });
+    let (pc, hidden) = fields.next().unwrap();
+    assert_eq!(fields.next(), None);
+    assert_ne!(hidden, 0);
+    assert!(
+        table.code[pc + 1..]
+            .iter()
+            .any(|op| { matches!(op, Op::Closure(_, _, captures) if captures == &[hidden]) })
+    );
+}
+
+#[test]
+fn nested_captures_forward_fields_across_frames_and_distinguish_parameters() {
+    let entry = example(
+        r#"import glui
+import gleam/int
+pub type Model { Model(unused: Int, x: Int) }
+fn nested(m: Model) { fn(a) { fn(b) { m.x + a + b } } }
+fn pair(p: #(Int, Int), m: Model) {
+  fn() { case m { Model(x:, ..) -> p.1 + x } }
+}
+pub fn view(m: Model) {
+  glui.Column([
+    glui.Text(int.to_string(nested(m)(1)(2))),
+    glui.Text(int.to_string(pair(#(1, 2), m)())),
+  ])
+}"#,
+    );
+    let (functions, result) = lower(&entry, true);
+    for index in 0..2 {
+        assert_eq!(result["slots"][index]["reads"], json!([1]));
+    }
+    let nested = functions
+        .iter()
+        .find(|f| f.name == "example.nested")
+        .unwrap();
+    let [Op::Field(x, 0, 1), Op::Closure(_, outer, captures), ..] = &nested.code[..] else {
+        panic!("expected a projection before the outer closure");
+    };
+    assert_eq!(captures, &[*x]);
+    assert!(matches!(&functions[usize::from(*outer)].code[0],
+        Op::Closure(_, _, args) if args == &[0, 1]));
+    let pair = functions.iter().find(|f| f.name == "example.pair").unwrap();
+    assert!(matches!(&pair.code[..],
+        [Op::Field(a, 0, 1), Op::Field(b, 1, 1), Op::Closure(_, _, args), ..]
+        if args == &[*a, *b]));
+}
+
+#[test]
+fn variant_fields_stay_behind_the_lambda_match() {
+    let entry = example(
+        r#"import glui
+pub type Choice { Some(String) None }
+fn choose(x: Choice) { fn() { case x { Some(s) -> s None -> "" } } }
+pub fn view(m: Choice) { glui.Column([glui.Text(choose(m)())]) }"#,
+    );
+    let (functions, result) = lower(&entry, true);
+    let choose = functions
+        .iter()
+        .find(|f| f.name == "example.choose")
+        .unwrap();
+    assert!(matches!(&choose.code[..], [Op::Closure(_, _, args), ..] if args == &[0]));
+    assert!(result["slots"][0]["reads"].is_null());
+}
+
+#[test]
+fn opaque_parameters_are_not_projected_into_closures() {
+    let entry = example(
+        r#"import glui
+pub opaque type Model { Model(name: String) }
+fn render(m: Model) { fn() { m.name } }
+pub fn view(m: Model) { glui.Column([glui.Text(render(m)())]) }"#,
+    );
+    let (_, result) = lower(&entry, true);
+    assert_eq!(
+        result["slots"][0]["whole_model_detail"]["reason"],
+        "closure_capture"
+    );
+}
+
+#[test]
+fn passing_a_whole_parameter_inside_a_lambda_is_an_escape_even_for_known_helpers() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(name: String) }
+fn name(m: Model) { m.name }
+fn capture(m: Model) { fn() { name(m) } }
+fn outer(m: Model) { capture(m)() }
+pub fn view(m: Model) { glui.Column([glui.Text(outer(m))]) }"#,
+        true,
+    );
+    let slot = &result["slots"][0];
+    assert!(slot["reads"].is_null());
+    assert_eq!(slot["whole_model_callee"], "example.outer");
+    assert_eq!(
+        slot["whole_model_detail"],
+        json!({
+            "function": "example.capture", "reason": "closure_capture"
+        })
+    );
+}
+
+#[test]
 fn escapes_and_recursive_calls_keep_the_first_whole_argument() {
     let result = report(
         r#"import glui
@@ -660,6 +814,16 @@ pub fn view(m: Model) {
         true,
     );
     assert_eq!(result["summary"]["whole_model_slots"], 8);
+    for (index, reason) in [
+        (0, "closure_capture"),
+        (4, "indirect_call"),
+        (5, "recursion"),
+    ] {
+        assert_eq!(
+            result["slots"][index]["whole_model_detail"]["reason"],
+            reason
+        );
+    }
     for (index, callee) in [
         "capture", "identity", "wrap", "compare", "callback", "recur", "left", "name",
     ]

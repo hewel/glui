@@ -231,7 +231,10 @@ EOF
     cat > src/helper.gleam <<'EOF'
 import glui
 pub type Model { Model(name: String, email: String) }
-pub fn format_user(m: Model) { m.name }
+pub fn format_user(m: Model) {
+  let render = fn() { m.name }
+  render()
+}
 pub fn label(m: Model) { glui.text(m.name) }
 EOF
     touch -t 202001010000 src/helper.gleam

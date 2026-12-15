@@ -35,6 +35,7 @@ struct SlotReport<'a> {
     span: SrcSpan,
     fallback: Option<Fallback<'a>>,
     whole: Option<(ModelUse<'a>, &'a Module, SrcSpan)>,
+    detail: Option<(String, &'static str)>,
 }
 
 // Parallel to the emitted slots, never part of the package. Resolve source
@@ -63,11 +64,19 @@ impl<'a> Report<'a> {
             span: slot.expr.location(),
             fallback,
             whole: None,
+            detail: None,
         });
     }
 
-    pub fn degrade(&mut self, slot: usize, reason: (ModelUse<'a>, &'a Module, SrcSpan)) {
-        self.bindings[slot].whole = Some(reason);
+    pub fn degrade(
+        &mut self,
+        slot: usize,
+        reason: (ModelUse<'a>, &'a Module, SrcSpan),
+        detail: Option<(&str, &'static str)>,
+    ) {
+        let binding = &mut self.bindings[slot];
+        binding.whole = Some(reason);
+        binding.detail = detail.map(|(function, cause)| (function.to_owned(), cause));
     }
 
     pub fn json(self, entry: &Module, template: &Template, slots: &[Slot]) -> Value {
@@ -120,6 +129,9 @@ impl<'a> Report<'a> {
                 "whole_model_reason": binding.whole.map(|(usage, ..)| usage.reason()),
                 "whole_model_source": binding.whole.map(|(_, module, span)| source(module, span)),
                 "whole_model_callee": model_callee,
+                "whole_model_detail": binding.detail.map(|(function, reason)| json!({
+                    "function": function, "reason": reason,
+                })),
             }));
         }
         let sites = template.sites.len();

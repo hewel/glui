@@ -1,23 +1,40 @@
-use super::{Result, narrow, registers::remap, source_line, source_location};
+use super::{Projection, Result, narrow, registers::remap, source_line, source_location};
 use crate::{ast::TypedArg, build::Module};
 use glui_bytecode::{Function, Op, Reg};
 use src_span::SrcSpan;
 
+// Only root frame arguments have stable identities across nested lambdas.
+#[derive(Clone, Copy)]
+pub(super) enum Parameter {
+    Model(Projection),
+    Named(Reg),
+}
+
+impl Parameter {
+    pub(super) fn reg(self) -> Reg {
+        match self {
+            Self::Model(_) => 0,
+            Self::Named(reg) => reg,
+        }
+    }
+
+    pub(super) fn projectable(self) -> bool {
+        matches!(self, Self::Named(_) | Self::Model(Projection::Total))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
     Register(Reg),
-    // Carry model aliases without treating them as whole-model reads. Closures can
-    // capture an individual field, not a stale model containing unrelated fields.
-    Model,
-    // An irrefutable destructure need not read unused siblings.
-    ModelField(u16),
+    Param(Parameter),
+    // Defer destructured fields so unused siblings are never captured.
+    ParamField(Parameter, u16),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureKey<'a> {
     Local(&'a str),
-    Model,
-    ModelField(u16),
+    Param(Reg, Option<u16>),
 }
 
 struct Capture<'a> {
@@ -27,8 +44,7 @@ struct Capture<'a> {
 
 pub(super) trait CaptureSource<'a> {
     fn resolve(&mut self, name: &'a str, span: SrcSpan) -> Result<Option<Operand>>;
-    fn model(&mut self, span: SrcSpan) -> Result<Reg>;
-    fn model_field(&mut self, field: u16, span: SrcSpan) -> Result<Reg>;
+    fn parameter(&mut self, reg: Reg, field: Option<u16>, span: SrcSpan) -> Result<Reg>;
 }
 
 pub(super) struct Frame<'p, 'a> {
@@ -180,34 +196,26 @@ impl<'a> CaptureSource<'a> for Frame<'_, 'a> {
                 .add_capture(key, source, span)
                 .map(Operand::Register)
                 .map(Some),
-            model_or_missing => Ok(model_or_missing),
+            deferred => Ok(deferred),
         }
     }
 
-    fn model(&mut self, span: SrcSpan) -> Result<Reg> {
-        let key = CaptureKey::Model;
-        if let Some(reg) = self.capture(key) {
-            return Ok(reg);
-        }
-        let Some(parent) = &mut self.parent else {
-            return Ok(0);
-        };
-        let source = parent.model(span)?;
-        self.add_capture(key, source, span)
-    }
-
-    fn model_field(&mut self, field: u16, span: SrcSpan) -> Result<Reg> {
-        let key = CaptureKey::ModelField(field);
-        if let Some(reg) = self.capture(key) {
-            return Ok(reg);
+    fn parameter(&mut self, reg: Reg, field: Option<u16>, span: SrcSpan) -> Result<Reg> {
+        let key = CaptureKey::Param(reg, field);
+        if let Some(capture) = self.capture(key) {
+            return Ok(capture);
         }
         if let Some(parent) = &mut self.parent {
-            let source = parent.model_field(field, span)?;
+            let source = parent.parameter(reg, field, span)?;
             return self.add_capture(key, source, span);
         }
-        let reg = self.register(span)?;
-        self.push(span, Op::Field(reg, 0, field));
-        Ok(reg)
+        // Emit at the current closure creation site, not across sibling branches.
+        let Some(index) = field else {
+            return Ok(reg);
+        };
+        let dst = self.register(span)?;
+        self.push(span, Op::Field(dst, reg, index));
+        Ok(dst)
     }
 }
 

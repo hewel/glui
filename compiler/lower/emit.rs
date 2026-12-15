@@ -1,4 +1,5 @@
-use super::scope::{CaptureSource, Frame, Operand};
+use super::contract::{Projection, projection};
+use super::scope::{CaptureSource, Frame, Operand, Parameter};
 use super::{
     Binding, Intrinsic, ModelUse, Name, Reads, Result, ScopeEnv, ScopedSlot, Worklist, narrow,
 };
@@ -24,7 +25,6 @@ mod matching;
 pub(super) struct Emitter<'w, 'a> {
     work: &'w mut Worklist<'a>,
     reads: &'w mut Reads<'a>,
-    project_model: bool,
     frame: Frame<'w, 'a>,
 }
 
@@ -32,7 +32,6 @@ impl<'w, 'a> Emitter<'w, 'a> {
     pub(super) fn new(
         work: &'w mut Worklist<'a>,
         reads: &'w mut Reads<'a>,
-        project_model: bool,
         parent: Option<&'w mut dyn CaptureSource<'a>>,
         source: &'a Module,
         args: &'a [TypedArg],
@@ -41,19 +40,31 @@ impl<'w, 'a> Emitter<'w, 'a> {
         Ok(Self {
             work,
             reads,
-            project_model,
             frame: Frame::new(parent, source, args, span)?,
         })
+    }
+
+    pub(super) fn named(&mut self, function: &'a super::TypedFunction) -> Result<()> {
+        for (_, operand) in &mut self.frame.locals {
+            if let Operand::Register(reg) = *operand
+                && projection(self.work, &function.arguments[usize::from(reg)].type_)
+                    == Projection::Total
+            {
+                *operand = Operand::Param(Parameter::Named(reg));
+            }
+        }
+        self.function_body(function.body.iter(), function.location)
     }
 
     pub(super) fn slot(
         &mut self,
         slot: &ScopedSlot<'a>,
+        project: Projection,
         error_module: &mut &'a Module,
     ) -> Result<()> {
         // A discarded argument has no entry in the lexical environment.
         if let Some((_, operand)) = self.frame.locals.first_mut() {
-            *operand = Operand::Model;
+            *operand = Operand::Param(Parameter::Model(project));
         }
         match &slot.env {
             ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
@@ -61,7 +72,6 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 for (index, frame) in frames.iter().enumerate() {
                     if index != 0 {
                         // All RHSs see the same caller, including closure captures.
-                        // Keep Operand::Model aliases intact for field projection.
                         let mut locals = Vec::with_capacity(frame.arguments.len());
                         for &(name, value) in &frame.arguments {
                             locals.push((name, self.expr(value)?));
@@ -409,7 +419,6 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let mut child = Emitter::new(
                     self.work,
                     self.reads,
-                    self.project_model,
                     Some(&mut self.frame),
                     source,
                     arguments,
@@ -452,14 +461,16 @@ impl<'w, 'a> Emitter<'w, 'a> {
     ) -> Result<Reg> {
         match operand {
             Operand::Register(reg) => Ok(reg),
-            Operand::ModelField(index) => self.field(Operand::Model, index, span),
-            Operand::Model => {
-                // Nested closures share this state. Keep the first loss of precision.
-                let _ = self
-                    .reads
-                    .whole
-                    .get_or_insert((reason, self.frame.source(), span));
-                self.frame.model(span)
+            Operand::ParamField(param, index) => self.field(Operand::Param(param), index, span),
+            Operand::Param(param) => {
+                if let Parameter::Model(_) = param {
+                    // Nested closures share this state. Keep the first loss of precision.
+                    let _ = self
+                        .reads
+                        .whole
+                        .get_or_insert((reason, self.frame.source(), span));
+                }
+                self.frame.parameter(param.reg(), None, span)
             }
         }
     }
@@ -471,11 +482,13 @@ impl<'w, 'a> Emitter<'w, 'a> {
 
     fn field(&mut self, record: Operand, index: impl TryInto<u16>, span: SrcSpan) -> Result<Reg> {
         let index = narrow(index, span, "Field index is too large for bytecode.")?;
-        if matches!(record, Operand::Model) && (!self.frame.is_closure() || self.project_model) {
-            if self.reads.whole.is_none() {
+        if let Operand::Param(param) = record
+            && (!self.frame.is_closure() || param.projectable())
+        {
+            if matches!(param, Parameter::Model(_)) && self.reads.whole.is_none() {
                 let _ = self.reads.fields.insert(index);
             }
-            return self.frame.model_field(index, span);
+            return self.frame.parameter(param.reg(), Some(index), span);
         }
         let src = self.materialize(record, span, ModelUse::VariantMatch)?;
         self.emit(span, |dst| Op::Field(dst, src, index))
@@ -511,8 +524,10 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let span = arg.value.location();
                 // Inside a lambda, passing the model captures it even if the
                 // callee only projects fields. Never narrow that capture.
-                if let (Operand::Model, Some(id)) = (operand, direct)
-                    && self.project_model
+                if let (
+                    Operand::Param(Parameter::Model(Projection::Total | Projection::Opaque)),
+                    Some(id),
+                ) = (operand, direct)
                     && !self.frame.is_closure()
                     && self.reads.whole.is_none()
                 {
@@ -521,7 +536,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
                         index,
                         (ModelUse::Arg(fun), self.frame.source(), span),
                     ));
-                    return self.frame.model(span);
+                    return Ok(0);
                 }
                 self.materialize(operand, span, ModelUse::Arg(fun))
             })
