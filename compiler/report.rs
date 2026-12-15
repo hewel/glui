@@ -109,8 +109,8 @@ impl<'a> Report<'a> {
                 None => whole += 1,
             }
             let site = binding.site;
-            let spec = &template.subs[entry.owner].sites[site];
-            let parent = spec.parent;
+            // A derived prefix can run even in a zero-root children arm.
+            let sites = &template.subs[entry.owner].sites;
             let mut callee = None;
             let (kind, fallback) = match binding.kind {
                 TaskKind::Derived => {
@@ -134,7 +134,7 @@ impl<'a> Report<'a> {
                     ("handler", None)
                 }
                 TaskKind::Fragment(fallback) => {
-                    let kind = match spec.content {
+                    let kind = match sites[site].content {
                         Content::Fragment {
                             shape: FragmentShape::Children,
                             ..
@@ -145,6 +145,7 @@ impl<'a> Report<'a> {
                 }
             };
             if let Some(fallback) = fallback {
+                let parent = sites[site].parent;
                 let root = entry.owner == 0 && parent.is_none();
                 root_fragment |= root;
                 if matches!(
@@ -181,6 +182,7 @@ impl<'a> Report<'a> {
             }));
         }
         let mut branches = Vec::new();
+        let mut children_branches = 0;
         let mut static_elements = 0;
         let mut fragments = 0;
         let mut sites = 0;
@@ -190,10 +192,17 @@ impl<'a> Report<'a> {
                 match &spec.content {
                     Content::Element { .. } => static_elements += 1,
                     Content::Fragment { .. } => fragments += 1,
-                    Content::Branch { selector, shape, arms } => branches.push(json!({
-                        "owner": owner, "site": site, "selector": selector, "shape": shape,
-                        "arms": arms, "params": arms.iter().map(|&arm| template.subs[arm].params).collect::<Vec<_>>(),
-                    })),
+                    Content::Branch {
+                        selector,
+                        shape,
+                        arms,
+                    } => {
+                        children_branches += usize::from(*shape == FragmentShape::Children);
+                        branches.push(json!({
+                            "owner": owner, "site": site, "selector": selector, "shape": shape,
+                            "arms": arms, "params": arms.iter().map(|&arm| template.subs[arm].params).collect::<Vec<_>>(),
+                        }));
+                    }
                     Content::Keyed { .. } => (),
                 }
             }
@@ -203,6 +212,7 @@ impl<'a> Report<'a> {
             "summary": {
                 "sites": sites, "static_elements": static_elements, "fragments": fragments,
                 "fragment_sites": fragments, "subtemplates": template.subs.len(), "branches": branches.len(),
+                "children_branches": children_branches,
                 "slots": slots.len(), "constant_slots": constant, "field_slots": fields,
                 "derived_slots": derived,
                 "whole_model_slots": whole, "root_fragment": root_fragment,

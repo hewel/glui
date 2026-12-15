@@ -117,6 +117,11 @@ fn emit_jobs<'a>(
                 emitter.task(task, project_model, error_module)?;
                 let (function, _) =
                     emitter.finish(format!("view$slot{index}"), scoped.expr.location())?;
+                if project_model == Projection::Total
+                    && matches!(task.kind, super::view::TaskKind::Fragment(_))
+                {
+                    reads.singleton_callbacks(&function, scoped.expr);
+                }
                 slot_entries.push((id, reads));
                 function
             }

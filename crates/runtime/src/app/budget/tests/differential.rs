@@ -590,7 +590,8 @@ fn compiled_view_children() -> Result<()> {
         .filter(|slot| slot["kind"] == "children")
         .map(|slot| &slot["reads"])
         .collect::<Vec<_>>();
-    assert_eq!(ranges, [&serde_json::json!([0]); 5]);
+    assert_eq!(ranges, [&serde_json::json!([0]); 6]);
+    assert!(report["summary"]["children_branches"].as_u64().unwrap() >= 2);
     let anonymous = |app: &App| {
         app.scene
             .nodes

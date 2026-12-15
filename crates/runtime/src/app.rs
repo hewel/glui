@@ -58,16 +58,12 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
                     index,
                 )?,
                 Content::Fragment { .. } => (),
-                Content::Branch {
-                    shape: FragmentShape::Node,
-                    arms,
-                    ..
-                } => {
+                Content::Branch { arms, .. } => {
                     for &arm in arms {
                         inherited[arm] = has_parent;
                     }
                 }
-                Content::Branch { .. } | Content::Keyed { .. } => {
+                Content::Keyed { .. } => {
                     anyhow::bail!("unsupported scoped UI template")
                 }
             }
@@ -287,7 +283,10 @@ impl Dependencies {
         // opaque slot needs replay; compiled roots already retain their body.
         let mut opaque = vec![false; n];
         for (sub, scope) in template.subs.iter().enumerate().rev() {
-            opaque[sub] = match &scope.sites[0].content {
+            let Some(root) = scope.sites.first() else {
+                continue;
+            };
+            opaque[sub] = match &root.content {
                 Content::Fragment { .. } => true,
                 Content::Branch { arms, .. } => arms.iter().any(|&arm| opaque[arm]),
                 _ => false,
@@ -929,6 +928,7 @@ impl App {
             &[],
             0..0,
             None,
+            FragmentShape::Node,
             &mut budget,
             &mut compose::Bindings {
                 template,
@@ -1128,6 +1128,20 @@ impl App {
                 updates: group,
             };
             let remount = site.order(&self.layout) < remount_end;
+            let parent = |shape| match shape {
+                FragmentShape::Node => self.scene.nodes[self.scene.start(site)].parent,
+                FragmentShape::Children => {
+                    // An empty range has no first node. Its container can be
+                    // outside several nested children arms.
+                    let mut cur = site;
+                    loop {
+                        if let Some(p) = self.template.subs[cur.sub].sites[cur.site].parent {
+                            break Some(self.scene.scope(cur.sub).offsets[p]);
+                        }
+                        cur = self.layout[cur.sub].owner.expect("verified children site");
+                    }
+                }
+            };
             let old_range = || {
                 let span = self.scene.structural_span(&self.layout, site);
                 if remount {
@@ -1172,9 +1186,7 @@ impl App {
                     }
                     Target::Select(site) => {
                         let _fragment = budget.profile.enter(Stage::Fragment);
-                        let old = old_range();
-                        let parent = self.scene.nodes[old.start].parent;
-                        let Content::Branch { arms, .. } =
+                        let Content::Branch { arms, shape, .. } =
                             &self.template.subs[site.sub].sites[site.site].content
                         else {
                             unreachable!()
@@ -1187,8 +1199,9 @@ impl App {
                             &mut self.vm,
                             &mut next_id,
                             &self.scene.nodes,
-                            old,
-                            parent,
+                            old_range(),
+                            parent(*shape),
+                            *shape,
                             &mut budget,
                             &mut bindings,
                             arm,
@@ -1197,21 +1210,12 @@ impl App {
                     }
                     Target::Fragment(site, shape) => {
                         let _fragment = budget.profile.enter(Stage::Fragment);
-                        let parent = match shape {
-                            FragmentShape::Node => self.scene.nodes[self.scene.start(site)].parent,
-                            FragmentShape::Children => {
-                                let p = self.template.subs[site.sub].sites[site.site]
-                                    .parent
-                                    .unwrap();
-                                Some(self.scene.scope(site.sub).offsets[p])
-                            }
-                        };
                         let fragment = Fragment::plan(
                             &mut self.vm,
                             &mut next_id,
                             &self.scene.nodes,
                             old_range(),
-                            parent,
+                            parent(shape),
                             shape,
                             value,
                             &mut budget,

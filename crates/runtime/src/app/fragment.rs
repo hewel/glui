@@ -87,6 +87,7 @@ impl Fragment {
         nodes: &[Node],
         old: Range<usize>,
         parent: Option<usize>,
+        shape: FragmentShape,
         budget: &mut Budget,
         bindings: &mut compose::Bindings<'_>,
         sub: usize,
@@ -98,17 +99,21 @@ impl Fragment {
             budget,
             nodes,
             start: old.start,
-            matcher: Matcher::new(nodes, old, FragmentShape::Node),
+            matcher: Matcher::new(nodes, old, shape),
             plan: Fragment::default(),
         };
         let mut root = Children {
             parent,
-            previous: None,
+            previous: if shape == FragmentShape::Children {
+                parent
+            } else {
+                None
+            },
             depth,
-            position: None,
+            position: (shape == FragmentShape::Children).then_some(0),
         };
         builder.scope(bindings, sub, &mut root)?;
-        builder.finish()
+        builder.finish(shape)
     }
 
     pub(super) fn plan(
@@ -142,7 +147,7 @@ impl Fragment {
                 builder.visit_children(value.list()?.iter(), index, parent, depth)?;
             }
         }
-        builder.finish()
+        builder.finish(shape)
     }
 
     pub(super) fn mount(self, nodes: &mut Vec<Node>) {
@@ -284,10 +289,10 @@ impl Children {
 }
 
 impl Reconciler<'_> {
-    fn finish(mut self) -> Result<Fragment> {
+    fn finish(mut self, shape: FragmentShape) -> Result<Fragment> {
         // Replacement roots match in isolation but keep their enclosing identity.
-        if let Some(root) = self.plan.placed.first_mut()
-            && root.identity == Identity::Root
+        if shape == FragmentShape::Node
+            && let Some(root) = self.plan.placed.first_mut()
             && let Some(old) = self.nodes.get(self.start)
         {
             root.identity = old.identity.clone();

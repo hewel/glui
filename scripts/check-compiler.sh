@@ -254,6 +254,19 @@ for flag in True False; do
     body |> glui.id(fail(\"id_failure\"))" branch
 done
 trap_pair wrapped 'argument first' 'wrapped(fail("argument first"))' derived
+trap_pair shell_first 'shell trap' 'let shell = glui.text(fail("shell trap"))
+  let layers = case fail("selector trap") {
+    "" -> [shell]
+    _ -> [shell, glui.text("extra")]
+  }
+  glui.column(layers) |> glui.id(int.to_string(model.a))' branch
+trap_pair shell_middle 'shell trap' 'let shell = glui.text(fail("shell trap"))
+  let _ = fail("middle trap")
+  let layers = case fail("selector trap") {
+    "" -> [shell]
+    _ -> [shell, glui.text("extra")]
+  }
+  glui.column(layers)'
 trap_pair multi 'panel first' 'glui.column([{
     let panel = glui.text(fail("panel first"))
     case fail("selector") {
@@ -351,6 +364,8 @@ project "$work/incremental"
 project "$work/clean"
 project "$work/spread"
 project "$work/case-edit"
+project "$work/empty-arm"
+project "$work/multi-arm"
 (
     cd "$work/incremental"
     cat > src/main.gleam <<'EOF'
@@ -433,13 +448,28 @@ EOF
         printf '\n' >&3
         ready
     done
-    exec 3>&-
-    wait "$pid"
     jq -e '.branches[0].params == [1,0,0]' report.json >/dev/null
     cp src/*.gleam "$work/case-edit/src/"
     compile "$work/case-edit" template
     cmp "$work/case-edit/application.glui" application.glui
     cmp "$work/case-edit/report.json" report.json
+    for shape in empty multi; do
+        roots='[]'
+        if [ "$shape" = multi ]; then roots='[glui.text(x), glui.text("extra")]'; fi
+        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/glui.row(case m.name { \"\" -> [] x -> $roots })/" \
+            "$work/spread/src/main.gleam" > edited
+        mv edited src/main.gleam
+        printf '\n' >&3
+        ready
+        jq -e '.summary.children_branches == 1' report.json >/dev/null
+        clean="$work/$shape-arm"
+        cp src/*.gleam "$clean/src/"
+        compile "$clean" template
+        cmp "$clean/application.glui" application.glui
+        cmp "$clean/report.json" report.json
+    done
+    exec 3>&-
+    wait "$pid"
 )
 echo 'Incremental child spread and clean compilation agree'
 printf 'see first\nsee outer:first\nclick email\nsee outer:first\nclick swap\nsee outer:unrelated\n' > "$work/before.smoke"
@@ -481,7 +511,8 @@ jq -e '.summary.root_fragment == false and .summary.branches == 4
     "$work/todos.json" >/dev/null
 jq -e '.summary.root_fragment == false and .summary.branches == 1
     and any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
-jq -e '.summary.root_fragment == false and any(.slots[]; .kind == "children")' "$work/gallery.json" >/dev/null
+jq -e '.summary.root_fragment == false and .summary.children_branches >= 1' "$work/gallery.json" >/dev/null
+GLUI_GALLERY_FIXTURE="$PWD/build/gallery.glui" cargo test --locked -q -p glui --lib compiled_gallery -- --ignored
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
     and (.slots[0].source | startswith("grid.gleam:262:"))
     and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null

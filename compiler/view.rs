@@ -492,6 +492,24 @@ impl<'a> Node<'a> {
     }
 }
 
+struct Checkpoint {
+    sites: usize,
+    tasks: usize,
+    order: usize,
+    deferred: usize,
+    completed: usize,
+    subs: usize,
+    extensions: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ListUse {
+    Container,
+    Tail,
+    Arm,
+    StrippedArm,
+}
+
 struct Deferred<'a> {
     binding: Binding<'a>,
     mark: TaskId,
@@ -578,9 +596,11 @@ impl PendingSite {
             Part::Fragment(_, _, id) => *id,
             Part::Branch { arms, .. } => arms
                 .iter()
-                .map(|&arm| subs[arm].sites[0].root_id(subs))
+                .flat_map(|&arm| &subs[arm].sites)
+                .filter(|site| site.parent.is_none())
+                .map(|site| site.root_id(subs))
                 .max()
-                .unwrap(),
+                .unwrap_or(RootId::Anonymous),
         }
     }
 }
@@ -598,6 +618,7 @@ enum Part {
     Fragment(TaskId, FragmentShape, RootId),
     Branch {
         selector: TaskId,
+        shape: FragmentShape,
         arms: Vec<usize>,
     },
 }
@@ -1100,7 +1121,7 @@ impl<'m, 'a> View<'m, 'a> {
                 });
                 if references == 1
                     && let Pattern::Variable { location, .. } = pattern
-                    && (node_type(expr.type_()) || (total && !matches!(expr, Expr::Case { .. })))
+                    && (node_type(expr.type_()) || total || matches!(expr, Expr::Case { .. }))
                 {
                     let _ = frame.nodes.insert(*location, (expr, strict));
                 }
@@ -1384,6 +1405,44 @@ impl<'m, 'a> View<'m, 'a> {
         Ok(())
     }
 
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            sites: self.subs[self.owner].sites.len(),
+            tasks: self.tasks.len(),
+            order: self.order.len(),
+            deferred: self.deferred.len(),
+            completed: self.completed.len(),
+            subs: self.subs.len(),
+            extensions: self.extensions.len(),
+        }
+    }
+
+    fn rollback(&mut self, mark: Checkpoint) {
+        self.restore_extensions(mark.extensions);
+        self.subs.truncate(mark.subs);
+        self.subs[self.owner].sites.truncate(mark.sites);
+        self.tasks.truncate(mark.tasks);
+        self.order.truncate(mark.order);
+        for index in self.completed.drain(mark.completed..) {
+            self.deferred[index].end = None;
+        }
+        self.deferred.truncate(mark.deferred);
+    }
+
+    fn ready(&self, index: usize) -> bool {
+        let pending = &self.deferred[index];
+        let expected = pending
+            .previous
+            .and_then(|i| self.deferred[i].end)
+            .unwrap_or(pending.mark);
+        pending.end.is_none() && self.tasks.len() == expected
+    }
+
+    fn complete(&mut self, index: usize) {
+        self.deferred[index].end = Some(self.tasks.len());
+        self.completed.push(index);
+    }
+
     fn visit(
         &mut self,
         scope: usize,
@@ -1395,31 +1454,18 @@ impl<'m, 'a> View<'m, 'a> {
             return Err((expr.location(), "UI nesting limit exceeded."));
         }
         // A failed expansion replaces the entire speculative subtree with one task.
-        let start = self.subs[self.owner].sites.len();
-        let tasks_mark = self.tasks.len();
-        let order_mark = self.order.len();
-        let deferred_mark = self.deferred.len();
-        let completed = self.completed.len();
-        let subs = self.subs.len();
-        let extensions = self.extensions.len();
+        let mark = self.checkpoint();
         let result = self.element(scope, Node::new(expr), parent, depth, Layers::default());
-        self.restore_extensions(extensions);
+        self.restore_extensions(mark.extensions);
         let (reason, trigger) = match result {
-            Ok(Ok(())) if self.valid_deferred(deferred_mark) => return Ok(()),
+            Ok(Ok(())) if self.valid_deferred(mark.deferred) => return Ok(()),
             Ok(Ok(())) => ("scoped_view", expr),
             Ok(Err(fallback)) => fallback,
             // A bad UI expression in an inactive arm must not fail compilation.
             Err(_) if self.owner != 0 => ("expression", expr),
             Err(error) => return Err(error),
         };
-        self.subs.truncate(subs);
-        self.subs[self.owner].sites.truncate(start);
-        self.tasks.truncate(tasks_mark);
-        self.order.truncate(order_mark);
-        for index in self.completed.drain(completed..) {
-            self.deferred[index].end = None;
-        }
-        self.deferred.truncate(deferred_mark);
+        self.rollback(mark);
         self.fragment(scope, expr, parent, reason, trigger)
     }
 
@@ -1437,12 +1483,7 @@ impl<'m, 'a> View<'m, 'a> {
             if let Some(index) = strict {
                 // Leave strict children intact until visit owns their checkpoint.
                 let layers = layers?;
-                let pending = &self.deferred[index];
-                let expected = pending
-                    .previous
-                    .and_then(|i| self.deferred[i].end)
-                    .unwrap_or(pending.mark);
-                if pending.end.is_some() || self.tasks.len() != expected {
+                if !self.ready(index) {
                     return None;
                 }
                 layers.modifiers.push(Layer::Finish(index));
@@ -1672,6 +1713,8 @@ impl<'m, 'a> View<'m, 'a> {
         clauses: &'a [TypedClause],
         parent: Option<usize>,
         depth: usize,
+        shape: FragmentShape,
+        strip_prefix: bool,
     ) -> Result<(), &'static str> {
         // The enclosing visit owns the checkpoint, including any wrapper prefix.
         if depth + 1 >= UI_DEPTH_LIMIT || clauses.len() > u16::MAX as usize {
@@ -1719,10 +1762,27 @@ impl<'m, 'a> View<'m, 'a> {
                 params,
                 sites: Vec::new(),
             });
-            let result = self.visit(scope, &clause.then, None, depth + 1);
+            let result = match shape {
+                FragmentShape::Node => self
+                    .visit(scope, &clause.then, None, depth + 1)
+                    .map(|_| true),
+                FragmentShape::Children => self.children(
+                    scope,
+                    &clause.then,
+                    None,
+                    depth + 1,
+                    if strip_prefix {
+                        ListUse::StrippedArm
+                    } else {
+                        ListUse::Arm
+                    },
+                ),
+            };
             self.owner = owner;
             self.scopes[scope].bindings.truncate(mark);
-            result.map_err(|_| "branch_limit")?;
+            if !result.map_err(|_| "branch_limit")? {
+                return Err("dynamic_child_id");
+            }
             arms.push(arm);
         }
         if self.tasks[selector..]
@@ -1731,9 +1791,14 @@ impl<'m, 'a> View<'m, 'a> {
         {
             return Err("branch_limit");
         }
-        self.subs[owner]
-            .sites
-            .push(PendingSite::new(parent, Part::Branch { selector, arms }));
+        self.subs[owner].sites.push(PendingSite::new(
+            parent,
+            Part::Branch {
+                selector,
+                shape,
+                arms,
+            },
+        ));
         Ok(())
     }
 
@@ -1807,7 +1872,15 @@ impl<'m, 'a> View<'m, 'a> {
             && !layers.has_click
         {
             let index = self.subs[self.owner].sites.len();
-            if let Err(reason) = self.branch(scope, base, clauses, parent, depth) {
+            if let Err(reason) = self.branch(
+                scope,
+                base,
+                clauses,
+                parent,
+                depth,
+                FragmentShape::Node,
+                false,
+            ) {
                 return Ok(Err((reason, base)));
             }
             self.apply_layers(index, layers)?;
@@ -1815,28 +1888,12 @@ impl<'m, 'a> View<'m, 'a> {
         }
         let mut submit = None;
         let mut label = None;
-        let mut children = &[][..];
-        let mut tail = None;
-        let mut child_scope = scope;
+        let mut children = None;
         let mut input = None;
         let mut placeholder = String::new();
         let kind = match call(base) {
             Some(("glui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
-                let Some((owner, value)) = self.child_list(scope, &arg.value) else {
-                    return Ok(Err(("dynamic_children", &arg.value)));
-                };
-                child_scope = owner;
-                if let Expr::List {
-                    elements,
-                    tail: rest,
-                    ..
-                } = value
-                {
-                    children = elements;
-                    tail = rest.as_deref();
-                } else {
-                    tail = Some(value);
-                }
+                children = Some(&arg.value);
                 if matches!(name, "row" | "Row") {
                     Kind::Row
                 } else {
@@ -1902,60 +1959,188 @@ impl<'m, 'a> View<'m, 'a> {
                 input,
             },
         ));
-        let tail_id = tail.map_or(RootId::Anonymous, |expr| self.root_id(child_scope, expr));
-        let mut id_sites = usize::from(tail_id != RootId::Anonymous);
-        let mut dynamic_id = tail_id == RootId::Dynamic;
-        for child in children {
-            if self.scopes.len() > 1 && self.fuel == 0 {
-                return Ok(Err(("expression", base)));
-            }
-            let mut owner = child_scope;
-            let mut child = child;
-            while let Some((caller, actual)) = self.argument(owner, child, None) {
-                if actual.steps.is_some() {
-                    // A pipe prefix has no standalone expression for a fragment.
-                    let _ = self.order.pop();
-                    break;
-                }
-                owner = caller;
-                child = actual.expr;
-            }
-            let site = self.subs[self.owner].sites.len();
-            self.visit(owner, child, Some(index), depth + 1)?;
-            // Only direct siblings can exchange ids. Count the spread as one
-            // possible owner, and ignore ids nested inside static children.
-            let id = self.subs[self.owner].sites[site].root_id(&self.subs);
-            dynamic_id |= id == RootId::Dynamic;
-            id_sites += usize::from(id != RootId::Anonymous);
-            if dynamic_id && id_sites > 1 {
-                // Preserve the earlier strict-order diagnostic: coalescing
-                // siblings can otherwise hide reordered structural lets.
-                let reason = if self.valid_deferred(0) {
-                    "dynamic_child_id"
-                } else {
-                    "scoped_view"
-                };
-                return Ok(Err((reason, base)));
-            }
-        }
-        if let Some(expr) = tail {
-            let Some((owner, expr)) = self.child_list(child_scope, expr) else {
-                return Ok(Err(("dynamic_children", expr)));
+        if let Some(children) = children
+            && !self.children(scope, children, Some(index), depth + 1, ListUse::Container)?
+        {
+            let reason = if self.valid_deferred(0) {
+                "dynamic_child_id"
+            } else {
+                "scoped_view"
             };
-            let slot = self.slot(owner, expr);
-            self.push_fragment(
-                Some(index),
-                FragmentShape::Children,
-                tail_id,
-                slot,
-                Fallback {
-                    reason: "dynamic_children",
-                    trigger: expr,
-                },
-            );
+            return Ok(Err((reason, base)));
         }
         self.apply_layers(index, layers)?;
         Ok(Ok(()))
+    }
+
+    // A list is either a set of direct siblings or one opaque range. Never
+    // split siblings which could exchange a dynamic id across site boundaries.
+    fn children(
+        &mut self,
+        scope: usize,
+        expr: &'a Expr,
+        parent: Option<usize>,
+        depth: usize,
+        usage: ListUse,
+    ) -> Result<bool> {
+        let Some((scope, expr)) = self.child_list(scope, expr) else {
+            return Ok(false);
+        };
+        if usage != ListUse::Tail
+            && let Expr::List { elements, tail, .. } = expr
+        {
+            let start = self.subs[self.owner].sites.len();
+            for child in &elements[usize::from(usage == ListUse::StrippedArm)..] {
+                if self.scopes.len() > 1 && self.fuel == 0 {
+                    return Ok(false);
+                }
+                let (mut owner, mut child) = (scope, child);
+                while let Some((caller, actual)) = self.argument(owner, child, None) {
+                    if actual.steps.is_some() {
+                        let _ = self.order.pop();
+                        break;
+                    }
+                    owner = caller;
+                    child = actual.expr;
+                }
+                self.visit(owner, child, parent, depth)?;
+            }
+            if let Some(tail) = tail
+                && !self.children(scope, tail, parent, depth, ListUse::Tail)?
+            {
+                return Ok(false);
+            }
+            return Ok(self.compatible_siblings(start, parent));
+        }
+
+        // Strict aliases are deliberately not peeled by child_list: finish
+        // them only after the entire branch has passed speculation.
+        let (value, strict) = local(expr)
+            .and_then(|id| self.scopes[scope].nodes.get(&id).copied())
+            .unwrap_or((expr, None));
+        if matches!(value, Expr::Case { .. } | Expr::Block { .. }) {
+            let mark = self.checkpoint();
+            let success = match value {
+                Expr::Block { statements, .. } => {
+                    if let TypedStatement::Expression(last) = statements.last()
+                        && self.extend(scope, statements.as_slice())
+                    {
+                        self.children(scope, last, parent, depth, usage)
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    }
+                }
+                Expr::Case { clauses, .. } if !clauses.is_empty() => {
+                    let prefix = (usage == ListUse::Container)
+                        .then(|| self.common_prefix(scope, value, clauses))
+                        .flatten();
+                    let mut ok = true;
+                    if let Some((rhs, pending)) = prefix {
+                        ok = pending.is_none_or(|i| self.ready(i))
+                            && self.visit(scope, rhs, parent, depth).is_ok();
+                        if ok && let Some(i) = pending {
+                            self.complete(i);
+                        }
+                    }
+                    ok && strict.is_none_or(|i| self.ready(i))
+                        && self
+                            .branch(
+                                scope,
+                                value,
+                                clauses,
+                                parent,
+                                depth,
+                                FragmentShape::Children,
+                                prefix.is_some(),
+                            )
+                            .is_ok()
+                        && self.compatible_siblings(mark.sites, parent)
+                }
+                _ => false,
+            };
+            if success && self.valid_deferred(mark.deferred) {
+                self.restore_extensions(mark.extensions);
+                if let Some(i) = strict {
+                    self.complete(i);
+                }
+                return Ok(true);
+            }
+            self.rollback(mark);
+        }
+        let slot = self.slot(scope, expr);
+        self.push_fragment(
+            parent,
+            FragmentShape::Children,
+            self.root_id(scope, expr),
+            slot,
+            Fallback {
+                reason: "dynamic_children",
+                trigger: expr,
+            },
+        );
+        Ok(true)
+    }
+
+    fn compatible_siblings(&self, start: usize, parent: Option<usize>) -> bool {
+        let mut seen = RootId::Anonymous;
+        for site in &self.subs[self.owner].sites[start..] {
+            if site.parent != parent {
+                continue;
+            }
+            let id = site.root_id(&self.subs);
+            if id != RootId::Anonymous
+                && seen != RootId::Anonymous
+                && (id == RootId::Dynamic || seen == RootId::Dynamic)
+            {
+                return false;
+            }
+            seen = seen.max(id);
+        }
+        true
+    }
+
+    // Only an already-bound node used exactly once at the head of every
+    // literal arm may move out. In particular, never hoist an arm expression.
+    fn common_prefix(
+        &mut self,
+        scope: usize,
+        case: &'a Expr,
+        clauses: &'a [TypedClause],
+    ) -> Option<(&'a Expr, Option<usize>)> {
+        let first = |clause: &TypedClause| {
+            let Expr::List { elements, .. } = &clause.then else {
+                return None;
+            };
+            local(elements.first()?)
+        };
+        let id = first(clauses.first()?)?;
+        let frame = &mut self.scopes[scope];
+        if !clauses.iter().all(|c| first(c) == Some(id))
+            || frame.uses().0.get(&id) != Some(&clauses.len())
+        {
+            return None;
+        }
+        let &(_, start) = self.extensions.iter().rev().find(|&&(s, _)| s == scope)?;
+        for binding in frame.bindings[start..].iter().rev() {
+            let Local::Let(binding) = binding else {
+                return None;
+            };
+            let assignment = binding.assignment;
+            if let Pattern::Variable { location, .. } = &assignment.pattern
+                && *location == id
+            {
+                let pending = self
+                    .deferred
+                    .iter()
+                    .rposition(|d| std::ptr::eq(d.binding.assignment, assignment));
+                return Some((&assignment.value, pending));
+            }
+            if !std::ptr::eq(&assignment.value, case) && !frame.total(&assignment.value) {
+                return None;
+            }
+        }
+        None
     }
 
     fn apply_layers(&mut self, index: usize, layers: Layers<'a>) -> Result<()> {
@@ -1976,8 +2161,7 @@ impl<'m, 'a> View<'m, 'a> {
                         .previous
                         .is_none_or(|p| self.deferred[p].end.is_some())
                     {
-                        self.deferred[i].end = Some(self.tasks.len());
-                        self.completed.push(i);
+                        self.complete(i);
                     }
                 }
                 Layer::Style(frame, expr) => {
@@ -2095,10 +2279,14 @@ impl PendingSub {
         {
             let content = match part {
                 Part::Fragment(slot, shape, _) => Content::Fragment { slot, shape },
-                Part::Branch { selector, arms } => Content::Branch {
+                Part::Branch {
+                    selector,
+                    shape,
+                    arms,
+                } => Content::Branch {
                     selector,
                     arms,
-                    shape: FragmentShape::Node,
+                    shape,
                 },
                 Part::Element {
                     kind,

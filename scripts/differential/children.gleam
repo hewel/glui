@@ -58,6 +58,27 @@ pub fn view(m: Model) {
       ..tail
     ]),
     glui.column([editor("single-" <> first), ..tail]),
+    glui.row([
+      glui.text("head"),
+      ..case m.count {
+        0 -> []
+        1 -> [glui.text("one root")]
+        _ -> [
+          glui.text("one root"),
+          ..case m.swapped {
+            True -> [glui.text("two"), glui.text("three")]
+            False -> list.append(tail, tail)
+          }
+        ]
+      }
+    ]),
+    glui.row({
+      let shell = glui.text(first)
+      case m.duplicate {
+        True -> [shell, shell]
+        False -> [shell]
+      }
+    }),
     glui.button("empty") |> glui.on_click(Resize(0)),
     glui.button("one") |> glui.on_click(Resize(1)),
     glui.button("two") |> glui.on_click(Resize(2)),

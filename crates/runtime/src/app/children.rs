@@ -557,6 +557,205 @@ fn invalid_lists_and_failed_effect_preparation_never_publish() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires the gallery package built by scripts/check-compiler.sh"]
+fn compiled_gallery_notice_skips_shell_slots() -> Result<()> {
+    let bytes = std::fs::read(std::env::var_os("GLUI_GALLERY_FIXTURE").unwrap())?;
+    let p = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+    let dir = tempfile::tempdir()?;
+    let effects = Effects::at(&p.namespace, dir.path())?;
+    let mut app = App::new(p, None, 1, effects, "gallery", None)?;
+    let named = |app: &App, name: &str| {
+        app.scene
+            .nodes
+            .iter()
+            .find(|node| node.attrs.id == name)
+            .map(|node| node.id)
+    };
+    app.activate(named(&app, "nav-feedback").unwrap())?;
+    let shell = app.scene.nodes[1].id;
+    let selector = app.template.subs[0]
+        .sites
+        .iter()
+        .find_map(|site| match site.content {
+            Content::Branch {
+                selector,
+                shape: Children,
+                ..
+            } if site.parent == Some(0) => Some(selector),
+            _ => None,
+        })
+        .unwrap();
+    assert!(selector > 0);
+    let file = app.attach_trace()?;
+    assert!(named(&app, "dismiss-notice").is_none());
+    app.activate(named(&app, "feedback-notice").unwrap())?;
+    assert_eq!(app.scene.nodes[1].id, shell);
+    app.dispatch(named(&app, "dismiss-notice").unwrap(), "click", "")?;
+    assert_eq!(app.scene.nodes[1].id, shell);
+    assert!(named(&app, "dismiss-notice").is_none());
+    let trace = std::fs::read_to_string(file.path())?;
+    assert_eq!(trace.lines().count(), 2);
+    for line in trace.lines() {
+        let turn: serde_json::Value = serde_json::from_str(line)?;
+        assert_eq!(turn["executed_slots"][0], selector, "{turn}");
+        assert_eq!(turn["branch_switches"], 1);
+    }
+    Ok(())
+}
+
+fn branch(selector: usize, arms: Vec<usize>) -> Content {
+    Content::Branch {
+        selector,
+        shape: Children,
+        arms,
+    }
+}
+
+fn arm(sites: Vec<Site>) -> glui_bytecode::SubTemplate {
+    glui_bytecode::SubTemplate { params: 0, sites }
+}
+
+#[test]
+fn nested_children_switch_beside_empty_sites_and_a_focused_suffix() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = package(&[Single, Children, Children, Children, Children, Single]);
+    let sites = &mut p.template.subs[0].sites;
+    let mut inner = sites.remove(3);
+    let mut spread = sites.remove(3);
+    sites[2].content = branch(1, vec![1, 2]);
+    inner.parent = None;
+    inner.content = branch(2, vec![3, 4, 5]);
+    spread.parent = None;
+    let label = |text: &str| Site {
+        parent: None,
+        modifiers: vec![],
+        content: Content::Element {
+            kind: Kind::Text,
+            style: 0,
+            text: text.into(),
+            placeholder: String::new(),
+            binding: None,
+            click: None,
+            input: None,
+        },
+    };
+    p.template.subs.extend([
+        arm(vec![]),
+        arm(vec![inner, spread]),
+        arm(vec![]),
+        arm(vec![label("one")]),
+        arm(vec![label("one"), label("two")]),
+    ]);
+    for (index, slot) in p.program.slots.iter_mut().enumerate() {
+        slot.reads = Some(vec![index as u16]);
+        if matches!(index, 2 | 3) {
+            slot.owner = 2;
+        }
+    }
+    // Construct the editor in its slot: tools cannot retain closures in history.
+    p.program.slots[5].reads = Some(vec![]);
+    let suffix = &mut p.program.functions[p.program.slots[5].function as usize];
+    suffix.registers = 4;
+    suffix.code = vec![
+        Op::Text(0, "after".into()),
+        Op::Text(1, String::new()),
+        Op::Closure(2, 3, vec![]),
+        Op::Int(3, 0),
+        Op::MakeVariant(0, ViewTag::Input as u16, vec![0, 1, 2, 3]),
+        Op::Return(0),
+    ];
+    let next = |outer, inner, items, adjacent| {
+        vec![
+            text("before"),
+            variant(outer, vec![]),
+            variant(inner, vec![]),
+            list(items),
+            list(adjacent),
+        ]
+    };
+    let mut app = mount(&dir, p, next(0, 0, vec![], vec![]))?;
+    update(&mut app, next(1, 0, vec![], vec![]))?;
+    check(&app, &["before", "after"], &[0, 1, 2, 2, 2, 3]);
+    let before = app.scene.nodes[1].id;
+    let after = app.scene.nodes[2].id;
+    let mut input = Input::headless();
+    input.focus_headless(&mut app, Some(after))?;
+    input.press(&mut app, "End")?;
+    input.press(&mut app, "Shift+ArrowLeft")?;
+    app.enable_tools();
+    app.debug_key("F7")?;
+    update(
+        &mut app,
+        next(1, 1, vec![text("spread")], vec![text("right")]),
+    )?;
+    check(
+        &app,
+        &["before", "one", "spread", "right", "after"],
+        &[0, 1, 2, 4, 5, 6],
+    );
+    let one = app.scene.nodes[2].id;
+    assert_eq!(app.inspect()["nodes"][3]["source"], "source3");
+    update(&mut app, next(1, 2, vec![], vec![]))?;
+    check(
+        &app,
+        &["before", "one", "two", "after"],
+        &[0, 1, 2, 4, 4, 5],
+    );
+    assert_eq!(app.scene.nodes[2].id, one);
+    input.settle_headless(&mut app)?;
+    assert_eq!(input.selection(&app, after), Some((5, 4)));
+    update(&mut app, next(0, 0, vec![], vec![]))?;
+    check(&app, &["before", "after"], &[0, 1, 2, 2, 2, 3]);
+    app.rewind(1)?;
+    check(
+        &app,
+        &["before", "one", "two", "after"],
+        &[0, 1, 2, 4, 4, 5],
+    );
+    app.rewind(1)?;
+    check(
+        &app,
+        &["before", "one", "spread", "right", "after"],
+        &[0, 1, 2, 4, 5, 6],
+    );
+    app.resume_live()?;
+    assert_eq!(
+        (app.scene.nodes[1].id, app.scene.nodes[2].id),
+        (before, after)
+    );
+    assert_eq!(app.focused, Some(after));
+    assert_eq!(input.selection(&app, after), Some((5, 4)));
+    Ok(())
+}
+
+#[test]
+fn empty_branch_at_capacity_charges_only_the_selected_roots() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = package(&[Children]);
+    let sites = &mut p.template.subs[0].sites;
+    let mut tail = sites.pop().unwrap();
+    tail.content = branch(0, vec![1, 2, 3]);
+    let root = sites[0].clone();
+    let mut child = root.clone();
+    child.parent = Some(0);
+    sites.resize(MAX_NODES, child);
+    sites.push(tail);
+    p.template
+        .subs
+        .extend([arm(vec![]), arm(vec![]), arm(vec![root])]);
+    let fields = |tag| vec![variant(tag, vec![])];
+    let mut app = mount(&dir, p, fields(0))?;
+    update(&mut app, fields(1))?;
+    assert_eq!(app.scene.scope(2).offsets, [MAX_NODES]);
+    reject(
+        &mut app,
+        transition(fields(2), 0),
+        "scene node limit exceeded",
+    );
+    Ok(())
+}
+
+#[test]
 fn empty_tail_costs_no_node_at_capacity() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut package = package(&[Children]);

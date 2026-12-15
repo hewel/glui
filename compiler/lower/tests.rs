@@ -516,6 +516,90 @@ pub fn view(m: String) {{
 }
 
 #[test]
+fn children_arms_keep_nested_lists_scoped_and_rollback_collisions() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(name: String, other: List(glui.Node)) }
+pub fn view(m: Model) {
+  let tail = case m.name {
+    "" -> []
+    name -> {
+      let title = name <> "!"
+      [glui.Text(title), glui.Row([]), ..case title {
+        "!" -> []
+        _ -> m.other
+      }]
+    }
+  }
+  glui.Column([glui.Text("fixed"), ..tail])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["children_branches"], 2);
+    assert_eq!(result["branches"][0]["params"], json!([0, 1]));
+    assert_eq!(
+        result["slots"][1]["inputs"],
+        json!([{"Param":{"owner":2,"index":0}}])
+    );
+    let spread = result["slots"].as_array().unwrap().last().unwrap();
+    assert_eq!(spread["kind"], "children");
+    assert_eq!(spread["reads"], json!([1]));
+
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let sdk = module("glui", &ui, vec![]);
+    for (outside, inside, root) in [
+        ("glui.Text(m) |> glui.id(\"x\"),", "", true),
+        ("", "glui.Text(m) |> glui.id(\"x\"),", false),
+    ] {
+        let src = format!(
+            r#"import glui
+pub fn view(m: String) {{
+  glui.Column([glui.Text("fixed"), {outside} ..case m {{
+    "" -> []
+    _ -> [{inside} glui.Text("anon"), glui.Text(m) |> glui.id(m)]
+  }}])
+}}"#
+        );
+        let entry = module("example", &src, vec![("glui", "glui", &ui)]);
+        let result = lower_modules(&[&entry, &sdk], false).1;
+        assert_eq!(result["summary"]["root_fragment"], root);
+        assert_eq!(result["summary"]["subtemplates"], 1);
+        assert_eq!(
+            result["slots"][0]["kind"],
+            if root { "fragment" } else { "children" }
+        );
+    }
+}
+
+#[test]
+fn only_exclusive_bound_heads_leave_the_children_branch() {
+    for (subject, yes, no, factored) in [
+        ("m", "[shell, glui.Text(m)]", "[shell]", true),
+        ("m", "[shell, shell]", "[shell]", false),
+        ("use_node(shell)", "[shell]", "[shell]", false),
+        ("m", "[shell]", "[glui.Text(m)]", false),
+        ("m", "[shell, ..[shell]]", "[shell]", false),
+    ] {
+        let result = report(
+            &format!(
+                r#"import glui
+fn use_node(_: glui.Node) {{ "" }}
+pub fn view(m: String) {{
+  let shell = glui.Text(m)
+  glui.Row(case {subject} {{ "" -> {yes} _ -> {no} }})
+}}"#
+            ),
+            false,
+        );
+        assert_eq!(
+            result["branches"][0]["site"],
+            if factored { 2 } else { 1 },
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn dashboard_keeps_search_and_page_branch_with_anonymous_spreads() {
     use glui_bytecode::{AttrSource, Content, FragmentShape, Kind, Modifier, StyleSource};
     let ui = format!(
@@ -587,7 +671,7 @@ pub fn view(m: Model) {
             .iter()
             .filter(|s| matches!(
                 s.content,
-                Content::Fragment {
+                Content::Branch {
                     shape: FragmentShape::Children,
                     ..
                 }
@@ -598,7 +682,7 @@ pub fn view(m: Model) {
     assert!(sites.iter().any(|s| matches!(&s.content, Content::Branch { arms, .. } if arms.len() == 3)
         && matches!(&s.modifiers[..], [Modifier::Attr(AttrSource::Fixed { key, .. }), Modifier::Style(StyleSource::Static(_))] if key == "id")));
     assert!(matches!(
-        template.subs[2].sites[0].content,
+        template.subs[4].sites[0].content,
         Content::Fragment {
             shape: FragmentShape::Node,
             ..
@@ -1040,8 +1124,10 @@ fn only_total_style_helpers_can_move_past_toolbar_tasks() {
         "case m.live { True -> [glui.row([]) |> glui.style([s.rotate(m.angle)])] False -> [] }",
     );
     assert_eq!(result["summary"]["root_fragment"], false);
-    assert_eq!(result["slots"][1]["kind"], "children");
-    assert_eq!(result["slots"][1]["reads"], json!([0, 1]));
+    assert_eq!(result["summary"]["children_branches"], 1);
+    assert_eq!(result["slots"][1]["kind"], "selector");
+    assert_eq!(result["slots"][1]["reads"], json!([0]));
+    assert_eq!(result["slots"][2]["reads"], json!([1]));
 
     let bad = compile("[glui.row([]) |> glui.style([s.p(m.units)])]");
     assert_eq!(bad["summary"]["root_fragment"], true);
@@ -1757,7 +1843,7 @@ pub fn view(m: Model) {
     assert_eq!(
         result["summary"],
         json!({"sites":21, "static_elements":13, "fragments":7, "slots":13,
-        "fragment_sites":7, "subtemplates":2, "branches":1,
+        "fragment_sites":7, "subtemplates":2, "branches":1, "children_branches":0,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
         "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0, "derived_slots":0})
     );

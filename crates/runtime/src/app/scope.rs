@@ -35,7 +35,7 @@ impl SiteRef {
 
 #[derive(Default)]
 pub(super) struct CompiledScope {
-    owner: Option<SiteRef>,
+    pub(super) owner: Option<SiteRef>,
     subtree_end: Vec<usize>,
     // Global preorder, including inactive arms, followed by a sentinel. Unlike
     // node offsets these positions distinguish even adjacent empty sites.

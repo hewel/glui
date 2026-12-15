@@ -13,6 +13,46 @@ pub(super) struct Reads<'a> {
     pub whole: Option<Reason<'a>>,
 }
 
+impl<'a> Reads<'a> {
+    // In a standalone SDK keyed_list([model], key, render) fragment the
+    // singleton is only observed through those two callbacks. Require the
+    // entire emitted body, including capture-free closures, so no other
+    // model escape is lost. Unknown callback demands still widen to Whole.
+    pub(super) fn singleton_callbacks(
+        &mut self,
+        function: &Function,
+        expr: &'a crate::ast::TypedExpr,
+    ) {
+        let crate::ast::TypedExpr::Call { fun, .. } = expr else {
+            return;
+        };
+        if !matches!(
+            super::super::view::callee(fun),
+            Some(("glui", "keyed_list" | "keyed_list_by"))
+        ) {
+            return;
+        }
+        let [
+            Op::List(items, values, None),
+            Op::Closure(key, key_id, a),
+            Op::Closure(render, render_id, b),
+            Op::TailCall(_, args),
+        ] = function.code.as_slice()
+        else {
+            return;
+        };
+        if values == &[0]
+            && a.is_empty()
+            && b.is_empty()
+            && args == &[*items, *key, *render]
+            && let Some(reason) = self.whole.take()
+        {
+            self.calls.push((*key_id, 0, reason));
+            self.calls.push((*render_id, 0, reason));
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 enum ParamRead {
     #[default]
