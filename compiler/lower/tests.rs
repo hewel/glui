@@ -464,6 +464,8 @@ pub fn role(n, s) { attr(n, "role", s) }
 pub fn id(n, s) { attr(n, "id", s) }
 pub fn label(n, s) { attr(n, "label", s) }
 pub fn disabled(n, b) { attr(n, "disabled", case b { True -> "true" False -> "false" }) }
+pub fn prevent_close(n, b) { attr(n, "prevent_close", case b { True -> "true" False -> "false" }) }
+pub fn a11y_live(n, s) { attr(n, "a11y_live", s) }
 pub fn listen(n, event, capture, cb) { Handle(n, event, capture, cb) }
 pub fn on(n, event, cb) { listen(n, event, False, fn(data) { #(cb(data), False) }) }
 "#;
@@ -577,30 +579,88 @@ pub fn view(m: Model) {
     let dynamic = module(
         "example",
         r#"import glui
-pub fn view(m: #(String, Bool)) {
+pub type Model {
+  Model(busy: Bool, title: String, dirty: Bool, live: String, event: String, cap: Bool, doc_id: String, arbitrary_key: String)
+}
+pub fn view(m: Model) {
+  let key = case m.busy { True -> "disabled" False -> "selected" }
   glui.Column([
-    glui.Text("a") |> glui.attr(m.0, "x"),
-    glui.Text("b") |> glui.role(m.0),
-    glui.Text("c") |> glui.on(m.0, fn(_) { 1 }),
-    glui.Text("d") |> glui.listen("click", m.1, fn(_) { #(1, False) }),
+    glui.Text("a") |> glui.disabled(m.busy) |> glui.label(m.title)
+      |> glui.prevent_close(m.dirty) |> glui.a11y_live(m.live),
+    glui.Text("b") |> glui.attr(key, "true"),
+    glui.Text("c") |> glui.listen(m.event, m.cap, fn(_) { #(1, False) }),
+    glui.Text("d") |> glui.on(m.event, fn(_) { 1 }),
+    glui.Text("e") |> glui.id(m.doc_id),
+    glui.Text("f") |> glui.attr(m.arbitrary_key, "x"),
+    glui.Text("g") |> glui.Decorated(glui.Attribute(m.arbitrary_key, m.title))
+      |> glui.id(m.doc_id) |> glui.id("stable"),
+    glui.Text("h") |> glui.id("inner") |> glui.attr(case m.busy { True -> "id" False -> "label" }, m.title),
   ])
 }"#,
         vec![("glui", "glui", ui)],
     );
-    let (template, _) = View::analyze(
-        &dynamic,
-        find_function(&dynamic, "view").unwrap(),
-        false,
-        &[&dynamic, &sdk],
+    let modules = [&dynamic, &sdk];
+    let view = find_function(&dynamic, "view").unwrap();
+    let mut report = Report::default();
+    let (template, tasks) = View::analyze(&dynamic, view, false, &modules)
+        .unwrap()
+        .emit(Some(&mut report));
+    let (_, slots) = emit_jobs(
+        Worklist::new(&modules),
+        view,
+        &tasks,
+        Projection::Total,
+        &mut &dynamic,
+        Some(&mut report),
     )
-    .unwrap()
-    .emit(None);
-    assert_eq!(template.sites.len(), 5);
-    assert!(
-        template.sites[1..]
-            .iter()
-            .all(|s| matches!(s.content, Content::Fragment { .. }))
-    );
+    .unwrap();
+    let result = report.json(&dynamic, &template, &slots);
+    let modifiers = |i: usize| {
+        let Content::Element { modifiers, .. } = &template.sites[i].content else {
+            panic!("fragment at {i}")
+        };
+        modifiers.as_slice()
+    };
+    for (i, key) in ["disabled", "label", "prevent_close", "a11y_live"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            modifiers(1)[i],
+            Modifier::Attr(AttrSource::Fixed {
+                key: (*key).into(),
+                value: i
+            })
+        );
+        assert_eq!(result["slots"][i]["reads"], json!([i]));
+    }
+    assert_eq!(modifiers(2), [Modifier::Attr(AttrSource::Dynamic(4))]);
+    assert_eq!(result["slots"][4]["reads"], json!([0]));
+    for (site, slot) in [(3, 5), (4, 6)] {
+        assert_eq!(
+            modifiers(site),
+            [Modifier::Handler(HandlerSource::Dynamic(slot))]
+        );
+    }
+    assert_eq!(result["slots"][5]["reads"], json!([4, 5]));
+    assert_eq!(result["slots"][6]["reads"], json!([4]));
+    for site in [5, 6, 8] {
+        assert!(matches!(
+            template.sites[site].content,
+            Content::Fragment { .. }
+        ));
+    }
+    assert!(matches!(
+        modifiers(7),
+        [
+            Modifier::Attr(AttrSource::Dynamic(_)),
+            Modifier::Attr(AttrSource::Fixed { .. }),
+            Modifier::Attr(AttrSource::Static { .. })
+        ]
+    ));
+    assert_eq!(result["slots"][9]["reads"], json!([1, 7]));
+    assert_eq!(result["summary"]["dynamic_attr_slots"], 7);
+    assert_eq!(result["summary"]["handler_slots"], 2);
 }
 
 #[test]
@@ -902,7 +962,8 @@ pub fn view(m: Model) {
     assert_eq!(
         result["summary"],
         json!({"sites":13, "static_elements":4, "fragments":9, "slots":12,
-        "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false})
+        "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
+        "dynamic_attr_slots":0, "handler_slots":0})
     );
 }
 

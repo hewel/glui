@@ -217,6 +217,18 @@ impl Default for Attributes {
 }
 
 impl Attributes {
+    pub(super) fn content_changed(&self, other: &Self) -> bool {
+        self.spans != other.spans
+            || self.image != other.image
+            || self.canvas != other.canvas
+            || self.font != other.font
+            || self.direction != other.direction
+            || self.locale != other.locale
+            || self.contrast != other.contrast
+            || self.mode != other.mode
+            || self.a11y_private != other.a11y_private
+    }
+
     pub(super) fn set(&mut self, key: &str, value: &str, budget: &mut Budget) -> Result<()> {
         budget.charge_attribute_work(value.len())?;
         let mut replace = |target: &mut String, prefix: &str| -> Result<()> {

@@ -1,12 +1,12 @@
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{
-    Kind,
+    AttrSource, HandlerSource, Kind, Modifier, Template,
     abi::{Attribute, ViewTag},
 };
 use glui_vm::Value;
 
 use super::{
-    Attributes, Identity, Node, NodeId, Style,
+    Attributes, Identity, Node, NodeId, Style, Target,
     budget::Budget,
     paint,
     style::{StyleLayer, apply_styles},
@@ -91,6 +91,108 @@ pub(super) fn element_slots(
     Ok(())
 }
 
+/// A clean label is already retained as text; all other bindings are VM values.
+pub(super) fn element(
+    template: &Template,
+    site: usize,
+    old: Option<&Node>,
+    budget: &mut Budget,
+    mut bind: impl FnMut(usize, Target) -> Result<Option<Value>>,
+) -> Result<Content> {
+    let spec = &template.sites[site];
+    let glui_bytecode::Content::Element {
+        kind,
+        style,
+        text,
+        placeholder,
+        binding,
+        click,
+        input,
+        modifiers,
+    } = &spec.content
+    else {
+        unreachable!()
+    };
+    let mut composer = Composer::new(budget)?;
+    let label = if let Some(slot) = *binding {
+        ensure!(
+            !matches!(kind, Kind::Column | Kind::Row),
+            "container with text binding"
+        );
+        bind(slot, Target::Label(site))?
+    } else {
+        None
+    };
+    let text = label
+        .as_ref()
+        .map(Value::text)
+        .transpose()?
+        .unwrap_or_else(|| old.map_or(text.as_str(), |node| &node.text));
+    let input = input
+        .map(|s| bind(s, Target::Input(site)))
+        .transpose()?
+        .flatten();
+    let mut submit = click
+        .map(|s| bind(s, Target::Click(site)))
+        .transpose()?
+        .flatten();
+    if *kind != Kind::Input
+        && let Some(message) = submit.take()
+    {
+        composer.on_click(message)?;
+    }
+    let style = template.styles.get(*style).context("invalid style index")?;
+    composer.style(StyleLayer::Static(style));
+    let mut index = 0;
+    let mut dynamic = |slot| {
+        let value = bind(slot, Target::Modifier { site, index })?;
+        index += 1;
+        value.context("missing modifier value")
+    };
+    for modifier in modifiers {
+        match modifier {
+            Modifier::Attr(AttrSource::Static { key, value }) => {
+                composer.attribute(key, value, budget)?
+            }
+            Modifier::Attr(AttrSource::Fixed { key, value }) => {
+                composer.attribute(key, dynamic(*value)?.text()?, budget)?
+            }
+            Modifier::Attr(AttrSource::Dynamic(slot)) => {
+                composer.decorated(&dynamic(*slot)?, budget)?
+            }
+            Modifier::Handler(HandlerSource::Fixed {
+                name,
+                capture,
+                callback,
+            }) => {
+                composer.handle(Ok(name), *capture, &dynamic(*callback)?, budget)?;
+            }
+            Modifier::Handler(HandlerSource::Dynamic(slot)) => {
+                let Value::Variant(tuple) = dynamic(*slot)? else {
+                    bail!("expected handler tuple")
+                };
+                ensure!(
+                    tuple.tag == glui_bytecode::abi::TUPLE && tuple.fields.len() == 3,
+                    "invalid handler tuple"
+                );
+                composer.decoded_handle(&tuple.fields, budget)?;
+            }
+            Modifier::Style(_) => unreachable!("unsupported modifiers rejected before evaluation"),
+        }
+    }
+    composer.finish(
+        *kind,
+        spec.parent.is_some(),
+        Body::Element {
+            text,
+            placeholder,
+            input,
+            submit,
+        },
+        budget,
+    )
+}
+
 impl<'a> Composer<'a> {
     pub fn new(budget: &mut Budget) -> Result<Self> {
         budget.charge_nodes(1)?;
@@ -123,10 +225,10 @@ impl<'a> Composer<'a> {
     }
 
     fn decoded_handle(&mut self, fields: &[Value], budget: &mut Budget) -> Result<()> {
-        let Value::Bool(capture) = fields[2] else {
+        let Value::Bool(capture) = fields[1] else {
             bail!("expected capture flag")
         };
-        self.handle(fields[1].text(), capture, &fields[3], budget)
+        self.handle(fields[0].text(), capture, &fields[2], budget)
     }
 
     pub fn on_click(&mut self, message: Value) -> Result<()> {
@@ -158,7 +260,7 @@ impl<'a> Composer<'a> {
         {
             for &(tag, fields) in decorations.iter().rev() {
                 if tag == ViewTag::Handle {
-                    self.decoded_handle(fields, budget)?;
+                    self.decoded_handle(&fields[1..], budget)?;
                 } else {
                     self.decorated(&fields[1], budget)?;
                 }

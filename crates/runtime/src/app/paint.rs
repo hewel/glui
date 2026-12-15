@@ -298,6 +298,17 @@ impl Painter {
         }
     }
 
+    pub(super) fn clear_blocked(&mut self, scene: &Scene) {
+        let enabled = |id: &NodeId| !scene.blocked(*id);
+        self.interaction.focused = self.interaction.focused.filter(enabled);
+        self.interaction.hovered = self.interaction.hovered.filter(enabled);
+        self.interaction.active = self.interaction.active.filter(enabled);
+        self.selection = self.selection.filter(|(id, ..)| enabled(id));
+        if self.preedit.as_ref().is_some_and(|p| !enabled(&p.id)) {
+            self.clear_preedit();
+        }
+    }
+
     pub(super) fn structure_changed(&mut self, scene: &Scene) {
         // sync_tree drops unmounted PaintedNodes (including scroll offsets)
         // on the next layout. Input can consult composition before that pass.

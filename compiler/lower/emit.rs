@@ -85,7 +85,36 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 }
                 *error_module = slot.module;
                 self.frame.set_source(slot.module);
-                self.return_expr(slot.expr)
+                use super::super::view::Output;
+                use glui_bytecode::abi::{Attribute, TUPLE};
+                let span = slot.expr.location();
+                let (tag, fields) = match slot.output {
+                    Output::Value => return self.return_expr(slot.expr),
+                    Output::Flag => {
+                        let flag = self.read(slot.expr)?;
+                        let branch = self.check_tag(flag, 1, span)?;
+                        let yes = self.emit(span, |dst| Op::Text(dst, "true".into()))?;
+                        self.frame.push(span, Op::Return(yes));
+                        self.patch_failures(&[branch], span)?;
+                        let no = self.emit(span, |dst| Op::Text(dst, "false".into()))?;
+                        self.frame.push(span, Op::Return(no));
+                        return Ok(());
+                    }
+                    Output::Attribute(value) => (
+                        Attribute::Attribute as u16,
+                        vec![self.read(slot.expr)?, self.read(value)?],
+                    ),
+                    Output::Handler(capture, callback) => (
+                        TUPLE,
+                        vec![
+                            self.read(slot.expr)?,
+                            self.read(capture)?,
+                            self.read(callback)?,
+                        ],
+                    ),
+                };
+                let result = self.emit(span, |dst| Op::MakeVariant(dst, tag, fields))?;
+                self.return_value(Operand::Register(result), span)
             }
         }
     }

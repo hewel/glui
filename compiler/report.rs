@@ -89,6 +89,8 @@ impl<'a> Report<'a> {
         let mut fields = 0;
         let mut whole = 0;
         let mut root_fragment = false;
+        let mut dynamic_attr_slots = 0;
+        let mut handler_slots = 0;
         let mut fallbacks = Vec::new();
         let mut details = Vec::with_capacity(slots.len());
         for (slot, binding) in self.bindings.into_iter().enumerate() {
@@ -111,7 +113,14 @@ impl<'a> Report<'a> {
                 TaskKind::Label => ("label", None),
                 TaskKind::Input => ("input", None),
                 TaskKind::Click => ("click", None),
-                TaskKind::Handler => ("handler", None),
+                TaskKind::Attr => {
+                    dynamic_attr_slots += 1;
+                    ("attr", None)
+                }
+                TaskKind::Handler => {
+                    handler_slots += 1;
+                    ("handler", None)
+                }
                 TaskKind::Fragment(fallback) => ("fragment", Some(fallback)),
             };
             if let Some(fallback) = fallback {
@@ -153,6 +162,7 @@ impl<'a> Report<'a> {
                 "sites": sites, "static_elements": sites - fragments, "fragments": fragments,
                 "slots": slots.len(), "constant_slots": constant, "field_slots": fields,
                 "whole_model_slots": whole, "root_fragment": root_fragment,
+                "dynamic_attr_slots": dynamic_attr_slots, "handler_slots": handler_slots,
             },
         });
         report["fallbacks"] = Value::Array(fallbacks);

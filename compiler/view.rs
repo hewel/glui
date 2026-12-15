@@ -63,6 +63,15 @@ pub(super) struct ScopedSlot<'a> {
     // Also the report anchor when the entire body supplies the value.
     pub expr: &'a Expr,
     pub env: ScopeEnv<'a>,
+    pub output: Output<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Output<'a> {
+    Value,
+    Flag,
+    Attribute(&'a Expr),
+    Handler(&'a Expr, &'a Expr),
 }
 
 type TaskId = usize;
@@ -80,6 +89,7 @@ pub(super) enum TaskKind<'a> {
     Label,
     Input,
     Click,
+    Attr,
     Handler,
     Fragment(Fallback<'a>),
 }
@@ -327,12 +337,16 @@ struct Layers<'a> {
     styles: Vec<(usize, &'a Expr)>,
     modifiers: Vec<Layer<'a>>,
     has_click: bool,
+    static_id: bool,
 }
 
 enum Layer<'a> {
     Click(usize, &'a Expr),
     Attribute(String, String),
+    Fixed(usize, String, &'a Expr, Output<'a>),
+    Dynamic(usize, &'a Expr, &'a Expr),
     Handler(usize, String, bool, &'a Expr),
+    DynamicHandler(usize, &'a Expr, &'a Expr, &'a Expr),
 }
 
 impl<'a> Layers<'a> {
@@ -348,6 +362,26 @@ impl<'a> Layers<'a> {
             Static::Bool(value) => Some(value),
             _ => None,
         };
+        // Peeling proceeds outside-in: an already seen literal id dominates
+        // every inner write, but no other dynamic key may change identity.
+        let fixed = |key: String, value: &'a CallArg<Expr>, output| {
+            if let Some(value) = text(value) {
+                Some(Layer::Attribute(key, value))
+            } else if key != "id" || self.static_id {
+                Some(Layer::Fixed(scope, key, &value.value, output))
+            } else {
+                None
+            }
+        };
+        let attribute = |key: &'a CallArg<Expr>, value: &'a CallArg<Expr>| {
+            if let Some(key) = text(key) {
+                fixed(key, value, Output::Value)
+            } else if self.static_id || frame.non_id(&key.value) {
+                Some(Layer::Dynamic(scope, &key.value, &value.value))
+            } else {
+                None
+            }
+        };
         let layer = match (name, args) {
             ("style" | "Styled", [styles]) => {
                 self.styles.push((scope, &styles.value));
@@ -358,17 +392,28 @@ impl<'a> Layers<'a> {
                 Layer::Click(scope, &message.value)
             }
             ("listen" | "Handle", [event, capture, callback]) => {
-                Layer::Handler(scope, text(event)?, flag(capture)?, &callback.value)
+                match (text(event), flag(capture)) {
+                    (Some(name), Some(capture)) => {
+                        Layer::Handler(scope, name, capture, &callback.value)
+                    }
+                    _ => {
+                        Layer::DynamicHandler(scope, &event.value, &capture.value, &callback.value)
+                    }
+                }
             }
             ("Decorated", [attr]) => {
-                let Static::Attribute(key, value) = frame.evaluate(&attr.value)? else {
-                    return None;
-                };
-                Layer::Attribute(key.to_string(), value.to_string())
+                if let Some(("glui", "Attribute", [key, value])) = call(&attr.value) {
+                    attribute(key, value)?
+                } else {
+                    let Static::Attribute(key, value) = frame.evaluate(&attr.value)? else {
+                        return None;
+                    };
+                    Layer::Attribute(key.to_string(), value.to_string())
+                }
             }
-            ("attr", [key, value]) => Layer::Attribute(text(key)?, text(value)?),
+            ("attr", [key, value]) => attribute(key, value)?,
             ("id" | "role" | "label" | "mode" | "scope" | "a11y_live", [value]) => {
-                Layer::Attribute(name.to_owned(), text(value)?)
+                fixed(name.to_owned(), value, Output::Value)?
             }
             ("tab_index", [value]) => Layer::Attribute(
                 name.to_owned(),
@@ -378,9 +423,13 @@ impl<'a> Layers<'a> {
                 "selectable" | "a11y_atomic" | "disabled" | "checked" | "selected" | "invalid"
                 | "focus" | "modal" | "prevent_close",
                 [value],
-            ) => Layer::Attribute(name.to_owned(), flag(value)?.to_string()),
+            ) => match flag(value) {
+                Some(flag) => Layer::Attribute(name.to_owned(), flag.to_string()),
+                None => Layer::Fixed(scope, name.to_owned(), &value.value, Output::Flag),
+            },
             _ => return None,
         };
+        self.static_id |= matches!(&layer, Layer::Attribute(key, _) if key == "id");
         self.modifiers.push(layer);
         Some(())
     }
@@ -419,6 +468,7 @@ impl<'m, 'a> View<'m, 'a> {
                 module,
                 expr: root,
                 env: ScopeEnv::Body(body),
+                output: Output::Value,
             };
             view.push_fragment(
                 None,
@@ -491,17 +541,32 @@ impl<'m, 'a> View<'m, 'a> {
     }
 
     fn slot(&mut self, scope: usize, expr: &'a Expr) -> ScopedSlot<'a> {
+        self.output_slot(scope, expr, Output::Value)
+    }
+
+    fn output_slot(&mut self, scope: usize, expr: &'a Expr, output: Output<'a>) -> ScopedSlot<'a> {
+        let extra = match output {
+            Output::Value | Output::Flag => [None, None],
+            Output::Attribute(value) => [Some(value), None],
+            Output::Handler(capture, callback) => [Some(capture), Some(callback)],
+        };
+        let expressions = std::iter::once(expr).chain(extra.into_iter().flatten());
         let mut frames = Vec::new();
         if scope != 0 || !self.scopes[scope].bindings.is_empty() {
             let mut uses = Uses::default();
-            uses.visit_typed_expr(expr);
+            for expr in expressions.clone() {
+                uses.visit_typed_expr(expr);
+            }
             self.dependencies(scope, uses, &mut frames);
         }
-        self.barrier(scope, expr);
+        for expr in expressions {
+            self.barrier(scope, expr);
+        }
         ScopedSlot {
             module: self.scopes[scope].module,
             expr,
             env: ScopeEnv::ScopedExpr(frames),
+            output,
         }
     }
 
@@ -723,16 +788,39 @@ impl<'m, 'a> View<'m, 'a> {
             return false;
         }
 
+        // Constructing a constructor reference (e.g. an input's Edit callback)
+        // cannot trap. It may move past a strict argument, but must not fan out
+        // into distinct closures in different slots.
+        let movable = |p: &Parameter<'_>| match p.value.expr {
+            Expr::Var { constructor, .. } => {
+                matches!(constructor.variant, ValueConstructorVariant::Record { .. })
+            }
+            Expr::ModuleSelect { constructor, .. } => {
+                matches!(constructor, ModuleValueConstructor::Record { .. })
+            }
+            _ => false,
+        };
         // In slot execution order, each strict RHS must occur exactly once,
         // left-to-right, before any potentially failing work in this body.
         let mut expected = frame
             .params
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.strict)
+            .filter(|(_, p)| p.strict && !movable(p))
             .map(|(i, _)| i);
+        let mut moved = Vec::new();
         for &(owner, event) in &self.order[mark..] {
-            if owner == id && event != expected.next() {
+            if owner != id {
+                continue;
+            }
+            if let Some(i) = event
+                && frame.params.get(i).is_some_and(movable)
+            {
+                if moved.contains(&i) {
+                    return false;
+                }
+                moved.push(i);
+            } else if event != expected.next() {
                 return false;
             }
         }
@@ -961,6 +1049,21 @@ impl<'m, 'a> View<'m, 'a> {
                 Layer::Attribute(key, value) => {
                     modifiers.push(Modifier::Attr(AttrSource::Static { key, value }));
                 }
+                Layer::Fixed(frame, key, expr, output) => {
+                    let slot = self.output_slot(frame, expr, output);
+                    let value = self.schedule(index, slot, TaskKind::Attr);
+                    modifiers.push(Modifier::Attr(AttrSource::Fixed { key, value }));
+                }
+                Layer::Dynamic(frame, key, value) => {
+                    let slot = self.output_slot(frame, key, Output::Attribute(value));
+                    let id = self.schedule(index, slot, TaskKind::Attr);
+                    modifiers.push(Modifier::Attr(AttrSource::Dynamic(id)));
+                }
+                Layer::DynamicHandler(frame, name, capture, callback) => {
+                    let slot = self.output_slot(frame, name, Output::Handler(capture, callback));
+                    let id = self.schedule(index, slot, TaskKind::Handler);
+                    modifiers.push(Modifier::Handler(HandlerSource::Dynamic(id)));
+                }
                 Layer::Handler(frame, name, capture, expr) => {
                     let callback = self.bind(index, frame, expr, TaskKind::Handler);
                     modifiers.push(Modifier::Handler(HandlerSource::Fixed {
@@ -1139,6 +1242,34 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         }
     }
 
+    fn non_id(&self, expr: &Expr) -> bool {
+        fn literals(expr: &Expr) -> bool {
+            match expr {
+                Expr::String { value, .. } => convert_string_escape_chars(value) != "id",
+                Expr::Case { clauses, .. } => {
+                    !clauses.is_empty() && clauses.iter().all(|c| literals(&c.then))
+                }
+                _ => false,
+            }
+        }
+        let expr = if let Some(id) = local(expr) {
+            let Some(binding) = self.bindings.iter().find(|b| {
+                matches!(&b.assignment.pattern, Pattern::Variable { location, .. } if *location == id)
+            }) else { return false };
+            &binding.assignment.value
+        } else {
+            expr
+        };
+        if let Some((module, name, _)) = call(expr)
+            && let Some((_, f)) = self.functions.get(&(module, name))
+            && f.body_start.is_some()
+            && let [TypedStatement::Expression(body)] = f.body.as_slice()
+        {
+            return literals(body);
+        }
+        literals(expr)
+    }
+
     // Only called on the straight-line prefix: all visible locals are the
     // view argument or earlier proven lets. Keep anonymous functions intact
     // in the body: even an alias could fan out and duplicate their identity.
@@ -1166,7 +1297,21 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             | Expr::TupleIndex { tuple: record, .. } => {
                 self.projectable(record.type_()) && self.total(record)
             }
-            Expr::Case { .. } => self.evaluate(expr).is_some(),
+            Expr::Case {
+                subjects, clauses, ..
+            } => {
+                self.evaluate(expr).is_some()
+                    || (subjects.iter().all(|s| self.total(s))
+                        && clauses.iter().all(|c| {
+                            c.guard.is_none()
+                                && matches!(c.then, Expr::String { .. })
+                                && c.patterns().flatten().all(|p| match p {
+                                    Pattern::Discard { .. } | Pattern::String { .. } => true,
+                                    Pattern::Constructor { arguments, .. } => arguments.is_empty(),
+                                    _ => false,
+                                })
+                        }))
+            }
             Expr::Tuple { elements, .. } => elements.iter().all(|e| self.total(e)),
             Expr::List { elements, tail, .. } => {
                 elements.iter().all(|e| self.total(e))

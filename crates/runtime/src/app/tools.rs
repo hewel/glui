@@ -210,7 +210,9 @@ impl App {
         t.damage.clear();
         if t.regions {
             for slot in &self.deps.dirty {
-                let (Target::Label(site) | Target::Fragment(site)) = self.targets[*slot] else {
+                let (Target::Label(site) | Target::Fragment(site) | Target::Modifier { site, .. }) =
+                    self.targets[*slot]
+                else {
                     continue;
                 };
                 t.damage.push(self.scene.nodes[self.scene.offsets[site]].id);

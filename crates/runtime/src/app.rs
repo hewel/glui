@@ -7,10 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use glui_bytecode::{
-    AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Package, Program, SlotKind,
-    Template,
-};
+use glui_bytecode::{Content, FragmentShape, Kind, Modifier, Package, Program, SlotKind, Template};
 use glui_vm::{Value, Vm};
 
 mod access;
@@ -55,6 +52,8 @@ struct Scene {
     index: HashMap<NodeId, usize>,
     // Preorder offset of each compiled site, followed by a sentinel.
     offsets: Vec<usize>,
+    // Travels with the scene through DevTools playback. Only dynamic sites allocate.
+    modifiers: HashMap<usize, Vec<Value>>,
     modal: Option<usize>,
     has_anchors: bool,
 }
@@ -204,6 +203,18 @@ enum Target {
     Fragment(usize),
 }
 
+impl Target {
+    fn site(self) -> usize {
+        match self {
+            Self::Label(site)
+            | Self::Click(site)
+            | Self::Input(site)
+            | Self::Modifier { site, .. }
+            | Self::Fragment(site) => site,
+        }
+    }
+}
+
 enum Mount {
     Startup(Option<Value>),
     Replay,
@@ -223,7 +234,7 @@ enum Change {
     Label(usize, Value),
     Click(usize, Value),
     Input(usize, Value),
-    Modifier(usize, usize, Value),
+    Element(usize, Box<Node>),
     Fragment(usize, Fragment),
 }
 
@@ -263,7 +274,7 @@ struct App {
     deps: Dependencies,
     targets: Vec<Target>,
     next_id: NodeId,
-    evaluated: Vec<Value>,
+    evaluated: Vec<(usize, Value)>,
     pending: Vec<Change>,
     startup: Option<Vec<effects::Prepared>>,
     scene: Scene,
@@ -572,8 +583,7 @@ impl App {
                     ensure!(
                         modifiers.iter().all(|modifier| matches!(
                             modifier,
-                            Modifier::Attr(AttrSource::Static { .. })
-                                | Modifier::Handler(HandlerSource::Fixed { .. })
+                            Modifier::Attr(_) | Modifier::Handler(_)
                         )),
                         "unsupported GLUI v5 feature: element modifiers"
                     );
@@ -638,70 +648,22 @@ impl App {
                     .with_context(|| format!("duplicate binding {slot}"))
             };
             match &spec.content {
-                Content::Element {
-                    kind,
-                    style,
-                    text,
-                    placeholder,
-                    binding,
-                    click,
-                    input,
-                    modifiers,
-                } => {
-                    let kind = *kind;
-                    let mut composer = compose::Composer::new(&mut budget)?;
-                    let container = matches!(kind, Kind::Column | Kind::Row);
-                    if container {
+                Content::Element { kind, .. } => {
+                    if matches!(kind, Kind::Column | Kind::Row) {
                         open.push(site);
                     }
-                    let label = if let Some(slot) = *binding {
-                        ensure!(!container, "container with text binding");
-                        Some(bind(slot, Target::Label(site))?)
-                    } else {
-                        None
-                    };
-                    let text = label.as_ref().map(Value::text).transpose()?.unwrap_or(text);
-                    let input = input.map(|s| bind(s, Target::Input(site))).transpose()?;
-                    let mut submit = None;
-                    if let Some(slot) = *click {
-                        let value = bind(slot, Target::Click(site))?;
-                        if kind == Kind::Input {
-                            submit = Some(value);
-                        } else {
-                            composer.on_click(value)?;
-                        }
-                    }
-                    let style = template.styles.get(*style).context("invalid style index")?;
-                    composer.style(style::StyleLayer::Static(style));
-                    let mut index = 0;
-                    for modifier in modifiers {
-                        match modifier {
-                            Modifier::Attr(AttrSource::Static { key, value }) => {
-                                composer.attribute(key, value, &mut budget)?;
+                    let mut cache = Vec::new();
+                    let content =
+                        compose::element(template, site, None, &mut budget, |slot, target| {
+                            let value = bind(slot, target)?;
+                            if matches!(target, Target::Modifier { .. }) {
+                                cache.push(value.clone());
                             }
-                            Modifier::Handler(HandlerSource::Fixed {
-                                name,
-                                capture,
-                                callback,
-                            }) => {
-                                let cb = bind(*callback, Target::Modifier { site, index })?;
-                                composer.handle(Ok(name), *capture, &cb, &mut budget)?;
-                                index += 1;
-                            }
-                            _ => unreachable!("unsupported modifiers rejected before evaluation"),
-                        }
+                            Ok(Some(value))
+                        })?;
+                    if !cache.is_empty() {
+                        scene.modifiers.insert(site, cache);
                     }
-                    let content = composer.finish(
-                        kind,
-                        parent.is_some(),
-                        compose::Body::Element {
-                            text,
-                            placeholder,
-                            input,
-                            submit,
-                        },
-                        &mut budget,
-                    )?;
                     scene
                         .nodes
                         .push(content.node(next_id, Identity::Root, parent));
@@ -869,7 +831,7 @@ impl App {
                 .vm
                 .call(function, &[next])
                 .with_context(|| format!("refreshing slot {slot}"))?;
-            self.evaluated.push(value);
+            self.evaluated.push((slot, value));
         }
         let subscriptions = if live {
             self.evaluate_subscriptions(next)?
@@ -889,56 +851,100 @@ impl App {
         // two slots without exceeding the limit in the finished scene.
         let mut count = self.scene.nodes.len();
         let mut bytes = self.scene.bytes;
-        for &slot in &self.deps.dirty {
-            match self.targets[slot] {
-                Target::Fragment(site) => {
-                    let nodes = &self.scene.nodes[self.scene.range(site)];
-                    count -= nodes.len();
-                    bytes -= fragment::retained_size(nodes);
+        // Slots execute in source order, which can interleave parents and children.
+        // Group only after evaluation, keeping the slot order within each site.
+        let targets = &self.targets;
+        if !self.scene.modifiers.is_empty() {
+            self.evaluated
+                .sort_unstable_by_key(|&(slot, _)| (targets[slot].site(), slot));
+        }
+        let same_site =
+            |a: &(usize, Value), b: &(usize, Value)| targets[a.0].site() == targets[b.0].site();
+        for group in self.evaluated.chunk_by(same_site) {
+            let site = targets[group[0].0].site();
+            if self.scene.modifiers.contains_key(&site) {
+                count -= 1;
+                bytes -= budget::retained_bytes(&self.scene.nodes[self.scene.offsets[site]]);
+                continue;
+            }
+            for &(slot, _) in group {
+                match targets[slot] {
+                    Target::Fragment(site) => {
+                        let nodes = &self.scene.nodes[self.scene.range(site)];
+                        count -= nodes.len();
+                        bytes -= fragment::retained_size(nodes);
+                    }
+                    Target::Label(site) => {
+                        bytes -= self.scene.nodes[self.scene.offsets[site]].text.len()
+                    }
+                    _ => (),
                 }
-                Target::Label(site) => {
-                    bytes -= self.scene.nodes[self.scene.offsets[site]].text.len()
-                }
-                _ => (),
             }
         }
         let mut budget = budget::Budget::new(count, bytes)?;
         budget.profile = profile.clone();
-        for (&slot, value) in self.deps.dirty.iter().zip(self.evaluated.drain(..)) {
-            self.pending.push(match self.targets[slot] {
-                Target::Label(site) => {
-                    let node = &self.scene.nodes[self.scene.offsets[site]];
-                    let text = value.text()?;
-                    compose::validate_text(node.kind, text, &node.attrs)?;
-                    budget.charge_bytes(text.len())?;
-                    Change::Label(site, value)
-                }
-                Target::Click(site) => Change::Click(site, value),
-                Target::Modifier { site, index } => {
-                    // The name and handler capacity remain charged from mount.
-                    Attributes::validate_callback(&value)?;
-                    Change::Modifier(site, index, value)
-                }
-                Target::Input(site) => {
-                    compose::validate_input(Some(&value))?;
-                    Change::Input(site, value)
-                }
-                Target::Fragment(site) => {
-                    let _fragment = budget.profile.enter(Stage::Fragment);
-                    let range = self.scene.range(site);
-                    let parent = self.scene.nodes[range.start].parent;
-                    let fragment = Fragment::plan(
-                        &mut self.vm,
-                        &mut next_id,
-                        &self.scene.nodes,
-                        range,
-                        parent,
-                        &value,
-                        &mut budget,
-                    )?;
-                    Change::Fragment(site, fragment)
-                }
-            });
+        for group in self.evaluated.chunk_by(same_site) {
+            let site = targets[group[0].0].site();
+            if let Some(cache) = self.scene.modifiers.get(&site) {
+                let old = &self.scene.nodes[self.scene.offsets[site]];
+                let content = compose::element(
+                    &self.template,
+                    site,
+                    Some(old),
+                    &mut budget,
+                    |slot, target| {
+                        if let Ok(i) = group.binary_search_by_key(&slot, |v| v.0) {
+                            return Ok(Some(group[i].1.clone()));
+                        }
+                        Ok(match target {
+                            Target::Label(_) => None,
+                            Target::Input(_) => old.input.clone(),
+                            Target::Click(_) => old.click.clone(),
+                            Target::Modifier { index, .. } => Some(cache[index].clone()),
+                            Target::Fragment(_) => unreachable!(),
+                        })
+                    },
+                )?;
+                ensure!(
+                    old.attrs.id == content.attrs.id,
+                    "dynamic element id requires a fragment"
+                );
+                let node = content.node(old.id, Identity::Root, old.parent);
+                self.pending.push(Change::Element(site, Box::new(node)));
+                continue;
+            }
+            for (slot, value) in group {
+                self.pending.push(match targets[*slot] {
+                    Target::Label(site) => {
+                        let node = &self.scene.nodes[self.scene.offsets[site]];
+                        let text = value.text()?;
+                        compose::validate_text(node.kind, text, &node.attrs)?;
+                        budget.charge_bytes(text.len())?;
+                        Change::Label(site, value.clone())
+                    }
+                    Target::Click(site) => Change::Click(site, value.clone()),
+                    Target::Modifier { .. } => unreachable!("dynamic site grouped above"),
+                    Target::Input(site) => {
+                        compose::validate_input(Some(value))?;
+                        Change::Input(site, value.clone())
+                    }
+                    Target::Fragment(site) => {
+                        let _fragment = budget.profile.enter(Stage::Fragment);
+                        let range = self.scene.range(site);
+                        let parent = self.scene.nodes[range.start].parent;
+                        let fragment = Fragment::plan(
+                            &mut self.vm,
+                            &mut next_id,
+                            &self.scene.nodes,
+                            range,
+                            parent,
+                            value,
+                            &mut budget,
+                        )?;
+                        Change::Fragment(site, fragment)
+                    }
+                });
+            }
         }
         Ok(ScenePlan {
             next_id,
@@ -952,17 +958,23 @@ impl App {
         self.model = next;
         self.next_id = plan.next_id;
         self.scene.bytes = plan.bytes;
+        for (slot, value) in self.evaluated.drain(..) {
+            if let Target::Modifier { site, index } = self.targets[slot] {
+                self.scene.modifiers.get_mut(&site).unwrap()[index] = value;
+            }
+        }
         // A later fragment may use offsets from the old tree. Commit right-to-left.
         self.pending.sort_unstable_by_key(|change| {
             std::cmp::Reverse(match change {
                 Change::Label(site, _)
                 | Change::Click(site, _)
                 | Change::Input(site, _)
-                | Change::Modifier(site, _, _)
+                | Change::Element(site, _)
                 | Change::Fragment(site, _) => *site,
             })
         });
         let mut structural = false;
+        let mut interaction = false;
         for change in self.pending.drain(..) {
             if let Some(turn) = observer.turn() {
                 turn.observe_change(&change, &self.scene, &mut self.vm);
@@ -982,9 +994,18 @@ impl App {
                 Change::Input(site, change) => {
                     self.scene.nodes[self.scene.offsets[site]].input = Some(change)
                 }
-                Change::Modifier(site, index, callback) => {
+                Change::Element(site, candidate) => {
                     let node = &mut self.scene.nodes[self.scene.offsets[site]];
-                    node.attrs.handlers[index].callback = callback;
+                    let old = &node.attrs;
+                    let new = &candidate.attrs;
+                    structural |=
+                        old.modal != new.modal || old.anchor.is_some() != new.anchor.is_some();
+                    interaction |= old.disabled != new.disabled || old.anchor != new.anchor;
+                    let content = node.text != candidate.text || old.content_changed(new);
+                    if content || old != new {
+                        self.painter.mark_changed(node.id, content);
+                    }
+                    *node = *candidate;
                 }
                 Change::Fragment(site, tree) => {
                     structural |= tree.commit(site, &mut self.scene, &mut self.painter)
@@ -994,6 +1015,9 @@ impl App {
         if structural {
             self.scene.reindex();
             self.painter.structure_changed(&self.scene);
+        }
+        if structural || interaction {
+            self.painter.clear_blocked(&self.scene);
             for state in [&mut self.hovered, &mut self.focused, &mut self.pressed] {
                 if state.is_some_and(|id| self.scene.blocked(id)) {
                     *state = None;

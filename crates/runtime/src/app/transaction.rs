@@ -1,5 +1,8 @@
 use super::*;
-use glui_bytecode::{Function, Op, Site, Slot, ViewTag, abi::Subscription};
+use glui_bytecode::{
+    AttrSource, Function, HandlerSource, Op, Site, Slot, ViewTag,
+    abi::{Attribute, Subscription, TUPLE},
+};
 
 fn variant(tag: u16, fields: Vec<Value>) -> Value {
     Value::variant(tag, fields).unwrap()
@@ -22,6 +25,271 @@ fn model(tag: u16, first: Value, second: Value, subscriptions: Value) -> Value {
 
 fn none() -> Value {
     variant(0, vec![])
+}
+
+fn fixed(key: &str, value: usize) -> Modifier {
+    Modifier::Attr(AttrSource::Fixed {
+        key: key.into(),
+        value,
+    })
+}
+
+fn attr(key: &str, value: &str) -> Value {
+    variant(
+        Attribute::Attribute as u16,
+        vec![Value::string(key), Value::string(value)],
+    )
+}
+
+fn element(parent: usize, kind: Kind, modifiers: Vec<Modifier>) -> Site {
+    Site {
+        parent: Some(parent),
+        content: Content::Element {
+            kind,
+            style: 0,
+            text: "initial".into(),
+            placeholder: String::new(),
+            binding: None,
+            input: None,
+            click: None,
+            modifiers,
+        },
+    }
+}
+
+fn modifier_app(dir: &tempfile::TempDir, sites: Vec<Site>, fields: Vec<Value>) -> Result<App> {
+    let mut package = window::tests::editor_package();
+    package.program.subscriptions = None;
+    package.template.sites.extend(sites);
+    for field in 0..fields.len() as u16 {
+        package.program.slots.push(Slot {
+            function: package.program.functions.len() as u16,
+            reads: Some(vec![field]),
+            inputs: vec![],
+            kind: SlotKind::Binding,
+        });
+        package.program.functions.push(Function {
+            name: format!("field{field}"),
+            arity: 1,
+            registers: 1,
+            code: vec![Op::Field(0, 0, field), Op::Return(0)],
+            locations: vec![],
+        });
+    }
+    let effects = Effects::at(&package.namespace, dir.path())?;
+    App::new(package, Some(variant(0, fields)), 1, effects, "main", None)
+}
+
+#[test]
+fn modifier_cache_is_atomic_across_rejection_and_playback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut site = element(
+        0,
+        Kind::Text,
+        vec![
+            Modifier::Attr(AttrSource::Dynamic(0)),
+            fixed("spans", 1),
+            fixed("a11y_live", 2),
+            Modifier::Attr(AttrSource::Static {
+                key: "a11y_live".into(),
+                value: "off".into(),
+            }),
+            fixed("label", 4),
+        ],
+    );
+    let Content::Element { binding, .. } = &mut site.content else {
+        unreachable!()
+    };
+    *binding = Some(3);
+    let fields = |key, spans, live, text, label| {
+        vec![
+            attr(key, "true"),
+            Value::string(spans),
+            Value::string(live),
+            Value::string(text),
+            Value::string(label),
+        ]
+    };
+    let mut app = modifier_app(
+        &dir,
+        vec![site],
+        fields("disabled", "v1;1", "off", "a", "first"),
+    )?;
+    let id = app.scene.nodes[1].id;
+    app.enable_tools();
+    let update = |app: &mut App, fields| app.update(variant(0, fields));
+    update(
+        &mut app,
+        fields("selected", "v1;3", "polite", "abc", "second"),
+    )?;
+    let node = app.scene.node(id).unwrap();
+    assert!(node.attrs.selected && !node.attrs.disabled);
+    assert_eq!((&*node.text, &*node.attrs.spans), ("abc", "v1;3"));
+    assert_eq!(app.scene.bytes, fragment::retained_size(&app.scene.nodes));
+    for (spans, live, reason) in [
+        ("v1;1", "bad", "invalid a11y_live"),
+        ("v1;3", "polite", "invalid span boundary"),
+    ] {
+        let err = update(&mut app, fields("disabled", spans, live, "a", "rejected")).unwrap_err();
+        assert!(err.to_string().contains(reason), "{err}");
+        assert_eq!(app.scene.node(id).unwrap().attrs.label, "second");
+    }
+    update(
+        &mut app,
+        fields("selected", "v1;3", "polite", "abc", "live"),
+    )?;
+    assert!(app.scene.node(id).unwrap().attrs.selected);
+    app.rewind(1)?;
+    app.rewind(1)?;
+    assert!(app.scene.nodes[1].attrs.disabled);
+    app.resume_live()?;
+    update(
+        &mut app,
+        fields("selected", "v1;3", "polite", "abc", "after"),
+    )?;
+    let node = app.scene.node(id).unwrap();
+    assert!(node.attrs.selected && !node.attrs.disabled);
+    assert_eq!(node.attrs.spans, "v1;3");
+    Ok(())
+}
+
+#[test]
+fn modifier_changes_refresh_interaction_anchors_and_accessibility() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let callback = Vm::new(window::tests::editor_package().program)?
+        .call(2, &[&Value::Int(0)])?
+        .field(1)?
+        .clone();
+    let mut input = element(1, Kind::Input, vec![]);
+    let Content::Element {
+        input: change,
+        click,
+        ..
+    } = &mut input.content
+    else {
+        unreachable!()
+    };
+    *change = Some(4);
+    *click = Some(5);
+    let sites = vec![
+        element(0, Kind::Column, vec![fixed("disabled", 0)]),
+        input,
+        element(
+            0,
+            Kind::Text,
+            vec![
+                fixed("modal", 1),
+                fixed("prevent_close", 6),
+                fixed("a11y_live", 2),
+                Modifier::Attr(AttrSource::Dynamic(3)),
+            ],
+        ),
+    ];
+    let fields = |disabled, modal, live, placement| {
+        vec![
+            Value::string(disabled),
+            Value::string(modal),
+            Value::string(live),
+            placement,
+            callback.clone(),
+            none(),
+            Value::string(modal),
+        ]
+    };
+    let mut app = modifier_app(
+        &dir,
+        sites,
+        fields("false", "false", "off", attr("label", "notice")),
+    )?;
+    let input = app.scene.nodes[2].id;
+    let popup = app.scene.nodes[3].id;
+    let prepare = |app: &mut App| app.painter.prepare(&app.scene, app.size, 1.);
+    prepare(&mut app);
+    for (disabled, modal) in [("true", "false"), ("false", "true")] {
+        app.focused = Some(input);
+        app.hovered = Some(input);
+        app.pressed = Some(input);
+        app.painter.set_preedit(input, "ime".into(), None);
+        app.update(variant(
+            0,
+            fields(disabled, modal, "assertive", attr("label", "notice")),
+        ))?;
+        prepare(&mut app);
+        assert!(app.scene.blocked(input));
+        assert_eq!((app.focused, app.hovered, app.pressed), (None, None, None));
+        assert!(!app.painter.is_composing());
+        assert_eq!(app.scene.prevent_close(), modal == "true");
+        assert_eq!(app.scene.modal, (modal == "true").then_some(3));
+        assert!(
+            access::snapshot(&app)
+                .nodes
+                .iter()
+                .any(|(id, n)| id.0 == popup && n.live() == Some(accesskit::Live::Assertive))
+        );
+        app.update(variant(
+            0,
+            fields("false", "false", "off", attr("label", "notice")),
+        ))?;
+        prepare(&mut app);
+        assert!(!app.scene.blocked(input));
+    }
+    for (target, hidden) in [("id:missing", true), ("parent", false)] {
+        let anchor = format!("bottom,start,8,8,true,true,{target}");
+        app.update(variant(
+            0,
+            fields("false", "false", "off", attr("anchor", &anchor)),
+        ))?;
+        prepare(&mut app);
+        assert!(app.scene.has_anchors);
+        assert_eq!(app.painter.is_overlay_hidden(popup), hidden);
+    }
+    app.update(variant(
+        0,
+        fields("false", "false", "off", attr("label", "restored")),
+    ))?;
+    prepare(&mut app);
+    assert!(!app.scene.has_anchors);
+    assert_eq!(app.scene.node(popup).unwrap().attrs.label, "restored");
+    Ok(())
+}
+
+#[test]
+fn button_validates_dynamic_handler_and_disabled_together() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut vm = Vm::new(window::tests::editor_package().program)?;
+    let mut fields = |name, capture, disabled| -> Result<_> {
+        let cb = vm.call(2, &[&Value::Int(0)])?.field(1)?.clone();
+        Ok(vec![
+            variant(TUPLE, vec![Value::string(name), Value::Bool(capture), cb]),
+            Value::string(disabled),
+        ])
+    };
+    let site = element(
+        0,
+        Kind::Button,
+        vec![
+            Modifier::Handler(HandlerSource::Dynamic(0)),
+            fixed("disabled", 1),
+        ],
+    );
+    let mut app = modifier_app(&dir, vec![site], fields("click", false, "false")?)?;
+    let id = app.scene.nodes[1].id;
+    app.painter.prepare(&app.scene, app.size, 1.);
+    app.painter.set_profile(FrameProfile::enabled());
+    app.update(variant(0, fields("click", false, "false")?))?;
+    app.painter.prepare(&app.scene, app.size, 1.);
+    app.painter
+        .profile()
+        .count(|c| assert_eq!(c.nodes_styled, 0));
+    assert!(
+        app.update(variant(0, fields("other", true, "false")?))
+            .is_err()
+    );
+    app.update(variant(0, fields("other", true, "true")?))?;
+    let node = app.scene.node(id).unwrap();
+    assert!(node.attrs.disabled && node.attrs.handlers[0].capture);
+    assert_eq!(node.attrs.handlers[0].name, "other");
+    Ok(())
 }
 
 fn app(dir: &tempfile::TempDir) -> Result<App> {

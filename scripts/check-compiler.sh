@@ -101,6 +101,27 @@ for mode in template fragment; do
     fi
     grep -q 'UI nesting limit exceeded' "$work/error"
 done
+cat > "$work/anchors.gleam" <<'EOF'
+import glui
+import glui/overlay
+pub type Model { Model(target: String, placement: overlay.Placement) }
+pub fn init() { Model("trigger", overlay.placement(overlay.Bottom)) }
+pub fn update(m, _: Nil) { m }
+pub fn view(m: Model) {
+  glui.column([
+    glui.text("trigger") |> glui.id("trigger"),
+    glui.text("one") |> overlay.anchor_parent(m.placement),
+    glui.text("two") |> overlay.anchor_to(m.target, m.placement),
+  ])
+}
+EOF
+pair anchors "$work/anchors.gleam"
+jq -e '.summary.fragments == 0 and [.slots[] | select(.kind == "attr") | .reads] == [[1],[0,1]]' \
+    "$work/anchors-template/report.json" >/dev/null
+for mode in template fragment; do
+    "$vm" "$work/anchors-$mode/application.glui" --inspect | jq -S '[.nodes[] | del(.source)]' > "$work/anchors-$mode/scene"
+done
+diff -u "$work/anchors-template/scene" "$work/anchors-fragment/scene"
 project "$work/overlays"
 cp scripts/differential/overlays.gleam "$work/overlays/src/main.gleam"
 compile "$work/overlays" template
@@ -120,7 +141,8 @@ jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
 for fixture in modifiers strict children workload; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
 done
-jq -e '[.slots[] | select(.kind == "handler")] | length == 9' \
+jq -e '.summary.handler_slots == 9 and .summary.dynamic_attr_slots == 4
+    and any(.slots[]; .site == 3 and .kind == "attr" and .reads == [0])' \
     "$work/modifiers-template/report.json" >/dev/null
 GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_ -- --ignored --nocapture
 # Unsafe lexical prefixes must execute in source order, even for unused lets.
@@ -195,6 +217,8 @@ modifier_trap anchor 'glui.text("x") |> glui.attr("anchor", "bad")' 'invalid anc
 modifier_trap spans 'glui.text("x") |> glui.attr("spans", "v1;2")' 'invalid span boundary'
 modifier_trap factory 'glui.button("x") |> glui.on("click", factory())' 'callback factory'
 modifier_trap child_first 'glui.column([glui.text(panic as "child first")]) |> glui.on("click", factory())' 'child first'
+modifier_trap key_first 'glui.text("x") |> glui.attr(panic as "key first", panic as "value second") |> glui.id("stable")' 'key first'
+modifier_trap event_first 'glui.text("x") |> glui.listen(panic as "event first", panic as "capture second", fn(_) { #(Nil, False) })' 'event first'
 cat > "$work/layout.gleam" <<'EOF'
 import glui
 import glui/components as c

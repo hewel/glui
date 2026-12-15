@@ -76,15 +76,20 @@ impl Turn {
                 i,
                 binding_changed(vm, node(*i).input.as_ref(), Some(value)),
             ),
-            Change::Modifier(i, index, value) => (
-                "Modifier",
-                i,
-                binding_changed(
-                    vm,
-                    Some(&node(*i).attrs.handlers[*index].callback),
-                    Some(value),
-                ),
-            ),
+            Change::Element(i, next) => {
+                let old = node(*i);
+                let changed = old.text != next.text
+                    || old.attrs != next.attrs
+                    || binding_changed(vm, old.click.as_ref(), next.click.as_ref())
+                    || binding_changed(vm, old.input.as_ref(), next.input.as_ref())
+                    || old
+                        .attrs
+                        .handlers
+                        .iter()
+                        .zip(&next.attrs.handlers)
+                        .any(|(a, b)| binding_changed(vm, Some(&a.callback), Some(&b.callback)));
+                ("Element", i, changed)
+            }
             Change::Fragment(i, tree) => {
                 self.fragment_nodes += tree.placed.len();
                 ("Fragment", i, tree.changed(*i, scene, vm))
