@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use glui_bytecode::{Kind, StyleRule};
 use kurbo::{Rect, Vec2};
@@ -9,8 +9,8 @@ use taffy::{
 
 use super::text::LabelSource;
 use super::{Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText, focusable};
-use crate::app::Stage;
-use crate::app::style::{Overflow, Resolved, TextWrap};
+use crate::app::style::{InheritedKey, Overflow, Resolved, TextWrap};
+use crate::app::{FastMap, Stage};
 
 mod anchor;
 pub(super) use anchor::Anchors;
@@ -51,6 +51,58 @@ impl Interaction {
             | flag(focused, StyleRule::FOCUS)
             | flag(focused && self.focus_visible, StyleRule::FOCUS_VISIBLE)
             | flag(self.active == Some(id), StyleRule::ACTIVE)
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct StyleKey {
+    style: usize,
+    inherited: InheritedKey,
+    states: u8,
+    kind: u8,
+    stacking: bool,
+}
+
+struct CachedStyle {
+    resolved: Resolved,
+    // Don't allocate grid tracks for paint-only changes.
+    flex: Option<FlexStyle>,
+}
+
+#[derive(Default)]
+pub(super) struct StyleCache {
+    #[cfg(test)]
+    pub(super) disabled: bool,
+    entries: FastMap<StyleKey, CachedStyle>,
+    rules: FastMap<usize, (u8, Option<RangeInclusive<f64>>)>,
+}
+
+impl StyleCache {
+    fn enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.disabled {
+            return false;
+        }
+        true
+    }
+
+    fn get_or_insert(
+        &mut self,
+        key: StyleKey,
+        mut compute: impl FnMut() -> Resolved,
+    ) -> (Resolved, Option<&mut Option<FlexStyle>>) {
+        // Bound retained capacity without disabling hits on large scenes.
+        let cached = if self.entries.len() < 512 {
+            self.entries.entry(key).or_insert_with(|| CachedStyle {
+                resolved: compute(),
+                flex: None,
+            })
+        } else if let Some(entry) = self.entries.get_mut(&key) {
+            entry
+        } else {
+            return (compute(), None);
+        };
+        (cached.resolved.clone(), Some(&mut cached.flex))
     }
 }
 
@@ -121,34 +173,48 @@ impl Painter {
         }
         let mut changed = self.order.first().copied() != scene.nodes.first().map(|node| node.id);
         let teardown = self.profile().enter(Stage::TreeTeardown);
-        // Detach changed sibling lists in bulk before removing or reparenting
-        // nodes. Taffy's per-child removal rescans siblings and shifts the
-        // list, and attaching before detaching can create transient cycles.
-        for &id in &self.order {
-            let item = &self.nodes[&id];
-            let id = item.taffy;
-            let old_len = self.tree.child_count(id);
-            if old_len != 0
-                && (!item.seen
-                    || old_len != item.children.len()
-                    || item.children.iter().enumerate().any(|(index, &child)| {
-                        self.tree.child_at_index(id, index).unwrap() != child
-                    }))
-            {
-                self.tree.set_children(id, &[]).unwrap();
-                changed = true;
+        let surviving = scene.nodes.len();
+        let removed = self.nodes.len() - surviving;
+        let rebuild = removed >= 512 && removed > surviving * 4;
+        if rebuild {
+            self.tree.clear();
+            self.constrained.clear();
+            self.responsive.clear();
+            // Preorder: install each new handle before appending its children.
+            for node in &scene.nodes {
+                let item = self.nodes.get_mut(&node.id).unwrap();
+                let id = self
+                    .tree
+                    .new_leaf_with_context(FlexStyle::default(), node.id)
+                    .unwrap();
+                item.taffy = id;
+                item.children.clear();
+                item.dirty = true;
+                // Force flex installation even if the resolved style is unchanged.
+                item.parent_changed = true;
+                if let Some(parent) = item.parent {
+                    self.nodes.get_mut(&parent).unwrap().children.push(id);
+                }
             }
+            changed = true;
+        } else {
+            changed |= self.detach_changed_children();
         }
         self.nodes.retain(|id, item| {
             if std::mem::take(&mut item.seen) {
-                true
-            } else {
-                self.responsive.remove(id);
-                self.tree.remove(item.taffy).unwrap();
-                self.shaper.profile.count(|c| c.nodes_removed += 1);
-                false
+                return true;
             }
+            if !rebuild {
+                if !self.responsive.is_empty() {
+                    self.responsive.remove(id);
+                }
+                self.tree.remove(item.taffy).unwrap();
+            }
+            false
         });
+        self.shaper
+            .profile
+            .count(|c| c.nodes_removed += removed as u64);
         drop(teardown);
         self.order.clear();
         let modal = scene
@@ -170,7 +236,32 @@ impl Painter {
         changed
     }
 
+    fn detach_changed_children(&mut self) -> bool {
+        let mut changed = false;
+        // Detach changed sibling lists in bulk before removing or reparenting
+        // nodes. Taffy's per-child removal rescans siblings and shifts the
+        // list, and attaching before detaching can create transient cycles.
+        for &id in &self.order {
+            let item = &self.nodes[&id];
+            let id = item.taffy;
+            let old_len = self.tree.child_count(id);
+            if old_len != 0
+                && (!item.seen
+                    || old_len != item.children.len()
+                    || item.children.iter().enumerate().any(|(index, &child)| {
+                        self.tree.child_at_index(id, index).unwrap() != child
+                    }))
+            {
+                self.tree.set_children(id, &[]).unwrap();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn layout(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
+        self.styles.entries.clear();
+        self.styles.rules.clear();
         let structure_changed =
             std::mem::take(&mut self.structure_dirty) || self.viewport.is_none();
         let viewport_changed = self.viewport != Some((size, scale));
@@ -433,10 +524,19 @@ impl Painter {
                 .get(&node.id)
                 .is_some_and(|range| !range.contains(&pass.logical_width));
         let state_mask = if old.dirty || crossed {
-            let (mask, interval) = node.style.viewport_rules(pass.logical_width);
+            let rules = || node.style.viewport_rules(pass.logical_width);
+            let (mask, interval) = if node.style.responsive() && self.styles.enabled() {
+                self.styles
+                    .rules
+                    .entry(node.style.identity())
+                    .or_insert_with(rules)
+                    .clone()
+            } else {
+                rules()
+            };
             if let Some(interval) = interval {
                 self.responsive.insert(node.id, interval);
-            } else {
+            } else if !self.responsive.is_empty() {
                 self.responsive.remove(&node.id);
             }
             mask
@@ -478,7 +578,7 @@ impl Painter {
             }
             return false;
         }
-        let resolved = resolve.then(|| {
+        let mut compute = || {
             let mut style =
                 node.style
                     .resolve(parent_style, states, pass.logical_width, self.system_dark);
@@ -495,7 +595,29 @@ impl Painter {
                 style.inset = [None; 4];
             }
             style
-        });
+        };
+        let (resolved, cached_flex) = if !resolve {
+            (None, None)
+        } else if let Some(parent) = parent_style
+            && node.attrs.locale.is_empty()
+            && node.attrs.direction.is_empty()
+            && node.attrs.font.is_empty()
+            && node.attrs.contrast.is_empty()
+            && node.attrs.anchor.is_none()
+            && self.styles.enabled()
+        {
+            let key = StyleKey {
+                style: node.style.identity(),
+                inherited: parent.inherited_key(),
+                states,
+                kind: node.kind as u8,
+                stacking,
+            };
+            let (style, flex) = self.styles.get_or_insert(key, compute);
+            (Some(style), flex)
+        } else {
+            (Some(compute()), None)
+        };
         let item = self.nodes.get_mut(&node.id).unwrap();
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
@@ -535,7 +657,11 @@ impl Painter {
             || item.kind != Some(node.kind)
             || item.stacking != stacking
             || (style_changed && !flex_like(&item.style, style));
-        if item.blocked != blocked || style_changed || pass.scroll_scale.is_some() || item.dirty {
+        if item.blocked != blocked
+            || style_changed
+            || pass.scroll_scale.is_some()
+            || item.content_dirty
+        {
             *item.fragment.get_mut() = None;
         }
         let geometry_changed = item.style.shadows != style.shadows
@@ -661,13 +787,19 @@ impl Painter {
             item.style = style;
         }
         if needs_flex {
-            let flex = flex_style(
-                node,
-                &item.style,
-                pass.zoom,
-                (node.id == pass.root).then_some(pass.viewport),
-                stacking,
-            );
+            let build = || {
+                flex_style(
+                    node,
+                    &item.style,
+                    pass.zoom,
+                    (node.id == pass.root).then_some(pass.viewport),
+                    stacking,
+                )
+            };
+            let flex = match cached_flex {
+                Some(slot) => slot.get_or_insert_with(build).clone(),
+                None => build(),
+            };
             if self.tree.style(item.taffy).unwrap() != &flex {
                 self.tree.set_style(item.taffy, flex).unwrap();
                 pass.layout_changed = true;

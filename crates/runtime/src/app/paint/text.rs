@@ -1,7 +1,7 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    hash::{BuildHasher, Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher, RandomState},
     ops::Range,
     rc::Rc,
 };
@@ -117,7 +117,8 @@ const LABEL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct LabelCache {
-    entries: HashMap<u64, Rc<CachedLabel>>,
+    text_hash: RandomState,
+    entries: super::FastMap<u64, Rc<CachedLabel>>,
     fifo: VecDeque<u64>,
     bytes: usize,
 }
@@ -138,6 +139,7 @@ struct CachedLabel {
     min: f32,
     max: f32,
     single_line_size: Size<f32>,
+    min_content_size: Cell<Option<Size<f32>>>,
     bytes: usize,
 }
 
@@ -226,7 +228,7 @@ impl Shaper {
         // Hash only for indexing. Always compare every input on a hit;
         // a collision simply bypasses insertion rather than aliasing styles.
         let text = style.text;
-        let mut hash = self.labels.entries.hasher().build_hasher();
+        let mut hash = self.labels.text_hash.build_hasher();
         (
             value,
             text.font,
@@ -285,6 +287,7 @@ impl Shaper {
             min: widths.min,
             max: widths.max,
             single_line_size: measured_size(&layout),
+            min_content_size: Cell::new(None),
             layout,
             bytes: LabelCache::charge(value, spans),
         });
@@ -722,6 +725,19 @@ impl TextBlock {
             && limit.is_none_or(|w| w >= self.max)
         {
             cached.single_line_size
+        } else if let TextLayout::Shared(cached) = &self.layout
+            && wrap
+            && room.is_none()
+            && available == AvailableSpace::MinContent
+        {
+            cached.min_content_size.get().unwrap_or_else(|| {
+                profile.count(|c| c.text_measured += 1);
+                let mut layout = cached.layout.clone();
+                layout.break_all_lines(limit);
+                let size = measured_size(&layout);
+                cached.min_content_size.set(Some(size));
+                size
+            })
         } else if let Some((_, size)) = self
             .measurements
             .iter()
@@ -1025,6 +1041,46 @@ mod tests {
     }
 
     #[test]
+    fn shared_min_content_matches_owned_without_detaching_siblings() {
+        let mut shaper = Shaper::default();
+        shaper.profile = crate::app::FrameProfile::enabled();
+        for value in ["Caption", "one two three\nfour"] {
+            let mut make = |source| {
+                let mut block = TextBlock::default();
+                block.rebuild(
+                    &mut shaper,
+                    ValueForText {
+                        value,
+                        password: false,
+                        placeholder: false,
+                    },
+                    &Resolved::default(),
+                    1.,
+                    source,
+                );
+                block
+            };
+            let mut owned = make(LabelSource::Private);
+            let mut first = make(LabelSource::Cacheable);
+            let mut sibling = make(LabelSource::Cacheable);
+            let probe = |block: &mut TextBlock, space| {
+                block.measure(None, space, true, 1., false, &shaper.profile)
+            };
+            let min = AvailableSpace::MinContent;
+            let wide = AvailableSpace::Definite(first.max.ceil());
+            let expected = [probe(&mut owned, min), probe(&mut owned, wide)];
+            for (index, block) in [&mut first, &mut sibling].into_iter().enumerate() {
+                assert_eq!([probe(block, min), probe(block, wide)], expected);
+                assert!(matches!(block.layout, TextLayout::Shared(_)));
+                let counts = shaper.profile.take();
+                if index == 1 {
+                    assert_eq!(counts.text_measured, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shared_intrinsic_probes_preserve_hard_breaks_and_detach_only_for_soft_wrap() {
         let mut shaper = Shaper::default();
         shaper.profile = crate::app::FrameProfile::enabled();
@@ -1182,6 +1238,7 @@ mod tests {
                         min: 0.,
                         max: 0.,
                         single_line_size: Size::ZERO,
+                        min_content_size: Cell::new(None),
                         bytes,
                     }),
                 );

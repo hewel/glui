@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     path::Path,
     rc::Rc,
     time::{Duration, Instant},
@@ -45,6 +46,37 @@ use style::Style;
 use trace::{Observer, SlotTrace};
 type NodeId = u64;
 
+// Only for internal IDs, pointers and already hashed keys, never user strings.
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
+
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+}
+
 const MAX_NODES: usize = 32_768;
 const REUSE_WORK: usize = 64 * 1024;
 const MAX_DERIVED_BYTES: usize = 32 << 20;
@@ -55,7 +87,7 @@ const TURN_BUDGET: Duration = Duration::from_millis(8);
 struct Scene {
     bytes: usize,
     nodes: Vec<Node>,
-    index: HashMap<NodeId, usize>,
+    index: FastMap<NodeId, usize>,
     // Preorder offset of each compiled site, followed by a sentinel.
     offsets: Vec<usize>,
     // Travels with the scene through DevTools playback. Only dynamic sites allocate.

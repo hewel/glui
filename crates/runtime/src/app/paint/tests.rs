@@ -92,6 +92,141 @@ fn profile_separates_cached_rebuild_and_refit_from_solver_and_teardown() {
 }
 
 #[test]
+fn bulk_teardown_preserves_surviving_content_focus_and_scroll() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Row, None, &[("start", 0), ("overflow", 1)]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("start", 0), ("width", 80), ("height", 48), ("overflow", 2)],
+            ),
+        ],
+        ..Default::default()
+    };
+    for id in 3..=5 {
+        let mut button = node(id, Kind::Button, Some(1), &[("width", 80), ("height", 24)]);
+        button.text = "Keep".into();
+        scene.nodes.push(button);
+    }
+    scene
+        .nodes
+        .extend((6..606).map(|id| node(id, Kind::Column, Some(0), &[])));
+    scene.reindex();
+    let size = (160, 48);
+    let mut painter = Painter::default();
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    painter.set_focus(Some(4));
+    painter.prepare(&scene, size, 1.);
+    assert!(painter.access_scroll_by(2, Vec2::new(0., 12.)));
+    let scroll = painter.nodes[&2].scroll;
+    let label = |p: &Painter| std::ptr::from_ref(p.nodes[&4].label.as_deref().unwrap());
+    let before = label(&painter);
+    let rect = painter.rect(4);
+    let style = painter.nodes[&4].style.clone();
+    profile.take();
+
+    scene.nodes.truncate(5);
+    scene.reindex();
+    painter.structure_changed(&scene);
+    painter.prepare(&scene, size, 1.);
+    let counts = profile.take();
+    assert_eq!(counts.nodes_removed, 600);
+    assert_eq!((counts.text_shaped, counts.text_cache_hits), (0, 0));
+    assert_eq!(label(&painter), before);
+    assert_eq!(painter.nodes[&2].scroll, scroll);
+    assert_eq!(painter.interaction.focused, Some(4));
+    assert_eq!(painter.nodes[&4].style, style);
+    assert_eq!(painter.rect(4), rect);
+    // A fresh painter starts at the origin.
+    assert!(painter.access_scroll_by(2, -scroll));
+    painter.assert_fresh(&scene, size, 1.);
+}
+
+#[test]
+fn pass_styles_match_uncached_across_inheritance_states_and_viewports() {
+    let base = StyleRule::default();
+    let mut root = node(1, Kind::Column, None, &[("theme", 0)]);
+    root.attrs.locale = "en".into();
+    let mut scene = Scene {
+        nodes: vec![root],
+        ..Default::default()
+    };
+    let mut child = glui_bytecode::Style::default();
+    child.color_token(base, "background", "accent").unwrap();
+    child.color_token(base, "text_color", "muted").unwrap();
+    child
+        .property(base.and("hover", 0).unwrap(), "width", [53, 0, 0, 0])
+        .unwrap();
+    child
+        .property(base.and("selected", 0).unwrap(), "overflow", [2, 0, 0, 0])
+        .unwrap();
+    child
+        .property(base.and("min_width", 240).unwrap(), "height", [32, 0, 0, 0])
+        .unwrap();
+    for i in 0..3 {
+        let parent = scene.nodes.len();
+        let mut group = node(parent as u64 + 1, Kind::Column, Some(0), &[]);
+        let mut style = glui_bytecode::Style::default();
+        style.property(base, "overflow", [i, 0, 0, 0]).unwrap();
+        style
+            .property(base, "text_size", [14 + i, 0, 0, 0])
+            .unwrap();
+        style.token(base, "accent", 0x345678 + i).unwrap();
+        group.style = style.into();
+        if i == 2 {
+            group.attrs.direction = "rtl".into();
+            group.attrs.contrast = "high".into();
+        }
+        scene.nodes.push(group);
+        for kind in [
+            Kind::Input,
+            Kind::Button,
+            Kind::Text,
+            Kind::Row,
+            Kind::Column,
+        ] {
+            for selected in [false, true, false, true] {
+                let mut n = node(scene.nodes.len() as u64 + 1, kind, Some(parent), &[]);
+                n.style = (&child).into();
+                n.attrs.selected = selected;
+                scene.nodes.push(n);
+            }
+        }
+    }
+    scene.reindex();
+    let mut cached = Painter::default();
+    let mut direct = Painter::default();
+    direct.styles.disabled = true;
+    for (width, scale, dark, hover) in [
+        (320, 1., false, Some(7)),
+        (200, 1., false, Some(9)),
+        (480, 2., true, Some(7)),
+        (480, 2., false, None),
+    ] {
+        for p in [&mut cached, &mut direct] {
+            p.set_system_dark(dark);
+            p.set_hover(hover);
+            p.prepare(&scene, (width, 400), scale);
+        }
+        assert_eq!(cached.responsive, direct.responsive);
+        for n in &scene.nodes {
+            let a = &cached.nodes[&n.id];
+            let b = &direct.nodes[&n.id];
+            assert_eq!(a.style, b.style, "style of {}", n.id);
+            assert_eq!(
+                cached.tree.style(a.taffy).unwrap(),
+                direct.tree.style(b.taffy).unwrap(),
+                "flex of {}",
+                n.id
+            );
+        }
+    }
+}
+
+#[test]
 fn visual_changes_repaint_cached_text_without_layout() {
     let mut label = node(2, Kind::Text, Some(0), &[]);
     label.text = "MMMM".into();

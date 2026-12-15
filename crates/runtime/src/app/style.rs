@@ -405,6 +405,27 @@ pub(super) struct Resolved {
     pub canvas: Option<Color>,
 }
 
+// Only the fields copied by resolve. The scene and already visited parents
+// stay live throughout the preorder pass, so palette pointers are stable.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct InheritedKey {
+    overrides: usize,
+    dark: bool,
+    surface: Option<[u32; 4]>,
+    ink: Option<[u32; 4]>,
+    rtl: bool,
+    high_contrast: bool,
+    font: Option<usize>,
+    locale: Option<parley::Language>,
+    direction: u8,
+    size: u32,
+    weight: u32,
+    italic: bool,
+    tabular_nums: bool,
+    tracking: u32,
+    line_height: Option<u32>,
+}
+
 impl Resolved {
     // Inspector output is also a JSON input to the Gleam debugger. Do not
     // serialize a copy of the inherited palette or font internals per node.
@@ -493,6 +514,31 @@ impl Resolved {
         self.surface.unwrap_or(Color::WHITE)
     }
 
+    pub(super) fn inherited_key(&self) -> InheritedKey {
+        let bits = |color: Color| color.components.map(f32::to_bits);
+        InheritedKey {
+            overrides: self
+                .palette
+                .overrides
+                .as_ref()
+                .map_or(0, |p| Rc::as_ptr(p) as usize),
+            dark: self.palette.dark,
+            surface: self.surface.map(bits),
+            ink: self.ink.map(bits),
+            rtl: self.rtl,
+            high_contrast: self.high_contrast,
+            font: self.text.font,
+            locale: self.text.locale,
+            direction: self.text.base_direction as u8,
+            size: self.text.size.to_bits(),
+            weight: self.text.weight.to_bits(),
+            italic: self.text.italic,
+            tabular_nums: self.text.tabular_nums,
+            tracking: self.text.tracking.to_bits(),
+            line_height: self.text.line_height.map(f32::to_bits),
+        }
+    }
+
     pub fn inherits_like(&self, other: &Self) -> bool {
         self.palette == other.palette
             && self.surface == other.surface
@@ -555,6 +601,14 @@ impl Palette {
 }
 
 impl Style {
+    pub(super) fn identity(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    pub(super) fn responsive(&self) -> bool {
+        self.0.responsive
+    }
+
     pub(super) fn text_bytes(&self) -> usize {
         self.0.text_bytes
     }

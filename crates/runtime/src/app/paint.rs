@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use anyrender::{AntiAliasing, Scene as PaintFragment};
 use kurbo::{Affine, Rect, Vec2};
@@ -8,7 +8,7 @@ use taffy::prelude::{NodeId as TaffyId, TaffyTree};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::style::Resolved;
-use super::{Kind, Node, NodeId, Scene};
+use super::{FastMap, Kind, Node, NodeId, Scene};
 
 mod assets;
 mod decorations;
@@ -200,7 +200,8 @@ pub(super) struct DragGhost {
 pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
-    nodes: HashMap<NodeId, PaintedNode>,
+    nodes: FastMap<NodeId, PaintedNode>,
+    styles: layout::StyleCache,
     order: Vec<NodeId>,
     // Preorder display list, shared by painting and reverse-order hit testing.
     visible: Vec<NodeId>,
@@ -222,7 +223,7 @@ pub(crate) struct Painter {
     refresh_all: bool,
     invalidated: Vec<usize>,
     // Sparse by stable ID so reordering the scene doesn't move breakpoints.
-    responsive: HashMap<NodeId, std::ops::RangeInclusive<f64>>,
+    responsive: FastMap<NodeId, std::ops::RangeInclusive<f64>>,
     editor_dirty: bool,
     interaction: Interaction,
     styled_interaction: Interaction,
@@ -241,7 +242,8 @@ impl Default for Painter {
         Self {
             shaper: Shaper::default(),
             tree: TaffyTree::new(),
-            nodes: HashMap::new(),
+            nodes: FastMap::default(),
+            styles: layout::StyleCache::default(),
             order: Vec::new(),
             visible: Vec::new(),
             projection: 0,
@@ -261,7 +263,7 @@ impl Default for Painter {
             refresh_visits: 0,
             refresh_all: false,
             invalidated: Vec::new(),
-            responsive: HashMap::new(),
+            responsive: FastMap::default(),
             editor_dirty: false,
             interaction: Interaction::default(),
             styled_interaction: Interaction::default(),
@@ -295,6 +297,7 @@ impl Painter {
             if !item.dirty {
                 self.invalidated.push(item.index);
                 item.dirty = true;
+                *item.fragment.get_mut() = None;
             }
             item.content_dirty |= content_changed;
         }
