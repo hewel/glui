@@ -682,6 +682,11 @@ fn nested_children_switch_beside_empty_sites_and_a_focused_suffix() -> Result<()
     input.focus_headless(&mut app, Some(after))?;
     input.press(&mut app, "End")?;
     input.press(&mut app, "Shift+ArrowLeft")?;
+    update(&mut app, next(1, 0, vec![], vec![]))?;
+    input.settle_headless(&mut app)?;
+    check(&app, &["before", "after"], &[0, 1, 2, 2, 2, 3]);
+    assert_eq!(app.focused, Some(after));
+    assert_eq!(input.selection(&app, after), Some((5, 4)));
     app.enable_tools();
     app.debug_key("F7")?;
     update(

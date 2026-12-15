@@ -264,6 +264,35 @@ fn scrolling_one_row_or_shifting_named_inputs_never_transfers_undo() -> Result<(
 }
 
 #[test]
+fn retained_editor_keeps_active_composition_and_history_through_keyed_moves() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for moved in [&["B", "A"][..], &["C", "B", "A"]] {
+        let mut app = list_app(dir.path(), true, moved)?;
+        let mut input = Input::headless();
+        let a = app.scene.nodes[2].id;
+        input.focus_headless(&mut app, Some(a))?;
+        input.fill(&mut app, a, "updated")?;
+        input.press(&mut app, "Shift+ArrowLeft")?;
+        app.painter.set_preedit(a, "文".into(), None);
+        input.ime.field = Some(a);
+
+        for (message, index) in [("move", moved.len() * 2), ("updated", 2)] {
+            app.update(glui_vm::Value::string(message))?;
+            input.settle_headless(&mut app)?;
+            assert_eq!(app.scene.nodes[index].id, a);
+            assert_eq!(app.focused, Some(a));
+            assert_eq!(input.selection(&app, a), Some((7, 6)));
+            assert_eq!(input.ime.field, Some(a));
+            assert!(app.painter.is_composing());
+        }
+        app.painter.clear_preedit();
+        input.press(&mut app, "Ctrl+Z")?;
+        assert_eq!(app.scene.node(a).unwrap().text, "unsaved");
+    }
+    Ok(())
+}
+
+#[test]
 fn changed_keyed_subtree_keeps_focus_selection_and_undo_after_prepend_and_reorder() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = list_app(dir.path(), true, &["C", "B", "A"])?;

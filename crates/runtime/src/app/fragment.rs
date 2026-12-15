@@ -91,6 +91,98 @@ struct Retain {
     parent: usize,
 }
 
+impl Retain {
+    fn rebase(&self, nodes: &mut [Node], base: usize) {
+        let start = base + self.at;
+        nodes[start].parent = Some(self.parent);
+        if start != self.old.start {
+            for node in &mut nodes[start + 1..start + self.old.len()] {
+                let parent = node.parent.as_mut().expect("descendant");
+                *parent = start + (*parent - self.old.start);
+            }
+        }
+    }
+}
+
+const _: () = assert!(super::MAX_NODES < u16::MAX as usize);
+
+// Map each source slot to its final position. Only the excess of a growing
+// fragment needs new slots; obsolete nodes supply all other gaps.
+fn permute(
+    nodes: &mut Vec<Node>,
+    range: Range<usize>,
+    m: usize,
+    retained: &[Retain],
+    placed: Vec<Node>,
+    painter: &Painter,
+) {
+    let base = range.start;
+    let n = range.len();
+    let k = n.max(m);
+    let mut to = vec![u16::MAX; k];
+    painter.profile().count(|c| {
+        c.commit_scratch_bytes += (to.capacity() * size_of::<u16>()) as u64;
+    });
+
+    let mut end = 0;
+    let mut count = 0;
+    for row in retained {
+        assert!(!row.old.is_empty() && base <= row.old.start && row.old.end <= range.end);
+        let len = row.old.len();
+        assert!(end <= row.at && row.at <= m && len <= m - row.at);
+        end = row.at + len;
+        count += len;
+        let src = row.old.start - base;
+        for (slot, dst) in to[src..src + len].iter_mut().zip(row.at..end) {
+            assert_eq!(*slot, u16::MAX, "key used once");
+            *slot = dst as u16;
+        }
+    }
+    assert_eq!(count + placed.len(), m);
+
+    // The gaps complement the disjoint retained destinations. Append the
+    // discard suffix so every unassigned source has exactly one destination.
+    let mut cursor = 0;
+    let mut gaps = retained
+        .iter()
+        .flat_map(|row| {
+            let gap = cursor..row.at;
+            cursor = row.at + row.old.len();
+            gap
+        })
+        .chain(end..m)
+        .chain(m..n);
+    let mut placed = placed.into_iter();
+    for (src, slot) in to.iter_mut().enumerate() {
+        if *slot != u16::MAX {
+            continue;
+        }
+        let dst = gaps.next().expect("unassigned destination");
+        if src < n && dst < m {
+            nodes[base + src] = placed.next().expect("placed gap");
+        }
+        *slot = dst as u16;
+    }
+    assert!(gaps.next().is_none());
+    assert_eq!(placed.len(), m.saturating_sub(n));
+    if m > n {
+        nodes.splice(range.end..range.end, placed);
+    }
+
+    let slice = &mut nodes[base..base + k];
+    for i in 0..k {
+        while usize::from(to[i]) != i {
+            let j = usize::from(to[i]);
+            debug_assert_ne!(usize::from(to[j]), j, "duplicate destination");
+            slice.swap(i, j);
+            to.swap(i, j);
+        }
+    }
+    if n > m {
+        nodes.drain(base + m..base + n);
+    }
+}
+
 // Keep ranges separate so retaining a row doesn't reserve space for a Node.
 #[derive(Default)]
 pub(super) struct Fragment {
@@ -307,40 +399,18 @@ impl Fragment {
         });
         if retained_tail {
             scene.nodes.splice(range.start..old_end, self.placed);
-            for row in self.retained {
-                let start = range.start + row.at;
-                scene.nodes[start].parent = Some(row.parent);
-                if start != row.old.start {
-                    for node in &mut scene.nodes[start + 1..start + row.old.len()] {
-                        let parent = node.parent.as_mut().expect("descendant");
-                        *parent = start + (*parent - row.old.start);
-                    }
-                }
-            }
         } else {
-            let mut replacement = Vec::with_capacity(self.len);
-            let mut old_nodes: Vec<_> = scene.nodes.drain(range.clone()).map(Some).collect();
-            painter.profile().count(|c| {
-                c.commit_scratch_bytes += (replacement.capacity() * size_of::<Node>()
-                    + old_nodes.capacity() * size_of::<Option<Node>>())
-                    as u64;
-            });
-            let mut placed = self.placed.into_iter();
-            for Retain { at, old, parent } in self.retained {
-                replacement.extend(placed.by_ref().take(at - replacement.len()));
-                let new_start = range.start + at;
-                for i in old.clone() {
-                    let mut node = old_nodes[i - range.start].take().expect("key used once");
-                    node.parent = Some(if i == old.start {
-                        parent
-                    } else {
-                        new_start + (node.parent.expect("descendant") - old.start)
-                    });
-                    replacement.push(node);
-                }
-            }
-            replacement.extend(placed);
-            scene.nodes.splice(range.start..range.start, replacement);
+            permute(
+                &mut scene.nodes,
+                range.clone(),
+                self.len,
+                &self.retained,
+                self.placed,
+                painter,
+            );
+        }
+        for row in &self.retained {
+            row.rebase(&mut scene.nodes, range.start);
         }
         if self.len != range.len() {
             scene.shift_after(layout, site, range.len(), self.len);
@@ -357,59 +427,105 @@ impl Fragment {
 }
 
 #[test]
-fn commits_without_a_placed_shell_distinguish_retention_from_reordering() {
+fn commits_keep_subtrees_and_suffix_parents_intact() {
     use super::{FrameProfile, ScopeState, paint::tests::node, window::tests::editor_package};
 
-    let mut scene = Scene {
-        nodes: vec![
-            node(1, Kind::Column, None, &[]),
-            node(2, Kind::Text, Some(0), &[]),
-            node(3, Kind::Text, Some(0), &[]),
-        ],
-        scopes: vec![Some(ScopeState {
-            offsets: vec![1, 3],
-            ..Default::default()
-        })],
-        ..Default::default()
-    };
-    scene.reindex();
     let layout = CompiledScope::compile(&editor_package().template);
     let mut painter = Painter::default();
     let profile = FrameProfile::enabled();
     painter.set_profile(profile.clone());
-    for (first, second) in [(1, 2), (2, 1)] {
-        let plan = Fragment {
-            placed: Vec::new(),
-            retained: vec![
-                Retain {
-                    at: 0,
-                    old: first..first + 1,
-                    parent: 0,
-                },
-                Retain {
-                    at: 1,
-                    old: second..second + 1,
-                    parent: 0,
-                },
-            ],
-            moved: first != 1,
-            len: 2,
+
+    // Each row is a chain, so every descendant has a distinct parent.
+    let check = |lengths: &[usize], order: &[usize], painter: &mut Painter| {
+        let mut nodes = vec![node(0, Kind::Column, None, &[])];
+        let mut ranges = Vec::new();
+        for (key, &len) in lengths.iter().enumerate() {
+            let start = nodes.len();
+            for j in 0..len {
+                let parent = if j == 0 { 0 } else { nodes.len() - 1 };
+                nodes.push(node(
+                    (key * 10 + j + 1) as u64,
+                    Kind::Row,
+                    Some(parent),
+                    &[],
+                ));
+            }
+            ranges.push(start..nodes.len());
+        }
+        let end = nodes.len();
+        nodes.push(node(200, Kind::Row, Some(0), &[]));
+        nodes.push(node(201, Kind::Text, Some(end), &[]));
+        let mut scene = Scene {
+            nodes,
+            scopes: vec![Some(ScopeState {
+                offsets: vec![1, end],
+                ..Default::default()
+            })],
+            ..Default::default()
         };
-        plan.commit(SiteRef::root(0), &layout, &mut scene, &mut painter);
+        scene.reindex();
+        let mut plan = Fragment::default();
+        let mut expected = Vec::new();
+        for &key in order {
+            if let Some(old) = ranges.get(key) {
+                plan.moved |= old.start != 1 + plan.len;
+                plan.retained.push(Retain {
+                    at: plan.len,
+                    old: old.clone(),
+                    parent: 0,
+                });
+            } else {
+                plan.placed
+                    .push(node((key * 10 + 1) as u64, Kind::Text, Some(0), &[]));
+            }
+            for j in 0..lengths.get(key).copied().unwrap_or(1) {
+                let parent = if j == 0 { 0 } else { plan.len };
+                expected.push(((key * 10 + j + 1) as u64, Some(parent)));
+                plan.len += 1;
+            }
+        }
+        let k = (end - 1).max(plan.len);
+        let site = SiteRef::root(0);
+        plan.commit(site, &layout, &mut scene, painter);
         let c = profile.take();
         assert_eq!(
-            c.in_place + c.full_replace + c.retained_tail + c.pure_reorder + c.mixed_structural,
+            c.commit_scratch_bytes,
+            (c.pure_reorder + c.mixed_structural) * (k * size_of::<u16>()) as u64
+        );
+        let suffix = 1 + expected.len();
+        assert_eq!(scene.structural_span(&layout, site), 1..suffix);
+        expected.extend([(200, Some(0)), (201, Some(suffix))]);
+        assert_eq!(
+            scene.nodes[1..]
+                .iter()
+                .map(|n| (n.id, n.parent))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        c
+    };
+
+    assert_eq!(check(&[], &[], &mut painter).in_place, 1);
+    assert_eq!(check(&[], &[0, 1], &mut painter).full_replace, 1);
+    assert_eq!(check(&[1, 1], &[], &mut painter).full_replace, 1);
+    for lengths in [[10; 4], [1, 3, 10, 2]] {
+        assert_eq!(check(&lengths, &[0, 1, 2, 3], &mut painter).in_place, 1);
+        for order in [[3, 2, 1, 0], [1, 2, 3, 0], [1, 0, 3, 2]] {
+            assert_eq!(check(&lengths, &order, &mut painter).pure_reorder, 1);
+        }
+    }
+    // Keep both ends and one interior row. Replace the other four slots
+    // with two, four, or six new nodes spread across the two gaps.
+    for order in [
+        &[0, 5, 2, 6, 4][..],
+        &[0, 5, 6, 7, 2, 8, 4],
+        &[0, 5, 6, 7, 2, 8, 9, 10, 4],
+    ] {
+        assert_eq!(
+            check(&[1, 1, 3, 3, 1], order, &mut painter).mixed_structural,
             1
         );
-        assert_eq!(c.in_place, u64::from(first == 1));
-        assert_eq!(c.pure_reorder, u64::from(first == 2));
-        assert_eq!(c.reorder_with_placed_shell, 0);
-        assert_eq!(
-            c.commit_scratch_bytes,
-            c.pure_reorder * 2 * (size_of::<Node>() + size_of::<Option<Node>>()) as u64
-        );
     }
-    assert_eq!((scene.nodes[1].id, scene.nodes[2].id), (3, 2));
 }
 
 fn decode_key(value: &Value) -> Result<(Identity, usize)> {

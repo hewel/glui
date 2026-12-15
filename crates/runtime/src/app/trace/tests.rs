@@ -295,6 +295,13 @@ fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<(
         kind: glui_bytecode::SlotKind::Binding,
     });
     package.program.functions[2].code = vec![Op::Closure(0, 3, vec![0]), Op::Return(0)];
+    package.program.functions.push(Function {
+        name: "shell_handler".into(),
+        arity: 1,
+        registers: 1,
+        code: vec![Op::Closure(0, 1, vec![0]), Op::Return(0)],
+        locations: vec![],
+    });
     let empty = Value::variant(ViewTag::Keyed as u16, vec![Value::sequence(vec![])?])?;
     let mut app = stage(package, empty, &dir)?;
     let row = Value::variant(ViewTag::Text as u16, vec![Value::string("private row")])?;
@@ -306,11 +313,24 @@ fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<(
             .collect();
         Value::variant(ViewTag::Keyed as u16, vec![Value::sequence(rows).unwrap()]).unwrap()
     };
+    let old = app.vm.call(4, &[&Value::Int(1)])?;
+    let new = app.vm.call(4, &[&Value::Int(2)])?;
+    let shell = |keys: &[i64], handler: &Value| {
+        Value::variant(
+            ViewTag::Handle as u16,
+            vec![
+                keyed(keys),
+                Value::string("click"),
+                Value::Bool(false),
+                handler.clone(),
+            ],
+        )
+    };
     let file = app.attach_trace()?;
     let profile = FrameProfile::enabled();
     app.painter.set_profile(profile.clone());
-    app.update(keyed(&[1, 2]))?;
-    app.update(keyed(&[2, 3]))?;
+    app.update(shell(&[1, 2], &old)?)?;
+    app.update(shell(&[2, 3], &old)?)?;
     let lines = records(&file);
     assert_eq!(lines[0]["fragment_nodes"], 3);
     assert_eq!(lines[1]["fragment_nodes"], 2);
@@ -325,11 +345,13 @@ fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<(
         (1, 0, 1)
     );
     assert_eq!(c.reorder_with_placed_shell, 0);
-    let scratch =
-        3 * (size_of::<crate::app::Node>() + size_of::<Option<crate::app::Node>>()) as u64;
+    let scratch = 3 * size_of::<u16>() as u64;
     assert_eq!(c.commit_scratch_bytes, scratch);
 
-    app.update(keyed(&[3, 2]))?;
+    app.update(shell(&[3, 2], &new)?)?;
+    let callback = &app.scene.nodes[0].attrs.handlers[0].callback;
+    assert_eq!(app.vm.same_bounded(callback, &new, 100), Some(true));
+    assert_eq!(app.vm.same_bounded(callback, &old, 100), Some(false));
     let c = profile.take();
     assert_eq!((c.mixed_structural, c.reorder_with_placed_shell), (1, 1));
     assert_eq!((c.pure_reorder, c.commit_scratch_bytes), (0, scratch));

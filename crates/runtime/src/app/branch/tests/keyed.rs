@@ -283,6 +283,40 @@ fn branch_param_and_outer_layers_patch_or_remount_the_column_only() -> Result<()
 }
 
 #[test]
+fn rerendered_outer_row_retains_reordered_inner_subtrees() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = base();
+    let inner = pass(&mut p, 1, Binding, param(1));
+    let label = pass(&mut p, 2, Binding, param(2));
+    p.template.subs.extend([
+        sub(1, vec![keyed(inner, 2)]),
+        sub(
+            1,
+            vec![
+                element(None, Kind::Row, None),
+                element(Some(0), Kind::Text, Some(label)),
+            ],
+        ),
+    ]);
+    let model = |rows: &[(i64, &str)]| tuple(vec![pairs(vec![labels(rows)], vec![Value::Int(1)])]);
+    let mut app = mount(p, model(&[(1, "a"), (2, "b")]), &dir)?;
+    let before = ids(&app);
+    let t = turn(&mut app, model(&[(2, "b"), (1, "a")]))?;
+    assert_eq!(t.row_slots_executed, 1);
+    assert_eq!(
+        ids(&app),
+        [
+            before[0], before[1], before[4], before[5], before[2], before[3]
+        ]
+    );
+    for start in [2, 4] {
+        assert_eq!(app.scene.nodes[start].parent, Some(1));
+        assert_eq!(app.scene.nodes[start + 1].parent, Some(start));
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_controls_borrow_outer_locals_and_pop_between_siblings() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut p = base();
