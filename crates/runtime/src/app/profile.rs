@@ -84,6 +84,10 @@ pub(super) struct StageCounters {
     pub explicit_dirty_marks: u64,
 
     pub taffy_solves: u64,
+    pub unrounded_writes: u64,
+    pub changed_layouts: u64,
+    pub rounded_nodes: u64,
+    pub geometry_visits: u64,
     pub anchor_second_passes: u64,
     pub refresh_visits: u64,
     pub style_cache_hits: u64,
@@ -152,6 +156,10 @@ impl Drop for Scope {
 impl FrameProfile {
     pub fn enabled() -> Self {
         Self(Some(Rc::default()))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.0.is_some()
     }
 
     #[inline]

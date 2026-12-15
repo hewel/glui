@@ -89,6 +89,10 @@ pub(in crate::app) fn layout_work<T: serde::Serialize>(
 ) -> Value {
     json!({
         "taffy_solves":metric(|c| c.taffy_solves),
+        "unrounded_writes":metric(|c| c.unrounded_writes),
+        "changed_layouts":metric(|c| c.changed_layouts),
+        "rounded_nodes":metric(|c| c.rounded_nodes),
+        "geometry_visits":metric(|c| c.geometry_visits),
         "anchor_second_passes":metric(|c| c.anchor_second_passes),
         "refresh_visits":metric(|c| c.refresh_visits),
         "style_cache_hits":metric(|c| c.style_cache_hits),

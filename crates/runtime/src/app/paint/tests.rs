@@ -520,6 +520,208 @@ fn style_write_covers_intrinsic_invalidation_and_label_transitions() {
     assert!(painter.nodes[&2].label.realized().unwrap().placeholder);
 }
 
+fn input_scene() -> Scene {
+    let mut input = node(
+        4,
+        Kind::Input,
+        Some(2),
+        &[("width", 117), ("height", 35), ("overflow", 1)],
+    );
+    input.placeholder = "Search customers".into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(2, Kind::Column, Some(0), &[("width", 298), ("height", 95)]),
+            node(3, Kind::Row, Some(1), &[("width", 241), ("height", 62)]),
+            input,
+            node(5, Kind::Button, Some(2), &[("width", 37), ("height", 25)]),
+            node(6, Kind::Text, Some(0), &[]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    scene
+}
+
+#[test]
+fn isolated_input_rounds_only_its_path_and_keeps_editor_geometry() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut scene = input_scene();
+        let mut painter = Painter::default();
+        let size = (803, 451);
+        painter.set_focus(Some(4));
+        painter.prepare(&scene, size, scale);
+        let profile = crate::app::FrameProfile::enabled();
+        painter.set_profile(profile.clone());
+        for text in [
+            "x",
+            "long enough to scroll the caret past the clipped right edge",
+            "ab",
+            "",
+            "xyz",
+        ] {
+            let old = painter.nodes[&4]
+                .solver
+                .final_layout
+                .scrollable_overflow_rect;
+            scene.nodes[3].text = text.into();
+            painter.invalidate(4);
+            painter.set_selection(4, text.len().saturating_sub(1), text.len());
+            if text == "xyz" {
+                painter.set_preedit(4, "事".into(), Some(3));
+            }
+            painter.prepare(&scene, size, scale);
+            let c = profile.take();
+            assert_eq!(
+                (c.taffy_solves, c.rounded_nodes, c.geometry_visits),
+                (1, 4, 0)
+            );
+            assert_eq!(c.changed_layouts, 1);
+            assert_ne!(
+                old,
+                painter.nodes[&4]
+                    .solver
+                    .final_layout
+                    .scrollable_overflow_rect
+            );
+            painter.assert_fresh(&scene, size, scale);
+        }
+    }
+}
+
+#[test]
+fn rtl_input_refits_when_both_values_fit_the_same_overflow_rect() {
+    let mut scene = input_scene();
+    scene.nodes[3].attrs.extra_mut().direction = "rtl".into();
+    scene.nodes[3].text = "a".into();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (803, 451), 1.25);
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    scene.nodes[3].text = "abcd".into();
+    painter.invalidate(4);
+    painter.prepare(&scene, (803, 451), 1.25);
+    let c = profile.take();
+    assert_eq!(
+        (
+            c.taffy_solves,
+            c.changed_layouts,
+            c.rounded_nodes,
+            c.geometry_visits
+        ),
+        (1, 0, 4, 0)
+    );
+    painter.assert_fresh(&scene, (803, 451), 1.25);
+}
+
+#[test]
+fn input_edits_requiring_full_geometry() {
+    for case in [
+        "wrap",
+        "multiline",
+        "scroll",
+        "reflow",
+        "style",
+        "resize",
+        "absolute",
+        "ancestor scroll",
+        "anchor",
+        "two edits",
+    ] {
+        let mut scene = input_scene();
+        match case {
+            "wrap" | "multiline" => {
+                scene.nodes[3] = node(
+                    4,
+                    Kind::Input,
+                    Some(2),
+                    &[
+                        ("width", 117),
+                        ("height", 35),
+                        ("text_wrap", i64::from(case == "wrap")),
+                    ],
+                );
+                scene.nodes[3].attrs.extra_mut().mode = "multiline".into();
+            }
+            "scroll" => {
+                scene.nodes[3] = node(
+                    4,
+                    Kind::Input,
+                    Some(2),
+                    &[("width", 117), ("height", 35), ("overflow", 2)],
+                )
+            }
+            "reflow" => scene.nodes[3] = node(4, Kind::Input, Some(2), &[]),
+            "absolute" => {
+                scene.nodes[1] = node(
+                    2,
+                    Kind::Column,
+                    Some(0),
+                    &[("position", 1), ("width", 298), ("height", 95)],
+                )
+            }
+            "ancestor scroll" => {
+                scene.nodes[2] = node(
+                    3,
+                    Kind::Row,
+                    Some(1),
+                    &[("width", 241), ("height", 62), ("overflow", 2)],
+                );
+                scene.nodes[3] = node(4, Kind::Input, Some(2), &[("width", 117), ("height", 35)]);
+            }
+            "anchor" => {
+                use crate::app::budget::{Budget, retained_bytes};
+                scene.nodes[3].attrs.id = "search".into();
+                let popup = &mut scene.nodes[5];
+                let mut budget = Budget::new(1, retained_bytes(popup)).unwrap();
+                popup
+                    .attrs
+                    .set(
+                        "anchor",
+                        "bottom,start,4,8,true,true,id:search",
+                        &mut budget,
+                    )
+                    .unwrap();
+            }
+            _ => {}
+        }
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (803, 451), 1.);
+        let sibling = painter.rect(5);
+        let scroll = painter.nodes[&3].scroll_max;
+        let profile = crate::app::FrameProfile::enabled();
+        painter.set_profile(profile.clone());
+        if case == "style" {
+            scene.nodes[4].style = node(5, Kind::Button, Some(2), &[("width", 51)]).style;
+            painter.mark_changed(5, false);
+        }
+        if case == "two edits" {
+            scene.nodes[5].text = "second change".into();
+            painter.invalidate(6);
+        }
+        scene.nodes[3].text = "a long search query that overflows the parent".repeat(2);
+        painter.invalidate(4);
+        let size = if case == "resize" {
+            (805, 453)
+        } else {
+            (803, 451)
+        };
+        painter.prepare(&scene, size, 1.);
+        let c = profile.take();
+        let n = scene.nodes.len() as u64;
+        assert_eq!(c.rounded_nodes, n * c.taffy_solves, "{case}");
+        assert_eq!(c.geometry_visits, n, "{case}");
+        if case == "reflow" {
+            assert_ne!(sibling, painter.rect(5));
+        }
+        if case == "ancestor scroll" {
+            assert!(painter.nodes[&3].scroll_max.x > scroll.x);
+        }
+        painter.assert_fresh(&scene, size, 1.);
+    }
+}
+
 #[test]
 fn structural_noop_does_not_rewrite_children_or_styles() {
     let mut painter = Painter::default();
@@ -1668,12 +1870,27 @@ impl Painter {
         fresh.set_system_locale(&painter.system_locale);
         fresh.interaction = painter.interaction;
         fresh.selection = painter.selection;
+        if let Some(preedit) = &painter.preedit {
+            fresh.set_preedit(preedit.id, preedit.text.clone(), preedit.cursor);
+        }
         fresh.prepare(scene, size, scale);
+        if let Some(id) = painter.interaction.focused {
+            assert_eq!(painter.caret_rect(id), fresh.caret_rect(id));
+            assert_eq!(painter.access_selection(id), fresh.access_selection(id));
+        }
         assert_eq!(painter.order, fresh.order);
         assert_eq!(painter.visible_ids(), fresh.visible_ids());
         for &id in &fresh.order {
             let (a, b) = (&painter.nodes[&id], &fresh.nodes[&id]);
             assert_eq!(a.style, b.style, "style of {id}");
+            assert_eq!(
+                a.solver.unrounded_layout, b.solver.unrounded_layout,
+                "unrounded layout of {id}"
+            );
+            assert_eq!(
+                a.solver.final_layout, b.solver.final_layout,
+                "rounded layout of {id}"
+            );
             assert_eq!(a.state_mask, b.state_mask);
             assert_eq!(a.rect, b.rect);
             assert_eq!(a.location, b.location);

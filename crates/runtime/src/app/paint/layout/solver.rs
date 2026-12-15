@@ -56,23 +56,78 @@ impl PaintedNodes {
 }
 
 impl Painter {
-    pub(super) fn measure_tree(&mut self, scene: &Scene, viewport: Size<f32>, zoom: f32) {
+    fn input_path(&mut self, scene: &Scene, mut slot: Slot) -> bool {
+        // The edge scratch buffer is spare between tree syncs. Depth indexes
+        // this path directly, even when siblings occupy nonconsecutive slots.
+        let path = &mut self.next_child_slots;
+        path.clear();
+        loop {
+            let item = &self.nodes[slot];
+            if item.flex.position.is_out_of_flow() || item.flex.display == Display::None {
+                return false;
+            }
+            path.push(slot);
+            let Some(parent) = scene.nodes[item.index].parent else {
+                break;
+            };
+            slot = self.order_slots[parent];
+        }
+        path.reverse();
+        true
+    }
+
+    pub(super) fn measure_tree(
+        &mut self,
+        scene: &Scene,
+        viewport: Size<f32>,
+        zoom: f32,
+        candidate: Option<Slot>,
+    ) -> Option<Slot> {
         #[cfg(test)]
         {
             self.layout_runs += 1;
         }
         let _solver = self.profile().enter(Stage::Taffy);
-        self.profile().count(|c| c.taffy_solves += 1);
         let root = self.order_slots[0].to_taffy();
+        let candidate = candidate.filter(|&slot| self.input_path(scene, slot));
         let mut tree = SolverView {
             nodes: &mut self.nodes,
             child_slots: &self.child_slots,
             scene,
             shaper: &self.shaper,
             zoom,
+            candidate,
+            writes: 0,
+            changed: 0,
+            rounded: 0,
         };
         compute_root_layout(&mut tree, root, viewport.map(AvailableSpace::Definite));
-        round_layout(&mut tree, root);
+        let sparse = tree.candidate.filter(|&slot| {
+            let old = tree.nodes[slot].solver.final_layout;
+            let mut view = PathRoundView {
+                tree: &mut tree,
+                path: &self.next_child_slots,
+            };
+            round_layout(&mut view, root);
+            same_box(&old, &tree.nodes[slot].solver.final_layout)
+        });
+        if sparse.is_none() {
+            round_layout(&mut tree, root);
+        }
+        tree.shaper.profile.count(|c| {
+            c.taffy_solves += 1;
+            c.unrounded_writes += tree.writes;
+            c.changed_layouts += tree.changed;
+            c.rounded_nodes += tree.rounded;
+        });
+        sparse
+    }
+}
+
+fn same_box(old: &Layout, new: &Layout) -> bool {
+    *new == Layout {
+        scrollable_overflow_rect: new.scrollable_overflow_rect,
+        ..*old
     }
 }
 
@@ -83,6 +138,10 @@ struct SolverView<'a> {
     scene: &'a Scene,
     shaper: &'a Shaper,
     zoom: f32,
+    candidate: Option<Slot>,
+    writes: u64,
+    changed: u64,
+    rounded: u64,
 }
 
 impl SolverView<'_> {
@@ -174,7 +233,19 @@ impl LayoutPartialTree for SolverView<'_> {
         &self.node(id).flex
     }
     fn set_unrounded_layout(&mut self, id: NodeId, layout: &Layout) {
-        self.state(id).unrounded_layout = *layout;
+        let slot = self.nodes.from_taffy(id);
+        let old = &mut self.nodes[slot].solver.unrounded_layout;
+        self.writes += 1;
+        // Ordinary unprofiled solves need no diff once full rounding is certain.
+        if (self.candidate.is_some() || self.shaper.profile.is_enabled()) && *old != *layout {
+            self.changed += 1;
+            if let Some(candidate) = self.candidate
+                && (candidate != slot || !same_box(old, layout))
+            {
+                self.candidate = None;
+            }
+        }
+        *old = *layout;
     }
     fn compute_child_layout(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         if inputs.run_mode == RunMode::PerformHiddenLayout {
@@ -280,6 +351,7 @@ impl RoundTree for SolverView<'_> {
         self.node(id).solver.unrounded_layout
     }
     fn set_final_layout(&mut self, id: NodeId, layout: &Layout) {
+        self.rounded += 1;
         self.state(id).final_layout = *layout;
     }
     fn is_out_of_flow(&self, id: NodeId) -> bool {
@@ -291,5 +363,53 @@ impl RoundTree for SolverView<'_> {
     }
     fn get_hoisted_child_id(&self, id: NodeId, index: usize) -> NodeId {
         self.node(id).solver.hoisted[index].to_taffy()
+    }
+}
+
+// Keep Taffy's cumulative fractional offsets by exposing exactly the
+// in-flow ancestors, not by rounding the input as a new root.
+struct PathRoundView<'a, 'b> {
+    tree: &'a mut SolverView<'b>,
+    path: &'a [Slot],
+}
+
+impl TraversePartialTree for PathRoundView<'_, '_> {
+    type ChildIter<'a>
+        = std::option::IntoIter<NodeId>
+    where
+        Self: 'a;
+
+    fn child_ids(&self, id: NodeId) -> Self::ChildIter<'_> {
+        self.path
+            .get(self.tree.node(id).depth + 1)
+            .copied()
+            .map(Slot::to_taffy)
+            .into_iter()
+    }
+    fn child_count(&self, id: NodeId) -> usize {
+        self.child_ids(id).len()
+    }
+    fn get_child_id(&self, id: NodeId, index: usize) -> NodeId {
+        self.child_ids(id).nth(index).unwrap()
+    }
+}
+
+impl TraverseTree for PathRoundView<'_, '_> {}
+
+impl RoundTree for PathRoundView<'_, '_> {
+    fn get_unrounded_layout(&self, id: NodeId) -> Layout {
+        self.tree.get_unrounded_layout(id)
+    }
+    fn set_final_layout(&mut self, id: NodeId, layout: &Layout) {
+        self.tree.set_final_layout(id, layout);
+    }
+    fn is_out_of_flow(&self, _: NodeId) -> bool {
+        false
+    }
+    fn hoisted_child_count(&self, _: NodeId) -> usize {
+        0
+    }
+    fn get_hoisted_child_id(&self, _: NodeId, _: usize) -> NodeId {
+        unreachable!("in-flow path has no hoisted children")
     }
 }

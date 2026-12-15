@@ -38,6 +38,8 @@ pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: 
 
 impl Painter {
     pub(super) fn update_geometry(&mut self) {
+        self.profile()
+            .count(|c| c.geometry_visits += self.order.len() as u64);
         for index in (0..self.order.len()).rev() {
             self.refresh_bounds(
                 self.nodes

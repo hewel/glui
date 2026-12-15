@@ -145,6 +145,8 @@ struct LayoutPass {
     resolve_all: bool,
     layout_changed: bool,
     geometry_changed: bool,
+    allow_sparse: bool,
+    input_edit: Option<Slot>,
 }
 
 fn prepare_slots(slots: &mut Vec<Slot>, len: usize) {
@@ -363,6 +365,13 @@ impl Painter {
             resolve_all,
             layout_changed: tree_changed || viewport_changed,
             geometry_changed: self.modal != scene.modal,
+            allow_sparse: !refresh_all
+                && !tree_changed
+                && !viewport_changed
+                && self.constrained.is_empty()
+                && !scene.has_anchors
+                && self.anchors.is_empty(),
+            input_edit: None,
         };
         self.modal = scene.modal;
         if refresh_all {
@@ -416,53 +425,26 @@ impl Painter {
             self.shaper.profile.count(|c| c.styles_written += 1);
         }
         drop(constraints);
-        self.measure_tree(scene, viewport, zoom);
+        let candidate = pass
+            .input_edit
+            .filter(|_| pass.allow_sparse && !pass.geometry_changed);
+        if let Some(slot) = self.measure_tree(scene, viewport, zoom, candidate) {
+            // Only the input's overflow can differ. Its box and clipping are
+            // unchanged and it has no scroll range or dependent overlays.
+            let _geometry = self.profile().enter(Stage::Geometry);
+            let item = &mut self.nodes[slot];
+            item.sync_geometry(scene.nodes[item.index].id == root, self.bounds);
+            item.fit_label(&mut self.shaper, scale);
+            return;
+        }
         if self.constrain_overlays(scene, scale) {
             self.profile().count(|c| c.anchor_second_passes += 1);
-            self.measure_tree(scene, viewport, zoom);
+            self.measure_tree(scene, viewport, zoom, None);
         }
         let _geometry = self.profile().enter(Stage::Geometry);
         for (index, node) in scene.nodes.iter().enumerate() {
             let item = self.nodes.get_slot_mut(self.order_slots[index], node.id);
-            let layout = &item.solver.final_layout;
-            item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
-            // A dismissal shield follows its anchor's visibility, not its
-            // dimensions. Keep it out of the trigger's scrollable overflow.
-            let rect = if item.anchor_backdrop {
-                self.bounds
-            } else {
-                Rect::new(
-                    0.0,
-                    0.0,
-                    f64::from(layout.size.width),
-                    f64::from(layout.size.height),
-                )
-            };
-            if item.rect != rect {
-                item.rect = rect;
-                *item.fragment.get_mut() = None;
-            }
-            item.clips = node.id == root || item.style.overflow != Overflow::Visible;
-            let was_scrollable = item.scroll_enabled;
-            item.scroll_enabled = item.style.overflow == Overflow::Scroll
-                || (node.id == root && item.style.overflow != Overflow::Clip);
-            if item.scroll_enabled {
-                let reversed = layout.scrollable_overflow_rect.is_reversed();
-                let overflow = Vec2::new(
-                    f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
-                    f64::from(layout.scroll_height().max(0.0))
-                        * if reversed.y { -1.0 } else { 1.0 },
-                );
-                item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
-                item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
-                if item.scroll != Vec2::ZERO {
-                    item.clamp_scroll();
-                }
-            } else if was_scrollable {
-                item.scroll_min = Vec2::ZERO;
-                item.scroll_max = Vec2::ZERO;
-                item.scroll = Vec2::ZERO;
-            }
+            item.sync_geometry(node.id == root, self.bounds);
             if item.eager_fit() {
                 item.fit_label(&mut self.shaper, scale);
             }
@@ -851,6 +833,21 @@ impl Painter {
                 style_written = true;
             }
         }
+        if pass.allow_sparse {
+            if style_changed || style_written || asset_changed || kind_changed || blocked_changed {
+                pass.allow_sparse = false;
+            } else if needs_rebuild {
+                // A second rebuild may still need fitting even with equal metrics.
+                pass.allow_sparse = !pass.layout_changed
+                    && intrinsic_changed
+                    && content_changed
+                    && node.kind == Kind::Input
+                    && !item.wrap
+                    && !item.multiline
+                    && !item.scroll_enabled;
+                pass.input_edit = pass.allow_sparse.then_some(slot);
+            }
+        }
         pass.layout_changed |= style_written || intrinsic_changed;
         if let Some(scale) = pass.scroll_scale {
             item.scroll *= scale;
@@ -865,9 +862,9 @@ impl Painter {
                 self.shaper.profile.count(|c| c.explicit_dirty_marks += 1);
             }
         }
+        pass.geometry_changed |= geometry_changed;
         if geometry_changed && !pass.layout_changed {
             let _geometry = self.profile().enter(Stage::Geometry);
-            pass.geometry_changed = true;
             let mut current = self.nodes.get_slot(slot, node.id);
             while let Some(parent) = self.refresh_bounds(current) {
                 current = &self.nodes[&parent];
@@ -877,6 +874,49 @@ impl Painter {
             }
         }
         propagate
+    }
+}
+
+impl PaintedNode {
+    fn sync_geometry(&mut self, root: bool, bounds: Rect) {
+        let layout = &self.solver.final_layout;
+        self.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
+        // A dismissal shield follows its anchor's visibility, not its
+        // dimensions. Keep it out of the trigger's scrollable overflow.
+        let rect = if self.anchor_backdrop {
+            bounds
+        } else {
+            Rect::new(
+                0.0,
+                0.0,
+                f64::from(layout.size.width),
+                f64::from(layout.size.height),
+            )
+        };
+        if self.rect != rect {
+            self.rect = rect;
+            *self.fragment.get_mut() = None;
+        }
+        self.clips = root || self.style.overflow != Overflow::Visible;
+        let was_scrollable = self.scroll_enabled;
+        self.scroll_enabled = self.style.overflow == Overflow::Scroll
+            || (root && self.style.overflow != Overflow::Clip);
+        if self.scroll_enabled {
+            let reversed = layout.scrollable_overflow_rect.is_reversed();
+            let overflow = Vec2::new(
+                f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
+                f64::from(layout.scroll_height().max(0.0)) * if reversed.y { -1.0 } else { 1.0 },
+            );
+            self.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
+            self.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
+            if self.scroll != Vec2::ZERO {
+                self.clamp_scroll();
+            }
+        } else if was_scrollable {
+            self.scroll_min = Vec2::ZERO;
+            self.scroll_max = Vec2::ZERO;
+            self.scroll = Vec2::ZERO;
+        }
     }
 }
 
