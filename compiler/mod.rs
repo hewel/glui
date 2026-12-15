@@ -82,9 +82,9 @@ fn lower(
         view::View::analyze(entry, view, forced, &modules).map_err(|e| diagnostic(entry, e))?;
     let destination = std::env::var("GLUI_REACTIVITY_REPORT").ok();
     let mut report = destination.as_ref().map(|_| report::Report::default());
-    let (template, slots) = ir.emit(report.as_mut());
+    let (template, tasks) = ir.emit(report.as_mut());
     let mut source = entry;
-    let program = lower::program(&modules, entry, view, &slots, &mut source, report.as_mut())
+    let program = lower::program(&modules, entry, view, &tasks, &mut source, report.as_mut())
         .map_err(|e| diagnostic(source, e))?;
     let window = window(entry).map_err(|e| diagnostic(entry, e))?;
     let package = Package {

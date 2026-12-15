@@ -1,9 +1,10 @@
-use super::view::{ScopedSlot, callee};
+use super::view::{Task, TaskKind, callee};
 use crate::{ast::TypedExpr as Expr, build::Module};
 use glui_bytecode::{Slot, Template};
 use serde_json::{Value, json};
 use src_span::SrcSpan;
 
+#[derive(Clone, Copy)]
 pub(super) struct Fallback<'a> {
     pub reason: &'static str,
     pub trigger: &'a Expr,
@@ -31,9 +32,8 @@ impl ModelUse<'_> {
 struct SlotReport<'a> {
     module: &'a Module,
     site: usize,
-    kind: &'static str,
+    kind: TaskKind<'a>,
     span: SrcSpan,
-    fallback: Option<Fallback<'a>>,
     whole: Option<(ModelUse<'a>, &'a Module, SrcSpan)>,
     detail: Option<(String, &'static str)>,
 }
@@ -50,22 +50,18 @@ fn name(fun: &Expr) -> Option<String> {
 }
 
 impl<'a> Report<'a> {
-    pub fn bind(
-        &mut self,
-        site: usize,
-        kind: &'static str,
-        slot: &ScopedSlot<'a>,
-        fallback: Option<Fallback<'a>>,
-    ) {
-        self.bindings.push(SlotReport {
-            module: slot.module,
-            site,
-            kind,
-            span: slot.expr.location(),
-            fallback,
-            whole: None,
-            detail: None,
-        });
+    pub fn bind(&mut self, tasks: &[Task<'a>]) {
+        self.bindings = tasks
+            .iter()
+            .map(|task| SlotReport {
+                module: task.slot.module,
+                site: task.site,
+                kind: task.kind,
+                span: task.slot.expr.location(),
+                whole: None,
+                detail: None,
+            })
+            .collect();
     }
 
     pub fn degrade(
@@ -88,6 +84,7 @@ impl<'a> Report<'a> {
                 .line_and_utf16_column_number(span.start);
             format!("{}.gleam:{}:{}", module.name, pos.line, pos.column)
         };
+        debug_assert_eq!(self.bindings.len(), slots.len());
         let mut constant = 0;
         let mut fields = 0;
         let mut whole = 0;
@@ -104,7 +101,13 @@ impl<'a> Report<'a> {
             let site = binding.site;
             let parent = template.sites[site].parent;
             let mut callee = None;
-            if let Some(fallback) = &binding.fallback {
+            let (kind, fallback) = match binding.kind {
+                TaskKind::Label => ("label", None),
+                TaskKind::Input => ("input", None),
+                TaskKind::Click => ("click", None),
+                TaskKind::Fragment(fallback) => ("fragment", Some(fallback)),
+            };
+            if let Some(fallback) = fallback {
                 root_fragment |= parent.is_none();
                 if matches!(
                     fallback.reason,
@@ -123,9 +126,9 @@ impl<'a> Report<'a> {
                 _ => None,
             };
             details.push(json!({
-                "slot": slot, "site": site, "kind": binding.kind, "reads": reads,
+                "slot": slot, "site": site, "kind": kind, "reads": reads,
                 "source": source(binding.module, binding.span), "callee": callee.as_ref().or(model_callee.as_ref()),
-                "fallback_reason": binding.fallback.map(|f| f.reason),
+                "fallback_reason": fallback.map(|f| f.reason),
                 "whole_model_reason": binding.whole.map(|(usage, ..)| usage.reason()),
                 "whole_model_source": binding.whole.map(|(_, module, span)| source(module, span)),
                 "whole_model_callee": model_callee,

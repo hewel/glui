@@ -64,6 +64,24 @@ pub(super) struct ScopedSlot<'a> {
     pub env: ScopeEnv<'a>,
 }
 
+type TaskId = usize;
+
+// A task's index is its execution position, independent of its template target.
+// In v4 every computation binds a site and takes only the model as input.
+pub(super) struct Task<'a> {
+    pub slot: ScopedSlot<'a>,
+    pub site: usize,
+    pub kind: TaskKind<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TaskKind<'a> {
+    Label,
+    Input,
+    Click,
+    Fragment(Fallback<'a>),
+}
+
 // Gleam resolves locals to their definition spans, including references inside
 // closures. Names alone would confuse a shadowing let with its own RHS.
 fn local(expr: &Expr) -> Option<SrcSpan> {
@@ -195,7 +213,8 @@ fn primitive(expr: &Expr) -> bool {
 /// Partial evaluation is an optimization, not a grammar for application code.
 pub(super) struct View<'m, 'a> {
     scopes: Vec<Evaluator<'m, 'a>>,
-    sites: Vec<(Option<usize>, Part<'a>)>,
+    sites: Vec<(Option<usize>, Part)>,
+    tasks: Vec<Task<'a>>,
     // Ordered strict argument uses; None marks possibly trapping body work.
     order: Vec<(usize, Option<usize>)>,
     fuel: usize,
@@ -247,17 +266,17 @@ fn value_or_list(expr: &Expr, module_name: &str, type_name: &str) -> bool {
     matches!(ty.as_ref(), Type::Named { module, name, .. } if module == module_name && name == type_name)
 }
 
-enum Part<'a> {
+enum Part {
     Element {
         kind: Kind,
         style: Style,
         text: String,
-        label: Option<ScopedSlot<'a>>,
+        label: Option<TaskId>,
         placeholder: String,
-        click: Option<ScopedSlot<'a>>,
-        input: Option<ScopedSlot<'a>>,
+        click: Option<TaskId>,
+        input: Option<TaskId>,
     },
-    Fragment(ScopedSlot<'a>, Fallback<'a>),
+    Fragment(TaskId),
 }
 
 fn call(expr: &Expr) -> Option<(&str, &str, &[CallArg<Expr>])> {
@@ -323,6 +342,7 @@ impl<'m, 'a> View<'m, 'a> {
         let mut view = Self {
             scopes: vec![Evaluator::new(modules, module, function)],
             sites: Vec::new(),
+            tasks: Vec::new(),
             order: Vec::new(),
             fuel: EXPANSION_FUEL,
         };
@@ -339,16 +359,14 @@ impl<'m, 'a> View<'m, 'a> {
                 expr: root,
                 env: ScopeEnv::Body(body),
             };
-            view.sites.push((
+            view.push_fragment(
                 None,
-                Part::Fragment(
-                    slot,
-                    Fallback {
-                        reason,
-                        trigger: root,
-                    },
-                ),
-            ));
+                slot,
+                Fallback {
+                    reason,
+                    trigger: root,
+                },
+            );
         } else if forced {
             view.fragment(0, root, None, "forced_fragment", root);
         } else {
@@ -466,6 +484,27 @@ impl<'m, 'a> View<'m, 'a> {
         });
     }
 
+    fn schedule(&mut self, site: usize, slot: ScopedSlot<'a>, kind: TaskKind<'a>) -> TaskId {
+        let id = self.tasks.len();
+        self.tasks.push(Task { slot, site, kind });
+        id
+    }
+
+    fn bind(&mut self, site: usize, scope: usize, expr: &'a Expr, kind: TaskKind<'a>) -> TaskId {
+        let slot = self.slot(scope, expr);
+        self.schedule(site, slot, kind)
+    }
+
+    fn push_fragment(
+        &mut self,
+        parent: Option<usize>,
+        slot: ScopedSlot<'a>,
+        fallback: Fallback<'a>,
+    ) {
+        let id = self.schedule(self.sites.len(), slot, TaskKind::Fragment(fallback));
+        self.sites.push((parent, Part::Fragment(id)));
+    }
+
     fn fragment(
         &mut self,
         scope: usize,
@@ -475,8 +514,7 @@ impl<'m, 'a> View<'m, 'a> {
         trigger: &'a Expr,
     ) {
         let slot = self.slot(scope, expr);
-        self.sites
-            .push((parent, Part::Fragment(slot, Fallback { reason, trigger })));
+        self.push_fragment(parent, slot, Fallback { reason, trigger });
     }
 
     fn visit(
@@ -489,8 +527,10 @@ impl<'m, 'a> View<'m, 'a> {
         if depth >= UI_DEPTH_LIMIT {
             return Err((expr.location(), "UI nesting limit exceeded."));
         }
+        // A failed expansion replaces the entire speculative subtree with one task.
         let start = self.sites.len();
-        let mark = self.order.len();
+        let tasks_mark = self.tasks.len();
+        let order_mark = self.order.len();
         let bindings = self.scopes[scope].bindings.len();
         let result = self.element(scope, Node::new(expr), parent, depth, Layers::default());
         self.scopes[scope].bindings.truncate(bindings);
@@ -498,7 +538,8 @@ impl<'m, 'a> View<'m, 'a> {
             Ok(Ok(())) => {}
             Ok(Err((reason, trigger))) => {
                 self.sites.truncate(start);
-                self.order.truncate(mark);
+                self.tasks.truncate(tasks_mark);
+                self.order.truncate(order_mark);
                 self.fragment(scope, expr, parent, reason, trigger);
             }
             Err(error) => return Err(error),
@@ -749,7 +790,7 @@ impl<'m, 'a> View<'m, 'a> {
                 return Ok(Err(("dynamic_style", layer)));
             }
         }
-        let mut click = layers.click;
+        let mut submit = None;
         let mut label = None;
         let mut children = &[][..];
         let mut child_scope = scope;
@@ -780,14 +821,16 @@ impl<'m, 'a> View<'m, 'a> {
                     Kind::Button
                 }
             }
-            Some(("glui", "input" | "Input", [text, hint, change, submit])) if click.is_none() => {
+            Some(("glui", "input" | "Input", [text, hint, change, message]))
+                if layers.click.is_none() =>
+            {
                 let Some(Static::Text(value)) = self.scopes[scope].evaluate(&hint.value) else {
                     return Ok(Err(("dynamic_hint", &hint.value)));
                 };
                 placeholder = value.to_string();
                 label = Some(&text.value);
                 input = Some(&change.value);
-                click = Some((scope, &submit.value));
+                submit = Some(&message.value);
                 Kind::Input
             }
             Some(("glui", "Decorated" | "Handle" | "input" | "Input", _)) => {
@@ -799,7 +842,7 @@ impl<'m, 'a> View<'m, 'a> {
         if parent.is_none() && !matches!(kind, Kind::Column | Kind::Row) {
             return Err((base.location(), "The window root must be a column or row."));
         }
-        if matches!(kind, Kind::Button | Kind::Input) != click.is_some() {
+        if (kind == Kind::Button) != layers.click.is_some() {
             return Err((
                 base.location(),
                 "Each button needs exactly one glui.on_click.",
@@ -813,9 +856,9 @@ impl<'m, 'a> View<'m, 'a> {
             _ => String::new(),
         };
         let index = self.sites.len();
-        let label = label.map(|e| self.slot(scope, e));
-        let input = input.map(|e| self.slot(scope, e));
-        let click = click.map(|(frame, e)| self.slot(frame, e));
+        let label = label.map(|e| self.bind(index, scope, e, TaskKind::Label));
+        let input = input.map(|e| self.bind(index, scope, e, TaskKind::Input));
+        let click = submit.map(|e| self.bind(index, scope, e, TaskKind::Click));
         self.sites.push((
             parent,
             Part::Element {
@@ -845,29 +888,29 @@ impl<'m, 'a> View<'m, 'a> {
             }
             self.visit(owner, child, Some(index), depth + 1)?;
         }
+        // Modifiers consume the completed base node, including all its children.
+        if let Some((frame, message)) = layers.click {
+            let id = self.bind(index, frame, message, TaskKind::Click);
+            let Part::Element { click, .. } = &mut self.sites[index].1 else {
+                unreachable!("the base element was reserved before visiting children")
+            };
+            *click = Some(id);
+        }
         Ok(Ok(()))
     }
 
-    pub(super) fn emit(
-        self,
-        mut report: Option<&mut Report<'a>>,
-    ) -> (Template, Vec<ScopedSlot<'a>>) {
-        let mut template = Template::default();
+    pub(super) fn emit(self, report: Option<&mut Report<'a>>) -> (Template, Vec<Task<'a>>) {
+        if let Some(report) = report {
+            report.bind(&self.tasks);
+        }
+        let mut template = Template {
+            sites: Vec::with_capacity(self.sites.len()),
+            styles: Vec::new(),
+        };
         let mut styles = HashMap::new();
-        let mut slots = Vec::new();
-        for (site, (parent, part)) in self.sites.into_iter().enumerate() {
-            let mut bind = |slot: ScopedSlot<'a>, kind, fallback| {
-                let id = slots.len();
-                if let Some(report) = &mut report {
-                    report.bind(site, kind, &slot, fallback);
-                }
-                slots.push(slot);
-                id
-            };
+        for (parent, part) in self.sites {
             let content = match part {
-                Part::Fragment(slot, fallback) => {
-                    Content::Fragment(bind(slot, "fragment", Some(fallback)))
-                }
+                Part::Fragment(id) => Content::Fragment(id),
                 Part::Element {
                     kind,
                     style,
@@ -877,7 +920,6 @@ impl<'m, 'a> View<'m, 'a> {
                     click,
                     input,
                 } => {
-                    let mut dynamic = |slot, kind| bind(slot, kind, None);
                     let next = styles.len();
                     let style = *styles.entry(style).or_insert(next);
                     Content::Element {
@@ -885,10 +927,9 @@ impl<'m, 'a> View<'m, 'a> {
                         style,
                         text,
                         placeholder,
-                        // Refresh runs in slot order: input's change precedes submit.
-                        binding: label.map(|e| dynamic(e, "label")),
-                        input: input.map(|e| dynamic(e, "input")),
-                        click: click.map(|e| dynamic(e, "click")),
+                        binding: label,
+                        input,
+                        click,
                     }
                 }
             };
@@ -898,7 +939,7 @@ impl<'m, 'a> View<'m, 'a> {
         for (style, id) in styles {
             template.styles[id] = style;
         }
-        (template, slots)
+        (template, self.tasks)
     }
 }
 

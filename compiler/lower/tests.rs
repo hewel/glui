@@ -58,13 +58,13 @@ fn model_projection(project: bool) -> Projection {
     }
 }
 
-fn emit<'a>(entry: &'a Module, scoped: &ScopedSlot<'a>, project_model: bool) -> (Function, Slot) {
+fn emit<'a>(entry: &'a Module, task: &Task<'a>, project_model: bool) -> (Function, Slot) {
     let view = find_function(entry, "view").unwrap();
-    let mut source = scoped.module;
+    let mut source = task.slot.module;
     let (mut functions, mut slots) = emit_jobs(
         Worklist::new(&[entry]),
         view,
-        std::slice::from_ref(scoped),
+        std::slice::from_ref(task),
         model_projection(project_model),
         &mut source,
         None,
@@ -81,13 +81,13 @@ fn lower(entry: &Module, project_model: bool) -> (Vec<Function>, Value) {
     let view = find_function(entry, "view").unwrap();
     let mut source = entry;
     let mut report = Report::default();
-    let (template, scoped) = View::analyze(entry, view, false, &[entry])
+    let (template, tasks) = View::analyze(entry, view, false, &[entry])
         .unwrap()
         .emit(Some(&mut report));
     let (functions, slots) = emit_jobs(
         Worklist::new(&[entry]),
         view,
-        &scoped,
+        &tasks,
         model_projection(project_model),
         &mut source,
         Some(&mut report),
@@ -111,13 +111,13 @@ pub fn view(m: Model) {
 }"#,
     );
     let view = find_function(&entry, "view").unwrap();
-    let (_, slots) = View::analyze(&entry, view, false, &[&entry])
+    let (_, mut tasks) = View::analyze(&entry, view, false, &[&entry])
         .unwrap()
         .emit(None);
-    let [block] = slots.as_slice() else {
+    let [block] = tasks.as_mut_slice() else {
         panic!("expected one label")
     };
-    let Expr::Block { statements, .. } = block.expr else {
+    let Expr::Block { statements, .. } = block.slot.expr else {
         panic!("expected block")
     };
     let mut bindings = Vec::new();
@@ -134,17 +134,14 @@ pub fn view(m: Model) {
     let TypedStatement::Expression(expr) = statements.last() else {
         panic!("expected x")
     };
-    let scoped = ScopedSlot {
-        module: &entry,
-        expr,
-        env: ScopeEnv::ScopedExpr(vec![super::super::view::SlotFrame {
-            module: &entry,
-            bindings,
-            arguments: vec![],
-        }]),
-    };
     let (expected, block_slot) = emit(&entry, block, true);
-    let (actual, slot) = emit(&entry, &scoped, true);
+    block.slot.expr = expr;
+    block.slot.env = ScopeEnv::ScopedExpr(vec![super::super::view::SlotFrame {
+        module: &entry,
+        bindings,
+        arguments: vec![],
+    }]);
+    let (actual, slot) = emit(&entry, block, true);
     assert_eq!(json!(actual), json!(expected));
     assert_eq!(slot.reads, block_slot.reads);
     assert_eq!(slot.reads, Some(vec![1]));
@@ -177,7 +174,7 @@ pub fn view(m: Model) {{
             let [root] = slots.as_slice() else {
                 panic!("expected root fragment")
             };
-            assert!(matches!(root.env, ScopeEnv::Body(_)));
+            assert!(matches!(root.slot.env, ScopeEnv::Body(_)));
             let (function, slot) = emit(&entry, root, true);
             assert_eq!(
                 matches!(function.code.last(), Some(Op::TailCall(..))),
@@ -422,13 +419,13 @@ pub fn view(model: Model) {
     let modules = [&entry, &sdk];
     let view = find_function(&entry, "view").unwrap();
     let mut report = Report::default();
-    let (template, scoped) = View::analyze(&entry, view, false, &modules)
+    let (template, tasks) = View::analyze(&entry, view, false, &modules)
         .unwrap()
         .emit(Some(&mut report));
     let (_, slots) = emit_jobs(
         Worklist::new(&modules),
         view,
-        &scoped,
+        &tasks,
         Projection::Total,
         &mut &entry,
         Some(&mut report),
@@ -446,6 +443,157 @@ pub fn view(model: Model) {
             .unwrap()
             .starts_with("glui/components.gleam:")
     );
+}
+
+#[test]
+fn ordered_tasks_bind_base_arguments_before_modifiers() {
+    use glui_bytecode::Content;
+
+    let entry = example(
+        r#"import glui
+pub type Model { Model(value: String, change: Int, submit: Int, label: String, action: Int) }
+pub fn view(m: Model) {
+  glui.Column([
+    glui.Row([glui.Input(m.value, "hint", fn(_) { m.change }, m.submit)]),
+    glui.Button(m.label) |> glui.OnClick(m.action),
+  ])
+}"#,
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let mut report = Report::default();
+    let (template, tasks) = View::analyze(&entry, view, false, &[&entry])
+        .unwrap()
+        .emit(Some(&mut report));
+    assert!(matches!(
+        template.sites[2].content,
+        Content::Element {
+            binding: Some(0),
+            input: Some(1),
+            click: Some(2),
+            ..
+        }
+    ));
+    assert!(matches!(
+        template.sites[3].content,
+        Content::Element {
+            binding: Some(3),
+            click: Some(4),
+            ..
+        }
+    ));
+    let (_, slots) = emit_jobs(
+        Worklist::new(&[&entry]),
+        view,
+        &tasks,
+        Projection::Total,
+        &mut &entry,
+        Some(&mut report),
+    )
+    .unwrap();
+    let result = report.json(&entry, &template, &slots);
+    for (id, (site, kind)) in [
+        (2, "label"),
+        (2, "input"),
+        (2, "click"),
+        (3, "label"),
+        (3, "click"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slot = &result["slots"][id];
+        assert_eq!(slot["site"], site);
+        assert_eq!(slot["kind"], kind);
+        assert_eq!(slot["reads"], json!([id]));
+    }
+}
+
+#[test]
+fn lowering_and_reports_follow_tasks_not_site_preorder() {
+    let entry = example(
+        r#"import glui
+pub type Model { Model(name: String) }
+fn capture(m: Model) { fn() { m } }
+pub fn view(m: Model) {
+  glui.Column([glui.Text(m.name), glui.Decorated(glui.Text(capture(m)().name), 1)])
+}"#,
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let (mut template, mut tasks) = View::analyze(&entry, view, false, &[&entry])
+        .unwrap()
+        .emit(None);
+    // v4 containers have no bindings. Exchange sibling sites without moving
+    // their computations to exercise a non-monotonic execution schedule.
+    template.sites.swap(1, 2);
+    tasks[0].site = 2;
+    tasks[1].site = 1;
+    let mut report = Report::default();
+    report.bind(&tasks);
+    let (_, slots) = emit_jobs(
+        Worklist::new(&[&entry]),
+        view,
+        &tasks,
+        Projection::Total,
+        &mut &entry,
+        Some(&mut report),
+    )
+    .unwrap();
+    let result = report.json(&entry, &template, &slots);
+    let label = &result["slots"][0];
+    assert_eq!(label["site"], 2);
+    assert_eq!(label["kind"], "label");
+    assert_eq!(label["reads"], json!([0]));
+    assert!(label["whole_model_reason"].is_null());
+    let fragment = &result["slots"][1];
+    assert_eq!(fragment["site"], 1);
+    assert_eq!(fragment["kind"], "fragment");
+    assert!(fragment["reads"].is_null());
+    assert_eq!(fragment["fallback_reason"], "modifier_unsupported");
+    assert_eq!(fragment["whole_model_reason"], "model_arg");
+    assert_eq!(
+        fragment["whole_model_detail"],
+        json!({"function":"example.capture", "reason":"closure_capture"})
+    );
+    assert_eq!(result["fallbacks"][0]["slot"], 1);
+    assert_eq!(result["fallbacks"][0]["site"], 1);
+}
+
+#[test]
+fn failed_nested_expansion_discards_tasks_fallbacks_and_strict_uses() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(first: String, second: String, last: String) }
+fn strict(s) { s <> "!" }
+fn bad(x, y) {
+  glui.Column([glui.Text(x), glui.Decorated(glui.Text(y), 1), glui.Text(y)])
+}
+fn outer(x, y) { glui.Row([bad(x, strict(y)), glui.Text(y)]) }
+pub fn view(m: Model) {
+  glui.Column([glui.Text(m.first), outer(strict(m.second), m.last), glui.Text(m.first)])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["sites"], 6);
+    assert_eq!(result["summary"]["slots"], 4);
+    let [fallback] = result["fallbacks"].as_array().unwrap().as_slice() else {
+        panic!("only the failed inner call should be a fragment")
+    };
+    assert_eq!(fallback["callee"], "example.bad");
+    assert_eq!(fallback["parent"], 2);
+    assert_eq!(fallback["slot"], 1);
+    assert_eq!(fallback["site"], 3);
+    for (id, (site, reads)) in [
+        (1, json!([0])),
+        (3, json!([1, 2])),
+        (4, json!([2])),
+        (5, json!([0])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(result["slots"][id]["site"], site);
+        assert_eq!(result["slots"][id]["reads"], reads);
+    }
 }
 
 #[test]

@@ -1,8 +1,6 @@
 use super::contract::{Projection, projection};
 use super::scope::{CaptureSource, Frame, Operand, Parameter};
-use super::{
-    Binding, Intrinsic, ModelUse, Name, Reads, Result, ScopeEnv, ScopedSlot, Worklist, narrow,
-};
+use super::{Binding, Intrinsic, ModelUse, Name, Reads, Result, ScopeEnv, Task, Worklist, narrow};
 use crate::{
     ast::{
         AssignmentKind, BinOp, CallArg, Constant, ImplicitCallArgOrigin, TypedArg, TypedClause,
@@ -56,9 +54,9 @@ impl<'w, 'a> Emitter<'w, 'a> {
         self.function_body(function.body.iter(), function.location)
     }
 
-    pub(super) fn slot(
+    pub(super) fn task(
         &mut self,
-        slot: &ScopedSlot<'a>,
+        task: &Task<'a>,
         project: Projection,
         error_module: &mut &'a Module,
     ) -> Result<()> {
@@ -66,6 +64,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
         if let Some((_, operand)) = self.frame.locals.first_mut() {
             *operand = Operand::Param(Parameter::Model(project));
         }
+        let slot = &task.slot;
         match &slot.env {
             ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
             ScopeEnv::ScopedExpr(frames) => {

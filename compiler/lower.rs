@@ -1,7 +1,7 @@
 use super::{
     Result,
     report::{ModelUse, Report},
-    view::{Binding, ScopeEnv, ScopedSlot},
+    view::{Binding, ScopeEnv, Task},
 };
 use crate::{
     ast::{TypedArg, TypedFunction},
@@ -28,7 +28,7 @@ pub(super) fn program<'a>(
     modules: &[&'a Module],
     entry: &'a Module,
     view: &'a TypedFunction,
-    slots: &[ScopedSlot<'a>],
+    tasks: &[Task<'a>],
     error_module: &mut &'a Module,
     report: Option<&mut Report<'a>>,
 ) -> Result<Program> {
@@ -45,7 +45,7 @@ pub(super) fn program<'a>(
     let (functions, slots) = emit_jobs(
         work,
         view,
-        slots,
+        tasks,
         contract.project_model,
         error_module,
         report,
@@ -66,16 +66,16 @@ pub(super) fn program<'a>(
 fn emit_jobs<'a>(
     mut work: Worklist<'a>,
     view: &'a TypedFunction,
-    slots: &[ScopedSlot<'a>],
+    tasks: &[Task<'a>],
     project_model: Projection,
     error_module: &mut &'a Module,
     report: Option<&mut Report<'a>>,
 ) -> Result<(Vec<Function>, Vec<Slot>)> {
-    for (index, slot) in slots.iter().enumerate() {
-        *error_module = slot.module;
-        let _ = work.queue(Job::Slot(index), slot.expr.location())?;
+    for (index, task) in tasks.iter().enumerate() {
+        *error_module = task.slot.module;
+        let _ = work.queue(Job::Slot(index), task.slot.expr.location())?;
     }
-    let mut slot_entries = Vec::with_capacity(slots.len());
+    let mut slot_entries = Vec::with_capacity(tasks.len());
     while let Some((id, job)) = work.pending.pop_front() {
         let function = match job {
             Job::Named(module, name, function) => {
@@ -101,7 +101,9 @@ fn emit_jobs<'a>(
                     .0
             }
             Job::Slot(index) => {
-                let scoped = &slots[index];
+                debug_assert_eq!(index, slot_entries.len());
+                let task = &tasks[index];
+                let scoped = &task.slot;
                 *error_module = scoped.module;
                 let mut reads = Reads::default();
                 let mut emitter = Emitter::new(
@@ -112,7 +114,7 @@ fn emit_jobs<'a>(
                     &view.arguments,
                     view.location,
                 )?;
-                emitter.slot(scoped, project_model, error_module)?;
+                emitter.task(task, project_model, error_module)?;
                 let (function, _) =
                     emitter.finish(format!("view$slot{index}"), scoped.expr.location())?;
                 slot_entries.push((id, reads));
