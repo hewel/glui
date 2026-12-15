@@ -1,8 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    ops::Range,
-    rc::Rc,
-};
+use std::{collections::HashSet, ops::Range};
 
 use anyhow::{Result, bail, ensure};
 use glui_bytecode::{
@@ -12,25 +8,18 @@ use glui_bytecode::{
 use glui_vm::{Value, Vm};
 
 use super::{
-    Node, NodeId, Scene,
+    CompiledScope, Identity, Node, NodeId, Scene, SiteRef,
     budget::{Budget, retained_bytes},
     compose,
+    matcher::Matcher,
     paint::Painter,
 };
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Identity {
-    Root,
-    Position(usize),
-    Key(i64),
-    StringKey(Rc<String>),
-}
 
 // Keyed rows are contiguous in preorder. The whole range is immutable until
 // its renderer changes, including any nested keyed lists.
 pub(super) struct Row {
     renderer: Value,
-    len: usize,
+    pub(super) len: usize,
     bytes: usize,
 }
 
@@ -86,16 +75,9 @@ struct Reconciler<'a> {
     next_id: &'a mut NodeId,
     budget: &'a mut Budget,
     nodes: &'a [Node],
-    old: Range<usize>,
-    children: HashMap<(usize, Identity), usize>,
-    named: HashMap<usize, HashMap<&'a str, NamedSiblings>>,
+    start: usize,
+    matcher: Matcher<'a>,
     plan: Fragment,
-}
-
-// Duplicate IDs match in sibling order. Unique IDs need no queue allocation.
-struct NamedSiblings {
-    first: usize,
-    rest: VecDeque<usize>,
 }
 
 impl Fragment {
@@ -114,30 +96,25 @@ impl Fragment {
             next_id,
             budget,
             nodes,
-            old,
-            children: HashMap::new(),
-            named: HashMap::new(),
+            start: old.start,
+            matcher: Matcher::new(nodes, old, shape),
             plan: Fragment::default(),
         };
         let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
-        let mut children = builder.old.clone();
         match shape {
             FragmentShape::Node => {
-                let previous = children.next();
-                builder.index_children(children);
-                builder.visit(value, Identity::Root, parent, previous, depth)?;
+                builder.visit(value, Identity::Root, parent, None, depth)?;
             }
             FragmentShape::Children => {
                 // Each site's index is private, so positions are local to this list.
                 let index = parent.expect("verified children site");
-                builder.index_children(children);
                 builder.visit_children(value.list()?.iter(), index, parent, depth)?;
             }
         }
         // Matched keys were consumed. Unmatched rows are disjoint because
         // index_children skips their descendants, including nested lists.
         builder.budget.profile.count(|counts| {
-            for &i in builder.children.values() {
+            for i in builder.matcher.unmatched() {
                 if let Some(row) = &nodes[i].render {
                     counts.rows_removed += nodes[i..i + row.len]
                         .iter()
@@ -154,11 +131,11 @@ impl Fragment {
         nodes.extend(self.placed);
     }
 
-    pub(super) fn changed(&self, site: usize, scene: &Scene, vm: &mut Vm) -> bool {
+    pub(super) fn changed(&self, site: SiteRef, scene: &Scene, vm: &mut Vm) -> bool {
         use super::trace::binding_changed;
 
         self.moved
-            || self.len != scene.range(site).len()
+            || self.len != scene.own_range(site).len()
             || self.placed.iter().any(|node| {
                 let old = &scene.nodes[scene.index[&node.id]];
                 old.parent != node.parent
@@ -175,8 +152,14 @@ impl Fragment {
             })
     }
 
-    pub(super) fn commit(self, site: usize, scene: &mut Scene, painter: &mut Painter) -> bool {
-        let range = scene.range(site);
+    pub(super) fn commit(
+        self,
+        site: SiteRef,
+        layout: &[CompiledScope],
+        scene: &mut Scene,
+        painter: &mut Painter,
+    ) -> bool {
+        let range = scene.structural_span(layout, site);
         let structural = self.moved || self.len != range.len();
         let mut interaction_changed = false;
         // Commits run right-to-left, so the old ID index is still valid here.
@@ -246,9 +229,7 @@ impl Fragment {
             scene.nodes.splice(range.start..range.start, replacement);
         }
         if self.len != range.len() {
-            for offset in &mut scene.offsets[site + 1..] {
-                *offset = *offset - range.len() + self.len;
-            }
+            scene.shift_after(layout, site, range.len(), self.len);
             for node in &mut scene.nodes[range.start + self.len..] {
                 if let Some(p) = &mut node.parent
                     && *p >= range.end
@@ -262,29 +243,6 @@ impl Fragment {
 }
 
 impl Reconciler<'_> {
-    // Children inside keyed rows aren't needed unless a row is re-rendered.
-    fn index_children(&mut self, range: Range<usize>) {
-        let mut i = range.start;
-        while i < range.end {
-            let node = &self.nodes[i];
-            let parent = node.parent.expect("fragment descendant");
-            if matches!(node.identity, Identity::Position(_)) && !node.attrs.id.is_empty() {
-                self.named
-                    .entry(parent)
-                    .or_default()
-                    .entry(&node.attrs.id)
-                    .and_modify(|siblings| siblings.rest.push_back(i))
-                    .or_insert_with(|| NamedSiblings {
-                        first: i,
-                        rest: VecDeque::new(),
-                    });
-            } else {
-                self.children.insert((parent, node.identity.clone()), i);
-            }
-            i += node.render.as_ref().map_or(1, |row| row.len);
-        }
-    }
-
     fn visit_children<'a>(
         &mut self,
         items: impl Iterator<Item = &'a Value>,
@@ -315,36 +273,10 @@ impl Reconciler<'_> {
         ensure!(depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
         let (content, tag, args) = compose::fragment(value, parent.is_some(), self.budget)?;
         let kind = content.kind;
-        let attrs = &content.attrs;
-        // For ordinary children `previous` is the old parent. Resolve the
-        // sibling only after unwrapping decorations, consuming each match once.
-        let previous = match identity {
-            Identity::Position(_) => previous.and_then(|p| {
-                if attrs.id.is_empty() {
-                    self.children.remove(&(p, identity.clone()))
-                } else {
-                    let named = self.named.get_mut(&p)?;
-                    let siblings = named.get_mut(attrs.id.as_str())?;
-                    let first = siblings.first;
-                    if let Some(next) = siblings.rest.pop_front() {
-                        siblings.first = next;
-                    } else {
-                        named.remove(attrs.id.as_str());
-                    }
-                    Some(first)
-                }
-            }),
-            _ => previous,
-        }
-        .filter(|&i| self.nodes[i].kind == kind && self.nodes[i].attrs.id == attrs.id);
-        let id = if let Some(i) = previous {
-            self.nodes[i].id
-        } else {
-            let id = *self.next_id;
-            *self.next_id += 1;
-            id
-        };
-        let index = self.old.start + self.plan.len;
+        let (id, previous) =
+            self.matcher
+                .resolve(&identity, previous, kind, &content.attrs.id, self.next_id);
+        let index = self.start + self.plan.len;
         self.plan.moved |= previous != Some(index);
         self.plan.len += 1;
         self.plan.placed.push(content.node(id, identity, parent));
@@ -364,7 +296,7 @@ impl Reconciler<'_> {
                 _ => bail!("expected a string or integer sibling key"),
             };
             ensure!(keys.insert(key.clone()), "duplicate sibling key {key:?}");
-            let before = previous.and_then(|p| self.children.remove(&(p, key.clone())));
+            let before = self.matcher.take_key(previous, &key);
             let renderer = item.field(1)?;
             if let Some(i) = before
                 && let Some(row) = &self.nodes[i].render
@@ -377,7 +309,7 @@ impl Reconciler<'_> {
                 {
                     self.budget.charge_nodes(row.len)?;
                     self.budget.charge_bytes(row.bytes)?;
-                    self.plan.moved |= i != self.old.start + self.plan.len;
+                    self.plan.moved |= i != self.start + self.plan.len;
                     self.plan.retained.push(Retain {
                         at: self.plan.len,
                         old,
@@ -387,7 +319,7 @@ impl Reconciler<'_> {
                     self.budget.profile.count(|c| c.rows_reused += 1);
                     continue;
                 }
-                self.index_children(i + 1..old.end);
+                self.matcher.index_children(i + 1..old.end);
             }
             let row = {
                 let _eval = self.budget.profile.enter(super::Stage::RowEval);

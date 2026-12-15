@@ -856,7 +856,7 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Style, events::Attributes, fragment::Identity};
+    use crate::app::{Identity, Style, events::Attributes};
 
     #[test]
     fn live_attributes_override_role_defaults_independently() -> Result<()> {

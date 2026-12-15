@@ -24,7 +24,6 @@ struct Frame {
 
 struct Live {
     model: Value,
-    targets: Vec<Target>,
     scene: super::Scene,
     painter: super::paint::Painter,
     hovered: Option<NodeId>,
@@ -216,7 +215,10 @@ impl App {
                 else {
                     continue;
                 };
-                if let Some(node) = self.scene.nodes[self.scene.range(site)].first() {
+                if self.scene.scopes[site.sub].is_some()
+                    && let Some(node) =
+                        self.scene.nodes[self.scene.structural_span(&self.layout, site)].first()
+                {
                     t.damage.push(node.id);
                 }
             }
@@ -268,7 +270,6 @@ impl App {
         let profile = self.painter.profile().clone();
         self.tools.live = Some(Box::new(Live {
             model,
-            targets: std::mem::take(&mut self.targets),
             scene: std::mem::take(&mut self.scene),
             painter: std::mem::take(&mut self.painter),
             hovered: self.hovered.take(),
@@ -286,7 +287,6 @@ impl App {
         if let Some(live) = self.tools.live.take() {
             self.tools.cursor = None;
             self.model = live.model;
-            self.targets = live.targets;
             self.scene = live.scene;
             self.scene_revision += 1;
             self.painter = live.painter;
@@ -392,7 +392,7 @@ impl App {
     }
 
     fn source(&self, index: usize) -> &str {
-        let site = self.scene.offsets.partition_point(|&i| i <= index) - 1;
+        let site = self.scene.producer(index);
         self.targets
             .iter()
             .position(|target| match target {

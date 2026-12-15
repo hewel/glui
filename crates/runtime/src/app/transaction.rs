@@ -534,6 +534,7 @@ fn failed_mount_and_replay_keep_the_original_tree_and_targets() -> Result<()> {
     };
     app.focused = Some(app.scene.nodes[1].id);
     let before = state(&app);
+    let live_scopes = app.scene.scopes.as_ptr();
     let bad = model(0, column(text("new")), Value::Int(1), none());
     assert!(
         app.mount(&app.template.clone(), bad.clone(), Mount::Startup(None))
@@ -552,10 +553,13 @@ fn failed_mount_and_replay_keep_the_original_tree_and_targets() -> Result<()> {
     assert!(app.vm.same(&live, &app.model)?);
     app.rewind(2)?;
     let paused = state(&app);
+    assert_ne!(app.scene.scopes.as_ptr(), live_scopes);
+    assert_eq!(app.targets.as_ptr(), before.1);
     assert!(app.debug_key("F9").is_err());
     assert_eq!(state(&app), paused);
     app.resume_live()?;
     assert_eq!(app.scene.nodes.as_ptr(), before.0);
+    assert_eq!(app.scene.scopes.as_ptr(), live_scopes);
     assert_eq!(app.targets.as_ptr(), before.1);
     assert_eq!(app.focused, before.5);
     assert!(app.vm.same(&live, &app.model)?);

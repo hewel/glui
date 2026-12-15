@@ -233,7 +233,7 @@ impl Focus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Attributes, Style, fragment::Identity};
+    use crate::app::{Attributes, Identity, Style};
 
     fn node(id: NodeId, parent: Option<usize>, attrs: Attributes) -> Node {
         Node {

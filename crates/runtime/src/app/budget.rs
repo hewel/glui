@@ -15,6 +15,35 @@ pub(super) struct Budget {
 }
 
 impl Budget {
+    pub(super) fn unchanged(
+        scene: &super::Scene,
+        layout: &[super::CompiledScope],
+        targets: &[super::Target],
+        frontier: &[(usize, glui_vm::Value)],
+    ) -> Result<Self> {
+        use super::Target;
+        let mut count = scene.nodes.len();
+        let mut bytes = scene.bytes;
+        let mut previous = None;
+        for &(slot, _) in frontier {
+            let target = targets[slot];
+            let site = target.site();
+            if target.structural() {
+                let nodes = &scene.nodes[scene.structural_span(layout, site)];
+                count -= nodes.len();
+                bytes -= super::fragment::retained_size(nodes);
+            } else if scene.modifiers.contains_key(&site) {
+                if previous != Some(site) {
+                    count -= 1;
+                    bytes -= retained_bytes(&scene.nodes[scene.start(site)]);
+                }
+            } else if matches!(target, Target::Label(_)) {
+                bytes -= scene.nodes[scene.start(site)].text.len();
+            }
+            previous = Some(site);
+        }
+        Self::new(count, bytes)
+    }
     pub(super) fn new(unchanged_nodes: usize, unchanged_bytes: usize) -> Result<Self> {
         let mut budget = Self {
             profile: Default::default(),
@@ -118,9 +147,35 @@ mod tests {
 
     use super::*;
     use crate::app::{
+        CompiledScope, ScopeState, SiteRef,
         fragment::Fragment,
         style::{StyleLayer, apply_styles},
     };
+
+    fn fragment_layout() -> Vec<CompiledScope> {
+        use glui_bytecode::{Content, Site, SubTemplate, Template};
+        CompiledScope::compile(&Template {
+            subs: vec![SubTemplate {
+                sites: vec![Site {
+                    parent: None,
+                    content: Content::Fragment {
+                        slot: 0,
+                        shape: FragmentShape::Node,
+                    },
+                    modifiers: vec![],
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
+    fn fragment_scopes(end: usize) -> Vec<Option<ScopeState>> {
+        vec![Some(ScopeState {
+            offsets: vec![0, end],
+            ..Default::default()
+        })]
+    }
 
     fn variant(tag: u16, fields: Vec<Value>) -> Value {
         Value::variant(tag, fields).unwrap()
@@ -251,6 +306,7 @@ mod tests {
         deps.schedule(&mut vm, &old, &new, &mut ()).unwrap();
         assert_eq!(deps.dirty, [0, 1]);
 
+        let layout = fragment_layout();
         let mut scene = Scene::default();
         let mut id = 1;
         let mut painter = Painter::default();
@@ -273,11 +329,11 @@ mod tests {
             .unwrap();
             if scene.nodes.is_empty() {
                 plan.mount(&mut scene.nodes);
-                scene.offsets = vec![0, scene.nodes.len()];
+                scene.scopes = fragment_scopes(scene.nodes.len());
                 scene.reindex();
                 assert_eq!(scene.nodes[2].text, "before");
             } else {
-                plan.commit(0, &mut scene, &mut painter);
+                plan.commit(SiteRef::root(0), &layout, &mut scene, &mut painter);
             }
         }
         assert_eq!(scene.nodes[2].text, "after");
@@ -345,6 +401,7 @@ mod tests {
                 .collect();
             variant(ViewTag::Keyed as u16, vec![list(rows)])
         };
+        let layout = fragment_layout();
         let mut scene = Scene::default();
         let mut id = 1;
         let mut painter = Painter::default();
@@ -363,12 +420,12 @@ mod tests {
             .unwrap();
             if scene.nodes.is_empty() {
                 plan.mount(&mut scene.nodes);
-                scene.offsets = vec![0, scene.nodes.len()];
+                scene.scopes = fragment_scopes(scene.nodes.len());
             } else {
-                plan.commit(0, &mut scene, &mut painter);
+                plan.commit(SiteRef::root(0), &layout, &mut scene, &mut painter);
             }
             scene.reindex();
-            assert_eq!(scene.range(0).len(), 1 + 2 * keys.len());
+            assert_eq!(scene.own_range(SiteRef::root(0)).len(), 1 + 2 * keys.len());
             assert_eq!(retained_size(&scene.nodes), keys.len() * "retained".len());
             assert_eq!(budget.bytes(), retained_size(&scene.nodes));
             for (position, &key) in keys.iter().enumerate() {

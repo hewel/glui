@@ -700,8 +700,9 @@ fn run_dashboard(parity: bool) {
     let profile = FrameProfile::enabled();
     let mut painter = Painter::default();
     painter.set_profile(profile.clone());
+    let layout = fragment_layout();
     let mut scene = Scene {
-        offsets: vec![0, 0],
+        scopes: fragment_scopes(0),
         ..Default::default()
     };
     let mut next = 1;
@@ -739,7 +740,7 @@ fn run_dashboard(parity: bool) {
             &mut vm,
             &mut next,
             &scene.nodes,
-            scene.range(0),
+            scene.own_range(SiteRef::root(0)),
             None,
             FragmentShape::Node,
             &view,
@@ -748,7 +749,7 @@ fn run_dashboard(parity: bool) {
         .unwrap();
         drop(fragment);
         let commit = profile.enter(SceneCommit);
-        if plan.commit(0, &mut scene, &mut painter) {
+        if plan.commit(SiteRef::root(0), &layout, &mut scene, &mut painter) {
             scene.reindex();
             painter.structure_changed(&scene);
         }
@@ -809,7 +810,7 @@ type Ids = HashMap<(Option<NodeId>, Slot), (Kind, NodeId)>;
 
 fn check_scene(scene: &Scene, prior: &Ids, first_new: NodeId, step: usize) -> Ids {
     assert_eq!(scene.index.len(), scene.nodes.len());
-    assert_eq!(scene.range(0), 0..scene.nodes.len());
+    assert_eq!(scene.own_range(SiteRef::root(0)), 0..scene.nodes.len());
     let mut ids = Ids::new();
     let mut ancestors = Vec::new();
     let mut occurrences = HashMap::new();
@@ -860,6 +861,7 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
     program.functions[2].code = vec![Op::Return(0)];
     let mut vm = Vm::new(program).unwrap();
     let handler = vm.call(0, &[]).unwrap();
+    let layout = fragment_layout();
     let mut scene = Scene::default();
     let mut painter = Painter::default();
     let mut next = 1;
@@ -968,9 +970,9 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
         .unwrap();
         if step == 0 {
             plan.mount(&mut scene.nodes);
-            scene.offsets = vec![0, scene.nodes.len()];
+            scene.scopes = fragment_scopes(scene.nodes.len());
         } else {
-            plan.commit(0, &mut scene, &mut painter);
+            plan.commit(SiteRef::root(0), &layout, &mut scene, &mut painter);
         }
         scene.reindex();
         ids = check_scene(&scene, &ids, first_new, step as usize);
@@ -989,7 +991,7 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
         )
         .unwrap()
         .mount(&mut fresh.nodes);
-        fresh.offsets = vec![0, fresh.nodes.len()];
+        fresh.scopes = fragment_scopes(fresh.nodes.len());
         fresh.reindex();
         assert_eq!(budget.bytes(), rebuilt.bytes());
         assert_eq!(scene.nodes.len(), fresh.nodes.len());

@@ -80,7 +80,7 @@ fn update(app: &mut App, fields: Vec<Value>) -> Result<()> {
 
 fn check(app: &App, labels: &[&str], offsets: &[usize]) {
     let scene = &app.scene;
-    assert_eq!(scene.offsets, offsets);
+    assert_eq!(scene.scope(0).offsets, offsets);
     assert_eq!(scene.nodes.len(), labels.len() + 1);
     assert_eq!(scene.index.len(), scene.nodes.len());
     assert_eq!(scene.bytes, fragment::retained_size(&scene.nodes));
@@ -91,6 +91,185 @@ fn check(app: &App, labels: &[&str], offsets: &[usize]) {
             assert_eq!(node.text, labels[i - 1]);
         }
     }
+}
+
+#[test]
+fn nested_scopes_shift_ancestor_sentinels_and_later_arms() -> Result<()> {
+    use glui_bytecode::SubTemplate;
+    let dir = tempfile::tempdir()?;
+    let mut app = mount(
+        &dir,
+        package(&[Single, Single, Single, Single]),
+        vec![text("one"), text("two"), text("three"), text("four")],
+    )?;
+    // Exercise metadata independently of runtime support for branch evaluation.
+    let mut template = (*app.template).clone();
+    let branch = |arm| Site {
+        parent: Some(0),
+        modifiers: vec![],
+        content: Content::Branch {
+            selector: 0,
+            shape: Children,
+            arms: vec![arm],
+        },
+    };
+    let container = template.subs[0].sites[0].clone();
+    let mut leaf = container.clone();
+    leaf.parent = Some(2);
+    if let Content::Element { kind, .. } = &mut leaf.content {
+        *kind = Kind::Text;
+    }
+    template.subs[0].sites = vec![container.clone(), branch(1), branch(2)];
+    let empty = Site {
+        parent: None,
+        modifiers: vec![],
+        content: Content::Fragment {
+            slot: 0,
+            shape: Children,
+        },
+    };
+    template.subs.push(SubTemplate {
+        params: 0,
+        sites: vec![container.clone(), branch(3)],
+    });
+    template.subs.push(SubTemplate {
+        params: 0,
+        sites: vec![empty.clone()],
+    });
+    template.subs.push(SubTemplate {
+        params: 0,
+        sites: vec![empty.clone(), empty, container, leaf],
+    });
+    let layout = CompiledScope::compile(&template);
+    let state = |offsets: &[usize], selected: &[(usize, usize)]| {
+        Some(ScopeState {
+            offsets: offsets.to_vec(),
+            selected: selected.iter().copied().collect(),
+            ..Default::default()
+        })
+    };
+    let scene = &mut app.scene;
+    scene.scopes = vec![
+        state(&[0, 1, 4, 5], &[(1, 1), (2, 2)]),
+        state(&[1, 2, 4], &[(1, 3)]),
+        state(&[4, 5], &[]),
+        state(&[2, 2, 2, 3, 4], &[]),
+    ];
+    let inner = |site| SiteRef { sub: 3, site };
+    assert_eq!(scene.own_range(SiteRef::root(1)), 1..1);
+    assert_eq!(scene.structural_span(&layout, SiteRef::root(1)), 1..4);
+    assert_eq!(scene.own_range(inner(0)), 2..2);
+    assert_eq!(scene.own_range(inner(1)), 2..2);
+    assert_eq!(scene.own_range(inner(2)), 2..3);
+    assert_eq!(scene.structural_span(&layout, inner(2)), 2..4);
+    assert_eq!(scene.own_range(inner(3)), 3..4);
+    assert_eq!(scene.structural_span(&layout, inner(3)), 3..4);
+    assert_eq!(scene.producer(2), inner(2));
+    scene.shift_after(&layout, inner(1), 0, 3);
+    assert_eq!(scene.scope(3).offsets, [2, 2, 5, 6, 7]);
+    assert_eq!(scene.scope(1).offsets, [1, 2, 7]);
+    assert_eq!(scene.scope(0).offsets, [0, 1, 7, 8]);
+    assert_eq!(scene.scope(2).offsets, [7, 8]);
+    scene.shift_after(&layout, inner(1), 3, 0);
+    assert_eq!(scene.scope(2).offsets, [4, 5]);
+    assert_eq!(scene.structural_span(&layout, SiteRef::root(0)), 0..5);
+    let targets = [
+        Target::Label(inner(3)),
+        Target::Fragment(SiteRef { sub: 2, site: 0 }, Children),
+        Target::Fragment(SiteRef::root(1), Children),
+    ];
+    let mut values = vec![(0, Value::Int(0)), (1, Value::Int(0)), (2, Value::Int(0))];
+    scope::normalize(&mut values, &targets, &layout);
+    assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), [2, 1]);
+    app.targets[0] = Target::Label(inner(2));
+    assert_eq!(app.inspect()["nodes"][2]["source"], "source0");
+    Ok(())
+}
+
+#[test]
+fn frontier_debits_a_container_once_and_preserves_empty_siblings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = package(&[Single, Children, Children, Children, Single]);
+    let sites = &mut p.template.subs[0].sites;
+    let mut container = sites[0].clone();
+    container.parent = Some(0);
+    sites.insert(1, container);
+    sites[2].parent = Some(1);
+    sites[3].parent = Some(1);
+    let app = mount(
+        &dir,
+        p,
+        vec![
+            text("inside"),
+            list(vec![]),
+            list(vec![]),
+            list(vec![]),
+            text("outside"),
+        ],
+    )?;
+    let root = SiteRef::root;
+    assert_eq!(app.scene.own_range(root(1)), 1..2);
+    assert_eq!(app.scene.structural_span(&app.layout, root(1)), 1..3);
+    // Model a future structural replacement at the container, with its
+    // descendant slots evaluated first and empty siblings at its end.
+    let targets = [
+        Target::Label(root(2)),
+        Target::Modifier {
+            site: root(2),
+            index: 0,
+        },
+        Target::Fragment(root(3), Children),
+        Target::Fragment(root(5), Children),
+        Target::Fragment(root(1), Single),
+        Target::Fragment(root(4), Children),
+    ];
+    let mut values: Vec<_> = (0..targets.len()).map(|i| (i, Value::Int(0))).collect();
+    scope::normalize(&mut values, &targets, &app.layout);
+    assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), [4, 5, 3]);
+    let mut budget = budget::Budget::unchanged(&app.scene, &app.layout, &targets, &values)?;
+    assert_eq!(budget.bytes(), "outside".len());
+    budget.charge_nodes(MAX_NODES - 2)?;
+    assert!(budget.charge_nodes(1).is_err());
+    Ok(())
+}
+
+#[test]
+fn sibling_matching_consumes_incompatible_duplicates_and_gates_descendants() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let row = |name| {
+        attr(
+            variant(ViewTag::Row as u16, vec![list(vec![text("child")])]),
+            "id",
+            name,
+        )
+    };
+    let mut app = mount(
+        &dir,
+        package(&[Children]),
+        vec![list(vec![
+            text("anonymous"),
+            attr(text("first"), "id", "dup"),
+            row("dup"),
+            row("old"),
+        ])],
+    )?;
+    let old: Vec<_> = app.scene.nodes.iter().map(|n| n.id).collect();
+    let first_new = app.next_id;
+    update(
+        &mut app,
+        vec![list(vec![
+            text("changed"),
+            row("dup"),
+            row("dup"),
+            row("new"),
+        ])],
+    )?;
+    let ids: Vec<_> = app.scene.nodes.iter().map(|n| n.id).collect();
+    assert_eq!(ids[1], old[1]);
+    assert!(ids[2] >= first_new && ids[3] >= first_new);
+    assert_eq!(ids[4..6], old[3..5]);
+    assert!(ids[6] >= first_new && ids[7] >= first_new);
+    Ok(())
 }
 
 #[test]
@@ -162,7 +341,7 @@ fn nested_insertions_only_rebase_surviving_suffix_parents() -> Result<()> {
         "bottom,start,8,8,true,true,parent",
     );
     update(&mut app, fields(vec![text("first"), overlay]))?;
-    assert_eq!(app.scene.offsets, [0, 1, 4, 6]);
+    assert_eq!(app.scene.scope(0).offsets, [0, 1, 4, 6]);
     assert_eq!(app.scene.nodes[2].parent, Some(0));
     assert_eq!(app.scene.nodes[3].parent, Some(2));
     assert_eq!(app.scene.node(suffix).unwrap().parent, Some(4));
@@ -334,7 +513,7 @@ fn reject(app: &mut App, message: Value, reason: &str) {
     let state = |app: &App| {
         (
             app.scene.index.clone(),
-            app.scene.offsets.clone(),
+            app.scene.scope(0).offsets.clone(),
             app.scene.bytes,
             app.scene
                 .nodes
@@ -390,7 +569,10 @@ fn empty_tail_costs_no_node_at_capacity() -> Result<()> {
     let mut app = mount(&dir, package, vec![list(vec![])])?;
     update(&mut app, vec![list(vec![]), Value::Int(1)])?;
     assert_eq!(app.scene.nodes.len(), MAX_NODES);
-    assert_eq!(app.scene.range(MAX_NODES), MAX_NODES..MAX_NODES);
+    assert_eq!(
+        app.scene.own_range(SiteRef::root(MAX_NODES)),
+        MAX_NODES..MAX_NODES
+    );
     reject(
         &mut app,
         transition(vec![list(vec![text("overflow")])], 0),

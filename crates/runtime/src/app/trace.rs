@@ -68,7 +68,7 @@ impl Turn {
     }
 
     pub(super) fn observe_change(&mut self, change: &Change, scene: &Scene, vm: &mut Vm) {
-        let node = |site: usize| &scene.nodes[scene.offsets[site]];
+        let node = |site| &scene.nodes[scene.start(site)];
         let (kind, site, changed) = match change {
             Change::Label(i, value) => ("Label", i, value.text().unwrap() != node(*i).text),
             Change::Click(i, value) => (
@@ -102,7 +102,11 @@ impl Turn {
             }
         };
         if changed {
-            self.changed_targets.push(format!("{kind}@{site}"));
+            self.changed_targets.push(if site.sub == 0 {
+                format!("{kind}@{}", site.site)
+            } else {
+                format!("{kind}@{}:{}", site.sub, site.site)
+            });
         }
     }
 }

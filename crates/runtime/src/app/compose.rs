@@ -6,7 +6,7 @@ use glui_bytecode::{
 use glui_vm::Value;
 
 use super::{
-    Attributes, Identity, Node, NodeId, Style, Target,
+    Attributes, Identity, Node, NodeId, SiteRef, Style,
     budget::Budget,
     paint,
     style::{StyleLayer, apply_styles},
@@ -94,12 +94,12 @@ pub(super) fn element_slots(
 /// A clean label is already retained as text; all other bindings are VM values.
 pub(super) fn element<'a>(
     template: &Template,
-    site: usize,
+    site: SiteRef,
     old: Option<&Node>,
     budget: &mut Budget,
-    mut bind: impl FnMut(usize, Target) -> Result<Option<&'a Value>>,
+    mut bind: impl FnMut(usize) -> Result<Option<&'a Value>>,
 ) -> Result<Content> {
-    let spec = &template.subs[0].sites[site];
+    let spec = &template.subs[site.sub].sites[site.site];
     let glui_bytecode::Content::Element {
         kind,
         style,
@@ -118,7 +118,7 @@ pub(super) fn element<'a>(
             !matches!(kind, Kind::Column | Kind::Row),
             "container with text binding"
         );
-        bind(slot, Target::Label(site))?
+        bind(slot)?
     } else {
         None
     };
@@ -126,16 +126,8 @@ pub(super) fn element<'a>(
         .map(Value::text)
         .transpose()?
         .unwrap_or_else(|| old.map_or(text.as_str(), |node| &node.text));
-    let input = input
-        .map(|s| bind(s, Target::Input(site)))
-        .transpose()?
-        .flatten()
-        .cloned();
-    let mut submit = click
-        .map(|s| bind(s, Target::Click(site)))
-        .transpose()?
-        .flatten()
-        .cloned();
+    let input = input.map(&mut bind).transpose()?.flatten().cloned();
+    let mut submit = click.map(&mut bind).transpose()?.flatten().cloned();
     if *kind != Kind::Input
         && let Some(message) = submit.take()
     {
@@ -143,12 +135,7 @@ pub(super) fn element<'a>(
     }
     let style = template.styles.get(*style).context("invalid style index")?;
     composer.style(StyleLayer::Static(style));
-    let mut index = 0;
-    let mut dynamic = |slot| {
-        let value = bind(slot, Target::Modifier { site, index })?;
-        index += 1;
-        value.context("missing modifier value")
-    };
+    let mut dynamic = |slot| bind(slot)?.context("missing modifier value");
     for modifier in &spec.modifiers {
         match modifier {
             Modifier::Attr(AttrSource::Static { key, value }) => {
