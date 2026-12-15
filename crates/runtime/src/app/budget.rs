@@ -62,6 +62,10 @@ impl Budget {
         Ok(())
     }
 
+    pub(super) fn remaining_style_work(&self) -> usize {
+        self.style_work
+    }
+
     pub(super) fn charge_style_work(&mut self, amount: usize) -> Result<()> {
         ensure!(amount <= self.style_work, "scene style work limit exceeded");
         self.style_work -= amount;

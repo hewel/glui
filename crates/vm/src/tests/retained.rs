@@ -8,6 +8,24 @@ fn value_fits_two_words() {
 }
 
 #[test]
+fn weak_identity_tracks_the_exact_live_suffix() {
+    let pair = || Sequence::prepend(vec![Value::Int(1), Value::Int(2)], None).unwrap();
+    let full = pair();
+    let weak = full.downgrade();
+    let tail = full.tail().unwrap();
+    assert!(weak.matches(&full.clone()));
+    assert_eq!(full.cache_key().0, tail.cache_key().0);
+    assert_ne!(full.cache_key(), tail.cache_key());
+    assert!(!weak.matches(&tail));
+    assert!(!weak.matches(&pair()));
+    drop(full);
+    assert!(weak.is_alive());
+    drop(tail);
+    assert!(!weak.is_alive());
+    assert!(!weak.matches(&pair()));
+}
+
+#[test]
 fn chunk_tails_share_storage_and_preserve_spliced_offsets() {
     let list = Value::sequence((1..=4).map(Value::Int).collect()).unwrap();
     let full = list.sequence_ref().unwrap();

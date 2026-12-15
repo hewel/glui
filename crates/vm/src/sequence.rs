@@ -1,4 +1,9 @@
-use std::{cell::OnceCell, fmt, mem::ManuallyDrop, rc::Rc};
+use std::{
+    cell::OnceCell,
+    fmt,
+    mem::ManuallyDrop,
+    rc::{Rc, Weak},
+};
 
 use anyhow::{Context, Result};
 
@@ -10,6 +15,22 @@ use crate::{Metadata, Value};
 pub struct Sequence {
     node: Rc<Node>,
     offset: u32,
+}
+
+/// Non-owning identity of a list suffix. Keeps the allocation address reserved
+/// without keeping any of the list's values alive.
+pub struct SequenceWeak(Weak<Node>, u32);
+
+impl SequenceWeak {
+    pub fn matches(&self, seq: &Sequence) -> bool {
+        self.1 == seq.offset
+            && std::ptr::eq(self.0.as_ptr(), seq.with_rc(Rc::as_ptr))
+            && self.is_alive()
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 struct Node {
@@ -56,6 +77,15 @@ impl Sequence {
         // the copy cannot be dropped, mutated or borrowed beyond this call.
         let node = ManuallyDrop::new(unsafe { (&raw const self.node).read_unaligned() });
         f(&node)
+    }
+
+    /// Process-local lookup key. Validate hits with `SequenceWeak::matches`.
+    pub fn cache_key(&self) -> (usize, u32) {
+        (self.with_rc(Rc::as_ptr) as usize, self.offset)
+    }
+
+    pub fn downgrade(&self) -> SequenceWeak {
+        SequenceWeak(self.with_rc(Rc::downgrade), self.offset)
     }
 
     fn node(&self) -> &Node {

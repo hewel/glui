@@ -1,17 +1,20 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::HashMap,
     hash::{Hash, Hasher},
     rc::{Rc, Weak},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{StyleField, StyleRule, StyleValue, Utility};
-use glui_vm::Value;
+use glui_vm::{SequenceWeak, Value};
 use peniko::Color;
 
-use super::{FrameProfile, Stage, budget::Budget};
+use super::{
+    FastMap, FrameProfile, IdHasher, Stage,
+    budget::{Budget, MAX_BYTES},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Style(Rc<InternedStyle>);
@@ -26,17 +29,73 @@ struct InternedStyle {
 
 #[derive(Default)]
 struct Styles {
-    buckets: HashMap<u64, Vec<Weak<InternedStyle>>>,
+    buckets: FastMap<u64, Vec<Weak<InternedStyle>>>,
     misses: u8,
+}
+
+// Insertion work depends on the declarations already present. Key stacked
+// layers by their interned prefix too, retaining it to prevent address reuse.
+type DecodeKey = ((usize, u32), *const InternedStyle);
+
+struct Decoded {
+    list: SequenceWeak,
+    base: Option<Style>,
+    style: Style,
+    work: usize,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct DecodedStyles {
+    entries: FastMap<DecodeKey, Decoded>,
+    bytes: usize,
+}
+
+impl Decoded {
+    fn size(&self) -> usize {
+        let size = |style: &Style| {
+            style.0.raw.declarations.capacity() * size_of::<glui_bytecode::Declaration>()
+                + style.text_bytes()
+        };
+        size(&self.style) + self.base.as_ref().map_or(0, size)
+    }
+}
+
+const DECODE_LIMIT: usize = 4096;
+
+impl DecodedStyles {
+    fn insert(&mut self, key: DecodeKey, entry: Decoded) {
+        let bytes = entry.size();
+        if bytes > MAX_BYTES {
+            return;
+        }
+        if self.entries.len() == DECODE_LIMIT || self.bytes + bytes > MAX_BYTES {
+            self.entries.retain(|_, item| {
+                if item.list.is_alive() {
+                    return true;
+                }
+                self.bytes -= item.size();
+                false
+            });
+            if self.entries.len() == DECODE_LIMIT || self.bytes + bytes > MAX_BYTES {
+                self.entries.clear();
+                self.bytes = 0;
+            }
+        }
+        self.bytes += bytes;
+        self.entries.insert(key, entry);
+    }
 }
 
 thread_local! {
     static STYLES: RefCell<Styles> = RefCell::default();
+    static DECODED_STYLES: RefCell<DecodedStyles> = RefCell::default();
+    static SCRATCH: RefCell<glui_bytecode::Style> = RefCell::default();
     static EMPTY: Style = Style::from(glui_bytecode::Style::default());
 }
 
 fn intern(raw: Cow<'_, glui_bytecode::Style>, profile: &FrameProfile) -> Style {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = IdHasher::default();
     raw.hash(&mut hasher);
     let key = hasher.finish();
     STYLES.with_borrow_mut(|pool| {
@@ -48,6 +107,10 @@ fn intern(raw: Cow<'_, glui_bytecode::Style>, profile: &FrameProfile) -> Style {
             .find(|item| item.raw == *raw)
         {
             profile.count(|c| c.styles_intern_hits += 1);
+            if let Cow::Owned(mut scratch) = raw {
+                scratch.declarations.clear();
+                SCRATCH.set(scratch);
+            }
             return Style(item);
         }
         let mut state_mask = 0;
@@ -111,39 +174,103 @@ pub(super) fn apply_styles<'a>(
     budget: &mut Budget,
 ) -> Result<Style> {
     let _decode = budget.profile.enter(Stage::StyleDecode);
-    let mut style: Option<Cow<'_, glui_bytecode::Style>> = None;
+    let mut layers = layers.into_iter();
     let previous = budget.bytes();
-    for layer in layers {
-        match layer {
-            StyleLayer::Static(raw) => {
-                budget.charge_style_work(raw.declarations.len())?;
-                budget.charge_bytes(retained_text_bytes(raw))?;
-                // Keep a lone template style borrowed all the way to the intern pool.
-                if let Some(current) = &mut style {
-                    for declaration in &raw.declarations {
-                        budget.charge_style_work(current.declarations.len())?;
-                        current
-                            .to_mut()
-                            .push(declaration.rule, declaration.value.clone());
-                    }
-                } else {
-                    style = Some(Cow::Borrowed(raw));
-                }
-            }
-            StyleLayer::Dynamic(value) => {
-                let current = style.get_or_insert_with(|| Cow::Owned(Default::default()));
-                apply(current.to_mut(), value, StyleRule::default(), 0, budget)?;
-            }
-        }
-    }
-    let Some(raw) = style else {
+    let Some(first) = layers.next() else {
         return Ok(EMPTY.with(Clone::clone));
     };
-    let style = intern(raw, &budget.profile);
+    let mut style = apply_layer(None, first, budget)?;
+    while let Some(layer) = layers.next() {
+        // Avoid repeatedly cloning a large prefix for each outer modifier.
+        if style.0.raw.declarations.len() > 64 || style.text_bytes() > 1024 {
+            let mut raw = style.0.raw.clone();
+            for layer in std::iter::once(layer).chain(layers) {
+                merge(&mut raw, layer, budget)?;
+            }
+            style = intern(Cow::Owned(raw), &budget.profile);
+            break;
+        }
+        style = apply_layer(Some(style), layer, budget)?;
+    }
     // Repeated declarations were charged before copying; only the final ones
     // remain part of the scene.
     budget.replace_bytes(budget.bytes() - previous, style.text_bytes())?;
     Ok(style)
+}
+
+fn apply_layer(base: Option<Style>, layer: StyleLayer<'_>, budget: &mut Budget) -> Result<Style> {
+    let list = match layer {
+        StyleLayer::Static(raw) if base.is_none() => {
+            budget.charge_style_work(raw.declarations.len())?;
+            budget.charge_bytes(retained_text_bytes(raw))?;
+            return Ok(intern(Cow::Borrowed(raw), &budget.profile));
+        }
+        StyleLayer::Dynamic(Value::List(seq)) => {
+            let prefix = base.as_ref().map_or(std::ptr::null(), |s| Rc::as_ptr(&s.0));
+            let key = (seq.cache_key(), prefix);
+            let hit = DECODED_STYLES.with_borrow(|cache| {
+                let entry = cache.entries.get(&key)?;
+                // Replay the original decoder near a limit so interleaved
+                // work and byte failures occur in exactly the original order.
+                (entry.list.matches(seq)
+                    && entry.work <= budget.remaining_style_work()
+                    && entry.bytes <= MAX_BYTES - budget.bytes())
+                .then(|| (entry.style.clone(), entry.work, entry.bytes))
+            });
+            if let Some((style, work, bytes)) = hit {
+                budget.charge_style_work(work)?;
+                budget.charge_bytes(bytes)?;
+                budget.profile.count(|c| c.styles_intern_hits += 1);
+                return Ok(style);
+            }
+            Some((seq, key))
+        }
+        _ => None,
+    };
+
+    let bytes = budget.bytes();
+    let work = budget.remaining_style_work();
+    let mut scratch = SCRATCH.take();
+    if let Some(base) = &base {
+        scratch.declarations.clone_from(&base.0.raw.declarations);
+    }
+    merge(&mut scratch, layer, budget)?;
+    let style = intern(Cow::Owned(scratch), &budget.profile);
+    if let Some((seq, key)) = list {
+        DECODED_STYLES.with_borrow_mut(|cache| {
+            cache.insert(
+                key,
+                Decoded {
+                    list: seq.downgrade(),
+                    base,
+                    style: style.clone(),
+                    work: work - budget.remaining_style_work(),
+                    // Includes overwritten token names until the whole cascade ends.
+                    bytes: budget.bytes() - bytes,
+                },
+            );
+        });
+    }
+    Ok(style)
+}
+
+fn merge(
+    style: &mut glui_bytecode::Style,
+    layer: StyleLayer<'_>,
+    budget: &mut Budget,
+) -> Result<()> {
+    match layer {
+        StyleLayer::Static(raw) => {
+            budget.charge_style_work(raw.declarations.len())?;
+            budget.charge_bytes(retained_text_bytes(raw))?;
+            for declaration in &raw.declarations {
+                budget.charge_style_work(style.declarations.len())?;
+                style.push(declaration.rule, declaration.value.clone());
+            }
+            Ok(())
+        }
+        StyleLayer::Dynamic(value) => apply(style, value, StyleRule::default(), 0, budget),
+    }
 }
 
 fn apply(
@@ -919,6 +1046,125 @@ fn rgb(value: u32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use StyleLayer::{Dynamic, Static};
+
+    fn token(rgb: i64) -> Value {
+        Value::variant(
+            Utility::Token as u16,
+            vec![Value::string("accent"), Value::Int(rgb)],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shared_list_reuses_style_and_charges_overwritten_tokens() {
+        let list = Value::sequence(vec![token(1), token(2)]).unwrap();
+        let mut budget = Budget::new(0, 0).unwrap();
+        budget.profile = FrameProfile::enabled();
+        let before = budget.remaining_style_work();
+        let first = apply_styles([Dynamic(&list)], &mut budget).unwrap();
+        let work = before - budget.remaining_style_work();
+        assert_eq!(budget.profile.take().styles_decoded, 2);
+        assert_eq!(budget.bytes(), 6);
+
+        let before = budget.remaining_style_work();
+        let second = apply_styles([Dynamic(&list.clone())], &mut budget).unwrap();
+        assert!(Rc::ptr_eq(&first.0, &second.0));
+        let counters = budget.profile.take();
+        assert_eq!(counters.styles_decoded, 0);
+        assert_eq!(counters.styles_intern_hits, 1);
+        assert_eq!(before - budget.remaining_style_work(), work);
+        assert_eq!(budget.bytes(), 12);
+
+        for value in [list, Value::sequence(vec![token(1), token(2)]).unwrap()] {
+            let mut limited = Budget::new(0, MAX_BYTES - 11).unwrap();
+            let err = apply_styles([Dynamic(&value)], &mut limited).err().unwrap();
+            assert_eq!(
+                err.to_string(),
+                "scene text and attribute byte limit exceeded"
+            );
+            assert_eq!(limited.bytes(), MAX_BYTES - 5);
+        }
+    }
+
+    #[test]
+    fn failed_layers_never_publish_partial_styles() {
+        for (value, bytes, message) in [
+            (Value::Int(1), 0, "expected a style utility"),
+            (token(-1), 0, "Native style value is out of range."),
+            (
+                token(2),
+                MAX_BYTES - 6,
+                "scene text and attribute byte limit exceeded",
+            ),
+        ] {
+            let list = Value::sequence(vec![token(1), value]).unwrap();
+            let mut budget = Budget::new(0, bytes).unwrap();
+            let err = apply_styles([Dynamic(&list)], &mut budget).err().unwrap();
+            assert_eq!(err.to_string(), message);
+            let Value::List(seq) = list else {
+                unreachable!()
+            };
+            DECODED_STYLES.with_borrow(|cache| {
+                assert!(!cache.entries.values().any(|entry| entry.list.matches(&seq)));
+            });
+        }
+    }
+
+    #[test]
+    fn decoded_cache_sweeps_dead_lists_and_bounds_live_entries() {
+        let mut budget = Budget::new(0, 0).unwrap();
+        let mut lists = Vec::new();
+        for _ in 0..DECODE_LIMIT {
+            let list = Value::sequence(vec![token(1)]).unwrap();
+            apply_styles([Dynamic(&list)], &mut budget).unwrap();
+            lists.push(list);
+        }
+        let live = lists.pop().unwrap();
+        drop(lists);
+        let next = Value::sequence(vec![token(2)]).unwrap();
+        apply_styles([Dynamic(&next)], &mut budget).unwrap();
+        budget.profile = FrameProfile::enabled();
+        apply_styles([Dynamic(&live)], &mut budget).unwrap();
+        assert_eq!(budget.profile.take().styles_decoded, 0);
+        DECODED_STYLES.with_borrow(|cache| assert_eq!(cache.entries.len(), 2));
+
+        let mut keep = vec![live, next];
+        for _ in 2..=DECODE_LIMIT {
+            let list = Value::sequence(vec![token(3)]).unwrap();
+            apply_styles([Dynamic(&list)], &mut budget).unwrap();
+            keep.push(list);
+        }
+        DECODED_STYLES.with_borrow(|cache| assert!(cache.entries.len() <= DECODE_LIMIT));
+        let style = apply_styles([Dynamic(&keep[0])], &mut budget).unwrap();
+        assert_eq!(style.text_bytes(), 6);
+    }
+
+    #[test]
+    fn stacked_styles_preserve_prefix_and_last_override() {
+        let gap = |n| Value::variant(Utility::Gap as u16, vec![Value::Int(n)]).unwrap();
+        let inner = Value::sequence(vec![gap(1), token(1)]).unwrap();
+        let outer = Value::sequence(vec![gap(7)]).unwrap();
+        let mut raw = glui_bytecode::Style::default();
+        raw.token(StyleRule::default(), "accent", 2).unwrap();
+        let mut budget = Budget::new(0, 0).unwrap();
+        budget.profile = FrameProfile::enabled();
+        for pass in 0..2 {
+            let a = apply_styles([Dynamic(&inner), Dynamic(&outer)], &mut budget).unwrap();
+            let b = apply_styles([Static(&raw), Dynamic(&outer)], &mut budget).unwrap();
+            let c = apply_styles([Dynamic(&outer), Dynamic(&inner)], &mut budget).unwrap();
+            assert_ne!(a.0.raw, b.0.raw);
+            for (style, gap) in [(a, 7.0), (b, 7.0), (c, 1.0)] {
+                assert_eq!(style.resolve(None, 0, 300.0, false).gap_x, gap);
+            }
+            assert_eq!(budget.bytes(), 18 * (pass + 1));
+            let counters = budget.profile.take();
+            if pass == 1 {
+                assert_eq!(counters.styles_decoded, 0);
+            }
+        }
+    }
 
     #[test]
     fn translucent_tokens_composite_over_inherited_surfaces() {

@@ -9,7 +9,7 @@ mod sequence;
 mod verify;
 
 pub use exec::{BitArray, Dict};
-pub use sequence::Sequence;
+pub use sequence::{Sequence, SequenceWeak};
 
 #[cfg(test)]
 mod tests;
