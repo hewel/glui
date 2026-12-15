@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use glui_bytecode::{Content, FragmentShape, Kind, Package, Program, SlotKind, Template};
+use glui_bytecode::{
+    AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Package, Program, SlotKind,
+    Template,
+};
 use glui_vm::{Value, Vm};
 
 mod access;
@@ -196,6 +199,8 @@ enum Target {
     Label(usize),
     Click(usize),
     Input(usize),
+    // Dense dynamic modifier index; static attributes consume no storage.
+    Modifier { site: usize, index: usize },
     Fragment(usize),
 }
 
@@ -218,6 +223,7 @@ enum Change {
     Label(usize, Value),
     Click(usize, Value),
     Input(usize, Value),
+    Modifier(usize, usize, Value),
     Fragment(usize, Fragment),
 }
 
@@ -564,7 +570,11 @@ impl App {
                     ..
                 } => {
                     ensure!(
-                        modifiers.is_empty(),
+                        modifiers.iter().all(|modifier| matches!(
+                            modifier,
+                            Modifier::Attr(AttrSource::Static { .. })
+                                | Modifier::Handler(HandlerSource::Fixed { .. })
+                        )),
                         "unsupported GLUI v5 feature: element modifiers"
                     );
                     compose::element_slots(
@@ -636,7 +646,7 @@ impl App {
                     binding,
                     click,
                     input,
-                    ..
+                    modifiers,
                 } => {
                     let kind = *kind;
                     let mut composer = compose::Composer::new(&mut budget)?;
@@ -663,6 +673,24 @@ impl App {
                     }
                     let style = template.styles.get(*style).context("invalid style index")?;
                     composer.style(style::StyleLayer::Static(style));
+                    let mut index = 0;
+                    for modifier in modifiers {
+                        match modifier {
+                            Modifier::Attr(AttrSource::Static { key, value }) => {
+                                composer.attribute(key, value, &mut budget)?;
+                            }
+                            Modifier::Handler(HandlerSource::Fixed {
+                                name,
+                                capture,
+                                callback,
+                            }) => {
+                                let cb = bind(*callback, Target::Modifier { site, index })?;
+                                composer.handle(Ok(name), *capture, &cb, &mut budget)?;
+                                index += 1;
+                            }
+                            _ => unreachable!("unsupported modifiers rejected before evaluation"),
+                        }
+                    }
                     let content = composer.finish(
                         kind,
                         parent.is_some(),
@@ -886,6 +914,11 @@ impl App {
                     Change::Label(site, value)
                 }
                 Target::Click(site) => Change::Click(site, value),
+                Target::Modifier { site, index } => {
+                    // The name and handler capacity remain charged from mount.
+                    Attributes::validate_callback(&value)?;
+                    Change::Modifier(site, index, value)
+                }
                 Target::Input(site) => {
                     compose::validate_input(Some(&value))?;
                     Change::Input(site, value)
@@ -925,6 +958,7 @@ impl App {
                 Change::Label(site, _)
                 | Change::Click(site, _)
                 | Change::Input(site, _)
+                | Change::Modifier(site, _, _)
                 | Change::Fragment(site, _) => *site,
             })
         });
@@ -947,6 +981,10 @@ impl App {
                 }
                 Change::Input(site, change) => {
                     self.scene.nodes[self.scene.offsets[site]].input = Some(change)
+                }
+                Change::Modifier(site, index, callback) => {
+                    let node = &mut self.scene.nodes[self.scene.offsets[site]];
+                    node.attrs.handlers[index].callback = callback;
                 }
                 Change::Fragment(site, tree) => {
                     structural |= tree.commit(site, &mut self.scene, &mut self.painter)

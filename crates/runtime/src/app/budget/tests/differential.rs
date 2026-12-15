@@ -234,6 +234,16 @@ fn compiled_view_modifiers() -> Result<()> {
         )?;
         click(&mut apps, "toggle")?;
     }
+    reject(&mut apps, "short", "invalid span boundary")?;
+    // Capture toggles dark and resets the log. Bubble sees the pre-toggle
+    // callback for this dispatch, and the replacement on the next dispatch.
+    for expected in ["selected", "disabled"] {
+        for app in &mut apps {
+            assert!(!app.dispatch(button(app, "snapshot"), "click", "")?);
+            assert_eq!(app.model.field(2)?.text()?, expected);
+        }
+        parity(&mut apps)?;
+    }
     Ok(())
 }
 

@@ -27,6 +27,12 @@ cp -R packages/glui/src packages/glui/gleam.toml "$work/packages/glui/"
 project() {
     mkdir -p "$1/src"
     cp examples/gleam.toml examples/manifest.toml "$1/"
+    # All fixtures use the examples lock and the same local SDK config.
+    # Avoid resolving the locked stdlib through Hex for every compile pair.
+    if [ -f examples/build/packages/glui.config_fingerprint ]; then
+        mkdir -p "$1/build/packages"
+        cp -p examples/build/packages/glui.config_fingerprint "$1/build/packages/"
+    fi
 }
 compile() (
     cd "$1"
@@ -114,6 +120,8 @@ jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
 for fixture in modifiers strict children workload; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
 done
+jq -e '[.slots[] | select(.kind == "handler")] | length == 9' \
+    "$work/modifiers-template/report.json" >/dev/null
 GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_ -- --ignored --nocapture
 # Unsafe lexical prefixes must execute in source order, even for unused lets.
 trap_pair() {
@@ -164,6 +172,29 @@ trap_pair reverse 'first failure' 'let x = "second failure"
 trap_pair twice 'once' 'twice(fail("once"))' non_primitive_call
 trap_pair drop 'strict' 'drop(fail("strict"))' non_primitive_call
 trap_pair duplicate 'duplicate on_click' 'action(Nil) |> glui.on_click(Nil)' non_primitive_call
+# Neither an outer override nor a deferred callback may hide a mount error.
+modifier_trap() {
+    cat > "$work/$1.gleam" <<EOF
+import glui
+pub fn init() { Nil }
+pub fn update(m, _: Nil) { m }
+fn factory() -> fn(String) -> Nil { panic as "callback factory" }
+pub fn view(_) -> glui.Node(Nil) { glui.column([$2]) }
+EOF
+    pair "$1" "$work/$1.gleam"
+    jq -e '.summary.fragments == 0' "$work/$1-template/report.json" >/dev/null
+    for mode in template fragment; do
+        dir="$work/$1-$mode"
+        if "$vm" "$dir/application.glui" --smoke > "$dir/error" 2>&1; then exit 1; fi
+        grep -Fq "$3" "$dir/error"
+    done
+}
+modifier_trap unknown 'glui.text("x") |> glui.attr("unknown", "x")' 'unknown UI attribute'
+modifier_trap overridden 'glui.button("x") |> glui.attr("disabled", "bad") |> glui.disabled(True)' 'provided string was not'
+modifier_trap anchor 'glui.text("x") |> glui.attr("anchor", "bad")' 'invalid anchor side'
+modifier_trap spans 'glui.text("x") |> glui.attr("spans", "v1;2")' 'invalid span boundary'
+modifier_trap factory 'glui.button("x") |> glui.on("click", factory())' 'callback factory'
+modifier_trap child_first 'glui.column([glui.text(panic as "child first")]) |> glui.on("click", factory())' 'child first'
 cat > "$work/layout.gleam" <<'EOF'
 import glui
 import glui/components as c
@@ -185,8 +216,7 @@ pub fn view(model: Model) -> glui.Node(Nil) {
 }
 EOF
 pair layout "$work/layout.gleam"
-jq -e '.summary.static_elements == 14 and .summary.fragments == 1
-    and .fallbacks[0].callee == "glui/components.heading"
+jq -e '.summary.static_elements == 15 and .summary.fragments == 0
     and [.slots[] | select(.kind == "label") | .reads] == [[0,1],[0],[0]]' \
     "$work/layout-template/report.json" >/dev/null
 for mode in template fragment; do

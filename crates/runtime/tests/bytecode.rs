@@ -147,7 +147,8 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
 #[test]
 fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
     use glui_bytecode::{
-        Content, FragmentShape, Kind, Modifier, Site, Slot, SlotKind, StyleSource,
+        AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, Slot, SlotKind,
+        StyleSource,
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("future.glui");
@@ -241,6 +242,22 @@ fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
         },
     });
     reject(&package, "children");
+    package.template.sites.pop();
+    for modifier in [
+        Modifier::Attr(AttrSource::Fixed {
+            key: "label".into(),
+            value: 0,
+        }),
+        Modifier::Attr(AttrSource::Dynamic(0)),
+        Modifier::Handler(HandlerSource::Dynamic(0)),
+        Modifier::Style(StyleSource::Dynamic(0)),
+    ] {
+        let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
+            unreachable!()
+        };
+        *modifiers = vec![modifier];
+        reject(&package, "modifiers");
+    }
 }
 
 #[test]

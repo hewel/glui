@@ -76,6 +76,15 @@ impl Turn {
                 i,
                 binding_changed(vm, node(*i).input.as_ref(), Some(value)),
             ),
+            Change::Modifier(i, index, value) => (
+                "Modifier",
+                i,
+                binding_changed(
+                    vm,
+                    Some(&node(*i).attrs.handlers[*index].callback),
+                    Some(value),
+                ),
+            ),
             Change::Fragment(i, tree) => {
                 self.fragment_nodes += tree.placed.len();
                 ("Fragment", i, tree.changed(*i, scene, vm))

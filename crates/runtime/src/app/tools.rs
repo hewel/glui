@@ -391,9 +391,11 @@ impl App {
         self.targets
             .iter()
             .position(|target| match target {
-                Target::Click(i) | Target::Input(i) | Target::Label(i) | Target::Fragment(i) => {
-                    *i == site
-                }
+                Target::Click(i)
+                | Target::Input(i)
+                | Target::Label(i)
+                | Target::Modifier { site: i, .. }
+                | Target::Fragment(i) => *i == site,
             })
             .and_then(|slot| {
                 let program = self.vm.program();

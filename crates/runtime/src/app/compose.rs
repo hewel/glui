@@ -85,7 +85,7 @@ pub(super) fn element_slots(
 ) -> Result<()> {
     validate_root(kind, has_parent, false)?;
     ensure!(
-        click == matches!(kind, Kind::Button | Kind::Input) && input == (kind == Kind::Input),
+        (kind == Kind::Button || click == (kind == Kind::Input)) && input == (kind == Kind::Input),
         "invalid event binding at site {site}"
     );
     Ok(())

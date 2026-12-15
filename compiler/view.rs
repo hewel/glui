@@ -17,7 +17,8 @@ use crate::{
 };
 use ecow::EcoString;
 use glui_bytecode::{
-    Content, FragmentShape, Kind, Site, Style, StyleRule, Template, Utility, abi::UI_DEPTH_LIMIT,
+    AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, Style, StyleRule,
+    Template, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
@@ -79,6 +80,7 @@ pub(super) enum TaskKind<'a> {
     Label,
     Input,
     Click,
+    Handler,
     Fragment(Fallback<'a>),
 }
 
@@ -275,6 +277,7 @@ enum Part {
         placeholder: String,
         click: Option<TaskId>,
         input: Option<TaskId>,
+        modifiers: Vec<Modifier>,
     },
     Fragment(TaskId),
 }
@@ -322,7 +325,65 @@ fn list(expr: &Expr) -> Option<&[Expr]> {
 #[derive(Default)]
 struct Layers<'a> {
     styles: Vec<(usize, &'a Expr)>,
-    click: Option<(usize, &'a Expr)>,
+    modifiers: Vec<Layer<'a>>,
+    has_click: bool,
+}
+
+enum Layer<'a> {
+    Click(usize, &'a Expr),
+    Attribute(String, String),
+    Handler(usize, String, bool, &'a Expr),
+}
+
+impl<'a> Layers<'a> {
+    fn peel(
+        &mut self,
+        frame: &Evaluator<'_, 'a>,
+        scope: usize,
+        name: &str,
+        args: &'a [CallArg<Expr>],
+    ) -> Option<()> {
+        let text = |arg: &CallArg<Expr>| frame.evaluate(&arg.value)?.text();
+        let flag = |arg: &CallArg<Expr>| match frame.evaluate(&arg.value)? {
+            Static::Bool(value) => Some(value),
+            _ => None,
+        };
+        let layer = match (name, args) {
+            ("style" | "Styled", [styles]) => {
+                self.styles.push((scope, &styles.value));
+                return Some(());
+            }
+            ("on_click" | "OnClick", [message]) if !self.has_click => {
+                self.has_click = true;
+                Layer::Click(scope, &message.value)
+            }
+            ("listen" | "Handle", [event, capture, callback]) => {
+                Layer::Handler(scope, text(event)?, flag(capture)?, &callback.value)
+            }
+            ("Decorated", [attr]) => {
+                let Static::Attribute(key, value) = frame.evaluate(&attr.value)? else {
+                    return None;
+                };
+                Layer::Attribute(key.to_string(), value.to_string())
+            }
+            ("attr", [key, value]) => Layer::Attribute(text(key)?, text(value)?),
+            ("id" | "role" | "label" | "mode" | "scope" | "a11y_live", [value]) => {
+                Layer::Attribute(name.to_owned(), text(value)?)
+            }
+            ("tab_index", [value]) => Layer::Attribute(
+                name.to_owned(),
+                frame.evaluate(&value.value)?.int()?.to_string(),
+            ),
+            (
+                "selectable" | "a11y_atomic" | "disabled" | "checked" | "selected" | "invalid"
+                | "focus" | "modal" | "prevent_close",
+                [value],
+            ) => Layer::Attribute(name.to_owned(), flag(value)?.to_string()),
+            _ => return None,
+        };
+        self.modifiers.push(layer);
+        Some(())
+    }
 }
 
 impl<'m, 'a> View<'m, 'a> {
@@ -578,7 +639,7 @@ impl<'m, 'a> View<'m, 'a> {
         };
         // A source-level nested call in a structural argument restarts from
         // its caller; cap the physical stack as well as the expansion chain.
-        if module == "glui" || self.fuel <= args.len() || self.scopes.len() > 64 {
+        if (module == "glui" && name != "on") || self.fuel <= args.len() || self.scopes.len() > 64 {
             return false;
         }
         self.fuel -= 1 + args.len();
@@ -751,21 +812,24 @@ impl<'m, 'a> View<'m, 'a> {
             } else {
                 (expr, None)
             };
-            if let Some((
-                "glui",
-                name @ ("style" | "Styled" | "on_click" | "OnClick"),
-                [input, arg],
-            )) = call(step)
+            if let Some(("glui", name, [input, args @ ..])) = call(step)
+                && node_type(input.value.type_())
+                && name != "on"
             {
-                if matches!(name, "style" | "Styled") {
-                    layers.styles.push((scope, &arg.value));
-                } else if layers.click.replace((scope, &arg.value)).is_some() {
+                if layers
+                    .peel(&self.scopes[scope], scope, name, args)
+                    .is_none()
+                {
                     return Ok(Err(("modifier_unsupported", step)));
                 }
                 node = pipe.unwrap_or_else(|| Node::new(&input.value));
                 continue;
             }
-            if pipe.is_some() || matches!(call(step), Some((module, _, _)) if module != "glui") {
+            // Expand on's actual SDK closure. Its handler argument is evaluated
+            // in the caller frame before constructing the non-stopping wrapper.
+            if pipe.is_some()
+                || matches!(call(step), Some((module, name, _)) if module != "glui" || name == "on")
+            {
                 let reason = if pipe.is_some() {
                     "modifier_unsupported"
                 } else {
@@ -822,7 +886,7 @@ impl<'m, 'a> View<'m, 'a> {
                 }
             }
             Some(("glui", "input" | "Input", [text, hint, change, message]))
-                if layers.click.is_none() =>
+                if !layers.has_click =>
             {
                 let Some(Static::Text(value)) = self.scopes[scope].evaluate(&hint.value) else {
                     return Ok(Err(("dynamic_hint", &hint.value)));
@@ -842,11 +906,8 @@ impl<'m, 'a> View<'m, 'a> {
         if parent.is_none() && !matches!(kind, Kind::Column | Kind::Row) {
             return Err((base.location(), "The window root must be a column or row."));
         }
-        if (kind == Kind::Button) != layers.click.is_some() {
-            return Err((
-                base.location(),
-                "Each button needs exactly one glui.on_click.",
-            ));
+        if kind != Kind::Button && layers.has_click {
+            return Err((base.location(), "glui.on_click requires a button."));
         }
         let text = match label.and_then(|expr| self.scopes[scope].evaluate(expr)) {
             Some(Static::Text(value)) => {
@@ -869,6 +930,7 @@ impl<'m, 'a> View<'m, 'a> {
                 placeholder,
                 click,
                 input,
+                modifiers: Vec::new(),
             },
         ));
         for child in children {
@@ -889,13 +951,36 @@ impl<'m, 'a> View<'m, 'a> {
             self.visit(owner, child, Some(index), depth + 1)?;
         }
         // Modifiers consume the completed base node, including all its children.
-        if let Some((frame, message)) = layers.click {
-            let id = self.bind(index, frame, message, TaskKind::Click);
-            let Part::Element { click, .. } = &mut self.sites[index].1 else {
-                unreachable!("the base element was reserved before visiting children")
-            };
-            *click = Some(id);
+        let mut modifiers = Vec::new();
+        let mut click = click;
+        for layer in layers.modifiers.into_iter().rev() {
+            match layer {
+                Layer::Click(frame, message) => {
+                    click = Some(self.bind(index, frame, message, TaskKind::Click));
+                }
+                Layer::Attribute(key, value) => {
+                    modifiers.push(Modifier::Attr(AttrSource::Static { key, value }));
+                }
+                Layer::Handler(frame, name, capture, expr) => {
+                    let callback = self.bind(index, frame, expr, TaskKind::Handler);
+                    modifiers.push(Modifier::Handler(HandlerSource::Fixed {
+                        name,
+                        capture,
+                        callback,
+                    }));
+                }
+            }
         }
+        let Part::Element {
+            click: target,
+            modifiers: layers,
+            ..
+        } = &mut self.sites[index].1
+        else {
+            unreachable!("the base element was reserved before visiting children")
+        };
+        *target = click;
+        *layers = modifiers;
         Ok(Ok(()))
     }
 
@@ -922,6 +1007,7 @@ impl<'m, 'a> View<'m, 'a> {
                     placeholder,
                     click,
                     input,
+                    modifiers,
                 } => {
                     let next = styles.len();
                     let style = *styles.entry(style).or_insert(next);
@@ -933,7 +1019,7 @@ impl<'m, 'a> View<'m, 'a> {
                         binding: label,
                         input,
                         click,
-                        modifiers: Vec::new(),
+                        modifiers,
                     }
                 }
             };
@@ -968,6 +1054,8 @@ type Functions<'a> = HashMap<(&'a str, &'a str), (&'a Module, &'a TypedFunction)
 
 #[derive(Clone)]
 enum Static {
+    Bool(bool),
+    Attribute(EcoString, EcoString),
     Int(i64),
     Text(EcoString),
     List(Rc<[Static]>),
@@ -1078,6 +1166,7 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             | Expr::TupleIndex { tuple: record, .. } => {
                 self.projectable(record.type_()) && self.total(record)
             }
+            Expr::Case { .. } => self.evaluate(expr).is_some(),
             Expr::Tuple { elements, .. } => elements.iter().all(|e| self.total(e)),
             Expr::List { elements, tail, .. } => {
                 elements.iter().all(|e| self.total(e))
@@ -1111,6 +1200,27 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         let depth = depth.descend(remaining)?;
         Some(match expr {
             Expr::String { value, .. } => Static::Text(convert_string_escape_chars(value)),
+            Expr::Case {
+                subjects, clauses, ..
+            } => {
+                let [subject] = subjects.as_slice() else {
+                    return None;
+                };
+                let n = self.expr(subject, env, depth, remaining)?.int()?;
+                for clause in clauses {
+                    if clause.guard.is_some() || !clause.alternative_patterns.is_empty() {
+                        return None;
+                    }
+                    match clause.pattern.as_slice() {
+                        [Pattern::Int { int_value, .. }] if int_value.to_i64()? != n => continue,
+                        [Pattern::Int { .. } | Pattern::Discard { .. }] => {
+                            return self.expr(&clause.then, env, depth, remaining);
+                        }
+                        _ => return None,
+                    }
+                }
+                return None;
+            }
             Expr::Int { int_value, .. } => Static::Int(int_value.to_i64()?),
             Expr::NegateInt { value, .. } => match value.as_ref() {
                 Expr::Int { int_value, .. } => {
@@ -1162,6 +1272,9 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 } if module == "glui/style" => {
                     Static::Style(Utility::get(*variant_index)?, Rc::from([]))
                 }
+                ValueConstructorVariant::Record { module, name, .. } if module == "gleam" => {
+                    boolean(name)?
+                }
                 _ => return None,
             },
             Expr::ModuleSelect {
@@ -1183,6 +1296,21 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             },
             Expr::Call { fun, arguments, .. } => {
                 if let Some((module, name)) = fun.module_function_name() {
+                    if module == "gleam/int" {
+                        let mut int = |arg: &CallArg<Expr>| {
+                            self.expr(&arg.value, env, depth, remaining)?.int()
+                        };
+                        match (name.as_str(), arguments.as_slice()) {
+                            ("to_string", [value]) => {
+                                return Some(Static::Text(int(value)?.to_string().into()));
+                            }
+                            ("clamp", [x, min, max]) => {
+                                let (x, a, b) = (int(x)?, int(min)?, int(max)?);
+                                return Some(Static::Int(x.clamp(a.min(b), a.max(b))));
+                            }
+                            _ => (),
+                        }
+                    }
                     if !matches!(module.as_str(), "glui/style" | "glui/theme")
                         && !(module == "gleam/int" && name == "max")
                         && !value_or_list(expr, "glui/style", "Style")
@@ -1241,6 +1369,16 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     return self.expr(body, &args, depth, remaining);
                 }
                 let (module, name, args) = call(expr)?;
+                if let ("glui", "Attribute", [key, value]) = (module, name, args) {
+                    let Static::Text(key) = self.expr(&key.value, env, depth, remaining)? else {
+                        return None;
+                    };
+                    let Static::Text(value) = self.expr(&value.value, env, depth, remaining)?
+                    else {
+                        return None;
+                    };
+                    return Some(Static::Attribute(key, value));
+                }
                 if module != "glui/style" {
                     return None;
                 }
@@ -1261,6 +1399,13 @@ impl<'m, 'a> Evaluator<'m, 'a> {
 }
 
 impl Static {
+    fn text(self) -> Option<String> {
+        match self {
+            Self::Text(value) => Some(value.to_string()),
+            _ => None,
+        }
+    }
+
     fn int(&self) -> Option<i64> {
         match self {
             Self::Int(n) => Some(*n),
@@ -1269,11 +1414,31 @@ impl Static {
     }
 }
 
+fn boolean(name: &str) -> Option<Static> {
+    match name {
+        "True" => Some(Static::Bool(true)),
+        "False" => Some(Static::Bool(false)),
+        _ => None,
+    }
+}
+
 fn constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) -> Option<Static> {
     let depth = depth.descend(remaining)?;
     Some(match value {
         Constant::Int { int_value, .. } => Static::Int(int_value.to_i64()?),
         Constant::String { value, .. } => Static::Text(convert_string_escape_chars(value)),
+        Constant::Record {
+            record_constructor: Some(c),
+            ..
+        } => {
+            let ValueConstructorVariant::Record { module, name, .. } = &c.variant else {
+                return None;
+            };
+            if module != "gleam" {
+                return None;
+            }
+            boolean(name)?
+        }
         Constant::BinaryOperator {
             operator,
             left,

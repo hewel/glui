@@ -298,6 +298,14 @@ impl Attributes {
         Ok(())
     }
 
+    pub(super) fn validate_callback(callback: &Value) -> Result<()> {
+        ensure!(
+            matches!(callback, Value::Closure(_)),
+            "expected event callback"
+        );
+        Ok(())
+    }
+
     pub(super) fn listen(
         &mut self,
         name: Result<&str>,
@@ -305,10 +313,7 @@ impl Attributes {
         callback: &Value,
         budget: &mut Budget,
     ) -> Result<()> {
-        ensure!(
-            matches!(callback, Value::Closure(_)),
-            "expected event callback"
-        );
+        Self::validate_callback(callback)?;
         let name = name?;
         let capacity = self.handlers.capacity();
         let extra = if self.handlers.len() == capacity {

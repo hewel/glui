@@ -446,6 +446,164 @@ pub fn view(model: Model) {
 }
 
 #[test]
+fn static_attributes_and_fixed_handlers_preserve_order_and_reads() {
+    use glui_bytecode::{AttrSource, Content, HandlerSource, Modifier};
+
+    let ui = r#"
+pub type Attribute { Attribute(String, String) }
+pub type Node {
+  Column(List(Node))
+  Button(String)
+  Text(String)
+  OnClick(Node, Int)
+  Decorated(Node, Attribute)
+  Handle(Node, String, Bool, fn(String) -> #(Int, Bool))
+}
+pub fn attr(n, k, v) { Decorated(n, Attribute(k, v)) }
+pub fn role(n, s) { attr(n, "role", s) }
+pub fn id(n, s) { attr(n, "id", s) }
+pub fn label(n, s) { attr(n, "label", s) }
+pub fn disabled(n, b) { attr(n, "disabled", case b { True -> "true" False -> "false" }) }
+pub fn listen(n, event, capture, cb) { Handle(n, event, capture, cb) }
+pub fn on(n, event, cb) { listen(n, event, False, fn(data) { #(cb(data), False) }) }
+"#;
+    let components = r#"import glui
+import gleam/int
+pub fn heading(s, level) {
+  glui.Text(s) |> glui.role("heading") |> glui.attr("a11y_level", int.to_string(level)) |> glui.label(s)
+}"#;
+    let deps = vec![
+        ("glui", "glui", ui),
+        (
+            "gleam_stdlib",
+            "gleam/int",
+            "pub fn to_string(_: Int) { \"\" }",
+        ),
+    ];
+    let sdk = module("glui", ui, vec![]);
+    let widgets = module("glui/components", components, deps.clone());
+    let mut deps = deps;
+    deps.push(("glui", "glui/components", components));
+    let entry = module(
+        "example",
+        r#"import glui
+import glui/components as c
+pub type Model { Model(text: String, action: Int, other: Int) }
+fn factory(m: Model) { fn(_) { m.other } }
+pub fn view(m: Model) {
+  glui.Column([
+    c.heading("Title", 1),
+    glui.Button("off") |> glui.disabled(True),
+    glui.Button(m.text) |> glui.OnClick(m.action) |> glui.listen("down", True, fn(_) { #(m.other, True) }),
+    glui.Button("b") |> glui.Handle("down", False, fn(_) { #(m.other, False) }) |> glui.OnClick(m.action),
+    glui.Button("c") |> glui.id("search") |> glui.on("click", factory(m)),
+  ]) |> glui.Decorated(glui.Attribute("role", "main")) |> glui.listen("up", False, fn(_) { #(m.action, False) })
+}"#,
+        deps,
+    );
+    let modules = [&entry, &widgets, &sdk];
+    let view = find_function(&entry, "view").unwrap();
+    let mut report = Report::default();
+    let (template, tasks) = View::analyze(&entry, view, false, &modules)
+        .unwrap()
+        .emit(Some(&mut report));
+    let modifiers = |i: usize| {
+        let Content::Element { modifiers, .. } = &template.sites[i].content else {
+            panic!("fragment at {i}")
+        };
+        modifiers.as_slice()
+    };
+    let attr = |k: &str, v: &str| {
+        Modifier::Attr(AttrSource::Static {
+            key: k.into(),
+            value: v.into(),
+        })
+    };
+    let handler = |name: &str, capture, callback| {
+        Modifier::Handler(HandlerSource::Fixed {
+            name: name.into(),
+            capture,
+            callback,
+        })
+    };
+    assert_eq!(
+        modifiers(0),
+        [attr("role", "main"), handler("up", false, 6)]
+    );
+    assert_eq!(
+        modifiers(1),
+        [
+            attr("role", "heading"),
+            attr("a11y_level", "1"),
+            attr("label", "Title")
+        ]
+    );
+    assert_eq!(modifiers(2), [attr("disabled", "true")]);
+    assert_eq!(modifiers(3), [handler("down", true, 2)]);
+    assert_eq!(modifiers(4), [handler("down", false, 3)]);
+    assert_eq!(
+        modifiers(5),
+        [attr("id", "search"), handler("click", false, 5)]
+    );
+    let (_, slots) = emit_jobs(
+        Worklist::new(&modules),
+        view,
+        &tasks,
+        Projection::Total,
+        &mut &entry,
+        Some(&mut report),
+    )
+    .unwrap();
+    let result = report.json(&entry, &template, &slots);
+    let order: Vec<_> = result["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| json!([slot["kind"], slot["reads"]]))
+        .collect();
+    assert_eq!(
+        json!(order),
+        json!([
+            ["label", [0]],
+            ["click", [1]],
+            ["handler", [2]],
+            ["handler", [2]],
+            ["click", [1]],
+            ["handler", [2]],
+            ["handler", [1]]
+        ])
+    );
+
+    let dynamic = module(
+        "example",
+        r#"import glui
+pub fn view(m: #(String, Bool)) {
+  glui.Column([
+    glui.Text("a") |> glui.attr(m.0, "x"),
+    glui.Text("b") |> glui.role(m.0),
+    glui.Text("c") |> glui.on(m.0, fn(_) { 1 }),
+    glui.Text("d") |> glui.listen("click", m.1, fn(_) { #(1, False) }),
+  ])
+}"#,
+        vec![("glui", "glui", ui)],
+    );
+    let (template, _) = View::analyze(
+        &dynamic,
+        find_function(&dynamic, "view").unwrap(),
+        false,
+        &[&dynamic, &sdk],
+    )
+    .unwrap()
+    .emit(None);
+    assert_eq!(template.sites.len(), 5);
+    assert!(
+        template.sites[1..]
+            .iter()
+            .all(|s| matches!(s.content, Content::Fragment { .. }))
+    );
+}
+
+#[test]
 fn ordered_tasks_bind_base_arguments_before_modifiers() {
     use glui_bytecode::Content;
 

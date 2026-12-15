@@ -111,6 +111,7 @@ impl<'a> Report<'a> {
                 TaskKind::Label => ("label", None),
                 TaskKind::Input => ("input", None),
                 TaskKind::Click => ("click", None),
+                TaskKind::Handler => ("handler", None),
                 TaskKind::Fragment(fallback) => ("fragment", Some(fallback)),
             };
             if let Some(fallback) = fallback {

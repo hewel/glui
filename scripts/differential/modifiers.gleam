@@ -25,11 +25,18 @@ pub fn update(m: Model, msg: Msg) {
   }
 }
 
-pub fn view(m: Model) {
-  let key = case m.dark {
+fn key(dark) {
+  case dark {
     True -> "selected"
     False -> "disabled"
   }
+}
+
+fn make_handler(dark) {
+  fn(_) { Record(key(dark)) }
+}
+
+pub fn view(m: Model) {
   glui.column([
     glui.text("outer") |> glui.attr("label", "inner") |> glui.label(m.value),
     glui.text("inner")
@@ -38,7 +45,7 @@ pub fn view(m: Model) {
       |> glui.label("last")
       |> glui.attr("a11y_live", m.live)
       |> glui.attr("a11y_live", "off"),
-    glui.text("flag") |> glui.attr(key, "true"),
+    glui.text("flag") |> glui.attr(key(m.dark), "true"),
     glui.column([
       glui.input(m.value, placeholder: "edit", on_change: Edit, submit: Toggle),
     ])
@@ -51,10 +58,11 @@ pub fn view(m: Model) {
     glui.row([
       glui.button("target")
       |> glui.listen("click", True, fn(_) { #(Record("C"), False) })
-      |> glui.listen("click", False, fn(_) { #(Record(key), m.dark) })
+      |> glui.id("target")
+      |> glui.listen("click", False, fn(_) { #(Record(key(m.dark)), m.dark) })
       |> glui.listen("click", False, fn(_) { #(Record("B"), False) })
       |> glui.listen("pointer_down", False, fn(data) {
-        #(Record(data <> key), False)
+        #(Record(data <> key(m.dark)), False)
       }),
     ])
       |> glui.listen("click", True, fn(_) { #(Record("<"), False) })
@@ -63,5 +71,15 @@ pub fn view(m: Model) {
     glui.text("log:" <> m.log),
     glui.button("toggle") |> glui.on_click(Toggle),
     glui.button("invalid") |> glui.on_click(Invalid),
+    glui.button("disabled") |> glui.disabled(True),
+    glui.button("snapshot")
+      |> glui.listen("click", True, fn(_) { #(Toggle, False) })
+      |> glui.on("click", make_handler(m.dark)),
+    glui.text(case m.value {
+      "" -> ""
+      _ -> "abc"
+    })
+      |> glui.attr("spans", "v1;3"),
+    glui.button("short") |> glui.on_click(Edit("")),
   ])
 }
