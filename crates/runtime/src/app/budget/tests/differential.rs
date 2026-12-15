@@ -664,6 +664,7 @@ fn run_dashboard(parity: bool) {
             &scene.nodes,
             scene.range(0),
             None,
+            FragmentShape::Node,
             &view,
             &mut budget,
         )
@@ -883,6 +884,7 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
             &scene.nodes,
             0..scene.nodes.len(),
             None,
+            FragmentShape::Node,
             &value,
             &mut budget,
         )
@@ -898,9 +900,18 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
         assert_eq!(budget.bytes(), retained_size(&scene.nodes));
         let mut fresh = Scene::default();
         let mut rebuilt = Budget::new(0, 0).unwrap();
-        Fragment::plan(&mut vm, &mut 1, &[], 0..0, None, &value, &mut rebuilt)
-            .unwrap()
-            .mount(&mut fresh.nodes);
+        Fragment::plan(
+            &mut vm,
+            &mut 1,
+            &[],
+            0..0,
+            None,
+            FragmentShape::Node,
+            &value,
+            &mut rebuilt,
+        )
+        .unwrap()
+        .mount(&mut fresh.nodes);
         fresh.offsets = vec![0, fresh.nodes.len()];
         fresh.reindex();
         assert_eq!(budget.bytes(), rebuilt.bytes());

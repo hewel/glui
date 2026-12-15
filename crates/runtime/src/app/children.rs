@@ -1,0 +1,398 @@
+use super::*;
+use glui_bytecode::{
+    FragmentShape::{Children, Node as Single},
+    Function, Op, Site, Slot, ViewTag,
+};
+use serde_json::json;
+use window::input::Input;
+
+fn variant(tag: u16, fields: Vec<Value>) -> Value {
+    Value::variant(tag, fields).unwrap()
+}
+
+fn list(items: Vec<Value>) -> Value {
+    Value::sequence(items).unwrap()
+}
+
+fn text(s: &str) -> Value {
+    variant(ViewTag::Text as u16, vec![Value::string(s)])
+}
+
+fn attr(node: Value, key: &str, value: &str) -> Value {
+    let pair = variant(0, vec![Value::string(key), Value::string(value)]);
+    variant(ViewTag::Decorated as u16, vec![node, pair])
+}
+
+fn package(shapes: &[FragmentShape]) -> Package {
+    let mut package = window::tests::editor_package();
+    let program = &mut package.program;
+    program.model_schema = "fields".into();
+    program.subscriptions = None;
+    // Messages supply the transition, including the effect to prepare.
+    program.functions[1].code = vec![Op::Return(1)];
+    program.functions[2].code = vec![Op::Closure(0, 3, vec![0]), Op::Return(0)];
+    for (slot, &shape) in shapes.iter().enumerate() {
+        program.slots.push(Slot {
+            function: program.functions.len() as u16,
+            reads: None,
+            inputs: vec![],
+            kind: SlotKind::Binding,
+        });
+        program.functions.push(Function {
+            name: format!("field{slot}"),
+            arity: 1,
+            registers: 1,
+            code: vec![Op::Field(0, 0, slot as u16), Op::Return(0)],
+            locations: vec![(0, format!("source{slot}"))],
+        });
+        package.template.sites.push(Site {
+            parent: Some(0),
+            content: Content::Fragment { slot, shape },
+        });
+    }
+    package
+}
+
+fn mount(dir: &tempfile::TempDir, package: Package, fields: Vec<Value>) -> Result<App> {
+    let effects = Effects::at(&package.namespace, dir.path())?;
+    App::new(
+        package,
+        Some(variant(0, fields)),
+        1,
+        effects,
+        "children",
+        None,
+    )
+}
+
+fn transition(fields: Vec<Value>, effect: u16) -> Value {
+    variant(0, vec![variant(0, fields), variant(effect, vec![])])
+}
+
+fn update(app: &mut App, fields: Vec<Value>) -> Result<()> {
+    app.vm.begin();
+    app.update(transition(fields, 0))?;
+    assert_eq!(app.scene.bytes, fragment::retained_size(&app.scene.nodes));
+    Ok(())
+}
+
+fn check(app: &App, labels: &[&str], offsets: &[usize]) {
+    let scene = &app.scene;
+    assert_eq!(scene.offsets, offsets);
+    assert_eq!(scene.nodes.len(), labels.len() + 1);
+    assert_eq!(scene.index.len(), scene.nodes.len());
+    assert_eq!(scene.bytes, fragment::retained_size(&scene.nodes));
+    for (i, node) in scene.nodes.iter().enumerate() {
+        assert_eq!(scene.index[&node.id], i);
+        assert_eq!(node.parent, (i != 0).then_some(0));
+        if i != 0 {
+            assert_eq!(node.text, labels[i - 1]);
+        }
+    }
+}
+
+#[test]
+fn adjacent_empty_sites_commit_in_template_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fields = |a, b| vec![text("prefix"), list(a), list(b), text("suffix")];
+    let empty = || fields(vec![], vec![]);
+    let both = || fields(vec![text("a1"), text("a2")], vec![text("b1")]);
+    let mut app = mount(
+        &dir,
+        package(&[Single, Children, Children, Single]),
+        empty(),
+    )?;
+    let suffix = app.scene.nodes[2].id;
+    check(&app, &["prefix", "suffix"], &[0, 1, 2, 2, 2, 3]);
+    assert_eq!(app.inspect()["nodes"][2]["source"], "source3");
+    app.enable_tools();
+    app.debug_key("F7")?;
+    update(&mut app, both())?;
+    check(
+        &app,
+        &["prefix", "a1", "a2", "b1", "suffix"],
+        &[0, 1, 2, 4, 5, 6],
+    );
+    let a = app.scene.nodes[2].id;
+    let b = app.scene.nodes[4].id;
+    update(
+        &mut app,
+        fields(vec![text("a1"), text("a2"), text("a3")], vec![]),
+    )?;
+    check(
+        &app,
+        &["prefix", "a1", "a2", "a3", "suffix"],
+        &[0, 1, 2, 5, 5, 6],
+    );
+    assert_eq!(app.scene.nodes[2].id, a);
+    assert!(app.scene.node(b).is_none());
+    assert_eq!(app.inspect()["nodes"][5]["source"], "source3");
+    update(&mut app, both())?;
+    app.painter.prepare(&app.scene, app.size, 1.);
+    let removed = app.scene.nodes[2..5]
+        .iter()
+        .map(|n| n.id)
+        .collect::<Vec<_>>();
+    for &id in &removed {
+        assert!(!app.painter.describe(id).is_empty());
+    }
+    update(&mut app, empty())?;
+    check(&app, &["prefix", "suffix"], &[0, 1, 2, 2, 2, 3]);
+    assert_eq!(app.scene.nodes[2].id, suffix);
+    app.painter.prepare(&app.scene, app.size, 1.);
+    for id in removed {
+        assert!(app.scene.node(id).is_none());
+        assert!(app.painter.describe(id).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_insertions_only_rebase_surviving_suffix_parents() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let row = |s| variant(ViewTag::Row as u16, vec![list(vec![text(s)])]);
+    let fields = |items| vec![list(items), row("suffix")];
+    let mut app = mount(&dir, package(&[Children, Single]), fields(vec![]))?;
+    let suffix = app.scene.nodes[2].id;
+    let overlay = attr(
+        attr(row("child"), "modal", "true"),
+        "anchor",
+        "bottom,start,8,8,true,true,parent",
+    );
+    update(&mut app, fields(vec![text("first"), overlay]))?;
+    assert_eq!(app.scene.offsets, [0, 1, 4, 6]);
+    assert_eq!(app.scene.nodes[2].parent, Some(0));
+    assert_eq!(app.scene.nodes[3].parent, Some(2));
+    assert_eq!(app.scene.node(suffix).unwrap().parent, Some(4));
+    assert_eq!(app.scene.modal, Some(2));
+    assert!(app.scene.has_anchors);
+    update(&mut app, fields(vec![]))?;
+    assert_eq!(app.scene.node(suffix).unwrap().parent, Some(1));
+    assert_eq!(app.scene.modal, None);
+    assert!(!app.scene.has_anchors);
+    Ok(())
+}
+
+#[test]
+fn named_inputs_and_retained_rows_keep_editor_state_across_moves() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut package = package(&[Single, Children, Single]);
+    let callback = package.program.functions.len() as u16;
+    package.program.functions.push(Function {
+        name: "callback".into(),
+        arity: 0,
+        registers: 1,
+        code: vec![Op::Closure(0, 3, vec![]), Op::Return(0)],
+        locations: vec![],
+    });
+    let mut app = mount(
+        &dir,
+        package,
+        vec![text("before"), list(vec![]), text("after")],
+    )?;
+    let change = app.vm.call(callback, &[])?;
+    let editor = |s| {
+        variant(
+            ViewTag::Input as u16,
+            vec![
+                Value::string(s),
+                Value::string(""),
+                change.clone(),
+                Value::Int(0),
+            ],
+        )
+    };
+    let fields = |items| vec![editor("before"), list(items), editor("after")];
+    let named = |s| attr(editor(s), "id", "duplicate");
+    let row = variant(ViewTag::Row as u16, vec![list(vec![editor("inside")])]);
+    let renderer = app.vm.call(2, &[&row])?;
+    let keyed = |keys: &[i64]| {
+        let rows = keys
+            .iter()
+            .map(|&k| variant(0, vec![Value::Int(k), renderer.clone()]))
+            .collect();
+        attr(
+            variant(ViewTag::Keyed as u16, vec![list(rows)]),
+            "id",
+            "rows",
+        )
+    };
+    let initial = || fields(vec![named("first"), named("second"), keyed(&[1, 2])]);
+    let moved = || {
+        fields(vec![
+            text("start"),
+            keyed(&[3, 2, 1]),
+            named("first"),
+            named("second"),
+            text("end"),
+        ])
+    };
+    let mut input = Input::headless();
+    let select = |input: &mut Input, app: &mut App, id| -> Result<()> {
+        input.focus_headless(app, Some(id))?;
+        input.press(app, "End")?;
+        input.press(app, "Shift+ArrowLeft")
+    };
+    let verify = |input: &mut Input, app: &mut App, id, s: &str| -> Result<()> {
+        input.settle_headless(app)?;
+        assert_eq!(app.focused, Some(id));
+        assert_eq!(app.scene.node(id).unwrap().text, s);
+        assert_eq!(input.selection(app, id), Some((s.len(), s.len() - 1)));
+        Ok(())
+    };
+
+    update(&mut app, fields(vec![]))?;
+    let before = app.scene.nodes[1].id;
+    let after = app.scene.nodes[2].id;
+    for (id, label) in [(before, "before"), (after, "after")] {
+        select(&mut input, &mut app, id)?;
+        update(&mut app, initial())?;
+        verify(&mut input, &mut app, id, label)?;
+        update(&mut app, fields(vec![]))?;
+        verify(&mut input, &mut app, id, label)?;
+    }
+    update(&mut app, initial())?;
+    let first = app.scene.nodes[2].id;
+    let second = app.scene.nodes[3].id;
+    let row = app.scene.nodes[5].id;
+    let inside = app.scene.nodes[6].id;
+    select(&mut input, &mut app, first)?;
+    let profile = FrameProfile::enabled();
+    app.painter.set_profile(profile.clone());
+    update(&mut app, moved())?;
+    assert_eq!(profile.take().rows_reused, 2);
+    assert_eq!(app.scene.index[&first], 10);
+    assert_eq!(app.scene.index[&second], 11);
+    assert_eq!(app.scene.index[&row], 8);
+    assert_eq!(app.scene.node(inside).unwrap().parent, Some(8));
+    verify(&mut input, &mut app, first, "first")?;
+    select(&mut input, &mut app, inside)?;
+    update(&mut app, initial())?;
+    assert_eq!(app.scene.node(inside).unwrap().parent, Some(5));
+    verify(&mut input, &mut app, inside, "inside")?;
+    app.painter.set_selection(inside, 6, 5);
+    update(&mut app, fields(vec![]))?;
+    assert_eq!(app.focused, None);
+    assert_eq!(app.painter.access_selection(inside), None);
+    assert_eq!(app.scene.nodes[1].id, before);
+    assert_eq!(app.scene.nodes[2].id, after);
+    Ok(())
+}
+
+#[test]
+fn tail_damage_trace_replay_and_reload_cross_empty_ranges() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let template = || {
+        let mut package = package(&[Single, Children]);
+        package.program.slots[0].reads = Some(vec![0]);
+        package
+    };
+    let fields = |items, revision| vec![text("prefix"), list(items), Value::Int(revision)];
+    let full = || fields(vec![text("one"), text("two")], 1);
+    let mut app = mount(&dir, template(), fields(vec![], 0))?;
+    let empty_bytes = app.scene.bytes;
+    app.enable_tools();
+    app.debug_key("F7")?;
+    assert!(app.show_damage());
+    for (next, count, changed) in [
+        (full(), 2, json!(["Fragment@2"])),
+        (fields(vec![], 2), 0, json!(["Fragment@2"])),
+        (fields(vec![], 3), 0, json!([])),
+    ] {
+        let mut turn = trace::Turn::default();
+        app.update_inner(transition(next, 0), &mut turn)?;
+        let record = serde_json::to_value(turn)?;
+        assert_eq!(record["executed_slots"], json!([1]));
+        assert_eq!(record["changed_targets"], changed);
+        assert_eq!(record["fragment_nodes"], count);
+        if count != 0 {
+            assert_eq!(app.inspect()["nodes"][3]["source"], "source1");
+        }
+    }
+    let live = app.scene.index.clone();
+    app.rewind(1)?;
+    check(&app, &["prefix"], &[0, 1, 2, 2]);
+    app.rewind(1)?;
+    check(&app, &["prefix", "one", "two"], &[0, 1, 2, 4]);
+    assert_eq!(app.scene.bytes, empty_bytes + 6);
+    app.rewind(1)?;
+    check(&app, &["prefix"], &[0, 1, 2, 2]);
+    app.resume_live()?;
+    assert_eq!(app.scene.index, live);
+    assert_eq!(app.scene.bytes, empty_bytes);
+    app.reload(template())?;
+    check(&app, &["prefix"], &[0, 1, 2, 2]);
+    update(&mut app, full())?;
+    app.reload(template())?;
+    check(&app, &["prefix", "one", "two"], &[0, 1, 2, 4]);
+    Ok(())
+}
+
+fn reject(app: &mut App, message: Value, reason: &str) {
+    let state = |app: &App| {
+        (
+            app.scene.index.clone(),
+            app.scene.offsets.clone(),
+            app.scene.bytes,
+            app.scene
+                .nodes
+                .iter()
+                .map(|n| (n.id, n.parent, n.text.clone()))
+                .collect::<Vec<_>>(),
+            app.next_id,
+            app.scene_revision,
+        )
+    };
+    let before = state(app);
+    let model = app.model.clone();
+    app.vm.begin();
+    let error = app.update(message).unwrap_err();
+    assert!(format!("{error:#}").contains(reason), "{error:#}");
+    assert_eq!(state(app), before);
+    assert!(app.vm.same(&model, &app.model).unwrap());
+}
+
+#[test]
+fn invalid_lists_and_failed_effect_preparation_never_publish() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let empty = || vec![list(vec![])];
+    let full = || vec![list(vec![text("a"), text("b")])];
+    let mut app = mount(&dir, package(&[Children]), empty())?;
+    reject(&mut app, transition(full(), 999), "invalid Effect");
+    update(&mut app, full())?;
+    for bad in [Value::Int(1), text("single")] {
+        reject(&mut app, transition(vec![bad], 0), "expected a list");
+    }
+    let invalid = list(vec![text("changed"), Value::Int(1)]);
+    reject(
+        &mut app,
+        transition(vec![invalid], 0),
+        "expected a glui.Node",
+    );
+    reject(&mut app, transition(empty(), 999), "invalid Effect");
+    update(&mut app, empty())?;
+    check(&app, &[], &[0, 1, 1]);
+    Ok(())
+}
+
+#[test]
+fn empty_tail_costs_no_node_at_capacity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut package = package(&[Children]);
+    let sites = &mut package.template.sites;
+    let tail = sites.pop().unwrap();
+    let mut column = sites[0].clone();
+    column.parent = Some(0);
+    sites.resize(MAX_NODES, column);
+    sites.push(tail);
+    let mut app = mount(&dir, package, vec![list(vec![])])?;
+    update(&mut app, vec![list(vec![]), Value::Int(1)])?;
+    assert_eq!(app.scene.nodes.len(), MAX_NODES);
+    assert_eq!(app.scene.range(MAX_NODES), MAX_NODES..MAX_NODES);
+    reject(
+        &mut app,
+        transition(vec![list(vec![text("overflow")])], 0),
+        "scene node limit exceeded",
+    );
+    Ok(())
+}

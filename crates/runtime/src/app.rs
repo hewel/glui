@@ -13,6 +13,8 @@ use glui_vm::{Value, Vm};
 mod access;
 mod budget;
 mod canvas;
+#[cfg(test)]
+mod children;
 mod compose;
 #[cfg(test)]
 mod derived;
@@ -292,7 +294,7 @@ enum Target {
     Input(usize),
     // Dense dynamic modifier index; static attributes consume no storage.
     Modifier { site: usize, index: usize },
-    Fragment(usize),
+    Fragment(usize, FragmentShape),
 }
 
 impl Target {
@@ -303,7 +305,7 @@ impl Target {
             | Self::Click(site)
             | Self::Input(site)
             | Self::Modifier { site, .. }
-            | Self::Fragment(site) => site,
+            | Self::Fragment(site, _) => site,
         }
     }
 }
@@ -651,28 +653,20 @@ impl App {
     }
 
     fn mount(&mut self, template: &Template, model: Value, mode: Mount) -> Result<()> {
-        ensure!(
-            !template.sites.is_empty() && template.sites.len() <= MAX_NODES,
-            "invalid UI template size"
-        );
+        ensure!(!template.sites.is_empty(), "invalid UI template size");
         self.vm.verify_template(template)?;
         for (index, site) in template.sites.iter().enumerate() {
-            match &site.content {
-                Content::Element {
-                    kind, click, input, ..
-                } => {
-                    compose::element_slots(
-                        *kind,
-                        site.parent.is_some(),
-                        click.is_some(),
-                        input.is_some(),
-                        index,
-                    )?;
-                }
-                Content::Fragment { shape, .. } => ensure!(
-                    *shape == FragmentShape::Node,
-                    "unsupported GLUI v5 feature: children fragment"
-                ),
+            if let Content::Element {
+                kind, click, input, ..
+            } = &site.content
+            {
+                compose::element_slots(
+                    *kind,
+                    site.parent.is_some(),
+                    click.is_some(),
+                    input.is_some(),
+                    index,
+                )?;
             }
         }
         let mut scene = Scene::default();
@@ -706,7 +700,6 @@ impl App {
         let mut open = Vec::new();
         for (site, spec) in template.sites.iter().enumerate() {
             let start = scene.nodes.len();
-            ensure!(start < MAX_NODES, "scene node limit exceeded");
             let parent = match spec.parent {
                 None => {
                     ensure!(site == 0, "multiple UI roots");
@@ -752,14 +745,15 @@ impl App {
                         .push(content.node(next_id, Identity::Root, parent));
                     next_id += 1;
                 }
-                Content::Fragment { slot, .. } => {
-                    let value = bind(*slot, Target::Fragment(site))?;
+                Content::Fragment { slot, shape } => {
+                    let value = bind(*slot, Target::Fragment(site, *shape))?;
                     let tree = Fragment::plan(
                         &mut self.vm,
                         &mut next_id,
                         &scene.nodes,
                         start..start,
                         parent,
+                        *shape,
                         value,
                         &mut budget,
                     )?;
@@ -994,7 +988,7 @@ impl App {
             }
             for &(slot, _) in group {
                 match targets[slot] {
-                    Target::Fragment(site) => {
+                    Target::Fragment(site, _) => {
                         let nodes = &self.scene.nodes[self.scene.range(site)];
                         count -= nodes.len();
                         bytes -= fragment::retained_size(nodes);
@@ -1026,7 +1020,7 @@ impl App {
                             Target::Input(_) => old.input.as_ref(),
                             Target::Click(_) => old.click.as_ref(),
                             Target::Modifier { index, .. } => Some(&cache[index]),
-                            Target::Fragment(_) | Target::Derived => unreachable!(),
+                            Target::Fragment(..) | Target::Derived => unreachable!(),
                         })
                     },
                 )?;
@@ -1054,16 +1048,18 @@ impl App {
                         compose::validate_input(Some(value))?;
                         Change::Input(site, value.clone())
                     }
-                    Target::Fragment(site) => {
+                    Target::Fragment(site, shape) => {
                         let _fragment = budget.profile.enter(Stage::Fragment);
-                        let range = self.scene.range(site);
-                        let parent = self.scene.nodes[range.start].parent;
+                        let parent = self.template.sites[site]
+                            .parent
+                            .map(|p| self.scene.offsets[p]);
                         let fragment = Fragment::plan(
                             &mut self.vm,
                             &mut next_id,
                             &self.scene.nodes,
-                            range,
+                            self.scene.range(site),
                             parent,
+                            shape,
                             value,
                             &mut budget,
                         )?;
@@ -1096,7 +1092,7 @@ impl App {
                 self.scene.modifiers.get_mut(&site).unwrap()[index] = value;
             }
         }
-        // A later fragment may use offsets from the old tree. Commit right-to-left.
+        // Commit right-to-left by site: adjacent empty ranges share an offset.
         self.pending.sort_unstable_by_key(|change| {
             std::cmp::Reverse(match change {
                 Change::Label(site, _)

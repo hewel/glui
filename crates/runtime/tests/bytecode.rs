@@ -145,7 +145,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
 }
 
 #[test]
-fn v5_children_fail_closed_before_derived_execution() {
+fn v5_children_evaluate_derived_and_binding_slots() {
     use glui_bytecode::{
         Content, FragmentShape, Kind, Modifier, Site, Slot, SlotKind, StyleSource,
     };
@@ -159,15 +159,10 @@ fn v5_children_fail_closed_before_derived_execution() {
             .output()
             .unwrap()
     };
-    let reject = |package: &Package, feature: &str| {
+    let traps = |package: &Package| {
         let result = run(package, "--smoke");
-        let error = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success()
-                && error.contains("unsupported GLUI v5 feature")
-                && error.contains(feature),
-            "{error}"
-        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("unexpected evaluation"));
     };
     let mut package = fixture();
     package.template.styles.push(Default::default());
@@ -225,15 +220,14 @@ fn v5_children_fail_closed_before_derived_execution() {
     let diagnostics = run(&package, "--diagnostics");
     let json: serde_json::Value = serde_json::from_slice(&diagnostics.stdout).unwrap();
     assert_eq!(json["format"], 5);
-    reject(&package, "children");
+    traps(&package);
     let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
         unreachable!()
     };
     modifiers.clear();
     package.template.sites.pop();
     package.program.slots.pop();
-    let result = run(&package, "--smoke");
-    assert!(String::from_utf8_lossy(&result.stderr).contains("unexpected evaluation"));
+    traps(&package);
     package.program.slots[0].kind = SlotKind::Binding;
     package.template.sites.push(Site {
         parent: Some(0),
@@ -242,14 +236,13 @@ fn v5_children_fail_closed_before_derived_execution() {
             shape: FragmentShape::Children,
         },
     });
-    reject(&package, "children");
+    traps(&package);
     package.template.sites.pop();
     let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
         unreachable!()
     };
     modifiers.push(Modifier::Style(StyleSource::Dynamic(0)));
-    let result = run(&package, "--smoke");
-    assert!(String::from_utf8_lossy(&result.stderr).contains("unexpected evaluation"));
+    traps(&package);
 }
 
 #[test]

@@ -109,7 +109,7 @@ fn attribute_bytes(attrs: &Attributes) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use glui_bytecode::{Function, Op, Program, Utility, ViewTag};
+    use glui_bytecode::{FragmentShape, Function, Op, Program, Utility, ViewTag};
     use glui_vm::{Value, Vm};
 
     use super::*;
@@ -197,10 +197,29 @@ mod tests {
         let mut budget = Budget::new(0, MAX_BYTES - 2 * cost + 1).unwrap();
 
         let mut id = 0;
-        Fragment::plan(&mut vm, &mut id, &[], 0..0, None, &view, &mut budget).unwrap();
-        let err = Fragment::plan(&mut vm, &mut id, &[], 0..0, None, &view, &mut budget)
-            .err()
-            .expect("two copies exceed the scene budget");
+        Fragment::plan(
+            &mut vm,
+            &mut id,
+            &[],
+            0..0,
+            None,
+            FragmentShape::Node,
+            &view,
+            &mut budget,
+        )
+        .unwrap();
+        let err = Fragment::plan(
+            &mut vm,
+            &mut id,
+            &[],
+            0..0,
+            None,
+            FragmentShape::Node,
+            &view,
+            &mut budget,
+        )
+        .err()
+        .expect("two copies exceed the scene budget");
         assert_eq!(
             err.to_string(),
             "scene text and attribute byte limit exceeded"
@@ -243,6 +262,7 @@ mod tests {
                 &scene.nodes,
                 0..scene.nodes.len(),
                 None,
+                FragmentShape::Node,
                 &view,
                 &mut Budget::new(0, 0).unwrap(),
             )
@@ -271,9 +291,18 @@ mod tests {
         let mut id = 0;
         let mut nodes = Vec::new();
         let mut budget = Budget::new(0, 0).unwrap();
-        Fragment::plan(&mut vm, &mut id, &[], 0..0, None, &view, &mut budget)
-            .unwrap()
-            .mount(&mut nodes);
+        Fragment::plan(
+            &mut vm,
+            &mut id,
+            &[],
+            0..0,
+            None,
+            FragmentShape::Node,
+            &view,
+            &mut budget,
+        )
+        .unwrap()
+        .mount(&mut nodes);
 
         for (base_nodes, base_bytes, message) in [
             (MAX_NODES - 2, 0, "scene node limit exceeded"),
@@ -290,6 +319,7 @@ mod tests {
                 &nodes,
                 0..nodes.len(),
                 None,
+                FragmentShape::Node,
                 &view,
                 &mut budget,
             )
@@ -322,6 +352,7 @@ mod tests {
                 &scene.nodes,
                 0..scene.nodes.len(),
                 None,
+                FragmentShape::Node,
                 &keyed(keys),
                 &mut budget,
             )
@@ -384,6 +415,7 @@ mod tests {
             &[],
             0..0,
             None,
+            FragmentShape::Node,
             &view,
             &mut Budget::new(0, 0).unwrap(),
         )
@@ -397,6 +429,7 @@ mod tests {
             &nodes,
             1..nodes.len(),
             Some(0),
+            FragmentShape::Node,
             &view,
             &mut Budget::new(1, 0).unwrap(),
         )

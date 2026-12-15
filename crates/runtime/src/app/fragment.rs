@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use glui_bytecode::{
-    Kind,
+    FragmentShape, Kind,
     abi::{UI_DEPTH_LIMIT, ViewTag},
 };
 use glui_vm::{Value, Vm};
@@ -105,10 +105,10 @@ impl Fragment {
         nodes: &[Node],
         old: Range<usize>,
         parent: Option<usize>,
+        shape: FragmentShape,
         value: &Value,
         budget: &mut Budget,
     ) -> Result<Self> {
-        let previous = (!old.is_empty()).then_some(old.start);
         let mut builder = Reconciler {
             vm,
             next_id,
@@ -119,10 +119,21 @@ impl Fragment {
             named: HashMap::new(),
             plan: Fragment::default(),
         };
-        builder.index_children(builder.old.clone());
-        // A fragment replaces its site, not the ancestors in the template.
         let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
-        builder.visit(value, Identity::Root, parent, previous, depth)?;
+        let mut children = builder.old.clone();
+        match shape {
+            FragmentShape::Node => {
+                let previous = children.next();
+                builder.index_children(children);
+                builder.visit(value, Identity::Root, parent, previous, depth)?;
+            }
+            FragmentShape::Children => {
+                // Each site's index is private, so positions are local to this list.
+                let index = parent.expect("verified children site");
+                builder.index_children(children);
+                builder.visit_children(value.list()?.iter(), index, parent, depth)?;
+            }
+        }
         // Matched keys were consumed. Unmatched rows are disjoint because
         // index_children skips their descendants, including nested lists.
         builder.budget.profile.count(|counts| {
@@ -253,7 +264,7 @@ impl Fragment {
 impl Reconciler<'_> {
     // Children inside keyed rows aren't needed unless a row is re-rendered.
     fn index_children(&mut self, range: Range<usize>) {
-        let mut i = range.start + 1;
+        let mut i = range.start;
         while i < range.end {
             let node = &self.nodes[i];
             let parent = node.parent.expect("fragment descendant");
@@ -272,6 +283,25 @@ impl Reconciler<'_> {
             }
             i += node.render.as_ref().map_or(1, |row| row.len);
         }
+    }
+
+    fn visit_children<'a>(
+        &mut self,
+        items: impl Iterator<Item = &'a Value>,
+        parent: usize,
+        previous: Option<usize>,
+        depth: usize,
+    ) -> Result<()> {
+        for (position, item) in items.enumerate() {
+            self.visit(
+                item,
+                Identity::Position(position),
+                Some(parent),
+                previous,
+                depth,
+            )?;
+        }
+        Ok(())
     }
 
     fn visit(
@@ -322,18 +352,12 @@ impl Reconciler<'_> {
             return Ok(());
         }
 
+        let items = args[0].list_iter()?;
+        if tag != ViewTag::Keyed {
+            return self.visit_children(items, index, previous, depth + 1);
+        }
         let mut keys = HashSet::new();
-        for (position, item) in args[0].list_iter()?.enumerate() {
-            if tag != ViewTag::Keyed {
-                self.visit(
-                    item,
-                    Identity::Position(position),
-                    Some(index),
-                    previous,
-                    depth + 1,
-                )?;
-                continue;
-            }
+        for item in items {
             let (key, key_bytes) = match item.field(0)? {
                 Value::Text(text) => (Identity::StringKey(text.clone()), text.len()),
                 Value::Int(n) => (Identity::Key(*n), 0),
@@ -363,7 +387,7 @@ impl Reconciler<'_> {
                     self.budget.profile.count(|c| c.rows_reused += 1);
                     continue;
                 }
-                self.index_children(old);
+                self.index_children(i + 1..old.end);
             }
             let row = {
                 let _eval = self.budget.profile.enter(super::Stage::RowEval);

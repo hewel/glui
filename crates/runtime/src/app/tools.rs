@@ -210,12 +210,15 @@ impl App {
         t.damage.clear();
         if t.regions {
             for slot in &self.deps.dirty {
-                let (Target::Label(site) | Target::Fragment(site) | Target::Modifier { site, .. }) =
-                    self.targets[*slot]
+                let (Target::Label(site)
+                | Target::Fragment(site, _)
+                | Target::Modifier { site, .. }) = self.targets[*slot]
                 else {
                     continue;
                 };
-                t.damage.push(self.scene.nodes[self.scene.offsets[site]].id);
+                if let Some(node) = self.scene.nodes[self.scene.range(site)].first() {
+                    t.damage.push(node.id);
+                }
             }
         }
     }
@@ -398,7 +401,7 @@ impl App {
                 | Target::Input(i)
                 | Target::Label(i)
                 | Target::Modifier { site: i, .. }
-                | Target::Fragment(i) => *i == site,
+                | Target::Fragment(i, _) => *i == site,
             })
             .and_then(|slot| {
                 let program = self.vm.program();
