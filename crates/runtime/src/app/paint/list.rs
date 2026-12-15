@@ -21,7 +21,7 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) enum ClipShape {
+pub(in crate::app) enum ClipShape {
     Rect(Rect),
     RoundedRect(RoundedRect),
 }
@@ -29,7 +29,7 @@ pub(super) enum ClipShape {
 // Keep large or owning payloads off the command stream. Geometry is local to
 // the batch transform, including for clips; opacity bounds are in device space.
 #[derive(Clone, Copy)]
-pub(super) enum PaintItem {
+pub(in crate::app) enum PaintItem {
     Rect(Rect, Color),
     RoundedRect(RoundedRect, Color),
     LinearGradient(usize),
@@ -46,25 +46,25 @@ pub(super) enum PaintItem {
     PopOpacity,
 }
 
-pub(super) struct Batch {
+pub(in crate::app) struct Batch {
     pub node_id: Option<NodeId>,
     pub transform: Affine,
     pub items: Range<usize>,
     local_fragment: bool,
 }
 
-pub(super) struct Border {
+pub(in crate::app) struct Border {
     pub shape: RoundedRect,
     pub widths: [f64; 4],
     pub colors: [Color; 4],
 }
-pub(super) struct Ring {
+pub(in crate::app) struct Ring {
     pub shape: RoundedRect,
     pub width: f64,
     pub color: Color,
     pub inset: f64,
 }
-pub(super) struct BoxShadow {
+pub(in crate::app) struct BoxShadow {
     pub shape: RoundedRect,
     pub layer: ShadowLayer,
     pub kind: BoxShadowKind,
@@ -92,12 +92,12 @@ pub(super) struct Vector {
 pub(in crate::app) struct PaintList {
     pub viewport: Rect,
     pub clear: Option<Color>,
-    pub(super) items: Vec<PaintItem>,
-    pub(super) batches: Vec<Batch>,
-    pub(super) gradients: Vec<(RoundedRect, (Color, Color, i32))>,
-    pub(super) borders: Vec<Border>,
-    pub(super) rings: Vec<Ring>,
-    pub(super) shadows: Vec<BoxShadow>,
+    pub(in crate::app) items: Vec<PaintItem>,
+    pub(in crate::app) batches: Vec<Batch>,
+    pub(in crate::app) gradients: Vec<(RoundedRect, (Color, Color, i32))>,
+    pub(in crate::app) borders: Vec<Border>,
+    pub(in crate::app) rings: Vec<Ring>,
+    pub(in crate::app) shadows: Vec<BoxShadow>,
     pub(super) runs: Vec<GlyphRun>,
     pub(super) glyphs: Vec<Glyph>,
     pub(super) coords: Vec<i16>,
@@ -127,7 +127,7 @@ impl PaintList {
         self.vectors.clear();
         self.sources.clear();
     }
-    fn push(&mut self, transform: Affine, item: PaintItem) {
+    pub(in crate::app) fn push(&mut self, transform: Affine, item: PaintItem) {
         let end = self.items.len();
         if let Some(batch) = self.batches.last_mut()
             && batch.node_id == self.node

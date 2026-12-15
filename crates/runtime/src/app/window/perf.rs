@@ -202,13 +202,13 @@ fn timestamp_ns() -> u64 {
 fn frame_json(
     seq: u64,
     ts_ns: u64,
-    gpu: bool,
+    backend: &str,
     (width, height, scale): (u32, u32, f64),
     stages: &StageCounters,
 ) -> Value {
     json!({
         "type": "frame", "seq": seq, "ts_ns": ts_ns,
-        "backend": if gpu { "vello-gpu" } else { "cpu" },
+        "backend": backend,
         "width": width, "height": height, "scale": scale,
         "update_us": stages.us(Update), "layout_us": stages.us(Layout),
         "acquire_us": stages.us(Acquire), "scene_encode_us": stages.us(SceneEncode),
@@ -297,7 +297,7 @@ impl Metrics {
         self.profile.take();
     }
 
-    pub(super) fn presented(&mut self, gpu: bool, started: Instant, finished: Instant) {
+    pub(super) fn presented(&mut self, backend: &'static str, started: Instant, finished: Instant) {
         let stages = self.profile.take();
         if self.frames {
             use std::sync::atomic::{AtomicU64, Ordering};
@@ -305,10 +305,10 @@ impl Metrics {
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
             eprintln!(
                 "{}",
-                frame_json(seq, timestamp_ns(), gpu, self.surface, &stages)
+                frame_json(seq, timestamp_ns(), backend, self.surface, &stages)
             );
         }
-        self.backend(gpu);
+        self.backend(backend != "cpu");
         let input = self.pending.take();
         if self.summary_mode == Summary::Off {
             return;
@@ -480,14 +480,14 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         m.queue_input(start);
         m.queue_input(at(5));
-        m.presented(true, at(9), at(12));
-        m.presented(true, at(100), at(102));
+        m.presented("vello-gpu", at(9), at(12));
+        m.presented("vello-gpu", at(100), at(102));
         assert_eq!(m.batch[0].input, Some(Duration::from_millis(12)));
         assert_eq!(m.batch[1].input, None);
         assert_eq!(m.batch[0].frame, Duration::from_millis(3));
         assert_eq!(m.batch[1].frame, Duration::from_millis(2));
         m.queue_input(at(103));
-        m.presented(false, at(104), at(108));
+        m.presented("cpu", at(104), at(108));
         assert_eq!(m.batch[0].input, Some(Duration::from_millis(5)));
         assert!(m.steady.is_empty());
     }
@@ -506,7 +506,7 @@ mod tests {
         let mut delay = Duration::ZERO;
         for _ in 0..20 {
             let end = now + frame;
-            assert!(!state.finish(SkippedRetry, Some(&mut metrics), true, now, end));
+            assert!(!state.finish(SkippedRetry, Some(&mut metrics), "wgpu-gui", now, end));
             let due = state.deadline.unwrap();
             assert!(due > end && due - end >= delay && due - end <= Duration::from_secs(1));
             delay = due - end;
@@ -519,11 +519,11 @@ mod tests {
         assert!(metrics.batch.is_empty());
         assert_eq!(metrics.reliability.skipped_frames, 20);
         assert_eq!(metrics.reliability.skipped_duration, frame * 20);
-        assert!(state.finish(Presented, Some(&mut metrics), true, now, now + frame));
+        assert!(state.finish(Presented, Some(&mut metrics), "wgpu-gui", now, now + frame));
         assert_eq!(metrics.batch[0].frame, frame);
         assert_eq!(metrics.batch[0].input, Some(now + frame - input));
         assert!(state.deadline.is_none());
-        assert!(!state.finish(SkippedRetry, None, true, now, now + frame));
+        assert!(!state.finish(SkippedRetry, None, "wgpu-gui", now, now + frame));
         assert!(state.deadline.unwrap() < now + frame + delay);
     }
 
@@ -559,8 +559,13 @@ mod tests {
                     assert_eq!(metrics.pending, Some(start));
                     break;
                 }
-                let presented =
-                    state.finish(result.unwrap(), Some(&mut metrics), repaints == 0, now, end);
+                let presented = state.finish(
+                    result.unwrap(),
+                    Some(&mut metrics),
+                    if repaints == 0 { "vello-gpu" } else { "cpu" },
+                    now,
+                    end,
+                );
                 assert_eq!(presented, i == skips);
                 if presented {
                     assert_eq!(metrics.batch[0].input, Some(end - start));
@@ -591,10 +596,11 @@ mod tests {
     #[test]
     fn frame_records_identify_the_presenting_backend() {
         let stages = StageCounters::default();
-        let record = |gpu| frame_json(17, 123456789, gpu, (800, 600, 1.5), &stages);
-        assert_eq!(record(false)["backend"], "cpu");
+        let record = |name| frame_json(17, 123456789, name, (800, 600, 1.5), &stages);
+        assert_eq!(record("cpu")["backend"], "cpu");
+        assert_eq!(record("wgpu-gui")["backend"], "wgpu-gui");
         assert_eq!(
-            record(true),
+            record("vello-gpu"),
             json!({
                 "type": "frame", "seq": 17, "ts_ns": 123456789, "backend": "vello-gpu",
                 "width": 800, "height": 600, "scale": 1.5,
@@ -636,10 +642,10 @@ mod tests {
         );
         let mut m = Metrics::new(WindowId::from_raw(1), Summary::Json, false);
         let start = Instant::now();
-        m.presented(true, start, start + Duration::from_secs(1));
+        m.presented("vello-gpu", start, start + Duration::from_secs(1));
         for us in 1..=2050 {
             m.profile.count(|c| c.rows_reused = us);
-            m.presented(true, start, start + Duration::from_micros(us));
+            m.presented("vello-gpu", start, start + Duration::from_micros(us));
             if us == 2048 {
                 let summary = m.summary("gpu");
                 assert_eq!(summary["cold_frame_us"], 1_000_000);

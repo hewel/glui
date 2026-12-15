@@ -9,6 +9,8 @@ use super::{FrameProfile, Stage};
 
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+mod gui;
 
 pub(super) fn cpu_glyph_cache_enabled() -> bool {
     cpu_glyph_cache_enabled_from(std::env::var("GLUI_CPU_GLYPH_CACHE").ok().as_deref())
@@ -51,7 +53,7 @@ impl PresentStatus {
 
 /// Native presentation uses Vello/wgpu when built with `gpu` and a hardware
 /// adapter is available, otherwise a Vello CPU rasterizer and softbuffer.
-/// GPU painting goes straight to Vello. Only CPU damage tracking needs a recording.
+/// Only the opt-in GUI pipeline records a typed paint list.
 pub(super) struct Renderer {
     #[cfg(feature = "gpu")]
     window: Option<Arc<dyn WindowHandle>>,
@@ -61,14 +63,28 @@ pub(super) struct Renderer {
     #[cfg(feature = "gpu")]
     transparent: bool,
     #[cfg(feature = "gpu")]
-    prefer_gpu: bool,
+    preference: Preference,
+}
+
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy, PartialEq)]
+enum Preference {
+    Cpu,
+    Vello,
+    Gui,
+}
+
+#[cfg(feature = "gpu")]
+enum Hardware {
+    Vello(Box<gpu::Gpu>),
+    Gui(Box<gui::Gui>),
 }
 
 #[allow(clippy::large_enum_variant)]
 enum Backend {
     Cpu(Cpu),
     #[cfg(feature = "gpu")]
-    Gpu(Box<gpu::Gpu>),
+    Gpu(Hardware),
 }
 
 impl Renderer {
@@ -84,7 +100,11 @@ impl Renderer {
             #[cfg(feature = "gpu")]
             transparent,
             #[cfg(feature = "gpu")]
-            prefer_gpu: std::env::var("GLUI_RENDERER").as_deref() != Ok("cpu"),
+            preference: match std::env::var("GLUI_RENDERER").as_deref() {
+                Ok("cpu") => Preference::Cpu,
+                Ok("wgpu-gui") => Preference::Gui,
+                _ => Preference::Vello, // vello, vello-gpu and the default
+            },
         }
     }
 
@@ -101,10 +121,18 @@ impl Renderer {
         self.suspend();
         self.size = (width, height);
         #[cfg(feature = "gpu")]
-        if self.prefer_gpu {
+        if self.preference != Preference::Cpu {
             let probe = || {
-                crate::diagnostics::probe_gpu(|| {
-                    gpu::Gpu::new(window.clone(), width, height, self.transparent)
+                crate::diagnostics::probe_gpu(|| match self.preference {
+                    Preference::Gui => {
+                        gui::Gui::new(window.clone(), width, height, self.transparent)
+                            .map(Hardware::Gui)
+                    }
+                    Preference::Vello => {
+                        gpu::Gpu::new(window.clone(), width, height, self.transparent)
+                            .map(Hardware::Vello)
+                    }
+                    Preference::Cpu => unreachable!(),
                 })
             };
             // Linux exposes the surface handles directly. Other platforms can
@@ -131,7 +159,7 @@ impl Renderer {
             }
             eprintln!("Glui: hardware GPU unavailable, using CPU rendering");
             profile.cpu_fallback();
-            self.prefer_gpu = false;
+            self.preference = Preference::Cpu;
         } else {
             prepare();
         }
@@ -139,6 +167,16 @@ impl Renderer {
         prepare();
         self.backend = Some(Backend::Cpu(Cpu::new(window)?));
         Ok(())
+    }
+
+    pub(super) fn backend_name(&self) -> &'static str {
+        match &self.backend {
+            #[cfg(feature = "gpu")]
+            Some(Backend::Gpu(Hardware::Gui(_))) => "wgpu-gui",
+            #[cfg(feature = "gpu")]
+            Some(Backend::Gpu(Hardware::Vello(_))) => "vello-gpu",
+            _ => "cpu",
+        }
     }
 
     pub(crate) fn is_gpu(&self) -> bool {
@@ -173,20 +211,36 @@ impl Renderer {
         if let Some(Backend::Gpu(gpu)) = &mut self.backend {
             let (width, height) = self.size;
             let profile = app.painter.profile().clone();
-            let status = gpu_call(|| {
-                gpu.render(
+            let status = gpu_call(|| match gpu {
+                Hardware::Gui(gui) => gui.render(
+                    self.size,
+                    &profile,
+                    |list| {
+                        app.painter.paint_list(
+                            &app.scene,
+                            list,
+                            self.size,
+                            scale,
+                            app.hovered,
+                            app.focused.filter(|_| active),
+                            app.pressed,
+                        );
+                    },
+                    &notify,
+                ),
+                Hardware::Vello(gpu) => gpu.render(
                     width,
                     height,
                     &profile,
                     |target| paint(app, target, self.size, scale, active),
                     &notify,
-                )
+                ),
             })
             .unwrap_or(PresentStatus::DeviceLost);
             return status.or_cpu(&profile, || {
                 // Only repeat painting, never input processing or Gleam updates.
                 eprintln!("Glui: GPU rendering failed, switching to CPU rendering");
-                self.prefer_gpu = false;
+                self.preference = Preference::Cpu;
                 self.backend = None;
                 if let Some(window) = self.window.take() {
                     self.backend = Some(Backend::Cpu(Cpu::new(window)?));

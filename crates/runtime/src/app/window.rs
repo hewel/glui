@@ -126,7 +126,7 @@ impl Presentation {
         &mut self,
         status: PresentStatus,
         perf: Option<&mut perf::Metrics>,
-        gpu: bool,
+        backend: &'static str,
         started: Instant,
         finished: Instant,
     ) -> bool {
@@ -134,7 +134,7 @@ impl Presentation {
             PresentStatus::Presented => {
                 *self = Self::default();
                 if let Some(perf) = perf {
-                    perf.presented(gpu, started, finished);
+                    perf.presented(backend, started, finished);
                 }
                 true
             }
@@ -895,7 +895,7 @@ impl Surface {
         if !self.presentation.finish(
             status,
             self.perf.as_mut(),
-            self.renderer.is_gpu(),
+            self.renderer.backend_name(),
             started,
             finished,
         ) {

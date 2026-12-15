@@ -57,7 +57,7 @@ impl Painter {
         self.emit(scene, target, size, scale, hovered, focused, pressed);
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "opt-in typed backend"))]
+    #[cfg_attr(all(not(test), not(feature = "gpu")), allow(dead_code))]
     pub(in crate::app) fn paint_list(
         &mut self,
         scene: &Scene,
