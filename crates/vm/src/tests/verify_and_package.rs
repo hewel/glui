@@ -1,4 +1,5 @@
 use super::*;
+use crate::{ExecutionPlan, Step::*};
 
 #[test]
 fn verifies_all_operands_even_outside_reachable_code() {
@@ -344,16 +345,175 @@ fn scoped() -> (Program, Template) {
 }
 
 #[test]
+fn flat_plan_evaluates_derived_and_binding_slots() {
+    let mut p = slot_program(2);
+    p.slots[1].kind = SlotKind::Binding;
+    let t = Template {
+        styles: vec![],
+        subs: vec![sub(root(Content::Fragment {
+            slot: 1,
+            shape: FragmentShape::Node,
+        }))],
+    };
+    assert_eq!(
+        Vm::new(p).unwrap().verify_execution_plan(&t).unwrap(),
+        ExecutionPlan {
+            blocks: vec![vec![Evaluate(0), Evaluate(1)]],
+        }
+    );
+}
+
+#[test]
+fn lexical_blocks_resume_after_nested_rows_and_preserve_static_arms() {
+    let (mut p, mut t) = scoped();
+    t.subs.push(sub(column()));
+    let outer = &mut t.subs[0].sites[0];
+    outer.content = branch(1, vec![1, 5, 2]).content;
+    outer
+        .modifiers
+        .push(Modifier::Style(StyleSource::Dynamic(9)));
+    p.slots[9].kind = SlotKind::Binding;
+    assert_eq!(
+        Vm::new(p).unwrap().verify_execution_plan(&t).unwrap(),
+        ExecutionPlan {
+            blocks: vec![
+                vec![
+                    Evaluate(0),
+                    Select {
+                        site: 0,
+                        selector: 1,
+                        shape: FragmentShape::Node,
+                        arms: vec![1, 5, 2],
+                    },
+                    Evaluate(9),
+                ],
+                vec![
+                    Evaluate(2),
+                    DeferRows {
+                        site: 0,
+                        list: 3,
+                        row: 3,
+                    },
+                ],
+                vec![Evaluate(7), Evaluate(8)],
+                vec![
+                    Evaluate(4),
+                    Select {
+                        site: 0,
+                        selector: 5,
+                        shape: FragmentShape::Node,
+                        arms: vec![4],
+                    },
+                ],
+                vec![Evaluate(6)],
+                vec![],
+            ],
+        }
+    );
+}
+
+#[test]
+fn keyed_and_branch_steps_follow_slot_order_not_site_order() {
+    let mut p = slot_program(6);
+    for (slot, owner) in p.slots.iter_mut().zip([0, 1, 1, 1, 0, 0]) {
+        slot.owner = owner;
+        slot.kind = SlotKind::Binding;
+    }
+    p.slots[1].kind = SlotKind::Derived;
+    let mut row = sub(branch(2, vec![2]));
+    row.params = 1;
+    row.sites[0]
+        .modifiers
+        .push(Modifier::Style(StyleSource::Dynamic(3)));
+    let mut parent = sub(column());
+    for mut child in [
+        root(Content::Fragment {
+            slot: 5,
+            shape: FragmentShape::Node,
+        }),
+        branch(4, vec![3]),
+        root(Content::Keyed { list: 0, row: 1 }),
+    ] {
+        child.parent = Some(0);
+        parent.sites.push(child);
+    }
+    let t = Template {
+        styles: vec![Style::default()],
+        subs: vec![parent, row, sub(column()), sub(column())],
+    };
+    assert_eq!(
+        Vm::new(p).unwrap().verify_execution_plan(&t).unwrap(),
+        ExecutionPlan {
+            blocks: vec![
+                vec![
+                    DeferRows {
+                        site: 3,
+                        list: 0,
+                        row: 1,
+                    },
+                    Select {
+                        site: 2,
+                        selector: 4,
+                        shape: FragmentShape::Node,
+                        arms: vec![3],
+                    },
+                    Evaluate(5),
+                ],
+                vec![
+                    Evaluate(1),
+                    Select {
+                        site: 0,
+                        selector: 2,
+                        shape: FragmentShape::Node,
+                        arms: vec![2],
+                    },
+                    Evaluate(3),
+                ],
+                vec![],
+                vec![],
+            ],
+        }
+    );
+}
+
+#[test]
+fn scoped_slot_streams_model_derived_and_nested_parameters_at_fan_in_limit() {
+    let (mut p, mut t) = scoped();
+    t.subs[4].params = 254;
+    p.slots[6]
+        .inputs
+        .extend((0..254).map(|index| SlotInput::Param { owner: 4, index }));
+    p.functions[3] = function(
+        "nested",
+        257,
+        257,
+        vec![
+            Op::Sub(0, 0, 1),
+            Op::Mul(0, 0, 2),
+            Op::Add(0, 0, 256),
+            Op::Return(0),
+        ],
+    );
+    let mut vm = Vm::new(p).unwrap();
+    vm.verify_template(&t).unwrap();
+    let derived = Value::Int(3);
+    let row = Value::Int(7);
+    let params: Vec<_> = (0..254).map(Value::Int).collect();
+    let result = vm
+        .call_slot(6, &Value::Int(10), |input| match *input {
+            SlotInput::Derived(4) => &derived,
+            SlotInput::Param { owner: 3, index: 0 } => &row,
+            SlotInput::Param { owner: 4, index } => &params[usize::from(index)],
+            _ => panic!("unexpected input {input:?}"),
+        })
+        .unwrap();
+    assert!(matches!(result, Value::Int(302)));
+}
+
+#[test]
 fn scoped_inputs_require_dominance_and_visible_parameters() {
     let (p, t) = scoped();
-    let mut vm = Vm::new(p.clone()).unwrap();
-    vm.verify_template(&t).unwrap();
-    assert!(
-        vm.call_slot(6, &Value::Int(0), |_| panic!("missing scope"))
-            .unwrap_err()
-            .to_string()
-            .contains("scoped parameters")
-    );
+    Vm::new(p.clone()).unwrap().verify_template(&t).unwrap();
     for (i, input) in [
         (8, SlotInput::Derived(2)), // sibling
         (9, SlotInput::Derived(7)), // outgoing arm

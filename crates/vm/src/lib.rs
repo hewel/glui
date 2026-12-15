@@ -10,6 +10,7 @@ mod verify;
 
 pub use exec::{BitArray, Dict};
 pub use sequence::{Sequence, SequenceWeak};
+pub use verify::{ExecutionPlan, Step};
 
 #[cfg(test)]
 mod tests;
@@ -342,20 +343,11 @@ impl Vm {
         &mut self,
         index: usize,
         model: &'a Value,
-        mut input: impl FnMut(usize) -> &'a Value,
+        resolve: impl FnMut(&SlotInput) -> &'a Value,
     ) -> Result<Value> {
         let slot = self.program.slots.get(index).context("invalid slot")?;
         self.execution.used_random = false;
-        ensure!(
-            slot.inputs
-                .iter()
-                .all(|i| matches!(i, SlotInput::Derived(_))),
-            "slot {index} requires scoped parameters"
-        );
-        let args = std::iter::once(model).chain(slot.inputs.iter().map(|i| match *i {
-            SlotInput::Derived(dep) => input(dep),
-            SlotInput::Param { .. } => unreachable!(),
-        }));
+        let args = std::iter::once(model).chain(slot.inputs.iter().map(resolve));
         self.execution
             .call(&self.program, slot.function, &[], args, 0)
     }

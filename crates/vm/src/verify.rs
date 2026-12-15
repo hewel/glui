@@ -98,9 +98,37 @@ pub(super) fn program(program: &Program) -> Result<()> {
     Ok(())
 }
 
+/// Lexical execution order, indexed by subtemplate ID. Child blocks are
+/// entered only through their owning selection or deferred row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionPlan {
+    pub blocks: Vec<Vec<Step>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Evaluate(usize),
+    Select {
+        site: usize,
+        selector: usize,
+        shape: FragmentShape,
+        arms: Vec<usize>,
+    },
+    DeferRows {
+        site: usize,
+        list: usize,
+        row: usize,
+    },
+}
+
 impl super::Vm {
     /// Verify all scopes, including inactive arms, without evaluating any slots.
     pub fn verify_template(&self, template: &Template) -> Result<()> {
+        self.verify_execution_plan(template).map(|_| ())
+    }
+
+    /// Verify all scopes and group slots in evaluation order, not site order.
+    pub fn verify_execution_plan(&self, template: &Template) -> Result<ExecutionPlan> {
         let slots = &self.program().slots;
         let subs = &template.subs;
         ensure!(
@@ -250,8 +278,10 @@ impl super::Vm {
         }
         // Fold completed children into parents. Consecutive arms start directly
         // after the selector; an empty subtree occupies no slot positions.
+        let mut blocks: Vec<_> = spans.iter().map(|s| Vec::with_capacity(s.count)).collect();
+        let mut entries = vec![None; if subs.len() > 1 { slots.len() } else { 0 }];
         for (owner, sub) in subs.iter().enumerate().rev() {
-            for site in &sub.sites {
+            for (i, site) in sub.sites.iter().enumerate() {
                 let (entry, children) = match &site.content {
                     Content::Branch { selector, arms, .. } => (*selector, arms.as_slice()),
                     Content::Keyed { list, row } => (*list, std::slice::from_ref(row)),
@@ -269,6 +299,7 @@ impl super::Vm {
                         next = span.end;
                     }
                 }
+                entries[entry] = Some((i, next));
             }
             let span = spans[owner];
             ensure!(
@@ -297,7 +328,39 @@ impl super::Vm {
                 }
             }
         }
-        Ok(())
+        // A control entry consumes its entire verified subtree. Modifiers on
+        // the same site remain ordinary slots after that interval.
+        for (owner, span) in spans.iter().enumerate() {
+            let block = &mut blocks[owner];
+            let mut cursor = span.start;
+            while cursor < span.end {
+                ensure!(
+                    slots[cursor].owner == owner,
+                    "wrong block for slot {cursor}"
+                );
+                if let Some(&Some((site, next))) = entries.get(cursor) {
+                    block.push(match &subs[owner].sites[site].content {
+                        Content::Branch { shape, arms, .. } => Step::Select {
+                            site,
+                            selector: cursor,
+                            shape: *shape,
+                            arms: arms.clone(),
+                        },
+                        Content::Keyed { row, .. } => Step::DeferRows {
+                            site,
+                            list: cursor,
+                            row: *row,
+                        },
+                        _ => unreachable!("only control sites have entries"),
+                    });
+                    cursor = next;
+                } else {
+                    block.push(Step::Evaluate(cursor));
+                    cursor += 1;
+                }
+            }
+        }
+        Ok(ExecutionPlan { blocks })
     }
 }
 

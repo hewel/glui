@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use glui_bytecode::{
     Content, FragmentShape, Kind, Package, Program, SlotInput, SlotKind, Template,
 };
-use glui_vm::{Value, Vm};
+use glui_vm::{ExecutionPlan, Step, Value, Vm};
 
 mod access;
 mod budget;
@@ -70,6 +70,20 @@ fn verify_runtime_support(template: &Template, program: &Program) -> Result<()> 
         }
     }
     Ok(())
+}
+
+fn root_slot(step: &Step) -> usize {
+    match *step {
+        Step::Evaluate(slot) => slot,
+        Step::Select { .. } | Step::DeferRows { .. } => unreachable!("unsupported scoped UI"),
+    }
+}
+
+fn root_input(input: &SlotInput) -> usize {
+    match *input {
+        SlotInput::Derived(slot) => slot,
+        SlotInput::Param { .. } => unreachable!("unsupported scoped UI"),
+    }
 }
 
 use access::preferences::SystemPreferences;
@@ -276,10 +290,9 @@ impl Dependencies {
             deps.dirty.reserve(len);
             for (index, slot) in program.slots.iter().enumerate() {
                 for input in &slot.inputs {
-                    let SlotInput::Derived(dep) = *input else {
-                        unreachable!()
-                    };
-                    deps.consumers[dep].push(index);
+                    if let SlotInput::Derived(dep) = *input {
+                        deps.consumers[dep].push(index);
+                    }
                 }
             }
         }
@@ -322,14 +335,19 @@ impl Dependencies {
         }
     }
 
-    fn next_dirty(&mut self) -> Option<usize> {
+    fn next_dirty(&mut self, block: &[Step]) -> Option<usize> {
+        // Runtime support currently guarantees one root step per slot, so
+        // sparse schedules can seek directly to the next pending step.
         if self.dirty_mask.is_empty() {
-            return self.pending_slots.next().map(|i| self.dirty[i]);
+            return self
+                .pending_slots
+                .next()
+                .map(|i| root_slot(&block[self.dirty[i]]));
         }
-        let slot = self
-            .pending_slots
-            .by_ref()
-            .find(|&i| std::mem::take(&mut self.dirty_mask[i]))?;
+        let slot = self.pending_slots.by_ref().find_map(|i| {
+            let slot = root_slot(&block[i]);
+            std::mem::take(&mut self.dirty_mask[slot]).then_some(slot)
+        })?;
         self.dirty.push(slot);
         Some(slot)
     }
@@ -453,6 +471,7 @@ struct App {
     permissions: Vec<String>,
     symbols: glui_bytecode::Symbols,
     template: Rc<Template>,
+    plan: ExecutionPlan,
     windows: Rc<RefCell<SystemPreferences>>,
     preferences: SystemPreferences,
     theme: Option<bool>,
@@ -585,7 +604,7 @@ impl App {
         );
         effects.set_permissions(&package.permissions);
         let mut vm = Vm::new(package.program)?;
-        vm.verify_template(&package.template)?;
+        let plan = vm.verify_execution_plan(&package.template)?;
         verify_runtime_support(&package.template, vm.program())?;
         let deps = Dependencies::new(vm.program());
         vm.begin();
@@ -603,6 +622,7 @@ impl App {
             permissions: package.permissions,
             symbols: package.symbols,
             template: Rc::clone(&template),
+            plan,
             preferences: windows.borrow().clone(),
             windows: Rc::clone(&windows),
             theme: None,
@@ -760,11 +780,13 @@ impl App {
         let count = self.vm.program().slots.len();
         let mut values = vec![None; count];
         let mut targets = vec![None; count];
-        for slot in 0..count {
+        for slot in self.plan.blocks[0].iter().map(root_slot) {
             let _eval = self.painter.profile().enter(Stage::SlotEval);
             let value = self
                 .vm
-                .call_slot(slot, &model, |i| scene.derived[i].as_ref().unwrap())
+                .call_slot(slot, &model, |input| {
+                    scene.derived[root_input(input)].as_ref().unwrap()
+                })
                 .with_context(|| format!("mounting slot {slot}"))?;
             if self.vm.slot_used_random() {
                 self.deps.observe_random(slot);
@@ -991,7 +1013,7 @@ impl App {
         // sees all causes of a slot before executing it, including direct reads.
         let mut derived_changed = false;
         let deps = &mut self.deps;
-        while let Some(slot) = deps.next_dirty() {
+        while let Some(slot) = deps.next_dirty(&self.plan.blocks[0]) {
             let derived = matches!(self.targets[slot], Target::Derived);
             if let Some(turn) = observer.turn() {
                 turn.scheduled_slots.push(slot);
@@ -1003,7 +1025,9 @@ impl App {
             let value = {
                 let _eval = profile.enter(Stage::SlotEval);
                 self.vm
-                    .call_slot(slot, next, |i| deps.derived(&self.scene, i))
+                    .call_slot(slot, next, |input| {
+                        deps.derived(&self.scene, root_input(input))
+                    })
                     .with_context(|| format!("refreshing slot {slot}"))?
             };
             if self.vm.slot_used_random() {
@@ -1052,6 +1076,12 @@ impl App {
     }
 
     fn materialize(&mut self, profile: &FrameProfile) -> Result<ScenePlan> {
+        if self.evaluated.is_empty() {
+            return Ok(ScenePlan {
+                next_id: self.next_id,
+                bytes: self.scene.bytes,
+            });
+        }
         let mut next_id = self.next_id;
         // Debit all replaced ranges first. A large subtree can move between
         // two slots without exceeding the limit in the finished scene.
