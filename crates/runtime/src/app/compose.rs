@@ -6,8 +6,8 @@ use glui_bytecode::{
 use glui_vm::Value;
 
 use super::{
-    Attributes, CompiledScope, Identity, Node, NodeId, Scene, SiteRef, Style, Target,
-    branch::Staged,
+    Attributes, CompiledScope, Dependencies, ExecutionPlan, Identity, Node, NodeId, Scene, SiteRef,
+    Style, Target,
     budget::Budget,
     paint,
     style::{StyleLayer, apply_styles},
@@ -110,7 +110,9 @@ pub(super) struct Bindings<'a> {
     pub layout: &'a [CompiledScope],
     pub targets: &'a [Target],
     pub scene: &'a Scene,
-    pub staged: &'a mut Staged,
+    pub deps: &'a mut Dependencies,
+    pub plan: &'a ExecutionPlan,
+    pub model: &'a Value,
     pub updates: &'a [(usize, Value)],
 }
 
@@ -125,7 +127,7 @@ impl<'b> Bindings<'b> {
     }
 
     fn bind(&self, slot: usize) -> Option<&Value> {
-        self.staged.bindings[slot]
+        self.deps.staged.bindings[slot]
             .as_ref()
             .or_else(|| self.update(slot))
     }
@@ -162,6 +164,21 @@ impl<'b> Bindings<'b> {
     ) -> Result<Content> {
         let template = self.template;
         let spec = &template.subs[site.sub].sites[site.site];
+        let mut composer = Composer::new(budget)?;
+        if matches!(spec.content, glui_bytecode::Content::Keyed { .. }) {
+            self.modifiers(site, &mut composer, budget)?;
+            return composer.finish(
+                Kind::Column,
+                has_parent,
+                Body::Element {
+                    text: "",
+                    placeholder: "",
+                    input: None,
+                    submit: None,
+                },
+                budget,
+            );
+        }
         let glui_bytecode::Content::Element {
             kind,
             style,
@@ -174,7 +191,6 @@ impl<'b> Bindings<'b> {
         else {
             unreachable!()
         };
-        let mut composer = Composer::new(budget)?;
         let bind = |slot| self.bind(slot);
         let label = if let Some(slot) = *binding {
             ensure!(

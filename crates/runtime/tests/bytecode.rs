@@ -250,7 +250,7 @@ fn v6_children_evaluate_derived_and_binding_slots() {
 }
 
 #[test]
-fn v6_diagnostics_verify_scopes_but_staging_rejects_keyed_before_init() {
+fn v6_stages_valid_scopes_and_rejects_invalid_graphs_before_init() {
     use glui_bytecode::{
         Content, FragmentShape::Node, Site, Slot, SlotInput, SlotKind, SubTemplate,
     };
@@ -286,7 +286,7 @@ fn v6_diagnostics_verify_scopes_but_staging_rejects_keyed_before_init() {
         content,
         modifiers: vec![],
     };
-    let check = |package: &Package, expected: &[&str], supported: bool| {
+    let check = |package: &Package, expected: &[&str]| {
         std::fs::write(&path, package.encode().unwrap()).unwrap();
         let result = run("--diagnostics");
         assert!(
@@ -303,9 +303,7 @@ fn v6_diagnostics_verify_scopes_but_staging_rejects_keyed_before_init() {
         let result = run("--smoke");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
-            !result.status.success()
-                && error.contains("unsupported") != supported
-                && error.contains("init executed") == supported,
+            !result.status.success() && error.contains("init executed"),
             "{error}"
         );
     };
@@ -343,15 +341,26 @@ fn v6_diagnostics_verify_scopes_but_staging_rejects_keyed_before_init() {
             input: None,
         }),
     );
-    check(&children, &["Branch", "Children"], true);
+    check(&children, &["Branch", "Children"]);
     package.template.subs[0].sites[0] = site(Content::Keyed { list: 0, row: 1 });
     package.template.subs[1].params = 1;
-    check(&package, &["Keyed", "sub 1: params=1"], false);
+    check(&package, &["Keyed", "sub 1: params=1"]);
     package.program.slots[1].function = 1;
     package.program.slots[1]
         .inputs
         .push(SlotInput::Param { owner: 1, index: 0 });
-    check(&package, &["Param { owner: 1, index: 0 }"], false);
+    check(&package, &["Param { owner: 1, index: 0 }"]);
+    package.template.subs[1].params = 0;
+    std::fs::write(&path, package.encode().unwrap()).unwrap();
+    let result = run("--smoke");
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success()
+            && error.contains("keyed row requires one parameter")
+            && !error.contains("init executed"),
+        "{error}"
+    );
+    package.template.subs[1].params = 1;
 
     package.template.subs[0].sites[0] = site(Content::Keyed { list: 0, row: 0 });
     std::fs::write(&path, package.encode().unwrap()).unwrap();

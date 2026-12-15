@@ -207,7 +207,11 @@ impl Execution {
             nesting <= crate::RECURSIVE_DEPTH_LIMIT,
             "dictionary nesting limit exceeded"
         );
-        let mut pending = Vec::new();
+        // A pair of lists needs two pending sibling cursors. Keep shallow
+        // comparisons allocation-free without recursing on deeply nested data.
+        let mut inline = [None, None];
+        let mut depth = 0usize;
+        let mut overflow = Vec::new();
         loop {
             self.spend(1)?;
             let mut children = match (left, right) {
@@ -265,13 +269,25 @@ impl Execution {
                 }
             };
             loop {
-                let Some(mut siblings) = children.take().or_else(|| pending.pop()) else {
+                let Some(mut siblings) = children.take().or_else(|| {
+                    depth = depth.checked_sub(1)?;
+                    if depth < inline.len() {
+                        inline[depth].take()
+                    } else {
+                        overflow.pop()
+                    }
+                }) else {
                     return Ok(true);
                 };
                 if let Some(pair) = siblings.next() {
                     (left, right) = pair;
                     if siblings.has_more() {
-                        pending.push(siblings);
+                        if depth < inline.len() {
+                            inline[depth] = Some(siblings);
+                        } else {
+                            overflow.push(siblings);
+                        }
+                        depth += 1;
                     }
                     break;
                 }

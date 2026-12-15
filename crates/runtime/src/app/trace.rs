@@ -15,6 +15,7 @@ pub(super) struct Turn {
     pub conservative_fields: Vec<u16>,
     pub scheduled_slots: Vec<usize>,
     pub executed_slots: Vec<usize>,
+    pub row_slots_executed: usize,
     pub scheduled_derived: Vec<usize>,
     pub selectors_evaluated: Vec<usize>,
     pub branch_switches: usize,

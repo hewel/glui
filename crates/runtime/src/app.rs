@@ -26,6 +26,7 @@ pub(crate) mod effects;
 mod events;
 mod fragment;
 mod inspector;
+mod keyed;
 mod matcher;
 mod paint;
 mod profile;
@@ -63,9 +64,7 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
                         inherited[arm] = has_parent;
                     }
                 }
-                Content::Keyed { .. } => {
-                    anyhow::bail!("unsupported scoped UI template")
-                }
+                Content::Keyed { row, .. } => inherited[*row] = true,
             }
         }
     }
@@ -157,6 +156,7 @@ struct Scene {
     index: FastMap<NodeId, usize>,
     scopes: Vec<Option<ScopeState>>,
     modifiers: HashMap<SiteRef, Vec<Value>>,
+    keyed_lists: HashMap<SiteRef, Value>,
     derived: Vec<Option<Value>>,
     modal: Option<usize>,
     has_anchors: bool,
@@ -249,6 +249,7 @@ struct Dependencies {
     param_consumers: Vec<Vec<Vec<usize>>>,
     sub_slot_ranges: Vec<std::ops::Range<usize>>,
     staged: branch::Staged,
+    rows: keyed::Rows,
     #[cfg(test)]
     derived_limit: Option<usize>,
 }
@@ -264,10 +265,14 @@ impl Dependencies {
                 .collect(),
             sub_slot_ranges: vec![0..0; n],
             staged: branch::Staged::new(n),
+            rows: keyed::Rows::new(program, template),
             ..Default::default()
         };
         deps.staged.bindings.resize(program.slots.len(), None);
         for (index, slot) in program.slots.iter().enumerate() {
+            if deps.rows.local(slot.owner) {
+                continue;
+            }
             if slot.kind == SlotKind::Derived {
                 deps.derived_slots.push((index, slot.owner));
             }
@@ -277,6 +282,11 @@ impl Dependencies {
                 }
             } else {
                 deps.whole.push(index);
+            }
+        }
+        for row in deps.rows.templates.values() {
+            for &field in row.model_reads.iter().flatten() {
+                deps.fields.entry(field).or_default();
             }
         }
         // Follow only root-to-root edges. The selected path determines which
@@ -311,6 +321,9 @@ impl Dependencies {
             deps.candidates.resize(len, None);
             deps.dirty.reserve(len);
             for (index, slot) in program.slots.iter().enumerate() {
+                if deps.rows.local(slot.owner) {
+                    continue;
+                }
                 let range = &mut deps.sub_slot_ranges[slot.owner];
                 if range.end == 0 {
                     range.start = index;
@@ -373,7 +386,12 @@ impl Dependencies {
                     .filter(|(sub, _)| !self.staged.outgoing[*sub])
                     .filter_map(|(sub, scope)| self.staged.scopes[sub].as_ref().or(scope.as_ref()))
                     .flat_map(|scope| &scope.params),
-            );
+            )
+            .chain(scene.keyed_lists.iter().filter_map(|(site, list)| {
+                (!self.staged.outgoing[site.sub] && !self.staged.keyed_lists.contains_key(site))
+                    .then_some(list)
+            }))
+            .chain(self.staged.keyed_lists.values());
         Value::retained_bytes_many(values, limit, MAX_DERIVED_VISITS)
             .context("derived retained memory or traversal limit exceeded")?;
         Ok(())
@@ -428,6 +446,7 @@ impl Dependencies {
     ) -> Result<()> {
         self.dirty.clear();
         self.pending_slots = self.dirty_mask.len()..0;
+        self.rows.begin();
         let mut seed = |users: &[usize]| {
             if self.dirty_mask.is_empty() {
                 self.dirty.extend_from_slice(users);
@@ -443,7 +462,7 @@ impl Dependencies {
             }
         };
         seed(&self.volatile);
-        if !self.whole.is_empty() {
+        if !self.whole.is_empty() || self.rows.whole {
             let same = vm.same_bounded(previous, next, REUSE_WORK);
             if let Some(turn) = observer.turn() {
                 turn.whole_model_changed = same != Some(true);
@@ -455,6 +474,7 @@ impl Dependencies {
                 }
                 return Ok(());
             }
+            self.rows.whole_changed = true;
             seed(&self.whole);
         }
         for (&field, users) in &self.fields {
@@ -465,6 +485,9 @@ impl Dependencies {
                     if same.is_none() {
                         turn.conservative_fields.push(field);
                     }
+                }
+                if !self.rows.templates.is_empty() {
+                    self.rows.changed_fields.push(field);
                 }
                 seed(users);
             }
@@ -488,6 +511,7 @@ enum Target {
     Modifier { site: SiteRef, index: usize },
     Fragment(SiteRef, FragmentShape),
     Select(SiteRef),
+    Keyed(SiteRef),
 }
 
 impl Target {
@@ -518,9 +542,7 @@ impl Target {
                         targets[slot] = Self::Fragment(site, shape)
                     }
                     Content::Branch { selector, .. } => targets[selector] = Self::Select(site),
-                    Content::Keyed { .. } => {
-                        unreachable!("unsupported scoped UI")
-                    }
+                    Content::Keyed { list, .. } => targets[list] = Self::Keyed(site),
                 }
                 for (index, slot) in spec
                     .modifiers
@@ -536,7 +558,7 @@ impl Target {
     }
 
     fn structural(self) -> bool {
-        matches!(self, Self::Fragment(..) | Self::Select(_))
+        matches!(self, Self::Fragment(..) | Self::Select(_) | Self::Keyed(_))
     }
 
     fn site(self) -> SiteRef {
@@ -547,6 +569,7 @@ impl Target {
             | Self::Input(site)
             | Self::Modifier { site, .. }
             | Self::Select(site)
+            | Self::Keyed(site)
             | Self::Fragment(site, _) => site,
         }
     }
@@ -935,10 +958,13 @@ impl App {
                 layout: &self.layout,
                 targets: &self.targets,
                 scene: &scene,
-                staged: &mut self.deps.staged,
+                deps: &mut self.deps,
+                plan: &self.plan,
+                model: &model,
                 updates: &[],
             },
-            0,
+            fragment::Activation::Scope(0),
+            &mut (),
         )?;
         tree.mount(&mut scene.nodes);
         scene.bytes = budget.bytes();
@@ -1092,7 +1118,13 @@ impl App {
         } else {
             None
         };
-        let plan = self.materialize(&profile)?;
+        self.deps.schedule_captures(
+            &self.scene,
+            &self.template,
+            self.vm.program(),
+            &mut self.evaluated,
+        );
+        let plan = self.materialize(&profile, next, observer)?;
         if self.deps.staged.retained_changed {
             self.deps.check_retained(&self.scene)?;
         }
@@ -1102,7 +1134,12 @@ impl App {
         Ok((plan, subscriptions))
     }
 
-    fn materialize(&mut self, profile: &FrameProfile) -> Result<ScenePlan> {
+    fn materialize(
+        &mut self,
+        profile: &FrameProfile,
+        next: &Value,
+        observer: &mut impl Observer,
+    ) -> Result<ScenePlan> {
         if self.evaluated.is_empty() {
             return Ok(ScenePlan {
                 next_id: self.next_id,
@@ -1124,7 +1161,9 @@ impl App {
                 layout: &self.layout,
                 targets,
                 scene: &self.scene,
-                staged: &mut self.deps.staged,
+                deps: &mut self.deps,
+                plan: &self.plan,
+                model: next,
                 updates: group,
             };
             let remount = site.order(&self.layout) < remount_end;
@@ -1152,11 +1191,12 @@ impl App {
             };
             if matches!(
                 self.template.subs[site.sub].sites[site.site].content,
-                Content::Element { .. }
-            ) && (self.scene.modifiers.contains_key(&site)
-                || group
-                    .iter()
-                    .any(|&(slot, _)| matches!(targets[slot], Target::Modifier { .. })))
+                Content::Element { .. } | Content::Keyed { .. }
+            ) && !group.iter().any(|&(slot, _)| targets[slot].structural())
+                && (self.scene.modifiers.contains_key(&site)
+                    || group
+                        .iter()
+                        .any(|&(slot, _)| matches!(targets[slot], Target::Modifier { .. })))
             {
                 let old = &self.scene.nodes[self.scene.start(site)];
                 let content =
@@ -1204,9 +1244,26 @@ impl App {
                             *shape,
                             &mut budget,
                             &mut bindings,
-                            arm,
+                            fragment::Activation::Scope(arm),
+                            observer,
                         )?;
                         Change::Branch(site, arm, tree)
+                    }
+                    Target::Keyed(site) => {
+                        let _fragment = budget.profile.enter(Stage::Fragment);
+                        let tree = Fragment::activate(
+                            &mut self.vm,
+                            &mut next_id,
+                            &self.scene.nodes,
+                            old_range(),
+                            parent(FragmentShape::Node),
+                            FragmentShape::Node,
+                            &mut budget,
+                            &mut bindings,
+                            fragment::Activation::Keyed(site, value),
+                            observer,
+                        )?;
+                        Change::Fragment(site, tree)
                     }
                     Target::Fragment(site, shape) => {
                         let _fragment = budget.profile.enter(Stage::Fragment);

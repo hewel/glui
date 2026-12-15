@@ -8,7 +8,7 @@ use glui_bytecode::{
 use glui_vm::{Value, Vm};
 
 use super::{
-    CompiledScope, Identity, Node, NodeId, Scene, SiteRef,
+    CompiledScope, Identity, Node, NodeId, Observer, Scene, SiteRef,
     budget::{Budget, retained_bytes},
     compose,
     matcher::Matcher,
@@ -18,9 +18,39 @@ use super::{
 // Keyed rows are contiguous in preorder. The whole range is immutable until
 // its renderer changes, including any nested keyed lists.
 pub(super) struct Row {
-    renderer: Value,
+    source: RowSource,
     pub(super) len: usize,
     bytes: usize,
+}
+
+enum RowSource {
+    Deferred(Value),
+    Compiled { template: u32, item: Value },
+}
+
+impl RowSource {
+    fn same(&self, other: &Self, vm: &mut Vm) -> bool {
+        let (a, b) = match (self, other) {
+            (Self::Deferred(a), Self::Deferred(b)) => (a, b),
+            (
+                Self::Compiled {
+                    template: x,
+                    item: a,
+                },
+                Self::Compiled {
+                    template: y,
+                    item: b,
+                },
+            ) if x == y => (a, b),
+            _ => return false,
+        };
+        vm.same_bounded(a, b, super::REUSE_WORK) == Some(true)
+    }
+}
+
+pub(super) enum Activation<'a> {
+    Scope(usize),
+    Keyed(SiteRef, &'a Value),
 }
 
 #[cfg(test)]
@@ -90,7 +120,8 @@ impl Fragment {
         shape: FragmentShape,
         budget: &mut Budget,
         bindings: &mut compose::Bindings<'_>,
-        sub: usize,
+        activation: Activation<'_>,
+        observer: &mut impl Observer,
     ) -> Result<Self> {
         let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
         let mut builder = Reconciler {
@@ -111,8 +142,14 @@ impl Fragment {
             },
             depth,
             position: (shape == FragmentShape::Children).then_some(0),
+            key: None,
         };
-        builder.scope(bindings, sub, &mut root)?;
+        match activation {
+            Activation::Scope(sub) => builder.scope(bindings, sub, &mut root, observer)?,
+            Activation::Keyed(site, value) => {
+                builder.compiled_list(bindings, site, value, &mut root, observer)?
+            }
+        }
         builder.finish(shape)
     }
 
@@ -318,7 +355,8 @@ impl KeyedRows {
     }
 }
 
-struct Children {
+pub(super) struct Children {
+    key: Option<Identity>,
     parent: Option<usize>,
     previous: Option<usize>,
     depth: usize,
@@ -328,7 +366,7 @@ struct Children {
 impl Children {
     fn identity(&mut self) -> Identity {
         let Some(position) = &mut self.position else {
-            return Identity::Root;
+            return self.key.take().unwrap_or(Identity::Root);
         };
         let identity = Identity::Position(*position);
         *position += 1;
@@ -363,14 +401,28 @@ impl Reconciler<'_> {
         bindings: &mut compose::Bindings<'_>,
         sub: usize,
         root: &mut Children,
+        observer: &mut impl Observer,
     ) -> Result<()> {
         use glui_bytecode::Content;
         let sites = &bindings.template.subs[sub].sites;
-        let mut offsets = Vec::with_capacity(sites.len() + 1);
-        let mut stack: Vec<(usize, Children)> = Vec::new();
+        let local = bindings.deps.rows.local(sub);
+        let mut offsets = if local {
+            Vec::new()
+        } else {
+            Vec::with_capacity(sites.len() + 1)
+        };
+        let mut stack = bindings
+            .deps
+            .staged
+            .scratch
+            .stacks
+            .pop()
+            .unwrap_or_default();
         for (i, spec) in sites.iter().enumerate() {
             let index = self.start + self.plan.len;
-            offsets.push(index);
+            if !local {
+                offsets.push(index);
+            }
             let siblings = if let Some(parent) = spec.parent {
                 while stack.last().unwrap().0 != parent {
                     stack.pop();
@@ -381,9 +433,17 @@ impl Reconciler<'_> {
             };
             let site = SiteRef { sub, site: i };
             match &spec.content {
-                Content::Branch { .. } => {
-                    let arm = bindings.staged.scopes[sub].as_ref().unwrap().selected[&i];
-                    self.scope(bindings, arm, siblings)?;
+                Content::Branch { selector, arms, .. } => {
+                    let staged = &bindings.deps.staged;
+                    let arm = if local {
+                        let Some(Value::Variant(result)) = &staged.bindings[*selector] else {
+                            unreachable!()
+                        };
+                        arms[usize::from(result.tag)]
+                    } else {
+                        staged.scopes[sub].as_ref().unwrap().selected[&i]
+                    };
+                    self.scope(bindings, arm, siblings, observer)?;
                 }
                 Content::Element { kind, .. } => {
                     let previous = self.element(bindings, site, siblings)?;
@@ -396,12 +456,13 @@ impl Reconciler<'_> {
                                 previous,
                                 depth,
                                 position: Some(0),
+                                key: None,
                             },
                         ));
                     }
                 }
                 Content::Fragment { slot, shape } => {
-                    let value = bindings.staged.bindings[*slot]
+                    let value = bindings.deps.staged.bindings[*slot]
                         .take()
                         .context("missing fragment binding")?;
                     match shape {
@@ -427,24 +488,41 @@ impl Reconciler<'_> {
                         }
                     }
                 }
-                Content::Keyed { .. } => unreachable!(),
+                Content::Keyed { list, .. } => {
+                    let value = bindings.deps.staged.bindings[*list]
+                        .take()
+                        .context("missing keyed list")?;
+                    self.compiled_list(bindings, site, &value, siblings, observer)?;
+                    if !local {
+                        bindings.deps.staged.keyed_lists.insert(site, value);
+                    }
+                }
+            }
+            if local {
+                continue;
             }
             // A branch's continuation has been consumed by its selected root.
             // Move only modifier values into the persistent cache, never bodies.
             let mut cache = Vec::new();
             for slot in spec.modifiers.iter().filter_map(compose::dynamic_slot) {
                 cache.push(
-                    bindings.staged.bindings[slot]
+                    bindings.deps.staged.bindings[slot]
                         .take()
                         .context("missing modifier")?,
                 );
             }
             if !cache.is_empty() {
-                bindings.staged.modifiers.insert(site, cache);
+                bindings.deps.staged.modifiers.insert(site, cache);
             }
         }
-        offsets.push(self.start + self.plan.len);
-        bindings.staged.scopes[sub].as_mut().unwrap().offsets = offsets;
+        if !local {
+            offsets.push(self.start + self.plan.len);
+            bindings.deps.staged.scopes[sub].as_mut().unwrap().offsets = offsets;
+        }
+        if stack.capacity() != 0 && !bindings.deps.rows.templates.is_empty() {
+            stack.clear();
+            bindings.deps.staged.scratch.stacks.push(stack);
+        }
         Ok(())
     }
 
@@ -470,6 +548,67 @@ impl Reconciler<'_> {
             .placed
             .push(content.node(id, identity, siblings.parent));
         Ok(previous)
+    }
+
+    fn compiled_list(
+        &mut self,
+        bindings: &mut compose::Bindings<'_>,
+        site: SiteRef,
+        value: &Value,
+        siblings: &mut Children,
+        observer: &mut impl Observer,
+    ) -> Result<()> {
+        let glui_bytecode::Content::Keyed { row, .. } =
+            bindings.template.subs[site.sub].sites[site.site].content
+        else {
+            unreachable!()
+        };
+        let index = self.start + self.plan.len;
+        let previous = self.element(bindings, site, siblings)?;
+        let Value::Variant(pair) = value else {
+            bail!("expected keyed (items, keys) tuple")
+        };
+        ensure!(
+            pair.tag == glui_bytecode::abi::TUPLE && pair.fields.len() == 2,
+            "expected keyed (items, keys) tuple"
+        );
+        let mut items = pair.fields[0].list_iter()?;
+        let mut keys = pair.fields[1].list_iter()?;
+        let mut rows = KeyedRows::new(index, previous);
+        let dirty = bindings.deps.rows.templates[&row].captures_dirty;
+        loop {
+            let (item, key) = match (items.next(), keys.next()) {
+                (Some(item), Some(key)) => (item, key),
+                (None, None) => return Ok(()),
+                _ => bail!("mismatched keyed list lengths"),
+            };
+            let candidate = rows.take(&mut self.matcher, key)?;
+            self.keyed_row(
+                candidate,
+                RowSource::Compiled {
+                    template: row as u32,
+                    item: item.clone(),
+                },
+                dirty,
+                |vm| {
+                    let base =
+                        vm.with_row_budget(|vm| bindings.evaluate_row(vm, row, item, observer))?;
+                    Ok((&mut *bindings, &mut *observer, base))
+                },
+                |builder, (bindings, observer, base), candidate| {
+                    let mut root = Children {
+                        parent: Some(candidate.parent),
+                        previous: candidate.before,
+                        depth: siblings.depth + 1,
+                        position: None,
+                        key: Some(candidate.key),
+                    };
+                    builder.scope(bindings, row, &mut root, observer)?;
+                    bindings.pop_row(row, base);
+                    Ok(())
+                },
+            )?;
+        }
     }
 
     fn visit_children<'a>(
@@ -525,7 +664,8 @@ impl Reconciler<'_> {
             let renderer = item.field(1)?;
             self.keyed_row(
                 candidate,
-                renderer,
+                RowSource::Deferred(renderer.clone()),
+                false,
                 |vm| vm.render_row(renderer),
                 |builder, row, candidate| {
                     builder.visit(
@@ -545,7 +685,8 @@ impl Reconciler<'_> {
     fn keyed_row<T>(
         &mut self,
         candidate: Candidate,
-        renderer: &Value,
+        source: RowSource,
+        captures_dirty: bool,
         render: impl FnOnce(&mut Vm) -> Result<T>,
         place: impl FnOnce(&mut Self, T, Candidate) -> Result<()>,
     ) -> Result<()> {
@@ -553,11 +694,7 @@ impl Reconciler<'_> {
             && let Some(row) = &self.nodes[i].render
         {
             let old = i..i + row.len;
-            if self
-                .vm
-                .same_bounded(&row.renderer, renderer, super::REUSE_WORK)
-                == Some(true)
-            {
+            if !captures_dirty && row.source.same(&source, self.vm) {
                 self.budget.charge_nodes(row.len)?;
                 self.budget.charge_bytes(row.bytes)?;
                 self.plan.moved |= i != self.start + self.plan.len;
@@ -584,7 +721,7 @@ impl Reconciler<'_> {
         self.budget.charge_bytes(candidate.key_bytes)?;
         place(self, row, candidate)?;
         self.plan.placed[root].render = Some(Row {
-            renderer: renderer.clone(),
+            source,
             len: self.plan.len - start,
             bytes: self.budget.bytes() - bytes,
         });

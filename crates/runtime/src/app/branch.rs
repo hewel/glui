@@ -8,6 +8,8 @@ pub(super) struct Staged {
     pub outgoing: Vec<bool>,
     pub bindings: Vec<Option<Value>>,
     pub modifiers: HashMap<SiteRef, Vec<Value>>,
+    pub keyed_lists: HashMap<SiteRef, Value>,
+    pub scratch: keyed::RowScratch,
     pub retained_changed: bool,
     touched: Vec<usize>,
 }
@@ -45,6 +47,8 @@ impl Staged {
         }
         self.bindings.fill(None);
         self.modifiers.clear();
+        self.keyed_lists.clear();
+        self.scratch.reset();
         self.retained_changed = false;
     }
 }
@@ -57,6 +61,9 @@ impl Dependencies {
         }
         if staged.touched.iter().any(|&s| staged.outgoing[s]) {
             scene.modifiers.retain(|site, _| !staged.outgoing[site.sub]);
+            scene
+                .keyed_lists
+                .retain(|site, _| !staged.outgoing[site.sub]);
             for &(slot, sub) in &self.derived_slots {
                 if staged.outgoing[sub] {
                     scene.derived[slot] = None;
@@ -76,6 +83,7 @@ impl Dependencies {
             }
         }
         scene.modifiers.extend(staged.modifiers.drain());
+        scene.keyed_lists.extend(staged.keyed_lists.drain());
         for &slot in &self.dirty {
             staged.bindings[slot] = None;
             if !self.candidates.is_empty()
@@ -93,6 +101,27 @@ impl Dependencies {
         let end = span.end.min(self.pending_slots.end);
         start < end && self.dirty_mask[start..end].contains(&true)
     }
+}
+
+pub(super) fn select<'a>(
+    template: &Template,
+    slot: usize,
+    arms: &[usize],
+    value: &'a Value,
+) -> Result<(usize, &'a [Value])> {
+    let Value::Variant(result) = value else {
+        anyhow::bail!("selector slot {slot} expected a variant")
+    };
+    let &arm = arms
+        .get(usize::from(result.tag))
+        .with_context(|| format!("selector slot {slot} tag {} out of range", result.tag))?;
+    let expected = usize::from(template.subs[arm].params);
+    ensure!(
+        result.fields.len() == expected,
+        "selector slot {slot} expected {expected} fields, got {}",
+        result.fields.len()
+    );
+    Ok((arm, &result.fields))
 }
 
 impl App {
@@ -121,7 +150,7 @@ impl App {
             let slot = match step {
                 Step::Evaluate(slot) => *slot,
                 Step::Select { selector, .. } => *selector,
-                Step::DeferRows { .. } => unreachable!(),
+                Step::DeferRows { list, .. } => *list,
             };
             if !cold && !sparse && !self.deps.dirty_mask[slot] {
                 if let Step::Select { site, .. } = step {
@@ -160,31 +189,14 @@ impl App {
                 deps.observe_random(slot);
             }
             if let Step::Select { site, arms, .. } = step {
-                let Value::Variant(result) = &value else {
-                    anyhow::bail!("selector slot {slot} expected a variant")
-                };
-                let &arm = arms.get(usize::from(result.tag)).with_context(|| {
-                    format!("selector slot {slot} tag {} out of range", result.tag)
-                })?;
-                let expected = usize::from(self.template.subs[arm].params);
-                ensure!(
-                    result.fields.len() == expected,
-                    "selector slot {slot} expected {expected} fields, got {}",
-                    result.fields.len()
-                );
+                let (arm, fields) = select(&self.template, slot, arms, &value)?;
                 let old = (!cold).then(|| self.scene.scope(sub).selected[site]);
                 if old == Some(arm) {
                     let mut changed = false;
-                    for (i, (a, b)) in self
-                        .scene
-                        .scope(arm)
-                        .params
-                        .iter()
-                        .zip(&result.fields)
-                        .enumerate()
-                    {
+                    for (i, (a, b)) in self.scene.scope(arm).params.iter().zip(fields).enumerate() {
                         if self.vm.same_bounded(a, b, REUSE_WORK) != Some(true) {
                             changed = true;
+                            deps.rows.param_changed(arm, i);
                             Dependencies::enqueue(
                                 &mut deps.dirty_mask,
                                 &mut deps.pending_slots,
@@ -196,13 +208,13 @@ impl App {
                         }
                     }
                     if changed {
-                        deps.staged.activate(arm, result.fields.clone());
+                        deps.staged.activate(arm, fields.to_vec());
                     }
                     if deps.has_dirty(arm) {
                         self.evaluate_block(arm, false, model, profile, observer)?;
                     }
                 } else {
-                    deps.staged.activate(arm, result.fields.clone());
+                    deps.staged.activate(arm, fields.to_vec());
                     if let Some(old) = old {
                         deps.staged.deactivate(&self.scene, old);
                         self.evaluated.push((slot, value));
@@ -249,6 +261,10 @@ impl App {
             } else if cold {
                 deps.staged.bindings[slot] = Some(value);
             } else {
+                if let Target::Keyed(site) = self.targets[slot] {
+                    deps.staged.keyed_lists.insert(site, value.clone());
+                    deps.staged.retained_changed = true;
+                }
                 self.evaluated.push((slot, value));
             }
         }

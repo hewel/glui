@@ -161,6 +161,30 @@ fn unchanged_nested_branch_update_allocates_nothing() -> Result<()> {
     unchanged_branch(3)
 }
 
+#[test]
+fn unchanged_keyed_capture_update_allocates_nothing() -> Result<()> {
+    use crate::app::branch::tests::keyed::{captured, state};
+    let dir = tempfile::tempdir()?;
+    let mut app = stage(captured(), state("a", "b", 0), &dir)?;
+    app.update(state("a", "b", 1))?;
+    let next = state("a", "b", 2);
+    ALLOCS.set(Some(0));
+    let result = app.update(next);
+    let count = ALLOCS.replace(None);
+    result?;
+    assert_eq!(count, Some(0));
+    let file = app.attach_trace()?;
+    app.update(state("a", "b", 3))?;
+    app.update(state("new", "b", 3))?;
+    let lines = records(&file);
+    assert_eq!(lines[0]["rows_created"], 0);
+    assert_eq!(lines[0]["rows_reused"], 0);
+    assert_eq!(lines[0]["row_slots_executed"], 0);
+    assert_eq!(lines[1]["row_slots_executed"], 2);
+    assert_eq!(lines[1]["executed_slots"], json!([]));
+    Ok(())
+}
+
 fn labels() -> Package {
     let mut package = package();
     for (slot, (reads, field)) in [(Some(vec![0, 1]), 0), (Some(vec![1]), 1), (None, 1)]

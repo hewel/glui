@@ -10,7 +10,7 @@ pub(super) struct SiteRef {
 impl SiteRef {
     pub(super) fn chain(self, layout: &[CompiledScope]) -> impl Iterator<Item = Self> {
         std::iter::successors(Some(self), |site| {
-            if site.site == 0 {
+            if site.site == 0 && !layout[site.sub].row_root {
                 layout[site.sub].owner
             } else {
                 None
@@ -36,6 +36,8 @@ impl SiteRef {
 #[derive(Default)]
 pub(super) struct CompiledScope {
     pub(super) owner: Option<SiteRef>,
+    // A row starts a new node below its container, unlike a branch arm.
+    row_root: bool,
     subtree_end: Vec<usize>,
     // Global preorder, including inactive arms, followed by a sentinel. Unlike
     // node offsets these positions distinguish even adjacent empty sites.
@@ -58,6 +60,7 @@ impl CompiledScope {
                 };
                 for &child in children {
                     scopes[child].owner = Some(SiteRef { sub, site });
+                    scopes[child].row_root = matches!(spec.content, Content::Keyed { .. });
                     visit(template, scopes, child, next);
                 }
             }

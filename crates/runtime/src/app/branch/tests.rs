@@ -1,4 +1,5 @@
 use super::*;
+pub(in crate::app) mod keyed;
 use SlotKind::{Binding, Derived};
 use glui_bytecode::{AttrSource, Function, Modifier, Op, Site, Slot, SubTemplate, ViewTag};
 

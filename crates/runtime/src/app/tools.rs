@@ -212,6 +212,7 @@ impl App {
                 let (Target::Label(site)
                 | Target::Fragment(site, _)
                 | Target::Select(site)
+                | Target::Keyed(site)
                 | Target::Modifier { site, .. }) = self.targets[*slot]
                 else {
                     continue;
@@ -403,6 +404,7 @@ impl App {
                 | Target::Label(i)
                 | Target::Modifier { site: i, .. }
                 | Target::Select(i)
+                | Target::Keyed(i)
                 | Target::Fragment(i, _) => *i == site,
             })
             .and_then(|slot| {
