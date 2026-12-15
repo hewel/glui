@@ -180,6 +180,7 @@ impl Painter {
 
     pub(super) fn constrain_overlays(&mut self, scale: f64) -> bool {
         use taffy::prelude::length;
+        let _style = self.profile().enter(crate::app::Stage::Style);
         for overlay in &self.anchors.overlays {
             if overlay.backdrop {
                 continue;

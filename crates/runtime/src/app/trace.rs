@@ -61,8 +61,10 @@ impl Turn {
         self.rows_removed = after.rows_removed - before.rows_removed;
         let elapsed = |stage| after.elapsed_since(before, stage);
         self.slot_eval_us = elapsed(Stage::SlotEval).as_micros() as u64;
-        // Row evaluation pauses Fragment and belongs to the fragment total.
-        self.fragment_us = (elapsed(Stage::Fragment) + elapsed(Stage::RowEval)).as_micros() as u64;
+        // Trace reports inclusive fragment time even when frame profiling splits it.
+        self.fragment_us =
+            (elapsed(Stage::Fragment) + elapsed(Stage::RowEval) + elapsed(Stage::StyleDecode))
+                .as_micros() as u64;
     }
 
     pub(super) fn observe_change(&mut self, change: &Change, scene: &Scene, vm: &mut Vm) {

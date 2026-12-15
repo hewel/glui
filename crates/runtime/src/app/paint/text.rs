@@ -268,6 +268,7 @@ impl Shaper {
             && &*label.value == value
             && &*label.spans == spans
         {
+            self.profile.count(|c| c.text_cache_hits += 1);
             layout.clone_from(&label.layout);
             return;
         }
@@ -386,6 +387,7 @@ impl Shaper {
         width: f32,
         spans: &[Span],
     ) -> usize {
+        self.profile.count(|c| c.text_ellipsized += 1);
         let value = value.split(['\n', '\r']).next().unwrap_or_default();
         let mut boundaries = std::mem::take(&mut self.boundaries);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -632,6 +634,7 @@ impl TextBlock {
         wrap: bool,
         scale: f32,
         reserve_caret: bool,
+        profile: &crate::app::FrameProfile,
     ) -> Size<f32> {
         let room = width.or(match available {
             AvailableSpace::Definite(w) => Some(w),
@@ -657,6 +660,7 @@ impl TextBlock {
         {
             *size
         } else {
+            profile.count(|c| c.text_measured += 1);
             self.reflow(limit);
             let size = Size {
                 width: self.layout.full_width().ceil(),
@@ -688,6 +692,7 @@ impl TextBlock {
         content: Rect,
         wrap: bool,
     ) {
+        shaper.profile.count(|c| c.text_fitted += 1);
         let width = content.width() as f32;
         let changed = self
             .frame_at
@@ -1095,12 +1100,26 @@ mod tests {
             1.0,
             false,
         );
-        let narrow = label.measure(Some(32.0), AvailableSpace::MaxContent, true, 1.0, false);
+        let narrow = label.measure(
+            Some(32.0),
+            AvailableSpace::MaxContent,
+            true,
+            1.0,
+            false,
+            &shaper.profile,
+        );
         let wide = Rect::new(0.0, 0.0, 440.0, 100.0);
         label.fit(&mut shaper, value, style, 1.0, wide, true);
         assert!(narrow.height > label.visible().height());
         assert_eq!(
-            label.measure(Some(32.0), AvailableSpace::MaxContent, true, 1.0, false),
+            label.measure(
+                Some(32.0),
+                AvailableSpace::MaxContent,
+                true,
+                1.0,
+                false,
+                &shaper.profile
+            ),
             narrow
         );
         assert_eq!(label.visible().len(), 1);

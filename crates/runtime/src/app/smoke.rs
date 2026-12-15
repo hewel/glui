@@ -7,7 +7,10 @@ use anyhow::{Context, Result, bail, ensure};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 
-use super::window::input::{Input, activate};
+use super::window::{
+    input::{Input, activate},
+    perf,
+};
 use super::{
     App, FrameProfile, Headless, Kind, NodeId, Scene, Stage, access, profile::StageCounters,
 };
@@ -314,6 +317,13 @@ pub(super) fn run(
             return Ok(());
         }
     };
+    // Script actions already paint. Start after warmup and sample those paints
+    // at snapshot boundaries, without timing PNG encoding or an extra redraw.
+    let profile = (std::env::var("GLUI_PERF").as_deref() == Ok("json")).then(|| {
+        let profile = FrameProfile::enabled();
+        app.painter.set_profile(profile.clone());
+        profile
+    });
     let mut steps =
         std::fs::read_to_string(path).with_context(|| format!("opening {}", path.display()))?;
     let _fixture = if steps.lines().any(|line| line == "http_fixture") {
@@ -343,6 +353,9 @@ pub(super) fn run(
             let package = crate::application(package)?;
             let effects = super::Effects::at(&package.namespace, storage)?.with_hosts(hosts);
             app = App::new(package, None, 1, effects, "main", trace)?;
+            if let Some(profile) = &profile {
+                app.painter.set_profile(profile.clone());
+            }
             elapsed = Duration::ZERO;
             app.enable_tools();
             app.event("open", "")?;
@@ -445,7 +458,27 @@ pub(super) fn run(
                     app.handle_error(error);
                     app.debug_key("Escape")?;
                 }
-                "snapshot" => return snapshot(&app, &pixels, Path::new(arg)),
+                "snapshot" => {
+                    snapshot(&app, &pixels, Path::new(arg))?;
+                    if let Some(profile) = &profile {
+                        let frame = profile.take();
+                        let metric = |get: fn(&StageCounters) -> u64| get(&frame);
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "type":"smoke_frame", "step":line + 1,
+                                "update_us":frame.us(Stage::Update),
+                                "update_nested":perf::update_nested(metric),
+                                "layout_us":frame.us(Stage::Layout),
+                                "layout_nested":perf::layout_nested(metric),
+                                "scene_encode_us":frame.us(Stage::SceneEncode),
+                                "cpu_present_us":frame.us(Stage::CpuPresent),
+                                "work":perf::work(metric)
+                            })
+                        );
+                    }
+                    return Ok(());
+                }
                 "matches" => {
                     let expected = image::open(
                         path.parent()

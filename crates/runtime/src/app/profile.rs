@@ -12,11 +12,17 @@ pub(super) enum Stage {
     Update,
     SlotEval,
     RowEval,
+    StyleDecode,
     Fragment,
     SceneCommit,
     Layout,
+    TreeSync,
+    TreeTeardown,
     Style,
+    TextBuild,
     Taffy,
+    TextMeasure,
+    TextFit,
     Geometry,
     SceneEncode,
     Acquire,
@@ -32,9 +38,17 @@ pub(super) struct StageCounters {
     pub rows_created: u64,
     pub rows_reused: u64,
     pub rows_removed: u64,
+    pub nodes_created: u64,
+    pub nodes_removed: u64,
+    pub styles_decoded: u64,
+    pub styles_intern_hits: u64,
     pub nodes_styled: u64,
     pub nodes_style_changed: u64,
     pub text_shaped: u64,
+    pub text_cache_hits: u64,
+    pub text_measured: u64,
+    pub text_fitted: u64,
+    pub text_ellipsized: u64,
 }
 
 impl StageCounters {
@@ -43,13 +57,17 @@ impl StageCounters {
     }
 
     pub fn us(&self, stage: Stage) -> u64 {
-        let time = |s: Stage| self.times[s as usize];
-        let nested = match stage {
-            Update => time(SlotEval) + time(RowEval) + time(Fragment) + time(SceneCommit),
-            Layout => time(Style) + time(Taffy) + time(Geometry),
-            _ => Duration::ZERO,
+        // Each family occupies a contiguous range of exclusive clocks.
+        // Round only once, after adding the caller's own glue time.
+        let last = match stage {
+            Update => SceneCommit,
+            Layout => Geometry,
+            _ => stage,
         };
-        (time(stage) + nested).as_micros() as u64
+        self.times[stage as usize..=last as usize]
+            .iter()
+            .sum::<Duration>()
+            .as_micros() as u64
     }
 }
 
@@ -142,5 +160,74 @@ impl FrameProfile {
             std::mem::take(&mut state.losses),
             std::mem::take(&mut state.fallbacks),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_scopes_pause_and_resume_their_callers() {
+        let profile = FrameProfile::enabled();
+        let start = Instant::now();
+        let update = profile.enter(Update);
+        let fragment = profile.enter(Fragment);
+        let decode = profile.enter(StyleDecode);
+        drop(decode);
+        let state = profile.0.as_ref().unwrap();
+        let paused = state.borrow().counters;
+        assert!(matches!(state.borrow().running, Some((Fragment, _))));
+        drop(fragment);
+        assert!(matches!(state.borrow().running, Some((Update, _))));
+        let layout = profile.enter(Layout);
+        let solver = profile.enter(Taffy);
+        let measure = profile.enter(TextMeasure);
+        drop(measure);
+        assert!(matches!(state.borrow().running, Some((Taffy, _))));
+        drop(solver);
+        drop(layout);
+        drop(update);
+        let frame = profile.take();
+        assert_eq!(frame.elapsed_since(&paused, StyleDecode), Duration::ZERO);
+        assert!(frame.times.iter().sum::<Duration>() <= start.elapsed());
+    }
+
+    #[test]
+    fn inclusive_totals_sum_exclusive_clocks_before_rounding() {
+        let mut frame = StageCounters::default();
+        for (i, time) in frame.times.iter_mut().enumerate() {
+            *time = Duration::from_nanos((i as u64 + 1) * 1250);
+        }
+        for family in [
+            &[
+                Update,
+                SlotEval,
+                RowEval,
+                StyleDecode,
+                Fragment,
+                SceneCommit,
+            ][..],
+            &[
+                Layout,
+                TreeSync,
+                TreeTeardown,
+                Style,
+                TextBuild,
+                Taffy,
+                TextMeasure,
+                TextFit,
+                Geometry,
+            ],
+        ] {
+            let total: Duration = family.iter().map(|&s| frame.times[s as usize]).sum();
+            assert_eq!(frame.us(family[0]), total.as_micros() as u64);
+            for &leaf in &family[1..] {
+                assert_eq!(
+                    frame.us(leaf),
+                    frame.times[leaf as usize].as_micros() as u64
+                );
+            }
+        }
     }
 }

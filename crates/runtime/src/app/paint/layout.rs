@@ -69,6 +69,7 @@ struct LayoutPass {
 
 impl Painter {
     fn sync_tree(&mut self, scene: &Scene) -> bool {
+        let _sync = self.profile().enter(Stage::TreeSync);
         // Queued offsets are stale; dirty flags belong to stable IDs. Rebuild
         // the queue in new preorder while synchronizing the tree.
         // Parent links form the stack of open subtrees. Close each once,
@@ -88,6 +89,7 @@ impl Painter {
                 depth -= 1;
             }
             let item = self.nodes.entry(node.id).or_insert_with(|| {
+                self.shaper.profile.count(|c| c.nodes_created += 1);
                 PaintedNode::new(
                     self.tree
                         .new_leaf_with_context(FlexStyle::default(), node.id)
@@ -117,6 +119,7 @@ impl Painter {
             }
         }
         let mut changed = self.order.first().copied() != scene.nodes.first().map(|node| node.id);
+        let teardown = self.profile().enter(Stage::TreeTeardown);
         // Detach changed sibling lists in bulk before removing or reparenting
         // nodes. Taffy's per-child removal rescans siblings and shifts the
         // list, and attaching before detaching can create transient cycles.
@@ -141,9 +144,11 @@ impl Painter {
             } else {
                 self.responsive.remove(id);
                 self.tree.remove(item.taffy).unwrap();
+                self.shaper.profile.count(|c| c.nodes_removed += 1);
                 false
             }
         });
+        drop(teardown);
         self.order.clear();
         let modal = scene
             .modal
@@ -234,6 +239,7 @@ impl Painter {
         if pass.refresh_sources {
             self.assets.trim();
             if scene.has_anchors || !self.anchors.is_empty() {
+                let _geometry = self.profile().enter(Stage::Geometry);
                 self.resolve_anchors(scene);
                 pass.geometry_changed = true;
             }
@@ -246,7 +252,7 @@ impl Painter {
             return;
         }
         self.editor_dirty = true;
-        let measure = self.shaper.profile.enter(Stage::Taffy);
+        let constraints = self.profile().enter(Stage::Style);
         // Only full layout measures natural sizes. Never carry the previous
         // viewport's cap into a new measurement, including after reparenting.
         for id in self.constrained.drain(..) {
@@ -261,11 +267,11 @@ impl Painter {
                 self.tree.set_style(item.taffy, flex).unwrap();
             }
         }
+        drop(constraints);
         self.measure_tree(root, viewport, zoom);
         if self.constrain_overlays(scale) {
             self.measure_tree(root, viewport, zoom);
         }
-        drop(measure);
         let _geometry = self.profile().enter(Stage::Geometry);
         for node in &scene.nodes {
             let item = self.nodes.get_mut(&node.id).unwrap();
@@ -313,6 +319,7 @@ impl Painter {
         {
             self.layout_runs += 1;
         }
+        let _solver = self.profile().enter(Stage::Taffy);
         let nodes = &mut self.nodes;
         self.tree
             .compute_layout_with_measure(
@@ -328,12 +335,14 @@ impl Painter {
                                 return Size::ZERO;
                             };
                             if let Some(label) = &mut item.label {
+                                let _measure = self.shaper.profile.enter(Stage::TextMeasure);
                                 return label.measure(
                                     known.width,
                                     available.width,
                                     item.wrap,
                                     zoom,
                                     item.kind == Some(Kind::Input),
+                                    &self.shaper.profile,
                                 );
                             }
                             let mut size = item
@@ -563,12 +572,13 @@ impl Painter {
             && (dirty || style_changed)
             && let Some(label) = &mut item.label
         {
+            let _build = self.shaper.profile.enter(Stage::TextBuild);
             (span_metrics_changed, brushes_changed) =
                 label.set_spans(&node.attrs.spans, style, &node.text);
         }
         let needs_rebuild = metrics_changed || span_metrics_changed || brushes_changed;
         if needs_rebuild {
-            let _measure = self.shaper.profile.enter(Stage::Taffy);
+            let _build = self.shaper.profile.enter(Stage::TextBuild);
             let wrap = wraps(node, style);
             // Without wrapping the measured size is independent of the parent
             // constraints. Equal metrics leave all of Taffy's cached answers valid.
@@ -587,6 +597,7 @@ impl Painter {
                         false,
                         pass.zoom,
                         node.kind == Kind::Input,
+                        &self.shaper.profile,
                     )
                 })
             } else {
@@ -628,6 +639,7 @@ impl Painter {
                         false,
                         pass.zoom,
                         node.kind == Kind::Input,
+                        &self.shaper.profile,
                     )
             {
                 self.editor_dirty = true;

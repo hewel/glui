@@ -216,6 +216,7 @@ impl Painter {
 impl PaintedNode {
     pub(super) fn fit_label(&mut self, node: &Node, shaper: &mut Shaper, scale: f64) {
         let Some(label) = &mut self.label else { return };
+        let _fit = shaper.profile.enter(crate::app::Stage::TextFit);
         let content = content_rect_parts(self.rect, &self.style, scale);
         if !label.needs_fit(content, self.wrap) {
             return;

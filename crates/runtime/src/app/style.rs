@@ -11,7 +11,7 @@ use glui_bytecode::{StyleField, StyleRule, StyleValue, Utility};
 use glui_vm::Value;
 use peniko::Color;
 
-use super::budget::Budget;
+use super::{FrameProfile, Stage, budget::Budget};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Style(Rc<InternedStyle>);
@@ -35,7 +35,7 @@ thread_local! {
     static EMPTY: Style = Style::from(glui_bytecode::Style::default());
 }
 
-fn intern(raw: Cow<'_, glui_bytecode::Style>) -> Style {
+fn intern(raw: Cow<'_, glui_bytecode::Style>, profile: &FrameProfile) -> Style {
     let mut hasher = DefaultHasher::new();
     raw.hash(&mut hasher);
     let key = hasher.finish();
@@ -47,6 +47,7 @@ fn intern(raw: Cow<'_, glui_bytecode::Style>) -> Style {
             .filter_map(Weak::upgrade)
             .find(|item| item.raw == *raw)
         {
+            profile.count(|c| c.styles_intern_hits += 1);
             return Style(item);
         }
         let mut state_mask = 0;
@@ -76,13 +77,13 @@ fn intern(raw: Cow<'_, glui_bytecode::Style>) -> Style {
 
 impl From<glui_bytecode::Style> for Style {
     fn from(raw: glui_bytecode::Style) -> Self {
-        intern(Cow::Owned(raw))
+        intern(Cow::Owned(raw), &FrameProfile::default())
     }
 }
 
 impl From<&glui_bytecode::Style> for Style {
     fn from(raw: &glui_bytecode::Style) -> Self {
-        intern(Cow::Borrowed(raw))
+        intern(Cow::Borrowed(raw), &FrameProfile::default())
     }
 }
 
@@ -109,6 +110,7 @@ pub(super) fn apply_styles<'a>(
     layers: impl IntoIterator<Item = StyleLayer<'a>>,
     budget: &mut Budget,
 ) -> Result<Style> {
+    let _decode = budget.profile.enter(Stage::StyleDecode);
     let mut style: Option<Cow<'_, glui_bytecode::Style>> = None;
     let previous = budget.bytes();
     for layer in layers {
@@ -137,7 +139,7 @@ pub(super) fn apply_styles<'a>(
     let Some(raw) = style else {
         return Ok(EMPTY.with(Clone::clone));
     };
-    let style = intern(raw);
+    let style = intern(raw, &budget.profile);
     // Repeated declarations were charged before copying; only the final ones
     // remain part of the scene.
     budget.replace_bytes(budget.bytes() - previous, style.text_bytes())?;
@@ -162,6 +164,7 @@ fn apply(
         };
         let utility =
             Utility::decode(v.tag, v.fields.len()).context("invalid style utility or arity")?;
+        budget.profile.count(|c| c.styles_decoded += 1);
         let f = &v.fields;
         let error = anyhow::Error::msg;
         if !matches!(utility, Utility::Hover | Utility::Rule) {

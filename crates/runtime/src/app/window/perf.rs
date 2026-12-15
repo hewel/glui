@@ -9,6 +9,56 @@ use serde_json::{Value, json};
 
 const LONG: usize = 2048;
 
+// The window samples percentiles; smoke reads a single frame. Keep their
+// exclusive stage names and work counters identical.
+type Metric = fn(&StageCounters) -> u64;
+
+pub(in crate::app) fn update_nested<T: serde::Serialize>(
+    mut metric: impl FnMut(Metric) -> T,
+) -> Value {
+    json!({
+        "slot_eval_us":metric(|c| c.us(SlotEval)),
+        "row_eval_us":metric(|c| c.us(RowEval)),
+        "style_decode_us":metric(|c| c.us(StyleDecode)),
+        "fragment_us":metric(|c| c.us(Fragment)),
+        "scene_commit_us":metric(|c| c.us(SceneCommit))
+    })
+}
+
+pub(in crate::app) fn layout_nested<T: serde::Serialize>(
+    mut metric: impl FnMut(Metric) -> T,
+) -> Value {
+    json!({
+        "tree_sync_us":metric(|c| c.us(TreeSync)),
+        "tree_teardown_us":metric(|c| c.us(TreeTeardown)),
+        "style_us":metric(|c| c.us(Style)),
+        "text_build_us":metric(|c| c.us(TextBuild)),
+        "taffy_us":metric(|c| c.us(Taffy)),
+        "text_measure_us":metric(|c| c.us(TextMeasure)),
+        "text_fit_us":metric(|c| c.us(TextFit)),
+        "geometry_us":metric(|c| c.us(Geometry))
+    })
+}
+
+pub(in crate::app) fn work<T: serde::Serialize>(mut metric: impl FnMut(Metric) -> T) -> Value {
+    json!({
+        "rows_created":metric(|c| c.rows_created),
+        "rows_reused":metric(|c| c.rows_reused),
+        "rows_removed":metric(|c| c.rows_removed),
+        "nodes_created":metric(|c| c.nodes_created),
+        "nodes_removed":metric(|c| c.nodes_removed),
+        "styles_decoded":metric(|c| c.styles_decoded),
+        "styles_intern_hits":metric(|c| c.styles_intern_hits),
+        "nodes_styled":metric(|c| c.nodes_styled),
+        "nodes_style_changed":metric(|c| c.nodes_style_changed),
+        "text_shaped":metric(|c| c.text_shaped),
+        "text_cache_hits":metric(|c| c.text_cache_hits),
+        "text_measured":metric(|c| c.text_measured),
+        "text_fitted":metric(|c| c.text_fitted),
+        "text_ellipsized":metric(|c| c.text_ellipsized)
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Sample {
     frame: Duration,
@@ -207,7 +257,7 @@ impl Metrics {
                 .filter_map(|s| s.input.map(|d| d.as_micros() as u64)),
         );
         let input = stats(&mut values);
-        let mut metric = |get: fn(&StageCounters) -> u64| {
+        let mut metric = |get: Metric| {
             values.clear();
             values.extend(self.steady.iter().map(|s| get(&s.stages)));
             stats(&mut values).map(|s| json!({"p50":s.p50,"p95":s.p95}))
@@ -221,31 +271,16 @@ impl Metrics {
             "device_losses":r.device_losses, "cpu_fallbacks":r.cpu_fallbacks,
             "stages":{
                 "update_us":metric(|c| c.us(Update)),
-                "update_nested":{
-                    "row_eval_us":metric(|c| c.us(RowEval)),
-                    "fragment_us":metric(|c| c.us(Fragment)),
-                    "scene_commit_us":metric(|c| c.us(SceneCommit))
-                },
+                "update_nested":update_nested(&mut metric),
                 "layout_us":metric(|c| c.us(Layout)),
-                "layout_nested":{
-                    "style_us":metric(|c| c.us(Style)),
-                    "taffy_us":metric(|c| c.us(Taffy)),
-                    "geometry_us":metric(|c| c.us(Geometry))
-                },
+                "layout_nested":layout_nested(&mut metric),
                 "scene_encode_us":metric(|c| c.us(SceneEncode)),
                 "acquire_us":metric(|c| c.us(Acquire)),
                 "render_submit_us":metric(|c| c.us(RenderSubmit)),
                 "present_return_us":metric(|c| c.us(PresentReturn)),
                 "cpu_present_us":metric(|c| c.us(CpuPresent))
             },
-            "work":{
-                "rows_created":metric(|c| c.rows_created),
-                "rows_reused":metric(|c| c.rows_reused),
-                "rows_removed":metric(|c| c.rows_removed),
-                "nodes_styled":metric(|c| c.nodes_styled),
-                "nodes_style_changed":metric(|c| c.nodes_style_changed),
-                "text_shaped":metric(|c| c.text_shaped)
-            }
+            "work":work(metric)
         })
     }
 

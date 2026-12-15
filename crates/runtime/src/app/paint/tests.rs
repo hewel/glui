@@ -54,6 +54,44 @@ fn pixels(painter: &mut Painter, scene: &Scene) -> Vec<u8> {
 }
 
 #[test]
+fn profile_separates_cached_rebuild_and_refit_from_solver_and_teardown() {
+    use crate::app::{FrameProfile, Stage::*};
+
+    let mut label = node(2, Kind::Text, Some(0), &[("text_wrap", 0)]);
+    label.text = "Cached caption".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), label],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let profile = FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    painter.prepare(&scene, (300, 160), 1.);
+    let initial = profile.take();
+    assert_eq!(initial.nodes_created, 2);
+    assert!(initial.text_measured > 0);
+
+    // A content invalidation with identical metrics needs no solver pass.
+    painter.mark_changed(2, true);
+    painter.prepare(&scene, (300, 160), 1.);
+    let rebuild = profile.take();
+    assert_eq!((rebuild.text_cache_hits, rebuild.text_shaped), (1, 0));
+    assert_eq!(rebuild.text_fitted, 1);
+    let empty = crate::app::profile::StageCounters::default();
+    assert!(!rebuild.elapsed_since(&empty, TextBuild).is_zero());
+    assert!(rebuild.elapsed_since(&empty, Taffy).is_zero());
+
+    scene.nodes.pop();
+    scene.reindex();
+    painter.structure_changed(&scene);
+    painter.prepare(&scene, (300, 160), 1.);
+    let teardown = profile.take();
+    assert_eq!((teardown.nodes_created, teardown.nodes_removed), (0, 1));
+    assert!(!teardown.elapsed_since(&empty, TreeTeardown).is_zero());
+}
+
+#[test]
 fn visual_changes_repaint_cached_text_without_layout() {
     let mut label = node(2, Kind::Text, Some(0), &[]);
     label.text = "MMMM".into();
