@@ -1,7 +1,7 @@
 use kurbo::{Affine, Point, Rect, Vec2};
 
 use super::{Kind, NodeId, PaintedNode, Painter, Resolved, TextWrap};
-use crate::app::paint::{Shaper, text};
+use crate::app::paint::{NodeRef, Shaper, text};
 
 pub(in crate::app::paint) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
     content_rect_parts(item.rect, &item.style, scale)
@@ -39,7 +39,10 @@ pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: 
 impl Painter {
     pub(super) fn update_geometry(&mut self) {
         for index in (0..self.order.len()).rev() {
-            self.refresh_bounds(self.order[index]);
+            self.refresh_bounds(
+                self.nodes
+                    .get_slot(self.order_slots[index], self.order[index]),
+            );
         }
         self.update_visible();
     }
@@ -47,16 +50,17 @@ impl Painter {
     // Child bounds already include their local transforms. A clipping
     // container bounds its descendants regardless of their scroll offset.
     // Cell lets us update both cached bounds through the same lookup while
-    // reading children from the map. Only changed bounds propagate upward.
-    pub(super) fn refresh_bounds(&self, id: NodeId) -> Option<NodeId> {
+    // reading children from the store. Only changed bounds propagate upward.
+    pub(super) fn refresh_bounds(&self, item: &PaintedNode) -> Option<NodeId> {
         let scale = self.viewport.unwrap().1;
-        let item = &self.nodes[&id];
         let paint_bounds = item.local_paint_bounds(scale);
         let mut bounds = paint_bounds;
         if !item.clips {
             let mut child = item.index + 1;
             while child < item.subtree_end {
-                let next = &self.nodes[&self.order[child]];
+                let next = self
+                    .nodes
+                    .get_slot(self.order_slots[child], self.order[child]);
                 if next.anchor_attr.is_none() {
                     bounds = bounds.union(next.subtree_bounds.get());
                 }
@@ -96,8 +100,9 @@ impl Painter {
         self.projection = self.projection.wrapping_add(1);
         let _visibility = self.profile().enter(crate::app::Stage::Visibility);
         let scale = self.viewport.unwrap().1;
-        for id in self.visible.drain(..) {
-            if let Some(item) = self.nodes.get_mut(&id) {
+        // sync_tree may have compacted the store since the last projection.
+        for entry in self.visible.drain(..) {
+            if let Some(item) = self.nodes.get_mut(&entry.id) {
                 item.clip = Rect::ZERO;
             }
         }
@@ -105,7 +110,9 @@ impl Painter {
         // Outside anchors are blocked by resolve_anchors. Collect the active
         // modal after all base content, including legacy absolute popups.
         if let Some(start) = self.modal.filter(|&i| i != 0) {
-            let modal = &self.nodes[&self.order[start]];
+            let modal = self
+                .nodes
+                .get_slot(self.order_slots[start], self.order[start]);
             if modal.anchor_attr.is_none() {
                 let parent = &self.nodes[&modal.parent.unwrap()];
                 let base = self.world_transform(parent) * Affine::translate(-parent.scroll);
@@ -113,10 +120,9 @@ impl Painter {
             }
         }
         self.position_overlays(scale);
-        for id in &self.visible {
+        for &entry in &self.visible {
             self.nodes
-                .get_mut(id)
-                .unwrap()
+                .get_slot_mut(entry.slot, entry.id)
                 .fit_label(&mut self.shaper, scale);
         }
         self.assets.start_pending();
@@ -132,9 +138,12 @@ impl Painter {
     ) {
         let mut popups = Vec::new();
         let mut index = range.start;
+        let mut cached_parent = None;
+        let mut inherited = (Affine::IDENTITY, self.bounds, None);
         while index < range.end {
             let id = self.order[index];
-            let current = &self.nodes[&id];
+            let slot = self.order_slots[index];
+            let current = self.nodes.get_slot(slot, id);
             if (current.anchor_attr.is_some() && (index != range.start || index == 0))
                 || (Some(index) == self.modal && index != range.start)
             {
@@ -144,25 +153,26 @@ impl Painter {
             let (base, clip, clip_parent) = if index == range.start {
                 (base, self.bounds, None)
             } else {
-                current
-                    .parent
-                    .map_or((Affine::IDENTITY, self.bounds, None), |parent| {
+                // Culled subtrees often leave a long run of siblings.
+                if current.parent != cached_parent {
+                    cached_parent = current.parent;
+                    inherited = if let Some(parent) = cached_parent {
                         let parent = &self.nodes[&parent];
-                        let clip = if parent.clips {
-                            parent.clip.intersect(parent.visual_rect)
+                        let base = parent.transform * Affine::translate(-parent.scroll);
+                        if parent.clips {
+                            (
+                                base,
+                                parent.clip.intersect(parent.visual_rect),
+                                cached_parent,
+                            )
                         } else {
-                            parent.clip
-                        };
-                        (
-                            parent.transform * Affine::translate(-parent.scroll),
-                            clip,
-                            if parent.clips {
-                                current.parent
-                            } else {
-                                parent.clip_parent
-                            },
-                        )
-                    })
+                            (base, parent.clip, parent.clip_parent)
+                        }
+                    } else {
+                        (Affine::IDENTITY, self.bounds, None)
+                    };
+                }
+                inherited
             };
             if !positive(clip)
                 || !positive(
@@ -177,9 +187,9 @@ impl Painter {
             if current.popup && current.anchor_attr.is_none() {
                 popups.push(self.visible.len());
             }
-            self.visible.push(id);
+            self.visible.push(NodeRef { id, slot });
             let transform = base * current.local_transform(scale);
-            let item = self.nodes.get_mut(&id).unwrap();
+            let item = self.nodes.get_slot_mut(slot, id);
             item.transform = transform;
             item.inverse = transform.inverse();
             item.visual_rect = transform.transform_rect_bbox(item.rect);
@@ -193,7 +203,8 @@ impl Painter {
         // Paint and hit-test floating controls last within their enclosing
         // clip, opacity group or portal layer. Leave layout and tab order alone.
         for start in popups.into_iter().rev() {
-            let popup = &self.nodes[&self.visible[start]];
+            let entry = self.visible[start];
+            let popup = self.nodes.get_slot(entry.slot, entry.id);
             let mut scope = popup;
             while let Some(parent) = scope.parent {
                 scope = &self.nodes[&parent];
@@ -206,12 +217,14 @@ impl Painter {
                 }
             }
             let tail = &mut self.visible[start..];
-            let len = tail.partition_point(|id| self.nodes[id].index < popup.subtree_end);
+            let len = tail.partition_point(|entry| {
+                self.nodes.get_slot(entry.slot, entry.id).index < popup.subtree_end
+            });
             let end = len
                 + tail[len..]
                     .iter()
-                    .take_while(|id| {
-                        let next = &self.nodes[id];
+                    .take_while(|entry| {
+                        let next = self.nodes.get_slot(entry.slot, entry.id);
                         next.index < scope.subtree_end && !next.popup
                     })
                     .count();

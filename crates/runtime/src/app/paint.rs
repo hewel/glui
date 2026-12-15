@@ -21,6 +21,7 @@ mod layout;
 #[cfg(test)]
 pub(super) use layout::{AnchorDiagnostic, AnchorFailure};
 mod render;
+mod store;
 #[cfg(test)]
 pub(super) mod tests;
 mod text;
@@ -28,6 +29,7 @@ mod text;
 use assets::{Asset, AssetCache, AssetSlot};
 pub(super) use hit::ScrollbarHit;
 use layout::{content_rect, content_rect_parts, positive};
+use store::{PaintedNodes, Slot};
 pub(super) use text::validate_spans;
 use text::{Shaper, TextBlock, caret_rect, frame};
 
@@ -205,19 +207,28 @@ pub(super) struct DragGhost {
     pub origin: Vec2,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct NodeRef {
+    id: NodeId,
+    slot: Slot,
+}
+
 pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
     // Guaranteed capacity: Taffy doesn't expose spare slots after incremental growth.
     tree_capacity: usize,
-    nodes: FastMap<NodeId, PaintedNode>,
+    nodes: PaintedNodes,
     obsolete: Vec<NodeId>,
     #[cfg(test)]
     taffy_creations: usize,
     styles: layout::StyleCache,
+    // Rebuilt together after sync_tree finishes moving nodes. Separate
+    // arrays avoid padding each slot to the alignment of a NodeId.
     order: Vec<NodeId>,
+    order_slots: Vec<Slot>,
     // Preorder display list, shared by painting and reverse-order hit testing.
-    visible: Vec<NodeId>,
+    visible: Vec<NodeRef>,
     pub(super) projection: u64,
     pub(super) drag_ghost: Option<DragGhost>,
     modal: Option<usize>,
@@ -256,12 +267,13 @@ impl Default for Painter {
             shaper: Shaper::default(),
             tree: TaffyTree::with_capacity(0),
             tree_capacity: 0,
-            nodes: FastMap::default(),
+            nodes: PaintedNodes::default(),
             obsolete: Vec::new(),
             #[cfg(test)]
             taffy_creations: 0,
             styles: layout::StyleCache::default(),
             order: Vec::new(),
+            order_slots: Vec::new(),
             visible: Vec::new(),
             projection: 0,
             drag_ghost: None,

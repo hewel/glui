@@ -227,7 +227,7 @@ fn errors_are_recoverable_and_scoped() {
         );
         for &(id, _) in expected {
             assert!(painter.is_overlay_hidden(id));
-            assert!(!painter.visible.contains(&id));
+            assert!(!painter.visible_ids().contains(&id));
         }
         if expected.is_empty() {
             assert!(painter.visible_rect(2).is_some());

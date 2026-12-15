@@ -4,6 +4,7 @@ use kurbo::{Affine, Rect, Vec2};
 
 use super::{NodeId, Painter, Scene, positive};
 use crate::app::events::{Align, Anchor, Placement, Side};
+use crate::app::paint::NodeRef;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(in crate::app) enum AnchorFailure {
@@ -41,7 +42,7 @@ pub(in crate::app::paint) struct Anchors {
     // Nearest overlay (including self), indexed by scene preorder.
     owner: Vec<Option<usize>>,
     order: Vec<usize>,
-    tooltips: Vec<NodeId>,
+    tooltips: Vec<NodeRef>,
     diagnostics: Vec<AnchorDiagnostic>,
 }
 

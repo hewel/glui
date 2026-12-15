@@ -166,7 +166,7 @@ impl Painter {
         let inserted = final_len - kept;
         let bulk = removed >= 512 && removed > 4 * kept;
         let grow = final_len > self.tree_capacity
-            && (old_len == 0 || bulk || (final_len >= 512 && 4 * kept < final_len));
+            && (self.nodes.is_empty() || bulk || (final_len >= 512 && 4 * kept < final_len));
         let rebuild = bulk || (grow && old_len != 0);
         if grow || removed != 0 {
             let _teardown = (old_len != 0).then(|| self.profile().enter(Stage::TreeTeardown));
@@ -177,7 +177,7 @@ impl Painter {
                 self.tree.clear();
             }
             if rebuild {
-                self.rebuild_survivors(scene, kept);
+                self.rebuild_survivors(scene);
             } else if removed != 0 {
                 self.remove_obsolete();
             }
@@ -204,7 +204,7 @@ impl Painter {
                 open = item.parent;
                 depth -= 1;
             }
-            let item = self.nodes.entry(node.id).or_insert_with(|| {
+            let item = self.nodes.get_or_insert_with(node.id, || {
                 self.shaper.profile.count(|c| c.nodes_created += 1);
                 #[cfg(test)]
                 {
@@ -238,6 +238,8 @@ impl Painter {
             }
         }
         debug_assert_eq!(self.nodes.len(), final_len);
+        #[cfg(any(debug_assertions, test))]
+        self.nodes.assert_consistent();
         debug_assert_eq!(self.tree.total_node_count(), final_len);
         self.tree_capacity = self.tree_capacity.max(final_len);
         self.profile().count(|c| {
@@ -256,18 +258,23 @@ impl Painter {
         });
 
         // Teardown may already have detached a surviving parent's last child.
-        let mut changed =
-            removed != 0 || self.order.first().copied() != scene.nodes.first().map(|node| node.id);
+        let membership_changed = removed != 0 || inserted != 0 || rebuild;
+        let mut changed = membership_changed
+            || self.order.first().copied() != scene.nodes.first().map(|node| node.id);
         if !rebuild {
             changed |= self.detach_changed_children();
         }
         self.order.clear();
+        self.order_slots.clear();
+        self.order_slots.reserve(final_len);
         let modal = scene
             .modal
             .map(|start| start..self.nodes[&scene.nodes[start].id].subtree_end);
         for node in &scene.nodes {
+            let slot = self.nodes.slot(&node.id).unwrap();
             self.order.push(node.id);
-            let item = &self.nodes[&node.id];
+            self.order_slots.push(slot);
+            let item = self.nodes.get_slot(slot, node.id);
             // A modal can block an otherwise untouched sibling subtree.
             let blocked = item.disabled || modal.as_ref().is_some_and(|r| !r.contains(&item.index));
             if item.dirty || item.parent_changed || item.blocked != blocked {
@@ -280,23 +287,22 @@ impl Painter {
                 changed = true;
             }
         }
+        if membership_changed {
+            debug_assert!(changed, "layout must rebuild visible slots");
+        }
         changed
     }
 
-    fn rebuild_survivors(&mut self, scene: &Scene, kept: usize) {
-        // Drain resets deleted buckets without giving up the map's allocation.
-        let mut survivors = Vec::with_capacity(kept);
-        for (id, item) in self.nodes.drain() {
-            if scene.index.contains_key(&id) {
-                survivors.push((id, item));
-            }
-        }
+    fn rebuild_survivors(&mut self, scene: &Scene) {
         self.constrained.clear();
         self.responsive.clear();
-        for (id, mut item) in survivors {
+        self.nodes.retain_compact(|id, item| {
+            if !scene.index.contains_key(id) {
+                return false;
+            }
             item.taffy = self
                 .tree
-                .new_leaf_with_context(FlexStyle::default(), id)
+                .new_leaf_with_context(FlexStyle::default(), *id)
                 .unwrap();
             #[cfg(test)]
             {
@@ -305,8 +311,8 @@ impl Painter {
             // Reinstall flex and inheritance without discarding content caches.
             item.dirty = true;
             item.parent_changed = true;
-            self.nodes.insert(id, item);
-        }
+            true
+        });
     }
 
     fn remove_obsolete(&mut self) {
@@ -405,8 +411,8 @@ impl Painter {
         };
         self.modal = scene.modal;
         if refresh_all {
-            for node in &scene.nodes {
-                self.refresh_node(node, &mut pass, true);
+            for (index, node) in scene.nodes.iter().enumerate() {
+                self.refresh_node(index, node, &mut pass, true);
             }
         } else {
             if viewport_changed {
@@ -461,8 +467,8 @@ impl Painter {
             self.measure_tree(root, viewport, zoom);
         }
         let _geometry = self.profile().enter(Stage::Geometry);
-        for node in &scene.nodes {
-            let item = self.nodes.get_mut(&node.id).unwrap();
+        for (index, node) in scene.nodes.iter().enumerate() {
+            let item = self.nodes.get_slot_mut(self.order_slots[index], node.id);
             let layout = self.tree.layout(item.taffy).unwrap();
             item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
             // A dismissal shield follows its anchor's visibility, not its
@@ -579,20 +585,26 @@ impl Painter {
         let mut pending = indices.drain(..).peekable();
         while let Some(index) = pending.next() {
             let node = &scene.nodes[index];
-            if !self.refresh_node(node, pass, false) {
+            if !self.refresh_node(index, node, pass, false) {
                 continue;
             }
             // Preorder ensures any parent state change is applied before a
             // child candidate. Skip branches that override the inherited change.
             let mut at = index + 1;
-            let end = self.nodes[&node.id].subtree_end;
+            let end = self
+                .nodes
+                .get_slot(self.order_slots[index], node.id)
+                .subtree_end;
             while at < end {
                 let child = &scene.nodes[at];
                 pending.next_if_eq(&at);
-                if self.refresh_node(child, pass, true) {
+                if self.refresh_node(at, child, pass, true) {
                     at += 1;
                 } else {
-                    at = self.nodes[&child.id].subtree_end;
+                    at = self
+                        .nodes
+                        .get_slot(self.order_slots[at], child.id)
+                        .subtree_end;
                 }
             }
         }
@@ -600,13 +612,20 @@ impl Painter {
         self.invalidated = indices;
     }
 
-    fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, visited_parent: bool) -> bool {
+    fn refresh_node(
+        &mut self,
+        index: usize,
+        node: &Node,
+        pass: &mut LayoutPass,
+        visited_parent: bool,
+    ) -> bool {
         self.profile().count(|c| c.refresh_visits += 1);
         #[cfg(test)]
         {
             self.refresh_visits += 1;
         }
-        let old = &self.nodes[&node.id];
+        let slot = self.order_slots[index];
+        let old = self.nodes.get_slot(slot, node.id);
         let parent = old.parent.map(|id| &self.nodes[&id]);
         let parent_style = parent.map(|item| item.style.as_ref());
         let stacking = parent_style.is_some_and(|style| style.stack);
@@ -678,7 +697,7 @@ impl Painter {
             && old.asset_completed == asset_completed
         {
             if old.inherited_changed {
-                self.nodes.get_mut(&node.id).unwrap().inherited_changed = false;
+                self.nodes.get_slot_mut(slot, node.id).inherited_changed = false;
             }
             return false;
         }
@@ -726,7 +745,7 @@ impl Painter {
             self.shaper.profile.count(|c| c.style_cache_bypasses += 1);
             (Some(style), key, None)
         };
-        let item = self.nodes.get_mut(&node.id).unwrap();
+        let item = self.nodes.get_slot_mut(slot, node.id);
         let is_new = item.kind.is_none();
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
@@ -928,11 +947,12 @@ impl Painter {
         if geometry_changed && !pass.layout_changed {
             let _geometry = self.profile().enter(Stage::Geometry);
             pass.geometry_changed = true;
-            let mut next = Some(node.id);
-            while let Some(id) = next {
-                next = self
-                    .refresh_bounds(id)
-                    .filter(|parent| !self.nodes[parent].clips);
+            let mut current = self.nodes.get_slot(slot, node.id);
+            while let Some(parent) = self.refresh_bounds(current) {
+                current = &self.nodes[&parent];
+                if current.clips {
+                    break;
+                }
             }
         }
         propagate

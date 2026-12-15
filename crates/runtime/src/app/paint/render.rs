@@ -77,8 +77,8 @@ impl Painter {
         let mut layers = std::mem::take(&mut self.layers);
         // The render target already clips to the viewport, including damage
         // patches, which only cover a subrectangle of it.
-        for id in &self.visible {
-            let item = &self.nodes[id];
+        for &entry in &self.visible {
+            let item = self.nodes.get_slot(entry.slot, entry.id);
             let node = &scene.nodes[item.index];
             // A raised popup may follow a deeper sibling's open paint layers.
             while layers.last().is_some_and(|(depth, ancestor)| {
@@ -128,9 +128,9 @@ impl Painter {
                 || item.has_scrollbars()
                 || item.style.opacity.is_some()
                 || item.style.ring.is_some()
-                || (self.interaction.focus_visible && self.interaction.focused == Some(*id))
+                || (self.interaction.focus_visible && self.interaction.focused == Some(entry.id))
             {
-                layers.push((item.depth, *id));
+                layers.push((item.depth, entry.id));
             }
         }
         while let Some((_, id)) = layers.pop() {

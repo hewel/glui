@@ -7,6 +7,106 @@ use crate::app::Identity;
 
 mod popper;
 
+impl Painter {
+    fn visible_ids(&self) -> Vec<NodeId> {
+        self.visible.iter().map(|entry| entry.id).collect()
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "assertion `left == right` failed")]
+fn stale_slot_rejects_the_node_swapped_into_it() {
+    let mut nodes = PaintedNodes::default();
+    for id in [1, 2] {
+        nodes.insert(id, PaintedNode::new(id.into()));
+    }
+    let stale = nodes.slot(&1).unwrap();
+    nodes.remove(&1);
+    nodes.get_slot(stale, 1);
+}
+
+#[test]
+fn dense_updates_and_swap_removals_preserve_identity() {
+    let mut nodes = PaintedNodes::default();
+    let mut ids = vec![91, 7, u64::MAX, 0, 52, 13, 48, 99];
+    for &id in &ids {
+        assert!(nodes.insert(id, PaintedNode::new(id.into())).is_none());
+    }
+    let old = nodes.insert(7, PaintedNode::new(123_u64.into())).unwrap();
+    assert_eq!(old.taffy, 7_u64.into());
+    assert_eq!(
+        nodes.get_or_insert_with(7, || unreachable!()).taffy,
+        123_u64.into()
+    );
+    assert!(nodes.keys().copied().eq(ids.iter().copied()));
+
+    // First, middle, last, then repeatedly evict the moved tail.
+    for index in [0, 3, 5, 0, 0, 0, 0, 0] {
+        let id = ids.swap_remove(index);
+        let handle = |id: NodeId| TaffyId::from(if id == 7 { 123 } else { id });
+        assert_eq!(nodes.remove(&id).unwrap().taffy, handle(id));
+        assert!(nodes.remove(&id).is_none());
+        assert!(nodes.get_mut(&id).is_none());
+        nodes.assert_consistent();
+        assert!(nodes.keys().copied().eq(ids.iter().copied()));
+        for &live in &ids {
+            assert_eq!(nodes[&live].taffy, handle(live));
+        }
+    }
+    assert!(nodes.is_empty());
+}
+
+#[test]
+fn dense_compaction_reindexes_survivors_and_reuses_both_allocations() {
+    let mut nodes = PaintedNodes::default();
+    nodes.retain_compact(|_, _| unreachable!());
+    nodes.assert_consistent();
+    nodes.reserve(100);
+    let capacities = (nodes.capacity(), nodes.index_capacity());
+    for divisor in [1, 17, 101] {
+        for id in 1..=100 {
+            nodes.get_or_insert_with(id, || PaintedNode::new(id.into()));
+        }
+        nodes.retain_compact(|id, node| {
+            node.taffy = (id + 100).into();
+            id % divisor == 0
+        });
+        nodes.assert_consistent();
+        assert_eq!((nodes.capacity(), nodes.index_capacity()), capacities);
+        for id in 1..=100 {
+            assert_eq!(
+                nodes.get(&id).map(|node| node.taffy),
+                (id % divisor == 0).then(|| (id + 100).into())
+            );
+        }
+    }
+    assert!(nodes.is_empty());
+}
+
+#[test]
+fn dense_capacity_limits_headroom_even_without_explicit_reservation() {
+    let mut nodes = PaintedNodes::default();
+    nodes.reserve(17);
+    assert_eq!(nodes.capacity(), 19);
+    for id in 0..19 {
+        nodes.insert(id, PaintedNode::new(id.into()));
+    }
+    nodes.get_or_insert_with(19, || PaintedNode::new(19_u64.into()));
+    assert_eq!(nodes.capacity(), 22);
+    for id in 20..23 {
+        nodes.insert(id, PaintedNode::new(id.into()));
+    }
+    assert_eq!(nodes.capacity(), 25);
+    nodes.reserve(3);
+    assert_eq!(nodes.capacity(), 29);
+    nodes.reserve(100);
+    assert_eq!(nodes.capacity(), 123);
+    nodes.reserve(crate::app::MAX_NODES - nodes.len() - 1);
+    nodes.reserve(crate::app::MAX_NODES - nodes.len());
+    assert_eq!(nodes.capacity(), crate::app::MAX_NODES);
+}
+
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn m0_type_sizes() {
@@ -437,6 +537,30 @@ fn bulk_teardown_preserves_surviving_content_focus_and_scroll() {
     assert_eq!(painter.interaction.focused, Some(4));
     assert_eq!(painter.nodes[&4].style, style);
     assert_eq!(painter.rect(4), rect);
+
+    let hidden = scene.nodes.len();
+    for count in [600, 599, 0, 600] {
+        scene.nodes[2..hidden].reverse();
+        scene.nodes.truncate(hidden);
+        scene
+            .nodes
+            .extend((6..6 + count).map(|id| node(id, Kind::Column, Some(0), &[])));
+        scene.reindex();
+        painter.structure_changed(&scene);
+        painter.prepare(&scene, size, 1.);
+
+        let mut fresh = Painter::default();
+        fresh.set_focus(Some(4));
+        fresh.prepare(&scene, size, 1.);
+        assert!(fresh.access_scroll_by(2, scroll));
+        assert_eq!(painter.interaction.focused, fresh.interaction.focused);
+        assert_eq!(painter.nodes[&2].scroll, fresh.nodes[&2].scroll);
+        assert_eq!(painter.visible_ids(), fresh.visible_ids());
+        for y in [6., 24., 42.] {
+            assert_eq!(painter.hit(20., y), fresh.hit(20., y));
+        }
+        assert_eq!(painter.hit(20., 24.), Some(4));
+    }
     // A fresh painter starts at the origin.
     assert!(painter.access_scroll_by(2, -scroll));
     painter.assert_fresh(&scene, size, 1.);
@@ -904,10 +1028,10 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
         painter.nodes[&2].paint_bounds.get(),
         Rect::new(-10., -8., 26., 28.)
     );
-    assert!(!painter.visible.contains(&2));
+    assert!(!painter.visible_ids().contains(&2));
     painter.set_focus(Some(2));
     painter.prepare(&scene, (100, 60), 1.);
-    assert!(painter.visible.contains(&2));
+    assert!(painter.visible_ids().contains(&2));
     assert_eq!(painter.nodes[&2].paint_bounds.get().x0, -22.);
     assert_eq!(painter.hit(99., 20.), None);
     painter.set_focus(None);
@@ -915,7 +1039,7 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
     painter.prepare(&scene, (100, 60), 1.);
     assert_eq!(painter.nodes[&2].paint_bounds.get().x0, -27.);
     assert_eq!(painter.layout_runs, 1);
-    assert!(painter.visible.contains(&2));
+    assert!(painter.visible_ids().contains(&2));
 }
 
 #[test]
@@ -1262,7 +1386,7 @@ impl Painter {
         fresh.selection = painter.selection;
         fresh.prepare(scene, size, scale);
         assert_eq!(painter.order, fresh.order);
-        assert_eq!(painter.visible, fresh.visible);
+        assert_eq!(painter.visible_ids(), fresh.visible_ids());
         for &id in &fresh.order {
             let (a, b) = (&painter.nodes[&id], &fresh.nodes[&id]);
             assert_eq!(a.style, b.style, "style of {id}");

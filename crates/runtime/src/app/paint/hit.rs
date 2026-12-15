@@ -1,7 +1,7 @@
 use kurbo::{Point, Rect, Vec2};
 
 use super::layout::hit_shape;
-use super::{Kind, NodeId, Painter, Scene, content_rect, positive};
+use super::{Kind, NodeId, PaintedNode, Painter, Scene, content_rect, positive};
 
 #[derive(Clone, Copy)]
 pub(in crate::app) struct ScrollbarHit {
@@ -231,9 +231,7 @@ impl Painter {
             .move_horizontal(anchor, caret, direction, word, extend)
     }
 
-    fn contains(&self, id: NodeId, point: Point) -> bool {
-        let item = &self.nodes[&id];
-        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+    fn contains_item(&self, item: &PaintedNode, point: Point, scale: f64) -> bool {
         if !positive(item.visual_rect)
             || !item.clip.contains(point)
             || !hit_shape(item, point, scale)
@@ -263,9 +261,15 @@ impl Painter {
         if !self.bounds.contains((x, y)) {
             return None;
         }
-        self.visible.iter().rev().copied().find(|&id| {
-            (!interactive || self.nodes[&id].interactive) && self.contains(id, Point::new(x, y))
-        })
+        let point = Point::new(x, y);
+        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+        for &entry in self.visible.iter().rev() {
+            let item = self.nodes.get_slot(entry.slot, entry.id);
+            if (!interactive || item.interactive) && self.contains_item(item, point, scale) {
+                return Some(entry.id);
+            }
+        }
+        None
     }
 
     pub(in crate::app) fn hit_scrollbar(
@@ -279,9 +283,13 @@ impl Painter {
             return None;
         }
         let (_, scale) = self.viewport?;
-        for &node in self.visible.iter().rev() {
-            let item = &self.nodes[&node];
-            if !item.has_scrollbars() || !self.contains(node, point) || scene.blocked(node) {
+        for &entry in self.visible.iter().rev() {
+            let node = entry.id;
+            let item = self.nodes.get_slot(entry.slot, node);
+            if !item.has_scrollbars()
+                || !self.contains_item(item, point, scale)
+                || scene.blocked(node)
+            {
                 continue;
             }
             let local = item.inverse * point;
