@@ -10,6 +10,17 @@ use super::{FrameProfile, Stage};
 #[cfg(feature = "gpu")]
 mod gpu;
 
+pub(super) fn cpu_glyph_cache_enabled() -> bool {
+    cpu_glyph_cache_enabled_from(std::env::var("GLUI_CPU_GLYPH_CACHE").ok().as_deref())
+}
+
+fn cpu_glyph_cache_enabled_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| {
+        let value = value.trim();
+        value == "0" || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("off")
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PresentStatus {
     Presented,
@@ -254,7 +265,7 @@ impl Cpu {
         let surface = softbuffer::Surface::new(&context, window)
             .map_err(|error| anyhow!("creating CPU window surface: {error}"))?;
         let mut raster = VelloCpuImageRenderer::new(1, 1);
-        raster.set_glyph_caching(true);
+        raster.set_glyph_caching(cpu_glyph_cache_enabled());
         Ok(Self {
             surface,
             raster,
@@ -642,6 +653,17 @@ mod tests {
     use peniko::{Color, Fill};
 
     use super::*;
+
+    #[test]
+    fn cpu_glyph_cache_is_opt_out() {
+        assert!(cpu_glyph_cache_enabled_from(None));
+        for value in ["1", "true", "on", " ON ", "", "unknown"] {
+            assert!(cpu_glyph_cache_enabled_from(Some(value)));
+        }
+        for value in ["0", "false", "off", " 0 ", "\tFaLsE\n", " OFF "] {
+            assert!(!cpu_glyph_cache_enabled_from(Some(value)));
+        }
+    }
 
     #[cfg(feature = "gpu")]
     #[test]

@@ -270,7 +270,7 @@ pub(super) fn run(
         input.settle_headless(&mut app)?;
     }
     let mut renderer = VelloCpuImageRenderer::new(app.size.0, app.size.1);
-    renderer.set_glyph_caching(true);
+    renderer.set_glyph_caching(super::renderer::cpu_glyph_cache_enabled());
     let mut pixels = Vec::new();
     paint(&mut app, &mut renderer, &mut pixels);
     if let Some(profile) = &profile {

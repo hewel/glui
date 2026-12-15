@@ -882,15 +882,15 @@ impl Surface {
             prepare();
         }
         self.surface_size = Some(size);
+        let scale = window.scale_factor();
         if let Some(perf) = &mut self.perf {
             perf.backend(self.renderer.is_gpu());
+            perf.surface = (size.width, size.height, scale);
         }
         let app = &mut self.app;
-        let status = self
-            .renderer
-            .render(app, window.scale_factor(), self.input.active, || {
-                window.pre_present_notify()
-            })?;
+        let status = self.renderer.render(app, scale, self.input.active, || {
+            window.pre_present_notify()
+        })?;
         let finished = Instant::now();
         if !self.presentation.finish(
             status,

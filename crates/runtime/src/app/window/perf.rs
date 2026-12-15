@@ -165,12 +165,66 @@ fn stats(values: &mut [u64]) -> Option<Stats> {
 
 const BATCH: usize = 120;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Summary {
+    Text,
+    Json,
+    Off,
+}
+
+fn modes(perf: Option<&str>, frames: Option<&str>) -> Option<(Summary, bool)> {
+    let summary = match perf {
+        Some("1") => Summary::Text,
+        Some("json") => Summary::Json,
+        _ => Summary::Off,
+    };
+    let frames = perf == Some("frames") || frames == Some("1");
+    (summary != Summary::Off || frames).then_some((summary, frames))
+}
+
+fn timestamp_ns() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        // Match compositor traces rather than using a process-relative epoch.
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: ts is writable and CLOCK_MONOTONIC is a Linux system clock.
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } == 0 {
+            return ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+        }
+    }
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    START.elapsed().as_nanos() as u64
+}
+
+fn frame_json(
+    seq: u64,
+    ts_ns: u64,
+    gpu: bool,
+    (width, height, scale): (u32, u32, f64),
+    stages: &StageCounters,
+) -> Value {
+    json!({
+        "type": "frame", "seq": seq, "ts_ns": ts_ns,
+        "backend": if gpu { "vello-gpu" } else { "cpu" },
+        "width": width, "height": height, "scale": scale,
+        "update_us": stages.us(Update), "layout_us": stages.us(Layout),
+        "acquire_us": stages.us(Acquire), "scene_encode_us": stages.us(SceneEncode),
+        "render_submit_us": stages.us(RenderSubmit), "present_return_us": stages.us(PresentReturn),
+        "cpu_present_us": stages.us(CpuPresent),
+    })
+}
+
 pub(in crate::app) struct Metrics {
     window: WindowId,
     pub(in crate::app) backend: Option<&'static str>,
     pending: Option<Instant>,
     pub(super) profile: FrameProfile,
-    json: bool,
+    summary_mode: Summary,
+    frames: bool,
+    pub(super) surface: (u32, u32, f64),
     batch: Vec<Sample>,
     steady: Vec<Sample>,
     cursor: usize,
@@ -180,23 +234,25 @@ pub(in crate::app) struct Metrics {
 
 impl Metrics {
     pub(super) fn from_env(window: WindowId) -> Option<Self> {
-        let json = match std::env::var("GLUI_PERF").as_deref() {
-            Ok("1") => false,
-            Ok("json") => true,
-            _ => return None,
-        };
-        Some(Self::new(window, json))
+        let (summary, frames) = modes(
+            std::env::var("GLUI_PERF").ok().as_deref(),
+            std::env::var("GLUI_PERF_FRAMES").ok().as_deref(),
+        )?;
+        Some(Self::new(window, summary, frames))
     }
 
-    fn new(window: WindowId, json: bool) -> Self {
+    fn new(window: WindowId, summary_mode: Summary, frames: bool) -> Self {
+        let collect = summary_mode != Summary::Off;
         Self {
             window,
             backend: None,
             pending: None,
             profile: FrameProfile::enabled(),
-            json,
-            batch: Vec::with_capacity(BATCH),
-            steady: Vec::with_capacity(LONG),
+            summary_mode,
+            frames,
+            surface: (0, 0, 1.0),
+            batch: Vec::with_capacity(if collect { BATCH } else { 0 }),
+            steady: Vec::with_capacity(if collect { LONG } else { 0 }),
             cursor: 0,
             cold: None,
             reliability: Reliability::default(),
@@ -228,7 +284,7 @@ impl Metrics {
         if self.backend != Some(backend) {
             self.flush();
             self.backend = Some(backend);
-            if !self.json {
+            if self.summary_mode == Summary::Text {
                 eprintln!("Glui perf: {:?} renderer={backend}", self.window);
             }
         }
@@ -242,11 +298,25 @@ impl Metrics {
     }
 
     pub(super) fn presented(&mut self, gpu: bool, started: Instant, finished: Instant) {
+        let stages = self.profile.take();
+        if self.frames {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "{}",
+                frame_json(seq, timestamp_ns(), gpu, self.surface, &stages)
+            );
+        }
         self.backend(gpu);
+        let input = self.pending.take();
+        if self.summary_mode == Summary::Off {
+            return;
+        }
         let sample = Sample {
             frame: finished - started,
-            input: self.pending.take().map(|received| finished - received),
-            stages: self.profile.take(),
+            input: input.map(|received| finished - received),
+            stages,
         };
         if self.cold.is_none() {
             self.cold = Some(sample.frame);
@@ -280,7 +350,7 @@ impl Metrics {
                 .filter_map(|s| s.input.map(|d| d.as_micros() as u64)),
         );
         let input = stats(&mut values);
-        if self.json {
+        if self.summary_mode == Summary::Json {
             eprintln!(
                 "{}",
                 json!({"type":"batch", "window":format!("{:?}",self.window),
@@ -355,13 +425,16 @@ impl Metrics {
 
     // Faults belong to the backend that failed, not the successful repaint.
     fn flush(&mut self) {
+        if self.summary_mode == Summary::Off {
+            return;
+        }
         let Some(backend) = self.backend else { return };
         let (losses, fallbacks) = self.profile.take_faults();
         self.reliability.device_losses += losses;
         self.reliability.cpu_fallbacks += fallbacks;
         self.report_batch();
         let summary = self.summary(backend);
-        if self.json {
+        if self.summary_mode == Summary::Json {
             eprintln!("{summary}");
         } else {
             eprintln!(
@@ -402,7 +475,7 @@ mod tests {
 
     #[test]
     fn coalesced_input_counts_once_and_includes_queue_time_but_not_idle_frames() {
-        let mut m = Metrics::new(WindowId::from_raw(1), false);
+        let mut m = Metrics::new(WindowId::from_raw(1), Summary::Text, false);
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         m.queue_input(start);
@@ -424,7 +497,7 @@ mod tests {
     fn skipped_frames_back_off_and_keep_the_oldest_input_until_presented() {
         use super::super::{PresentStatus::*, Presentation};
 
-        let mut metrics = Metrics::new(WindowId::from_raw(1), false);
+        let mut metrics = Metrics::new(WindowId::from_raw(1), Summary::Text, false);
         let mut state = Presentation::default();
         let input = Instant::now();
         metrics.queue_input(input);
@@ -464,7 +537,7 @@ mod tests {
             (1, DeviceLost, false),
             (0, DeviceLost, true),
         ] {
-            let mut metrics = Metrics::new(WindowId::from_raw(1), false);
+            let mut metrics = Metrics::new(WindowId::from_raw(1), Summary::Text, false);
             let mut state = Presentation::default();
             let start = Instant::now();
             let mut now = start;
@@ -505,11 +578,40 @@ mod tests {
     }
 
     #[test]
+    fn frame_output_is_independent_of_batch_format() {
+        assert_eq!(modes(None, None), None);
+        assert_eq!(modes(Some("bad"), Some("0")), None);
+        assert_eq!(modes(Some("1"), None), Some((Summary::Text, false)));
+        assert_eq!(modes(Some("json"), None), Some((Summary::Json, false)));
+        assert_eq!(modes(Some("json"), Some("1")), Some((Summary::Json, true)));
+        assert_eq!(modes(None, Some("1")), Some((Summary::Off, true)));
+        assert_eq!(modes(Some("frames"), None), Some((Summary::Off, true)));
+    }
+
+    #[test]
+    fn frame_records_identify_the_presenting_backend() {
+        let stages = StageCounters::default();
+        let record = |gpu| frame_json(17, 123456789, gpu, (800, 600, 1.5), &stages);
+        assert_eq!(record(false)["backend"], "cpu");
+        assert_eq!(
+            record(true),
+            json!({
+                "type": "frame", "seq": 17, "ts_ns": 123456789, "backend": "vello-gpu",
+                "width": 800, "height": 600, "scale": 1.5,
+                "update_us": 0, "layout_us": 0, "acquire_us": 0, "scene_encode_us": 0,
+                "render_submit_us": 0, "present_return_us": 0, "cpu_present_us": 0,
+            })
+        );
+    }
+
+    #[test]
     fn disabled_environment_creates_no_metrics() {
         // Avoid mutating process-wide environment while other tests run.
-        if std::env::var_os("GLUI_PERF").is_some() {
+        if std::env::var_os("GLUI_PERF").is_some() || std::env::var_os("GLUI_PERF_FRAMES").is_some()
+        {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .env_remove("GLUI_PERF")
+                .env_remove("GLUI_PERF_FRAMES")
                 .arg("disabled_environment_creates_no_metrics")
                 .output()
                 .unwrap();
@@ -532,7 +634,7 @@ mod tests {
                 max: 120
             }
         );
-        let mut m = Metrics::new(WindowId::from_raw(1), true);
+        let mut m = Metrics::new(WindowId::from_raw(1), Summary::Json, false);
         let start = Instant::now();
         m.presented(true, start, start + Duration::from_secs(1));
         for us in 1..=2050 {

@@ -25,6 +25,24 @@ pub(super) struct Gpu {
     lost: Arc<AtomicBool>,
 }
 
+fn report_allocator(surface: &SurfaceRenderer<'_>, checkpoint: &str) {
+    if std::env::var("GLUI_GPU_ALLOC_REPORT").as_deref() != Ok("1") {
+        return;
+    }
+    let report = surface.device().generate_allocator_report();
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "type": "gpu_allocator", "checkpoint": checkpoint,
+            "width": surface.config.width, "height": surface.config.height,
+            "allocated_bytes": report.as_ref().map(|r| r.total_allocated_bytes),
+            "reserved_bytes": report.as_ref().map(|r| r.total_reserved_bytes),
+            "allocations": report.as_ref().map(|r| r.allocations.len()),
+            "blocks": report.as_ref().map(|r| r.blocks.len()),
+        })
+    );
+}
+
 impl Gpu {
     pub(super) fn new(
         window: Handle,
@@ -87,6 +105,7 @@ impl Gpu {
         )
         .ok()?;
         let renderer = pipeline::renderer(surface.device(), &info)?;
+        report_allocator(&surface, "init");
         Some(Box::new(Self {
             surface,
             renderer,
@@ -115,6 +134,7 @@ impl Gpu {
         let surface = &mut self.surface;
         if (surface.config.width, surface.config.height) != (width, height) {
             surface.resize(width, height);
+            report_allocator(surface, "resize");
         }
         // With an intermediate texture the blit normally acquires the surface.
         // Acquire first: a Wayland frame callback must not wait on a skipped commit.
