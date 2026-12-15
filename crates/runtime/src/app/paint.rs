@@ -79,7 +79,6 @@ struct PaintedNode {
     fragment: RefCell<Option<(bool, u32, PaintFragment)>>,
     dirty: bool,
     content_dirty: bool,
-    seen: bool,
 }
 
 impl PaintedNode {
@@ -132,7 +131,6 @@ impl PaintedNode {
             fragment: RefCell::new(None),
             dirty: true,
             content_dirty: true,
-            seen: false,
         }
     }
 
@@ -211,6 +209,9 @@ pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
     nodes: FastMap<NodeId, PaintedNode>,
+    obsolete: Vec<NodeId>,
+    #[cfg(test)]
+    taffy_creations: usize,
     styles: layout::StyleCache,
     order: Vec<NodeId>,
     // Preorder display list, shared by painting and reverse-order hit testing.
@@ -253,6 +254,9 @@ impl Default for Painter {
             shaper: Shaper::default(),
             tree: TaffyTree::new(),
             nodes: FastMap::default(),
+            obsolete: Vec::new(),
+            #[cfg(test)]
+            taffy_creations: 0,
             styles: layout::StyleCache::default(),
             order: Vec::new(),
             visible: Vec::new(),

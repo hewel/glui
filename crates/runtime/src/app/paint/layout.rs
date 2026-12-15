@@ -146,10 +146,32 @@ struct LayoutPass {
 impl Painter {
     fn sync_tree(&mut self, scene: &Scene) -> bool {
         let _sync = self.profile().enter(Stage::TreeSync);
-        self.profile().count(|c| {
-            c.sync_live_before = self.nodes.len() as u64;
-            c.sync_cap_before = self.nodes.capacity() as u64;
-        });
+        let old_len = self.nodes.len();
+        let final_len = scene.nodes.len();
+        let cap_before = self.nodes.capacity();
+        self.obsolete.clear();
+        self.obsolete.extend(
+            self.nodes
+                .keys()
+                .filter(|id| !scene.index.contains_key(id))
+                .copied(),
+        );
+        let removed = self.obsolete.len();
+        let kept = old_len - removed;
+        let inserted = final_len - kept;
+        let bulk = removed >= 512 && removed > 4 * kept;
+        if removed != 0 {
+            let _teardown = self.profile().enter(Stage::TreeTeardown);
+            if bulk {
+                self.rebuild_survivors(scene, kept);
+            } else {
+                self.remove_obsolete();
+            }
+        }
+        debug_assert_eq!(self.nodes.len(), kept);
+        let cap_after_remove = self.nodes.capacity();
+        self.nodes.reserve(inserted);
+
         // Queued offsets are stale; dirty flags belong to stable IDs. Rebuild
         // the queue in new preorder while synchronizing the tree.
         // Parent links form the stack of open subtrees. Close each once,
@@ -170,13 +192,16 @@ impl Painter {
             }
             let item = self.nodes.entry(node.id).or_insert_with(|| {
                 self.shaper.profile.count(|c| c.nodes_created += 1);
+                #[cfg(test)]
+                {
+                    self.taffy_creations += 1;
+                }
                 PaintedNode::new(
                     self.tree
                         .new_leaf_with_context(FlexStyle::default(), node.id)
                         .unwrap(),
                 )
             });
-            item.seen = true;
             item.children.clear();
             item.depth = depth;
             item.subtree_end = if scene
@@ -190,7 +215,7 @@ impl Painter {
             } else {
                 index + 1
             };
-            item.parent_changed = item.parent != parent;
+            item.parent_changed |= item.parent != parent;
             item.parent = parent;
             item.index = index;
             let id = item.taffy;
@@ -198,62 +223,29 @@ impl Painter {
                 self.nodes.get_mut(&parent).unwrap().children.push(id);
             }
         }
-        let mut changed = self.order.first().copied() != scene.nodes.first().map(|node| node.id);
-        let teardown = self.profile().enter(Stage::TreeTeardown);
-        let surviving = scene.nodes.len();
-        let removed = self.nodes.len() - surviving;
-        let rebuild = removed >= 512 && removed > surviving * 4;
+        debug_assert_eq!(self.nodes.len(), final_len);
+        debug_assert_eq!(self.tree.total_node_count(), final_len);
         self.profile().count(|c| {
+            c.sync_live_before = old_len as u64;
             c.sync_removed = removed as u64;
-            c.sync_reused = c.sync_live_before - c.sync_removed;
-            c.sync_inserted = surviving as u64 - c.sync_reused;
-            c.sync_peak_union = c.sync_peak_union.max(c.sync_live_before + c.sync_inserted);
-            c.sync_peak_live = c.sync_peak_live.max(self.nodes.len() as u64);
+            c.sync_reused = kept as u64;
+            c.sync_inserted = inserted as u64;
+            c.sync_peak_union = c.sync_peak_union.max((old_len + inserted) as u64);
+            c.sync_peak_live = c.sync_peak_live.max(old_len.max(final_len) as u64);
+            c.sync_cap_before = cap_before as u64;
+            c.sync_cap_after_remove = cap_after_remove as u64;
             c.sync_cap_after_insert = self.nodes.capacity() as u64;
-            c.sync_taffy_rebuilt += u64::from(rebuild);
-        });
-        if rebuild {
-            self.tree.clear();
-            self.constrained.clear();
-            self.responsive.clear();
-            // Preorder: install each new handle before appending its children.
-            for node in &scene.nodes {
-                let item = self.nodes.get_mut(&node.id).unwrap();
-                let id = self
-                    .tree
-                    .new_leaf_with_context(FlexStyle::default(), node.id)
-                    .unwrap();
-                item.taffy = id;
-                item.children.clear();
-                item.dirty = true;
-                // Force flex installation even if the resolved style is unchanged.
-                item.parent_changed = true;
-                if let Some(parent) = item.parent {
-                    self.nodes.get_mut(&parent).unwrap().children.push(id);
-                }
-            }
-            changed = true;
-        } else {
-            changed |= self.detach_changed_children();
-        }
-        self.nodes.retain(|id, item| {
-            if std::mem::take(&mut item.seen) {
-                return true;
-            }
-            if !rebuild {
-                if !self.responsive.is_empty() {
-                    self.responsive.remove(id);
-                }
-                self.tree.remove(item.taffy).unwrap();
-            }
-            false
-        });
-        self.profile().count(|c| {
+            c.sync_taffy_rebuilt += u64::from(bulk);
             c.nodes_removed += removed as u64;
-            c.sync_cap_after_remove = self.nodes.capacity() as u64;
             c.sync_taffy_len = self.tree.total_node_count() as u64;
         });
-        drop(teardown);
+
+        // Teardown may already have detached a surviving parent's last child.
+        let mut changed =
+            removed != 0 || self.order.first().copied() != scene.nodes.first().map(|node| node.id);
+        if !bulk {
+            changed |= self.detach_changed_children();
+        }
         self.order.clear();
         let modal = scene
             .modal
@@ -276,18 +268,64 @@ impl Painter {
         changed
     }
 
+    fn rebuild_survivors(&mut self, scene: &Scene, kept: usize) {
+        // Drain resets deleted buckets without giving up the map's allocation.
+        let mut survivors = Vec::with_capacity(kept);
+        for (id, item) in self.nodes.drain() {
+            if scene.index.contains_key(&id) {
+                survivors.push((id, item));
+            }
+        }
+        self.tree.clear();
+        self.constrained.clear();
+        self.responsive.clear();
+        for (id, mut item) in survivors {
+            item.taffy = self
+                .tree
+                .new_leaf_with_context(FlexStyle::default(), id)
+                .unwrap();
+            #[cfg(test)]
+            {
+                self.taffy_creations += 1;
+            }
+            // Reinstall flex and inheritance without discarding content caches.
+            item.dirty = true;
+            item.parent_changed = true;
+            self.nodes.insert(id, item);
+        }
+    }
+
+    fn remove_obsolete(&mut self) {
+        // Sever both sides before freeing any handles. Per-child removal
+        // otherwise repeatedly scans and shifts the same sibling list.
+        for &id in &self.obsolete {
+            let item = &self.nodes[&id];
+            let parent = item.parent.and_then(|id| self.nodes.get(&id));
+            for node in parent.into_iter().chain([item]) {
+                let len = self.tree.child_count(node.taffy);
+                if len != 0 {
+                    self.tree.set_children(node.taffy, &[]).unwrap();
+                    self.profile().count(|c| c.children_detached += len as u64);
+                }
+            }
+        }
+        for id in &self.obsolete {
+            let item = self.nodes.remove(id).unwrap();
+            self.tree.remove(item.taffy).unwrap();
+            self.responsive.remove(id);
+        }
+        self.constrained.retain(|id| self.nodes.contains_key(id));
+    }
+
     fn detach_changed_children(&mut self) -> bool {
         let mut changed = false;
-        // Detach changed sibling lists in bulk before removing or reparenting
-        // nodes. Taffy's per-child removal rescans siblings and shifts the
-        // list, and attaching before detaching can create transient cycles.
-        for &id in &self.order {
-            let item = &self.nodes[&id];
+        // Finish every detach before attaching anything: surviving parents
+        // can exchange children or even reverse their ancestor relationship.
+        for item in self.nodes.values() {
             let id = item.taffy;
             let old_len = self.tree.child_count(id);
             if old_len != 0
-                && (!item.seen
-                    || old_len != item.children.len()
+                && (old_len != item.children.len()
                     || item.children.iter().enumerate().any(|(index, &child)| {
                         self.tree.child_at_index(id, index).unwrap() != child
                     }))

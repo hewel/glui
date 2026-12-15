@@ -41,7 +41,7 @@ fn m0_type_sizes() {
 }
 
 #[test]
-fn sync_peak_includes_new_nodes_before_old_nodes_are_removed() {
+fn incremental_replacement_distinguishes_union_from_live_peak() {
     let mut scene = Scene {
         nodes: vec![
             node(1, Kind::Column, None, &[]),
@@ -69,9 +69,145 @@ fn sync_peak_includes_new_nodes_before_old_nodes_are_removed() {
     assert_eq!(c.sync_reused, c.sync_live_before - c.sync_removed);
     assert_eq!(c.sync_inserted, painter.nodes.len() as u64 - c.sync_reused);
     assert_eq!(c.sync_peak_union, c.sync_live_before + c.sync_inserted);
-    assert_eq!(c.sync_peak_live, 5);
+    assert_eq!(c.sync_peak_live, 4);
     assert_eq!(c.sync_taffy_len, 4);
     assert_eq!((c.children_detached, c.children_attached), (2, 3));
+}
+
+fn flat_scene(first: NodeId, len: NodeId) -> Scene {
+    let mut scene = Scene::default();
+    scene.nodes.push(node(first, Kind::Column, None, &[]));
+    scene.nodes.extend(
+        (first + 1..first + len).map(|id| node(id, Kind::Column, Some(0), &[("height", 12)])),
+    );
+    scene
+}
+
+fn sync_and_compare(
+    painter: &mut Painter,
+    scene: &mut Scene,
+) -> crate::app::profile::StageCounters {
+    scene.reindex();
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    painter.structure_changed(scene);
+    painter.prepare(scene, (300, 160), 1.);
+    painter.assert_fresh(scene, (300, 160), 1.);
+    profile.take()
+}
+
+#[test]
+fn same_size_disjoint_replacement_never_materializes_union() {
+    let mut painter = Painter::default();
+    sync_and_compare(&mut painter, &mut flat_scene(1, 10_000));
+    let cap = painter.nodes.capacity();
+    let c = sync_and_compare(&mut painter, &mut flat_scene(10_001, 10_000));
+    assert_eq!((c.sync_reused, c.sync_peak_union), (0, 20_000));
+    assert_eq!(c.sync_peak_live, 10_000);
+    assert_eq!(painter.nodes.capacity(), cap);
+}
+
+#[test]
+fn bulk_replacement_creates_each_final_taffy_node_once() {
+    for (removed, kept, bulk) in [
+        (511, 1, false),
+        (512, 1, true),
+        (512, 128, false),
+        (513, 128, true),
+    ] {
+        let mut painter = Painter::default();
+        let len = removed + kept;
+        let mut scene = flat_scene(1, len);
+        sync_and_compare(&mut painter, &mut scene);
+        for item in &mut scene.nodes[kept as usize..] {
+            item.id += len;
+        }
+        let before = painter.taffy_creations;
+        let c = sync_and_compare(&mut painter, &mut scene);
+        assert_eq!(c.sync_taffy_rebuilt, u64::from(bulk));
+        assert_eq!(c.nodes_created, removed);
+        assert_eq!(c.sync_taffy_len, len);
+        assert_eq!(
+            painter.taffy_creations - before,
+            if bulk { len } else { removed } as usize
+        );
+    }
+}
+
+#[test]
+fn surviving_child_moves_out_of_removed_parent() {
+    let mut painter = Painter::default();
+    let mut scene = flat_scene(1, 3);
+    scene.nodes[2].parent = Some(1);
+    sync_and_compare(&mut painter, &mut scene);
+    let child = painter.nodes[&3].taffy;
+    scene.nodes.remove(1);
+    scene.nodes[1].parent = Some(0);
+    let c = sync_and_compare(&mut painter, &mut scene);
+    assert_eq!(painter.nodes[&3].taffy, child);
+    assert_eq!((c.children_detached, c.children_attached), (2, 1));
+}
+
+#[test]
+fn sibling_parent_swap_detaches_before_reattachment() {
+    let mut painter = Painter::default();
+    let mut scene = flat_scene(1, 5);
+    scene.nodes[2].parent = Some(1);
+    scene.nodes[4].parent = Some(3);
+    sync_and_compare(&mut painter, &mut scene);
+    scene.nodes.swap(2, 4);
+    scene.nodes[2].parent = Some(1);
+    scene.nodes[4].parent = Some(3);
+    let c = sync_and_compare(&mut painter, &mut scene);
+    assert_eq!((c.children_detached, c.children_attached), (2, 2));
+    for (parent, child) in [(2, 5), (4, 3)] {
+        assert_eq!(
+            painter.tree.parent(painter.nodes[&child].taffy),
+            Some(painter.nodes[&parent].taffy)
+        );
+    }
+}
+
+#[test]
+fn removing_last_child_invalidates_layout() {
+    let mut painter = Painter::default();
+    let mut scene = flat_scene(1, 3);
+    scene.nodes[1] = node(2, Kind::Column, Some(0), &[]);
+    scene.nodes[2].parent = Some(1);
+    sync_and_compare(&mut painter, &mut scene);
+    let height = painter.nodes[&2].rect.height();
+    scene.nodes.pop();
+    let c = sync_and_compare(&mut painter, &mut scene);
+    assert_eq!((c.children_detached, c.children_attached), (1, 0));
+    assert_eq!(c.taffy_solves, 1);
+    assert!(painter.nodes[&2].rect.height() < height);
+}
+
+#[test]
+fn repeated_hide_restore_reuses_capacity() {
+    let mut painter = Painter::default();
+    let mut full = flat_scene(1, 1_001);
+    let mut hidden = flat_scene(1, 1);
+    sync_and_compare(&mut painter, &mut full);
+    let cap = painter.nodes.capacity();
+    for _ in 0..4 {
+        for scene in [&mut hidden, &mut full] {
+            let c = sync_and_compare(&mut painter, scene);
+            assert_eq!(c.sync_peak_live, 1_001);
+            assert_eq!(painter.nodes.capacity(), cap);
+        }
+    }
+}
+
+#[test]
+fn structural_noop_does_not_rewrite_children_or_styles() {
+    let mut painter = Painter::default();
+    let mut scene = flat_scene(1, 10);
+    sync_and_compare(&mut painter, &mut scene);
+    let c = sync_and_compare(&mut painter, &mut scene);
+    assert_eq!((c.children_detached, c.children_attached), (0, 0));
+    assert_eq!((c.styles_written, c.explicit_dirty_marks), (0, 0));
+    assert_eq!(c.taffy_solves, 0);
 }
 
 impl Painter {
