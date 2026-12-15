@@ -393,6 +393,7 @@ impl App {
         self.targets
             .iter()
             .position(|target| match target {
+                Target::Derived => false,
                 Target::Click(i)
                 | Target::Input(i)
                 | Target::Label(i)

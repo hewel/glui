@@ -84,6 +84,58 @@ fn disabled_update_allocates_nothing() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn unchanged_derived_update_allocates_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = package();
+    p.program.slots.push(Slot {
+        function: 3,
+        reads: None,
+        inputs: vec![],
+        kind: glui_bytecode::SlotKind::Derived,
+    });
+    let text = Value::string("unchanged");
+    let mut app = stage(p, text.clone(), &dir)?;
+    app.update(text.clone())?;
+    ALLOCS.set(Some(0));
+    let result = app.update(text);
+    let count = ALLOCS.replace(None);
+    result?;
+    assert_eq!(count, Some(0));
+    Ok(())
+}
+
+#[test]
+fn derived_cutoff_update_allocates_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = package();
+    let fun = p.program.functions.len() as u16;
+    p.program.functions.push(Function {
+        name: "const_derived".into(),
+        arity: 1,
+        registers: 1,
+        code: vec![Op::Int(0, 42), Op::Return(0)],
+        locations: vec![],
+    });
+    p.program.slots.push(Slot {
+        function: fun,
+        reads: Some(vec![0]),
+        inputs: vec![],
+        kind: glui_bytecode::SlotKind::Derived,
+    });
+    let m0 = Value::variant(0, vec![Value::Int(0)])?;
+    let m1 = Value::variant(0, vec![Value::Int(1)])?;
+    let m2 = Value::variant(0, vec![Value::Int(2)])?;
+    let mut app = stage(p, m0, &dir)?;
+    app.update(m1)?;
+    ALLOCS.set(Some(0));
+    let result = app.update(m2);
+    let count = ALLOCS.replace(None);
+    result?;
+    assert_eq!(count, Some(0));
+    Ok(())
+}
+
 fn labels() -> Package {
     let mut package = package();
     for (slot, (reads, field)) in [(Some(vec![0, 1]), 0), (Some(vec![1]), 1), (None, 1)]

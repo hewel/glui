@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{Builtin, Id, Program};
 
 mod exec;
+mod retained;
 mod sequence;
 mod verify;
 
@@ -333,6 +334,20 @@ impl Vm {
         exec::target(&self.program, id, args.len())?;
         self.execution
             .call(&self.program, id, &[], args.iter().copied(), 0)
+    }
+
+    /// Evaluate a verified slot, loading its model and ordered inputs directly
+    /// into the call frame without cloning an argument vector.
+    pub fn call_slot<'a>(
+        &mut self,
+        index: usize,
+        model: &'a Value,
+        input: impl FnMut(usize) -> &'a Value,
+    ) -> Result<Value> {
+        let slot = self.program.slots.get(index).context("invalid slot")?;
+        let args = std::iter::once(model).chain(slot.inputs.iter().copied().map(input));
+        self.execution
+            .call(&self.program, slot.function, &[], args, 0)
     }
 
     pub fn apply(&mut self, fun: &Value, args: &[&Value]) -> Result<Value> {

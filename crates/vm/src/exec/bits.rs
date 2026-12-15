@@ -23,6 +23,14 @@ impl BitArray {
         }
     }
 
+    pub(crate) fn retain_storage(&self, budget: &mut crate::retained::Budget<'_>) -> Option<()> {
+        budget.visit()?;
+        if budget.first(&self.storage)? {
+            budget.buffer(&self.storage)?;
+        }
+        Some(())
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

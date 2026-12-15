@@ -145,7 +145,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
 }
 
 #[test]
-fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
+fn v5_children_fail_closed_before_derived_execution() {
     use glui_bytecode::{
         Content, FragmentShape, Kind, Modifier, Site, Slot, SlotKind, StyleSource,
     };
@@ -225,13 +225,15 @@ fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
     let diagnostics = run(&package, "--diagnostics");
     let json: serde_json::Value = serde_json::from_slice(&diagnostics.stdout).unwrap();
     assert_eq!(json["format"], 5);
+    reject(&package, "children");
     let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
         unreachable!()
     };
     modifiers.clear();
     package.template.sites.pop();
     package.program.slots.pop();
-    reject(&package, "derived");
+    let result = run(&package, "--smoke");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unexpected evaluation"));
     package.program.slots[0].kind = SlotKind::Binding;
     package.template.sites.push(Site {
         parent: Some(0),

@@ -5,6 +5,7 @@ mod bits_and_scalars;
 mod calls_and_budgets;
 mod collections;
 mod fuzz;
+mod retained;
 #[path = "../../test_seed.rs"]
 mod test_seed;
 mod verify_and_package;

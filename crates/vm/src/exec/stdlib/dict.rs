@@ -68,6 +68,35 @@ impl Drop for Entries {
 }
 
 impl Dict {
+    pub(crate) fn retain_nodes<'a>(
+        &'a self,
+        budget: &mut crate::retained::Budget<'a>,
+    ) -> Option<()> {
+        let mut stack = Vec::new();
+        if let Some(root) = &self.0 {
+            stack.push(root);
+        }
+        while let Some(node) = stack.pop() {
+            budget.visit()?;
+            if !budget.first(node)? {
+                continue;
+            }
+            match &node.tree {
+                Tree::Branch { left, right, .. } => stack.extend([left, right]),
+                Tree::Leaf(entries) => {
+                    if let Entries::Collision(items) = entries {
+                        budget.buffer(items)?;
+                    }
+                    for (key, value) in entries.items() {
+                        budget.children(std::slice::from_ref(key))?;
+                        budget.children(std::slice::from_ref(value))?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn depth(&self) -> usize {
         1 + self.0.as_ref().map_or(0, |node| node.item_depth)
     }

@@ -148,6 +148,38 @@ impl Sequence {
         })
     }
 
+    pub(super) fn retain_spine<'a>(
+        self: &'a Rc<Self>,
+        budget: &mut crate::retained::Budget<'a>,
+    ) -> Option<()> {
+        let mut seq = self;
+        while budget.first(seq)? {
+            if let Some(flat) = seq.flat.get() {
+                budget.buffer(flat)?;
+                budget.children(flat)?;
+            }
+            seq = match &seq.part {
+                Part::Empty => break,
+                Part::One { value, next, .. } => {
+                    budget.children(std::slice::from_ref(value))?;
+                    next
+                }
+                Part::Many(chunk, _) => {
+                    budget.visit()?;
+                    if !budget.first(chunk)? {
+                        break;
+                    }
+                    budget.buffer(&chunk.items)?;
+                    budget.buffer(&chunk.suffix)?;
+                    budget.children(&chunk.items)?;
+                    &chunk.next
+                }
+            };
+            budget.visit()?;
+        }
+        Some(())
+    }
+
     fn take_rest(&mut self) -> Option<Rc<Self>> {
         if let Some(flat) = self.flat.get_mut() {
             flat.iter_mut().for_each(crate::drop_deep);

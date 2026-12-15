@@ -14,6 +14,8 @@ mod access;
 mod budget;
 mod canvas;
 mod compose;
+#[cfg(test)]
+mod derived;
 pub(crate) mod effects;
 mod events;
 mod fragment;
@@ -43,6 +45,8 @@ type NodeId = u64;
 
 const MAX_NODES: usize = 32_768;
 const REUSE_WORK: usize = 64 * 1024;
+const MAX_DERIVED_BYTES: usize = 32 << 20;
+const MAX_DERIVED_VISITS: usize = 4 << 20;
 const TURN_BUDGET: Duration = Duration::from_millis(8);
 
 #[derive(Default)]
@@ -54,6 +58,7 @@ struct Scene {
     offsets: Vec<usize>,
     // Travels with the scene through DevTools playback. Only dynamic sites allocate.
     modifiers: HashMap<usize, Vec<Value>>,
+    derived: Vec<Option<Value>>,
     modal: Option<usize>,
     has_anchors: bool,
 }
@@ -139,12 +144,22 @@ struct Dependencies {
     fields: BTreeMap<u16, Vec<usize>>,
     whole: Vec<usize>,
     dirty: Vec<usize>,
+    consumers: Vec<Vec<usize>>,
+    dirty_mask: Vec<bool>,
+    pending_slots: std::ops::Range<usize>,
+    candidates: Vec<Option<Value>>,
+    derived_slots: Vec<usize>,
+    #[cfg(test)]
+    derived_limit: Option<usize>,
 }
 
 impl Dependencies {
     fn new(program: &Program) -> Self {
         let mut deps = Self::default();
         for (index, slot) in program.slots.iter().enumerate() {
+            if slot.kind == SlotKind::Derived {
+                deps.derived_slots.push(index);
+            }
             if let Some(fields) = &slot.reads {
                 for &field in fields {
                     deps.fields.entry(field).or_default().push(index);
@@ -153,7 +168,59 @@ impl Dependencies {
                 deps.whole.push(index);
             }
         }
+        if !deps.derived_slots.is_empty() {
+            let len = program.slots.len();
+            deps.consumers.resize_with(len, Vec::new);
+            deps.dirty_mask.resize(len, false);
+            deps.candidates.resize(len, None);
+            deps.dirty.reserve(len);
+            for (index, slot) in program.slots.iter().enumerate() {
+                for &input in &slot.inputs {
+                    deps.consumers[input].push(index);
+                }
+            }
+        }
         deps
+    }
+
+    fn derived<'a>(&'a self, scene: &'a Scene, slot: usize) -> &'a Value {
+        self.candidates[slot]
+            .as_ref()
+            .or(scene.derived[slot].as_ref())
+            .expect("verified derived input")
+    }
+
+    fn check_retained(&self, scene: &Scene) -> Result<()> {
+        let limit = MAX_DERIVED_BYTES;
+        #[cfg(test)]
+        let limit = self.derived_limit.unwrap_or(limit);
+        let values = self.derived_slots.iter().map(|&i| self.derived(scene, i));
+        Value::retained_bytes_many(values, limit, MAX_DERIVED_VISITS)
+            .context("derived retained memory or traversal limit exceeded")?;
+        Ok(())
+    }
+
+    fn enqueue(mask: &mut [bool], pending: &mut std::ops::Range<usize>, users: &[usize]) {
+        // Both subscription lists and consumer lists are built in slot order.
+        if let Some(&first) = users.first() {
+            pending.start = pending.start.min(first);
+            pending.end = pending.end.max(users[users.len() - 1] + 1);
+            for &slot in users {
+                mask[slot] = true;
+            }
+        }
+    }
+
+    fn next_dirty(&mut self) -> Option<usize> {
+        if self.dirty_mask.is_empty() {
+            return self.pending_slots.next().map(|i| self.dirty[i]);
+        }
+        let slot = self
+            .pending_slots
+            .by_ref()
+            .find(|&i| std::mem::take(&mut self.dirty_mask[i]))?;
+        self.dirty.push(slot);
+        Some(slot)
     }
 
     fn schedule(
@@ -164,6 +231,14 @@ impl Dependencies {
         observer: &mut impl Observer,
     ) -> Result<()> {
         self.dirty.clear();
+        self.pending_slots = self.dirty_mask.len()..0;
+        let mut seed = |users: &[usize]| {
+            if self.dirty_mask.is_empty() {
+                self.dirty.extend_from_slice(users);
+            } else {
+                Self::enqueue(&mut self.dirty_mask, &mut self.pending_slots, users);
+            }
+        };
         if !self.whole.is_empty() {
             let same = vm.same_bounded(previous, next, REUSE_WORK);
             if let Some(turn) = observer.turn() {
@@ -173,7 +248,7 @@ impl Dependencies {
             if same == Some(true) {
                 return Ok(());
             }
-            self.dirty.extend_from_slice(&self.whole);
+            seed(&self.whole);
         }
         for (&field, users) in &self.fields {
             let same = vm.same_bounded(previous.field(field)?, next.field(field)?, REUSE_WORK);
@@ -184,17 +259,21 @@ impl Dependencies {
                         turn.conservative_fields.push(field);
                     }
                 }
-                self.dirty.extend_from_slice(users);
+                seed(users);
             }
         }
-        self.dirty.sort_unstable();
-        self.dirty.dedup();
+        if self.dirty_mask.is_empty() {
+            self.dirty.sort_unstable();
+            self.dirty.dedup();
+            self.pending_slots = 0..self.dirty.len();
+        }
         Ok(())
     }
 }
 
 #[derive(Clone, Copy)]
 enum Target {
+    Derived,
     Label(usize),
     Click(usize),
     Input(usize),
@@ -206,6 +285,7 @@ enum Target {
 impl Target {
     fn site(self) -> usize {
         match self {
+            Self::Derived => unreachable!("derived slots have no UI site"),
             Self::Label(site)
             | Self::Click(site)
             | Self::Input(site)
@@ -563,14 +643,6 @@ impl App {
             "invalid UI template size"
         );
         self.vm.verify_template(template)?;
-        ensure!(
-            self.vm
-                .program()
-                .slots
-                .iter()
-                .all(|slot| slot.kind == SlotKind::Binding && slot.inputs.is_empty()),
-            "unsupported GLUI v5 feature: derived slots or slot inputs"
-        );
         for (index, site) in template.sites.iter().enumerate() {
             match &site.content {
                 Content::Element {
@@ -590,24 +662,31 @@ impl App {
                 ),
             }
         }
-        let mut values = Vec::with_capacity(self.vm.program().slots.len());
-        for slot in 0..self.vm.program().slots.len() {
-            let function = self.vm.program().slots[slot].function;
+        let mut scene = Scene::default();
+        scene.derived.resize(self.deps.candidates.len(), None);
+        let count = self.vm.program().slots.len();
+        let mut values = vec![None; count];
+        let mut targets = vec![None; count];
+        for slot in 0..count {
+            let _eval = self.painter.profile().enter(Stage::SlotEval);
             let value = self
                 .vm
-                .call(function, &[&model])
+                .call_slot(slot, &model, |i| scene.derived[i].as_ref().unwrap())
                 .with_context(|| format!("mounting slot {slot}"))?;
-            values.push(Some(value));
+            if self.vm.program().slots[slot].kind == SlotKind::Derived {
+                scene.derived[slot] = Some(value);
+                targets[slot] = Some(Target::Derived);
+            } else {
+                values[slot] = Some(value);
+            }
         }
         let subscriptions = match mode {
             Mount::Startup(_) => self.evaluate_subscriptions(&model)?,
             Mount::Replay => None,
         };
 
-        let mut scene = Scene::default();
         let mut next_id = self.next_id;
         let mut budget = budget::Budget::new(0, 0)?;
-        let mut targets = vec![None; values.len()];
         let mut open = Vec::new();
         for (site, spec) in template.sites.iter().enumerate() {
             let start = scene.nodes.len();
@@ -680,6 +759,9 @@ impl App {
         scene.bytes = budget.bytes();
         scene.offsets.push(scene.nodes.len());
         scene.reindex();
+        if !scene.derived.is_empty() {
+            self.deps.check_retained(&scene)?;
+        }
         let work = match mode {
             Mount::Startup(command) => {
                 Some(self.prepare_work(command.as_ref(), subscriptions.as_ref())?)
@@ -757,6 +839,8 @@ impl App {
         if result.is_err() {
             self.evaluated.clear();
             self.pending.clear();
+            self.deps.dirty_mask.fill(false);
+            self.deps.candidates.fill(None);
             self.deps.dirty.clear();
             if let Some(before) = before {
                 self.painter.profile().count(|counts| *counts = before);
@@ -805,22 +889,52 @@ impl App {
         self.deps
             .schedule(&mut self.vm, &self.model, next, observer)?;
         let mut profile = self.painter.profile().clone();
-        let before = observer.turn().map(|turn| {
-            turn.scheduled_slots.extend_from_slice(&self.deps.dirty);
-            profile.snapshot_or_enable()
-        });
-        // Gleam evaluates the whole view before the runtime decodes any node.
-        for &slot in &self.deps.dirty {
-            let function = self.vm.program().slots[slot].function;
-            let _eval = observer.turn().map(|turn| {
+        let before = observer.turn().map(|_| profile.snapshot_or_enable());
+        // Verified edges point forward. A single source-order pass therefore
+        // sees all causes of a slot before executing it, including direct reads.
+        let mut derived_changed = false;
+        let deps = &mut self.deps;
+        while let Some(slot) = deps.next_dirty() {
+            let derived = matches!(self.targets[slot], Target::Derived);
+            if let Some(turn) = observer.turn() {
+                turn.scheduled_slots.push(slot);
+                if derived {
+                    turn.scheduled_derived.push(slot);
+                }
                 turn.executed_slots.push(slot);
-                profile.enter(Stage::SlotEval)
-            });
-            let value = self
-                .vm
-                .call(function, &[next])
-                .with_context(|| format!("refreshing slot {slot}"))?;
-            self.evaluated.push((slot, value));
+            }
+            let value = {
+                let _eval = profile.enter(Stage::SlotEval);
+                self.vm
+                    .call_slot(slot, next, |i| deps.derived(&self.scene, i))
+                    .with_context(|| format!("refreshing slot {slot}"))?
+            };
+            if !derived {
+                self.evaluated.push((slot, value));
+                continue;
+            }
+            let old = self.scene.derived[slot].as_ref().unwrap();
+            match self.vm.same_bounded(old, &value, REUSE_WORK) {
+                Some(true) => {
+                    if let Some(turn) = observer.turn() {
+                        turn.derived_equal_cutoffs += 1;
+                    }
+                    continue;
+                }
+                None => {
+                    if let Some(turn) = observer.turn() {
+                        turn.derived_comparison_unknown += 1;
+                    }
+                }
+                Some(false) => (),
+            }
+            deps.candidates[slot] = Some(value);
+            derived_changed = true;
+            Dependencies::enqueue(
+                &mut deps.dirty_mask,
+                &mut deps.pending_slots,
+                &deps.consumers[slot],
+            );
         }
         let subscriptions = if live {
             self.evaluate_subscriptions(next)?
@@ -828,6 +942,9 @@ impl App {
             None
         };
         let plan = self.materialize(&profile)?;
+        if derived_changed {
+            self.deps.check_retained(&self.scene)?;
+        }
         if let Some(before) = before {
             profile.count(|after| observer.turn().unwrap().measure(&before, after));
         }
@@ -890,7 +1007,7 @@ impl App {
                             Target::Input(_) => old.input.as_ref(),
                             Target::Click(_) => old.click.as_ref(),
                             Target::Modifier { index, .. } => Some(&cache[index]),
-                            Target::Fragment(_) => unreachable!(),
+                            Target::Fragment(_) | Target::Derived => unreachable!(),
                         })
                     },
                 )?;
@@ -904,6 +1021,7 @@ impl App {
             }
             for (slot, value) in group {
                 self.pending.push(match targets[*slot] {
+                    Target::Derived => unreachable!("only bindings materialize"),
                     Target::Label(site) => {
                         let node = &self.scene.nodes[self.scene.offsets[site]];
                         let text = value.text()?;
@@ -947,6 +1065,13 @@ impl App {
         self.model = next;
         self.next_id = plan.next_id;
         self.scene.bytes = plan.bytes;
+        if !self.scene.derived.is_empty() {
+            for &slot in &self.deps.dirty {
+                if let Some(value) = self.deps.candidates[slot].take() {
+                    self.scene.derived[slot] = Some(value);
+                }
+            }
+        }
         for (slot, value) in self.evaluated.drain(..) {
             if let Target::Modifier { site, index } = self.targets[slot] {
                 self.scene.modifiers.get_mut(&site).unwrap()[index] = value;
