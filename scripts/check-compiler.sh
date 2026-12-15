@@ -545,19 +545,20 @@ done
 jq -e '.summary.root_fragment == false and .summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
 # Results, actions and status, plus the nested clear-completed case in actions.
 jq -e '.summary.root_fragment == false and .summary.branches == 4
-    and .summary.keyed_sites == 1 and .keyed[0].owner == .branches[0].arms[3]
+    and .summary.keyed_sites == 1 and .summary.whole_row_fragments == 0
+    and .keyed[0].owner == .branches[0].arms[3] and .keyed[0].row_fallback_reasons == []
     and [.branches[] | select(.owner == 0 and .shape == "Node") | .arms | length] == [4,2,4]' \
     "$work/todos.json" >/dev/null
 jq -e '.summary.root_fragment == false and .summary.branches == 1
     and any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
-jq -e '.summary.root_fragment == false and .summary.children_branches >= 1
-    and .summary.keyed_sites >= 1' "$work/gallery.json" >/dev/null
+jq -e '.summary.root_fragment == false and .summary.children_branches == 1
+    and .summary.keyed_sites == 1' "$work/gallery.json" >/dev/null
 GLUI_GALLERY_FIXTURE="$PWD/build/gallery.glui" cargo test --locked -q -p glui --lib compiled_gallery -- --ignored
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
     and (.slots[0].source | startswith("grid.gleam:262:"))
     and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null
 (cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
-jq -e '.summary.root_fragment == false and .summary.branches == 1
+jq -e '.summary.root_fragment == false and .summary.branches == 1 and .summary.fragment_sites == 0
     and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])
     and any(.slots[]; .kind == "selector" and (.source | startswith("notepad.gleam:137:")))' \
     "$work/notepad.json" >/dev/null
