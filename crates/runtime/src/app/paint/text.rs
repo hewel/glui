@@ -9,9 +9,10 @@ use std::{
 use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
 use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
 use parley::{
-    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontStyle, FontWeight,
-    Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem, Selection,
-    StyleProperty,
+    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontFamilyName,
+    FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem,
+    Selection, StyleProperty,
+    fontique::{Attributes, QueryFamily, QueryStatus},
 };
 use peniko::{Blob, Color, Fill};
 use taffy::prelude::{AvailableSpace, Size};
@@ -102,6 +103,7 @@ fn decode_spans(
 pub(super) struct Shaper {
     pub(super) profile: crate::app::FrameProfile,
     fonts: FontContext,
+    ascii_families: super::FastMap<(u32, bool), Option<Box<str>>>,
     #[cfg(target_os = "linux")]
     latin_fallback_cached: bool,
     faces: HashMap<String, Option<usize>>,
@@ -110,6 +112,40 @@ pub(super) struct Shaper {
     scratch: String,
     boundaries: Vec<usize>,
     labels: LabelCache,
+}
+
+const DEFAULT_STACK: &str = "Inter, system-ui, sans-serif";
+const ASCII_FAMILY_LIMIT: usize = 64;
+
+fn ascii_family(fonts: &mut FontContext, attrs: Attributes) -> Option<Box<str>> {
+    // Fontique expands generics in collection order. Script and locale only
+    // affect fallbacks, which follow all explicit and generic families.
+    let mut query = fonts.collection.query(&mut fonts.source_cache);
+    query.set_families(
+        FontFamilyName::parse_css_list(DEFAULT_STACK).map_while(|item| {
+            Some(match item.ok()? {
+                FontFamilyName::Named(std::borrow::Cow::Borrowed(name)) => QueryFamily::Named(name),
+                FontFamilyName::Named(_) => return None,
+                FontFamilyName::Generic(generic) => QueryFamily::Generic(generic),
+            })
+        }),
+    );
+    query.set_attributes(attrs);
+    let mut id = None;
+    query.matches_with(|font| {
+        // Stop even on failure: a later complete face could displace glyphs
+        // from a subset. Space also selects Parley's first font for metrics.
+        if let Some(map) = font.charmap()
+            && (' '..='~')
+                .all(|ch| font.in_unicode_range(ch) && map.map(ch).is_some_and(|glyph| glyph != 0))
+        {
+            id = Some(font.family.0);
+        }
+        QueryStatus::Stop
+    });
+    drop(query);
+    let name: Box<str> = fonts.collection.family_name(id?)?.into();
+    (fonts.collection.family_id(&name) == id).then_some(name)
 }
 
 const LABEL_LIMIT: usize = 8192;
@@ -166,6 +202,7 @@ impl LabelCache {
 impl Shaper {
     pub fn refresh_fonts(&mut self) {
         self.labels = LabelCache::default();
+        self.ascii_families.clear();
         if !self.faces.is_empty() {
             self.fonts = FontContext::default();
             #[cfg(target_os = "linux")]
@@ -198,6 +235,7 @@ impl Shaper {
                     .fonts
                     .collection
                     .register_fonts(Blob::new(bytes), Some(info));
+                self.ascii_families.clear();
                 (!faces.is_empty()).then_some(family)
             })
         } else {
@@ -316,13 +354,40 @@ impl Shaper {
                 .fallback_families(parley::fontique::Script::from_bytes(*b"Latn"));
             self.latin_fallback_cached = true;
         }
+        let family = if let Some(id) = style.font {
+            FontFamily::from(self.families[id].as_str())
+        } else if !spans.iter().any(|s| s.code || s.bold || s.italic)
+            && value.bytes().all(|b| (b' '..=b'~').contains(&b))
+        {
+            let key = (style.weight.to_bits(), style.italic);
+            if self.ascii_families.len() == ASCII_FAMILY_LIMIT
+                && !self.ascii_families.contains_key(&key)
+            {
+                self.ascii_families.clear();
+            }
+            let name = self.ascii_families.entry(key).or_insert_with(|| {
+                ascii_family(
+                    &mut self.fonts,
+                    Attributes {
+                        weight: FontWeight::new(style.weight),
+                        style: if style.italic {
+                            FontStyle::Italic
+                        } else {
+                            FontStyle::Normal
+                        },
+                        ..Default::default()
+                    },
+                )
+            });
+            name.as_deref()
+                .map_or_else(|| FontFamily::from(DEFAULT_STACK), FontFamily::named)
+        } else {
+            FontFamily::from(DEFAULT_STACK)
+        };
         let mut builder = self
             .context
             .ranged_builder(&mut self.fonts, value, scale, true);
-        let stack = style.font.map_or("Inter, system-ui, sans-serif", |id| {
-            self.families[id].as_str()
-        });
-        builder.push_default(StyleProperty::FontFamily(FontFamily::from(stack)));
+        builder.push_default(StyleProperty::FontFamily(family));
         if style.italic {
             builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
         }
@@ -1657,6 +1722,130 @@ mod tests {
         assert!(label.visible().len() > 1);
     }
 
+    fn assert_same_text(a: &Layout<Option<Color>>, b: &Layout<Option<Color>>) {
+        use anyrender::ImageRenderer;
+        use anyrender_vello_cpu::VelloCpuImageRenderer;
+        assert_eq!(measured_size(a), measured_size(b));
+        assert_eq!(a.len(), b.len());
+        for (left, right) in a.lines().zip(b.lines()) {
+            assert_eq!(left.text_range(), right.text_range());
+            assert_eq!(left.break_reason(), right.break_reason());
+            let mut items = right.items();
+            for item in left.items() {
+                let (PositionedLayoutItem::GlyphRun(x), Some(PositionedLayoutItem::GlyphRun(y))) =
+                    (item, items.next())
+                else {
+                    panic!("different runs")
+                };
+                assert_eq!(x.run().font().data.id(), y.run().font().data.id());
+                assert_eq!(x.run().font().index, y.run().font().index);
+                assert_eq!(x.run().normalized_coords(), y.run().normalized_coords());
+                assert!(x.glyphs().eq(y.glyphs()));
+                assert!(x.positioned_glyphs().eq(y.positioned_glyphs()));
+            }
+            assert!(items.next().is_none());
+        }
+        let pixels = |layout: &Layout<Option<Color>>| {
+            let mut renderer = VelloCpuImageRenderer::new(320, 256);
+            let mut pixels = Vec::new();
+            renderer.render_to_vec(
+                |target| draw_label(target, layout, Affine::IDENTITY, Color::BLACK),
+                &mut pixels,
+            );
+            pixels
+        };
+        assert!(pixels(a) == pixels(b));
+    }
+
+    #[test]
+    fn ascii_matches_full_stack() {
+        let mut shaper = Shaper::default();
+        let full = shaper.font(DEFAULT_STACK);
+        let text = "  fi fl ffi !?.,:; ()[] / 0123456789   ~ ";
+        for weight in [400., 500., 600., 700.] {
+            for italic in [false, true] {
+                for scale in [1., 1.25, 1.5, 2.] {
+                    let style = TextStyle {
+                        weight,
+                        italic,
+                        tabular_nums: true,
+                        locale: Some(parley::Language::parse("en").unwrap()),
+                        ..Default::default()
+                    };
+                    let mut a = Layout::default();
+                    let mut b = Layout::default();
+                    shaper.shape(&mut a, text, style, scale, None, &[]);
+                    shaper.shape(
+                        &mut b,
+                        text,
+                        TextStyle {
+                            font: full,
+                            ..style
+                        },
+                        scale,
+                        None,
+                        &[],
+                    );
+                    a.break_all_lines(Some(260.));
+                    b.break_all_lines(Some(260.));
+                    assert_same_text(&a, &b);
+                }
+            }
+        }
+        assert!(shaper.ascii_families.values().any(Option::is_some));
+    }
+
+    #[test]
+    fn ascii_bypasses_and_subset_fallback() {
+        use parley::fontique::{Collection, CollectionOptions, GenericFamily};
+        let mut shaper = Shaper::default();
+        let mut layout = Layout::default();
+        let style = TextStyle::default();
+        for value in [
+            "中文", "café", "e\u{301}", "🚀", "שלום", "a\tb", "a\nb", "\0", "\x7f",
+        ] {
+            shaper.shape(&mut layout, value, style, 1., None, &[]);
+        }
+        for flag in 0..3 {
+            let span = Span {
+                range: 0..1,
+                bold: flag == 0,
+                italic: flag == 1,
+                code: flag == 2,
+                ..Default::default()
+            };
+            shaper.shape(&mut layout, "Ab", style, 1., None, &[span]);
+        }
+        let full = shaper.font(DEFAULT_STACK);
+        shaper.shape(
+            &mut layout,
+            "ASCII",
+            TextStyle {
+                font: full,
+                ..style
+            },
+            1.,
+            None,
+            &[],
+        );
+        assert!(shaper.ascii_families.is_empty());
+
+        let mut collection = Collection::new(CollectionOptions {
+            system_fonts: false,
+            ..Default::default()
+        });
+        let bytes = include_bytes!("../../../../../examples/priv/assets/glui-grid.ttf");
+        let faces = collection.register_fonts(Blob::new(std::sync::Arc::new(bytes.to_vec())), None);
+        collection.set_generic_families(GenericFamily::SystemUi, std::iter::once(faces[0].0));
+        shaper.fonts.collection = collection;
+        for value in ["COAST", "COAST ~"] {
+            shaper.shape(&mut layout, value, style, 1., None, &[]);
+            assert!(shaper.ascii_families[&(style.weight.to_bits(), false)].is_none());
+        }
+        shaper.refresh_fonts();
+        assert!(shaper.ascii_families.is_empty());
+    }
+
     #[test]
     fn explicitly_selected_bundled_font_supplies_the_glyphs() {
         let bytes = include_bytes!(concat!(
@@ -1665,6 +1854,15 @@ mod tests {
         ));
         crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
         let mut shaper = Shaper::default();
+        shaper.shape(
+            &mut Layout::default(),
+            "ASCII",
+            TextStyle::default(),
+            1.,
+            None,
+            &[],
+        );
+        assert!(!shaper.ascii_families.is_empty());
         let style = TextStyle {
             font: shaper.font("asset:test-grid.ttf"),
             locale: Some(parley::Language::parse("en").unwrap()),
@@ -1672,6 +1870,7 @@ mod tests {
         };
         let mut layout = Layout::default();
         shaper.shape(&mut layout, "COAST / 046", style, 1.0, None, &[]);
+        assert!(shaper.ascii_families.is_empty());
         layout.break_all_lines(None);
         let run = layout.lines().flat_map(|line| line.runs()).next().unwrap();
         assert_eq!(run.font().data.data(), bytes);
