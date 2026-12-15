@@ -13,7 +13,7 @@ use taffy::{
 use super::text::LabelSource;
 use super::{Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText, focusable};
 use crate::app::style::{InheritedKey, Overflow, Resolved, TextWrap};
-use crate::app::{FastMap, Stage};
+use crate::app::{FastMap, MAX_NODES, Stage};
 
 mod anchor;
 pub(super) use anchor::Anchors;
@@ -143,6 +143,11 @@ struct LayoutPass {
     geometry_changed: bool,
 }
 
+pub(super) fn taffy_target_capacity(live: usize) -> usize {
+    // SlotMap reserves its sentinel separately.
+    live.saturating_add(live.div_ceil(16)).clamp(16, MAX_NODES)
+}
+
 impl Painter {
     fn sync_tree(&mut self, scene: &Scene) -> bool {
         let _sync = self.profile().enter(Stage::TreeSync);
@@ -160,11 +165,20 @@ impl Painter {
         let kept = old_len - removed;
         let inserted = final_len - kept;
         let bulk = removed >= 512 && removed > 4 * kept;
-        if removed != 0 {
-            let _teardown = self.profile().enter(Stage::TreeTeardown);
-            if bulk {
+        let grow = final_len > self.tree_capacity
+            && (old_len == 0 || bulk || (final_len >= 512 && 4 * kept < final_len));
+        let rebuild = bulk || (grow && old_len != 0);
+        if grow || removed != 0 {
+            let _teardown = (old_len != 0).then(|| self.profile().enter(Stage::TreeTeardown));
+            if grow {
+                self.tree_capacity = taffy_target_capacity(final_len);
+                self.tree = super::TaffyTree::with_capacity(self.tree_capacity);
+            } else if bulk {
+                self.tree.clear();
+            }
+            if rebuild {
                 self.rebuild_survivors(scene, kept);
-            } else {
+            } else if removed != 0 {
                 self.remove_obsolete();
             }
         }
@@ -225,6 +239,7 @@ impl Painter {
         }
         debug_assert_eq!(self.nodes.len(), final_len);
         debug_assert_eq!(self.tree.total_node_count(), final_len);
+        self.tree_capacity = self.tree_capacity.max(final_len);
         self.profile().count(|c| {
             c.sync_live_before = old_len as u64;
             c.sync_removed = removed as u64;
@@ -235,7 +250,7 @@ impl Painter {
             c.sync_cap_before = cap_before as u64;
             c.sync_cap_after_remove = cap_after_remove as u64;
             c.sync_cap_after_insert = self.nodes.capacity() as u64;
-            c.sync_taffy_rebuilt += u64::from(bulk);
+            c.sync_taffy_rebuilt += u64::from(rebuild);
             c.nodes_removed += removed as u64;
             c.sync_taffy_len = self.tree.total_node_count() as u64;
         });
@@ -243,7 +258,7 @@ impl Painter {
         // Teardown may already have detached a surviving parent's last child.
         let mut changed =
             removed != 0 || self.order.first().copied() != scene.nodes.first().map(|node| node.id);
-        if !bulk {
+        if !rebuild {
             changed |= self.detach_changed_children();
         }
         self.order.clear();
@@ -276,7 +291,6 @@ impl Painter {
                 survivors.push((id, item));
             }
         }
-        self.tree.clear();
         self.constrained.clear();
         self.responsive.clear();
         for (id, mut item) in survivors {

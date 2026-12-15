@@ -208,6 +208,8 @@ pub(super) struct DragGhost {
 pub(crate) struct Painter {
     shaper: Shaper,
     tree: TaffyTree<NodeId>,
+    // Guaranteed capacity: Taffy doesn't expose spare slots after incremental growth.
+    tree_capacity: usize,
     nodes: FastMap<NodeId, PaintedNode>,
     obsolete: Vec<NodeId>,
     #[cfg(test)]
@@ -252,7 +254,8 @@ impl Default for Painter {
     fn default() -> Self {
         Self {
             shaper: Shaper::default(),
-            tree: TaffyTree::new(),
+            tree: TaffyTree::with_capacity(0),
+            tree_capacity: 0,
             nodes: FastMap::default(),
             obsolete: Vec::new(),
             #[cfg(test)]

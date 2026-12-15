@@ -34,7 +34,7 @@ fn m0_type_sizes() {
             size_of::<Layout<Option<Color>>>(),
             520,
         ),
-        ("taffy::Style", size_of::<taffy::Style>(), 560),
+        ("taffy::Style", size_of::<taffy::Style>(), 552),
         ("taffy::Layout", size_of::<taffy::Layout>(), 92),
         ("taffy::NodeId", size_of::<TaffyId>(), 8),
         ("TaffyTree<NodeId>", size_of::<TaffyTree<NodeId>>(), 136),
@@ -104,9 +104,72 @@ fn sync_and_compare(
 }
 
 #[test]
+fn taffy_target_capacity_bounds() {
+    use crate::app::MAX_NODES;
+    use layout::taffy_target_capacity;
+
+    assert_eq!(taffy_target_capacity(0), 16);
+    assert_eq!(taffy_target_capacity(1), 16);
+    assert_eq!(taffy_target_capacity(16), 17);
+    assert_eq!(taffy_target_capacity(17), 19);
+    assert_eq!(taffy_target_capacity(10_221), 10_860);
+    assert_eq!(taffy_target_capacity(MAX_NODES), MAX_NODES);
+}
+
+#[test]
+fn large_growth_relinks_survivors_and_preserves_layout() {
+    let mut grid = node(2, Kind::Column, Some(0), &[("layout", 3), ("height", 48)]);
+    grid.attrs.extra_mut().direction = "rtl".into();
+    let mut trigger = node(3, Kind::Column, Some(1), &[("span", 2), ("layout", 65)]);
+    trigger.attrs.id = "trigger".into();
+    let mut popup = node(7, Kind::Button, Some(0), &[("width", 20), ("height", 10)]);
+    let mut budget =
+        crate::app::budget::Budget::new(1, crate::app::budget::retained_bytes(&popup)).unwrap();
+    popup
+        .attrs
+        .set(
+            "anchor",
+            "bottom,start,4,8,true,true,id:trigger",
+            &mut budget,
+        )
+        .unwrap();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[("start", 0), ("cross", 4)]),
+            grid,
+            trigger,
+            node(4, Kind::Column, Some(2), &[]),
+            node(5, Kind::Column, Some(2), &[]),
+            node(6, Kind::Column, Some(1), &[]),
+            popup,
+        ],
+        ..Default::default()
+    };
+    let mut painter = Painter::default();
+    sync_and_compare(&mut painter, &mut scene);
+    let popup = painter.rect(7).unwrap();
+    scene
+        .nodes
+        .extend((8..=1024).map(|id| node(id, Kind::Column, Some(0), &[("height", 12)])));
+    let c = sync_and_compare(&mut painter, &mut scene);
+    assert_eq!((c.sync_reused, c.sync_taffy_rebuilt), (7, 1));
+    assert_eq!(painter.tree_capacity, 1088);
+    assert_eq!(painter.rect(7).unwrap(), popup);
+    assert_eq!(painter.rect(4).unwrap(), painter.rect(5).unwrap());
+    let span = painter.rect(3).unwrap();
+    assert_eq!(span.width(), 200.);
+    assert_eq!(span.x0, painter.rect(6).unwrap().x1);
+    assert!(painter.nodes[&1].scroll_max.y > 0.);
+    painter.prepare(&scene, (360, 180), 1.);
+    painter.assert_fresh(&scene, (360, 180), 1.);
+    assert_eq!(painter.nodes[&3].rect.width(), 240.);
+}
+
+#[test]
 fn same_size_disjoint_replacement_never_materializes_union() {
     let mut painter = Painter::default();
     sync_and_compare(&mut painter, &mut flat_scene(1, 10_000));
+    assert!((10_000..=11_000).contains(&painter.tree_capacity));
     let cap = painter.nodes.capacity();
     let c = sync_and_compare(&mut painter, &mut flat_scene(10_001, 10_000));
     assert_eq!((c.sync_reused, c.sync_peak_union), (0, 20_000));
@@ -197,10 +260,13 @@ fn repeated_hide_restore_reuses_capacity() {
     let mut hidden = flat_scene(1, 1);
     sync_and_compare(&mut painter, &mut full);
     let cap = painter.nodes.capacity();
+    let tree_cap = painter.tree_capacity;
     for _ in 0..4 {
         for scene in [&mut hidden, &mut full] {
             let c = sync_and_compare(&mut painter, scene);
             assert_eq!(c.sync_peak_live, 1_001);
+            assert_eq!(painter.tree_capacity, tree_cap);
+            assert_eq!(c.sync_taffy_rebuilt, u64::from(scene.nodes.len() == 1));
             assert_eq!(painter.nodes.capacity(), cap);
         }
     }
