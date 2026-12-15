@@ -575,6 +575,28 @@ impl Reconciler<'_> {
         let mut items = pair.fields[0].list_iter()?;
         let mut keys = pair.fields[1].list_iter()?;
         let mut rows = KeyedRows::new(index, previous);
+        let count = items.len().min(keys.len()).min(super::MAX_NODES);
+        rows.keys.reserve(count);
+        // An empty old column cannot retain any ranges. Reserve only the
+        // unconditional sites; arms and fragment bodies have variable size.
+        if count != 0
+            && !previous.is_some_and(|p| self.nodes.get(p + 1).is_some_and(|n| n.parent == Some(p)))
+        {
+            let fixed = bindings.template.subs[row]
+                .sites
+                .iter()
+                .filter(|site| {
+                    matches!(
+                        site.content,
+                        glui_bytecode::Content::Element { .. }
+                            | glui_bytecode::Content::Keyed { .. }
+                    )
+                })
+                .count();
+            self.plan
+                .placed
+                .reserve((count * fixed).min(super::MAX_NODES - self.plan.len));
+        }
         let dirty = bindings.deps.rows.templates[&row].captures_dirty;
         loop {
             let (item, key) = match (items.next(), keys.next()) {

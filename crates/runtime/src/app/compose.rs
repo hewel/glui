@@ -10,7 +10,7 @@ use super::{
     Style, Target,
     budget::Budget,
     paint,
-    style::{StyleLayer, apply_styles},
+    style::{StyleLayer, apply_row_styles, apply_styles},
 };
 
 /// A candidate has no scene identity until all modifiers and bindings are valid.
@@ -49,7 +49,10 @@ pub(super) struct Composer<'a> {
     attrs: Attributes,
     click: Option<Value>,
     base: Option<StyleLayer<'a>>,
+    // The common mixed literal is a base, a dynamic run and a static suffix.
+    inline: [Option<StyleLayer<'a>>; 2],
     layers: Vec<StyleLayer<'a>>,
+    local: bool,
 }
 
 pub(super) enum Body<'a> {
@@ -217,6 +220,7 @@ impl<'b> Bindings<'b> {
             composer.on_click(message)?;
         }
         let style = template.styles.get(*style).context("invalid style index")?;
+        composer.local = self.deps.rows.local(site.sub);
         composer.style(StyleLayer::Static(style));
         self.modifiers(site, &mut composer, budget)?;
         composer.finish(
@@ -323,6 +327,10 @@ impl<'a> Composer<'a> {
     pub fn style(&mut self, layer: StyleLayer<'a>) {
         if self.base.is_none() {
             self.base = Some(layer);
+        } else if self.layers.is_empty()
+            && let Some(next) = self.inline.iter_mut().find(|s| s.is_none())
+        {
+            *next = Some(layer);
         } else {
             self.layers.push(layer);
         }
@@ -348,7 +356,12 @@ impl<'a> Composer<'a> {
                 || self.attrs.disabled,
             "button requires a click handler"
         );
-        let style = apply_styles(self.base.into_iter().chain(self.layers), budget)?;
+        let transient = self.local && self.inline[0].is_some();
+        let outer = self.inline.into_iter().flatten().chain(self.layers);
+        let style = match self.base {
+            Some(StyleLayer::Static(base)) if transient => apply_row_styles(base, outer, budget)?,
+            base => apply_styles(base.into_iter().chain(outer), budget)?,
+        };
         let (text, placeholder, input, submit) = match body {
             Body::Element {
                 text,

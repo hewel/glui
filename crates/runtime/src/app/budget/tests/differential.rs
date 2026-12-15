@@ -557,6 +557,28 @@ fn compiled_view_random() -> Result<()> {
 
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_order_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("order_rows", &dir)?;
+    let trace = apps[0].attach_trace()?;
+    click(&mut apps, "move")?;
+    let turn: Json = serde_json::from_str(&std::fs::read_to_string(trace.path())?)?;
+    assert_eq!(turn["rows_reused"], 2);
+    assert_eq!(turn["rows_created"], 0);
+    assert_eq!(turn["row_slots_executed"], 0);
+    reject(&mut apps, "fail", "avatar")?;
+    click(&mut apps, "hide")?;
+    click(&mut apps, "restore")?;
+    for app in &mut apps {
+        let row = app.scene.nodes.iter().find(|n| n.render.is_some()).unwrap();
+        app.dispatch(row.id, "click", "")?;
+        assert!(matches!(app.model.field(1)?, Value::Bool(true)));
+    }
+    parity(&mut apps)
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_keyed_order() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("keyed_order", &dir)?;

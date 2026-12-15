@@ -167,6 +167,11 @@ jq -e '.summary.branches == 2 and .summary.subtemplates == 6
     and .branches[0].params == [2,0,0] and .branches[0].arms == [1,4,5]
     and .slots[0].reads == [0,1,4] and .slots[1].reads == [2]
     and .slots[4].reads == [3]' "$work/branches-template/report.json" >/dev/null
+pair order_rows scripts/differential/order_rows.gleam
+jq -e '.keyed[0].row as $row | .keyed[0].row_fallback_reasons == []
+    and .keyed[0].external_model_reads == []
+    and ([.slots[] | select(.owner == $row and .kind == "style")] | length) == 5' \
+    "$work/order_rows-template/report.json" >/dev/null
 pair keyed_order scripts/differential/keyed_order.gleam
 jq -e '.summary.keyed_sites == 2 and .summary.whole_row_fragments == 0
     and .keyed[0].external_model_reads == [0,2] and .keyed[0].external_inputs == [0]

@@ -61,6 +61,43 @@ fn ordered_layers_and_recomposition_charge_only_retained_bytes() -> Result<()> {
 }
 
 #[test]
+fn transient_layers_match_cached_cascade_and_work_across_inline_boundary() -> Result<()> {
+    let mut base = Raw::default();
+    base.token(Default::default(), "ink", 1).unwrap();
+    let mut suffix = Raw::default();
+    suffix.legacy(Utility::Gap, 3, Default::default()).unwrap();
+    let dynamic = Value::sequence(vec![
+        Value::variant(Utility::Gap as u16, vec![Value::Int(2)])?,
+        Value::variant(
+            Utility::Token as u16,
+            vec![Value::string("ink"), Value::Int(2)],
+        )?,
+    ])?;
+    let build = |local, overflow| -> Result<_> {
+        let mut budget = Budget::new(0, 0)?;
+        let mut c = Composer::new(&mut budget)?;
+        c.local = local;
+        c.style(StyleLayer::Static(&base));
+        c.style(StyleLayer::Dynamic(&dynamic));
+        c.style(StyleLayer::Static(&suffix));
+        if overflow {
+            c.style(StyleLayer::Dynamic(&dynamic));
+        }
+        let content = c.finish(Kind::Text, true, label(""), &mut budget)?;
+        Ok((content.style, budget.bytes(), budget.remaining_style_work()))
+    };
+    for overflow in [false, true] {
+        let row = build(true, overflow)?;
+        assert_eq!(
+            row.0.resolve(None, 0, 300., false).gap_x,
+            if overflow { 2. } else { 3. }
+        );
+        assert!(row == build(false, overflow)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn fragment_charges_wrappers_utilities_and_overwritten_tokens() -> Result<()> {
     let mut view = Value::variant(ViewTag::Text as u16, vec![Value::string("a")])?;
     for color in [1, 2] {

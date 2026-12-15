@@ -169,6 +169,27 @@ pub(super) enum StyleLayer<'a> {
     Dynamic(&'a Value),
 }
 
+// Transient row lists normally die before the next row. Merge directly into
+// reusable storage rather than caching their identities and interning prefixes.
+pub(super) fn apply_row_styles<'a>(
+    base: &glui_bytecode::Style,
+    outer: impl Iterator<Item = StyleLayer<'a>>,
+    budget: &mut Budget,
+) -> Result<Style> {
+    let _decode = budget.profile.enter(Stage::StyleDecode);
+    let previous = budget.bytes();
+    budget.charge_style_work(base.declarations.len())?;
+    budget.charge_bytes(retained_text_bytes(base))?;
+    let mut scratch = SCRATCH.take();
+    scratch.declarations.clone_from(&base.declarations);
+    for layer in outer {
+        merge(&mut scratch, layer, budget)?;
+    }
+    let style = intern(Cow::Owned(scratch), &budget.profile);
+    budget.replace_bytes(budget.bytes() - previous, style.text_bytes())?;
+    Ok(style)
+}
+
 pub(super) fn apply_styles<'a>(
     layers: impl IntoIterator<Item = StyleLayer<'a>>,
     budget: &mut Budget,

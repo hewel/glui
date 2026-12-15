@@ -92,6 +92,7 @@ pub(super) struct ScopedSlot<'a> {
 
 pub(super) enum Output<'a> {
     KeyedList { key: &'a Expr, int_key: bool },
+    StyleRun(&'a [Expr]),
     Select(Vec<Vec<&'a str>>),
     Value,
     Projection(&'a TypedPattern, &'a str),
@@ -950,6 +951,8 @@ enum Layer<'a> {
     // The RHS ends before any modifiers at the use site.
     Finish(usize),
     Style(usize, &'a Expr),
+    StaticStyle(Style),
+    StyleRun(usize, &'a [Expr]),
     Click(usize, &'a Expr),
     Attribute(String, String),
     Fixed(usize, String, &'a Expr, Output<'a>),
@@ -1241,13 +1244,20 @@ impl<'m, 'a> View<'m, 'a> {
 
     fn output_slot(&mut self, scope: usize, expr: &'a Expr, output: Output<'a>) -> ScopedSlot<'a> {
         let extra = match output {
-            Output::Value | Output::Projection(..) | Output::Flag | Output::Select(_) => {
-                [None, None]
-            }
+            Output::Value
+            | Output::Projection(..)
+            | Output::Flag
+            | Output::Select(_)
+            | Output::StyleRun(_) => [None, None],
             Output::Attribute(value) | Output::KeyedList { key: value, .. } => [Some(value), None],
             Output::Handler(capture, callback) => [Some(capture), Some(callback)],
         };
-        let expressions = std::iter::once(expr).chain(extra.into_iter().flatten());
+        let expressions = match output {
+            Output::StyleRun(items) => items,
+            _ => std::slice::from_ref(expr),
+        }
+        .iter()
+        .chain(extra.into_iter().flatten());
         let mut frames = Vec::new();
         let mut inputs = Vec::new();
         if scope != 0 || !self.scopes[scope].bindings.is_empty() {
@@ -2375,7 +2385,8 @@ impl<'m, 'a> View<'m, 'a> {
             self.subs[self.owner].sites[index].part,
             Part::Element { .. }
         );
-        for layer in layers.modifiers.into_iter().rev() {
+        let mut layers = layers.modifiers;
+        while let Some(layer) = layers.pop() {
             match layer {
                 Layer::Finish(i) => {
                     // Peeling a chain encounters the last let first. Commit in
@@ -2395,29 +2406,43 @@ impl<'m, 'a> View<'m, 'a> {
                         && apply_styles(&mut layer, StyleRule::default(), &value, &mut 4096)
                             .map_err(|e| (expr.location(), e))?
                     {
-                        let target = if !dynamic_style {
-                            &mut base_style
-                        } else if let Some(Modifier::Style(StyleSource::Static(i))) =
-                            modifiers.last()
-                        {
-                            &mut outer_styles[*i]
-                        } else {
-                            modifiers
-                                .push(Modifier::Style(StyleSource::Static(outer_styles.len())));
-                            outer_styles.push(layer);
-                            continue;
-                        };
-                        if target.declarations.is_empty() {
-                            *target = layer;
-                        } else {
-                            for d in layer.declarations {
-                                target.push(d.rule, d.value);
-                            }
-                        }
+                        layers.push(Layer::StaticStyle(layer));
+                    } else if let Expr::List {
+                        elements,
+                        tail: None,
+                        ..
+                    } = expr
+                        && self.scopes[frame].split_styles(frame, elements, &mut layers)
+                    {
+                        continue;
                     } else {
                         let id = self.bind(index, frame, expr, TaskKind::Style);
                         modifiers.push(Modifier::Style(StyleSource::Dynamic(id)));
                         dynamic_style = true;
+                    }
+                }
+                Layer::StyleRun(frame, items) => {
+                    let slot = self.output_slot(frame, &items[0], Output::StyleRun(items));
+                    let id = self.schedule(index, slot, TaskKind::Style);
+                    modifiers.push(Modifier::Style(StyleSource::Dynamic(id)));
+                    dynamic_style = true;
+                }
+                Layer::StaticStyle(layer) => {
+                    let target = if !dynamic_style {
+                        &mut base_style
+                    } else if let Some(Modifier::Style(StyleSource::Static(i))) = modifiers.last() {
+                        &mut outer_styles[*i]
+                    } else {
+                        modifiers.push(Modifier::Style(StyleSource::Static(outer_styles.len())));
+                        outer_styles.push(layer);
+                        continue;
+                    };
+                    if target.declarations.is_empty() {
+                        *target = layer;
+                    } else {
+                        for d in layer.declarations {
+                            target.push(d.rule, d.value);
+                        }
                     }
                 }
                 Layer::Click(frame, message) => {
@@ -2765,6 +2790,43 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         }
     }
 
+    // Only literal lists have known boundaries. Leave failed folds (including
+    // invalid utilities) in the VM so earlier expressions can still trap first.
+    fn split_styles(&self, frame: usize, items: &'a [Expr], layers: &mut Vec<Layer<'a>>) -> bool {
+        let start = layers.len();
+        let mut dynamic = 0;
+        let mut fuel = 4096;
+        let mut work = 4096;
+        for (i, item) in items.iter().enumerate() {
+            let Some(value) = self.expr(item, &[], Depth(64), &mut fuel) else {
+                continue;
+            };
+            if dynamic < i {
+                layers.push(Layer::StyleRun(frame, &items[dynamic..i]));
+            }
+            if i == 0 || dynamic < i {
+                layers.push(Layer::StaticStyle(Style::default()));
+            }
+            let Some(Layer::StaticStyle(style)) = layers.last_mut() else {
+                unreachable!()
+            };
+            if apply_items(style, StyleRule::default(), &[value], &mut work) != Ok(true) {
+                layers.truncate(start);
+                return false;
+            }
+            dynamic = i + 1;
+        }
+        if dynamic == 0 {
+            return false;
+        }
+        if dynamic < items.len() {
+            layers.push(Layer::StyleRun(frame, &items[dynamic..]));
+        }
+        // apply_layers pops its stack in strict source order.
+        layers[start..].reverse();
+        true
+    }
+
     fn evaluate(&self, expr: &Expr) -> Option<Static> {
         self.expr(expr, &[], Depth(64), &mut 4096)
     }
@@ -3100,11 +3162,20 @@ fn apply_styles(
     value: &Static,
     remaining: &mut usize,
 ) -> Result<bool, &'static str> {
-    use Static::{Int, List, Text};
-    let List(items) = value else {
+    let Static::List(items) = value else {
         return Ok(false);
     };
-    for item in items.iter() {
+    apply_items(style, rule, items, remaining)
+}
+
+fn apply_items(
+    style: &mut Style,
+    rule: StyleRule,
+    items: &[Static],
+    remaining: &mut usize,
+) -> Result<bool, &'static str> {
+    use Static::{Int, Text};
+    for item in items {
         let Some(next) = remaining.checked_sub(1) else {
             return Ok(false);
         };

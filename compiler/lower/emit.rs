@@ -141,6 +141,10 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let span = slot.expr.location();
                 let (tag, fields) = match &slot.output {
                     Output::Value => return self.return_expr(slot.expr),
+                    Output::StyleRun(items) => {
+                        let list = self.list(items, None, span)?;
+                        return self.return_value(Operand::Register(list), span);
+                    }
                     Output::KeyedList { key, int_key } => {
                         let items = self.read(slot.expr)?;
                         let keys = self.keys(items, key, *int_key)?;
@@ -443,6 +447,15 @@ impl<'w, 'a> Emitter<'w, 'a> {
         })
     }
 
+    fn list(&mut self, items: &'a [Expr], tail: Option<&'a Expr>, span: SrcSpan) -> Result<Reg> {
+        let items = items
+            .iter()
+            .map(|e| self.read(e))
+            .collect::<Result<Vec<_>>>()?;
+        let tail = tail.map(|expr| self.read(expr)).transpose()?;
+        self.emit(span, |dst| Op::List(dst, items, tail))
+    }
+
     fn expr(&mut self, expr: &'a Expr) -> Result<Operand> {
         let span = expr.location();
         let reg = match expr {
@@ -495,14 +508,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
                     .collect::<Result<Vec<_>>>()?;
                 self.emit(span, |dst| Op::MakeVariant(dst, 0, fields))?
             }
-            Expr::List { elements, tail, .. } => {
-                let elements = elements
-                    .iter()
-                    .map(|expr| self.read(expr))
-                    .collect::<Result<Vec<_>>>()?;
-                let tail = tail.as_deref().map(|expr| self.read(expr)).transpose()?;
-                self.emit(span, |dst| Op::List(dst, elements, tail))?
-            }
+            Expr::List { elements, tail, .. } => self.list(elements, tail.as_deref(), span)?,
             Expr::RecordUpdate {
                 updated_record,
                 constructor,
