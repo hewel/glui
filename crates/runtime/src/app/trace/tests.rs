@@ -55,7 +55,7 @@ fn stage(package: Package, model: Value, dir: &tempfile::TempDir) -> Result<App>
 }
 
 impl App {
-    fn attach_trace(&mut self) -> Result<tempfile::NamedTempFile> {
+    pub(in crate::app) fn attach_trace(&mut self) -> Result<tempfile::NamedTempFile> {
         let file = tempfile::NamedTempFile::new()?;
         self.slot_trace = Some(SlotTrace::new(file.as_file().try_clone()?));
         Ok(file)

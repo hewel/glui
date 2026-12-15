@@ -1,37 +1,97 @@
 use super::*;
 use crate::app::{
-    Identity, NodeId, Scene, fragment::retained_size, paint::Painter, test_seed::Seed,
+    App, Effects, FrameProfile, Identity, NodeId, Scene, fragment::retained_size, paint::Painter,
+    test_seed::Seed, window::input::Input,
 };
 use glui_bytecode::{
-    Kind,
+    Kind, Package,
     abi::{Attribute, TUPLE},
 };
-use std::collections::HashMap;
+use serde_json::Value as Json;
+use std::{collections::HashMap, path::PathBuf};
+
+fn fixture(name: &str, mode: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("GLUI_DIFFERENTIAL").unwrap()).join(format!("{name}-{mode}"))
+}
+
+fn mount(name: &str, mode: &str, dir: &tempfile::TempDir, model: Option<Value>) -> Result<App> {
+    let bytes = std::fs::read(fixture(name, mode).join("application.glui"))?;
+    let package = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+    let effects = Effects::at(&package.namespace, dir.path())?;
+    App::new(package, model, 1, effects, "test", None)
+}
+
+fn pair(name: &str, dir: &tempfile::TempDir) -> Result<[App; 2]> {
+    let mut apps = [
+        mount(name, "template", dir, None)?,
+        mount(name, "fragment", dir, None)?,
+    ];
+    parity(&mut apps)?;
+    Ok(apps)
+}
+
+// Compare parent and focus by scene position, not template site or allocated ID.
+// Handler equality covers name/phase; exercise callback captures via dispatch.
+fn parity([a, b]: &mut [App; 2]) -> Result<()> {
+    assert!(a.vm.same(&a.model, &b.model)?);
+    let focused = |app: &App| app.focused.map(|id| app.scene.index[&id]);
+    assert_eq!(focused(a), focused(b));
+    assert_eq!(resolved(&a.scene), resolved(&b.scene));
+    for (i, (x, y)) in a.scene.nodes.iter().zip(&b.scene.nodes).enumerate() {
+        assert_eq!(
+            (x.parent, x.kind, &x.text, &x.placeholder),
+            (y.parent, y.kind, &y.text, &y.placeholder),
+            "node {i}"
+        );
+        assert!(x.attrs == y.attrs, "attributes at {i}: {}", x.text);
+        assert_eq!(x.input.is_some(), y.input.is_some());
+        match (&x.click, &y.click) {
+            (Some(left), Some(right)) => assert!(a.vm.same(left, right)?, "message at {i}"),
+            (None, None) => (),
+            _ => panic!("click mismatch at {i}"),
+        }
+    }
+    Ok(())
+}
+
+fn button(app: &App, label: &str) -> NodeId {
+    app.scene
+        .nodes
+        .iter()
+        .find(|n| n.kind == Kind::Button && n.text == label)
+        .unwrap()
+        .id
+}
+
+fn click(apps: &mut [App; 2], label: &str) -> Result<()> {
+    for app in &mut *apps {
+        app.activate(button(app, label))?;
+    }
+    parity(apps)
+}
+
+fn reject(apps: &mut [App; 2], label: &str, reason: &str) -> Result<()> {
+    for i in 0..2 {
+        let app = &mut apps[i];
+        let ids = app.scene.index.clone();
+        let prior = app.model.clone();
+        let error = app.activate(button(app, label)).unwrap_err();
+        assert_eq!(error.root_cause().to_string(), reason, "{label}: {error:#}");
+        assert!(app.vm.same(&prior, &app.model)?);
+        assert_eq!(app.scene.index, ids);
+        // Compare immediately, while the other scene is still untouched.
+        parity(apps)?;
+    }
+    Ok(())
+}
 
 // The compiler gate supplies two real packages from the same source. Compare
 // data, not VM-local function indices or slot-specific error contexts.
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_semantics() -> Result<()> {
-    use crate::app::{App, Effects};
-    use glui_bytecode::Package;
-
     let dir = tempfile::tempdir()?;
-    let root = std::path::PathBuf::from(std::env::var_os("GLUI_DIFFERENTIAL").unwrap());
-    let mount = |mode: &str, model| {
-        let bytes = std::fs::read(root.join(format!("semantics-{mode}/application.glui")))?;
-        let package = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
-        let effects = Effects::at(&package.namespace, dir.path())?;
-        App::new(package, model, 1, effects, "test", None)
-    };
-    let scene = |app: &App| {
-        app.scene
-            .nodes
-            .iter()
-            .map(|n| (n.id, n.parent, n.kind, n.text.clone()))
-            .collect::<Vec<_>>()
-    };
-    let mut apps = [mount("template", None)?, mount("fragment", None)?];
+    let mut apps = pair("semantics", &dir)?;
     let control = |app: &App, kind, label: &str, index| {
         app.scene
             .nodes
@@ -46,44 +106,44 @@ fn compiled_view_semantics() -> Result<()> {
         let msg = app.scene.node(both).unwrap().click.clone().unwrap();
         app.vm.begin();
         let bad = app.vm.call(app.vm.program().update, &[&app.model, &msg])?;
-        let error = mount(mode, Some(bad)).err().expect("mount must trap");
+        let error = mount("semantics", mode, &dir, Some(bad))
+            .err()
+            .expect("mount must trap");
         assert_eq!(error.root_cause().to_string(), "change failed");
-
-        for (label, reason) in [
-            ("both", "change failed"),
-            ("submit", "submit failed"),
-            ("overflow", "integer multiplication overflow"),
-            ("assert", "let assert pattern did not match"),
-            ("unused", "unexpected evaluation"),
-        ] {
-            let prior = app.model.clone();
-            let visible = scene(app);
-            let id = control(app, Kind::Button, label, 0);
-            let error = app.activate(id).unwrap_err();
-            assert_eq!(error.root_cause().to_string(), reason, "{mode}: {error:#}");
-            assert!(app.vm.same(&prior, &app.model)?);
-            assert_eq!(scene(app), visible);
-            let select = control(app, Kind::Button, "Select", 0);
-            app.activate(select)?;
-            assert_eq!(app.model.field(2)?.text()?, "click:A");
-            assert_eq!(app.scene.nodes[1].text, "click:A");
-        }
+    }
+    for (label, reason) in [
+        ("both", "change failed"),
+        ("submit", "submit failed"),
+        ("overflow", "integer multiplication overflow"),
+        ("assert", "let assert pattern did not match"),
+        ("unused", "unexpected evaluation"),
+    ] {
+        reject(&mut apps, label, reason)?;
+        click(&mut apps, "Select")?;
+        assert_eq!(apps[0].model.field(2)?.text()?, "click:A");
+        assert_eq!(apps[0].scene.nodes[1].text, "click:A");
     }
 
-    let buttons = [0, 1].map(|i| control(&apps[0], Kind::Button, "Select", i));
-    let inputs = [0, 1].map(|i| control(&apps[0], Kind::Input, "Select", i));
-    let replace = control(&apps[0], Kind::Button, "replace", 0);
-    for (id, edit, expected) in [
-        (replace, None, "click:A"),
-        (buttons[0], None, "click:C"),
-        (buttons[1], None, "click:B"),
-        (inputs[0], Some("one"), "input:C:one"),
-        (inputs[1], Some("two"), "input:B:two"),
-        (inputs[0], None, "submit:C"),
-        (inputs[1], None, "submit:B"),
+    let controls = apps.each_ref().map(|app| {
+        [
+            button(app, "replace"),
+            control(app, Kind::Button, "Select", 0),
+            control(app, Kind::Button, "Select", 1),
+            control(app, Kind::Input, "Select", 0),
+            control(app, Kind::Input, "Select", 1),
+        ]
+    });
+    for (index, edit, expected) in [
+        (0, None, "click:A"),
+        (1, None, "click:C"),
+        (2, None, "click:B"),
+        (3, Some("one"), "input:C:one"),
+        (4, Some("two"), "input:B:two"),
+        (3, None, "submit:C"),
+        (4, None, "submit:B"),
     ] {
-        let [template, fragment] = &mut apps;
-        for app in [&mut *template, &mut *fragment] {
+        for (app, ids) in apps.iter_mut().zip(&controls) {
+            let id = ids[index];
             if let Some(text) = edit {
                 app.input(id, text.to_owned().into())?;
                 assert_eq!(app.scene.node(id).unwrap().text, text);
@@ -93,8 +153,290 @@ fn compiled_view_semantics() -> Result<()> {
             assert_eq!(app.scene.nodes[1].text, expected);
             assert_eq!(app.model.field(2)?.text()?, expected);
         }
-        assert!(template.vm.same(&template.model, &fragment.model)?);
-        assert_eq!(scene(template), scene(fragment));
+        parity(&mut apps)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_modifiers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("modifiers", &dir)?;
+    let mut inputs = [Input::headless(), Input::headless()];
+    let editors = apps.each_ref().map(|app| {
+        app.scene
+            .nodes
+            .iter()
+            .find(|n| n.kind == Kind::Input)
+            .unwrap()
+            .id
+    });
+    for ((app, input), id) in apps.iter_mut().zip(&mut inputs).zip(editors) {
+        input.focus_headless(app, Some(id))?;
+        input.fill(app, id, "edited")?;
+        input.press(app, "Shift+ArrowLeft")?;
+    }
+    parity(&mut apps)?;
+    for dark in [false, true, false] {
+        for ((app, input), id) in apps.iter_mut().zip(&mut inputs).zip(editors) {
+            input.settle_headless(app)?;
+            assert_eq!(app.focused, Some(id));
+            assert_eq!(input.selection(app, id), Some((6, 5)));
+            let editor = app.scene.node(id).unwrap();
+            assert_eq!(editor.text, "edited");
+            let styles = resolved(&app.scene);
+            let container = &styles[editor.parent.unwrap()];
+            assert_eq!(container.gap_x, if dark { 7. } else { 3. });
+            assert_eq!(container.opacity, Some(0.8));
+            let attrs = |text: &str| {
+                &app.scene
+                    .nodes
+                    .iter()
+                    .find(|n| n.text == text)
+                    .unwrap()
+                    .attrs
+            };
+            assert_eq!(attrs("outer").label, "edited");
+            assert_eq!(attrs("inner").label, "last");
+            assert_eq!(
+                (attrs("flag").disabled, attrs("flag").selected),
+                (!dark, dark)
+            );
+        }
+        for (name, stopped, log) in [
+            (
+                "click",
+                dark,
+                if dark { "<Cselected" } else { "<CdisabledB>" },
+            ),
+            (
+                "pointer_down",
+                false,
+                if dark {
+                    "<CselectedP:selected"
+                } else {
+                    "<CdisabledB>P:disabled"
+                },
+            ),
+        ] {
+            for app in &mut apps {
+                assert_eq!(app.dispatch(button(app, "target"), name, ":")?, stopped);
+                assert_eq!(app.model.field(2)?.text()?, log);
+            }
+            parity(&mut apps)?;
+        }
+        reject(
+            &mut apps,
+            "invalid",
+            "invalid a11y_live: expected off, polite, or assertive",
+        )?;
+        click(&mut apps, "toggle")?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_strict() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("strict", &dir)?;
+    click(&mut apps, "rename")?;
+    for (label, reason, total) in [
+        ("unused", "unused let", 14),
+        ("both", "child panic", 21),
+        ("parent", "parent style", 28),
+        ("args", "first argument", 35),
+    ] {
+        let nodes = &apps[0].scene.nodes;
+        assert_eq!(nodes[1].text, "after");
+        assert_eq!(nodes[2].text, format!("left:{total}"));
+        assert_eq!(nodes[3].text, format!("right:{total}"));
+        reject(&mut apps, label, reason)?;
+        click(&mut apps, "buy")?;
+        assert_eq!(apps[0].scene.nodes[2].text, format!("left:{}", total + 7));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_children() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("children", &dir)?;
+    let anonymous = |app: &App| {
+        app.scene
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.text.as_str(), "prefix" | "anonymous"))
+            .map(|n| n.id)
+            .collect::<Vec<_>>()
+    };
+    let editors = |app: &App| {
+        app.scene
+            .nodes
+            .iter()
+            .filter(|n| n.kind == Kind::Input)
+            .map(|n| n.id)
+            .collect::<Vec<_>>()
+    };
+    let stable = apps.each_ref().map(anonymous);
+    let mut previous = apps.each_ref().map(editors);
+    for (label, tail) in [
+        ("one", &["a"][..]),
+        ("two", &["a", "b"]),
+        ("swap", &["a", "b"]),
+        ("one", &["a"]),
+        ("empty", &[]),
+        ("swap", &[]),
+    ] {
+        click(&mut apps, label)?;
+        for (i, app) in apps.iter().enumerate() {
+            assert_eq!(anonymous(app), stable[i]);
+            let nodes = &app.scene.nodes;
+            let prefix = nodes.iter().find(|n| n.text == "prefix").unwrap();
+            let siblings = nodes
+                .iter()
+                .filter(|n| n.parent == prefix.parent)
+                .skip(1)
+                .map(|n| n.text.as_str());
+            assert!(siblings.eq(tail.iter().copied()));
+            let next = editors(app);
+            if label == "swap" {
+                assert_eq!(next[..2], [previous[i][1], previous[i][0]]);
+                assert_ne!(next[2], previous[i][2]);
+            } else {
+                assert_eq!(next, previous[i]);
+            }
+            previous[i] = next;
+        }
+    }
+    Ok(())
+}
+
+// The semantic sequence is independent of lowering. Keep deterministic work
+// expectations separate, excluding timings and compiler-local site/slot IDs.
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_workload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("workload", &dir)?;
+    let files = [apps[0].attach_trace()?, apps[1].attach_trace()?];
+    for app in &mut apps {
+        app.painter.set_profile(FrameProfile::enabled());
+    }
+    let messages = [
+        "Frame",
+        "ToggleMenu",
+        "Filter",
+        "Search",
+        "ScrollSameFirst",
+        "ScrollNextFirst",
+        "Frame",
+        "Filter",
+        "ToggleMenu",
+    ];
+    for message in messages {
+        click(&mut apps, message)?;
+        let scene = &apps[0].scene;
+        assert!(!scene.nodes[0].attrs.decorations);
+        let has = |text: &str| scene.nodes.iter().any(|n| n.text == text);
+        let model = &apps[0].model;
+        assert_eq!(has("menu"), matches!(model.field(1)?, Value::Bool(true)));
+        assert_eq!(has("row:2"), matches!(model.field(2)?, Value::Int(0)));
+        assert!(has(&format!("search:{}", model.field(3)?.text()?)));
+        let Value::Int(angle) = model.field(0)? else {
+            unreachable!()
+        };
+        assert!(has(&format!("angle:{angle}")));
+        let Value::Int(window) = model.field(4)? else {
+            unreachable!()
+        };
+        let items = scene
+            .nodes
+            .iter()
+            .filter_map(|n| n.text.strip_prefix("item:"))
+            .collect::<Vec<_>>();
+        assert_eq!(items, if *window < 10 { ["1", "2"] } else { ["2", "3"] });
+    }
+    for (mode, file) in ["template", "fragment"].into_iter().zip(files) {
+        check_workload(mode, &messages, file)?;
+    }
+    Ok(())
+}
+
+fn check_workload(mode: &str, messages: &[&str], file: tempfile::NamedTempFile) -> Result<()> {
+    let report: Json = serde_json::from_slice(&std::fs::read(
+        fixture("workload", mode).join("report.json"),
+    )?)?;
+    let trace = std::fs::read_to_string(file.path())?;
+    assert_eq!(trace.lines().count(), messages.len());
+    println!("{mode}: {}", report["summary"]);
+    for (i, (message, line)) in messages.iter().zip(trace.lines()).enumerate() {
+        let turn: Json = serde_json::from_str(line)?;
+        assert_eq!(turn["turn"], i + 1);
+        let executed = turn["executed_slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| {
+                report["slots"][id.as_u64().unwrap() as usize]["kind"]
+                    .as_str()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let changed = turn["changed_targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|target| target.as_str().unwrap().split_once('@').unwrap().0)
+            .collect::<Vec<_>>();
+        let work = [
+            "fragment_nodes",
+            "rows_created",
+            "rows_reused",
+            "rows_removed",
+        ]
+        .map(|key| turn[key].as_u64().unwrap());
+        println!(
+            "{mode} {message}: fields={} executed={executed:?} changed={changed:?} nodes/created/reused/removed={work:?}",
+            turn["changed_fields"]
+        );
+        assert_eq!(turn["scheduled_slots"], turn["executed_slots"]);
+        let field = [0, 1, 2, 3, 4, 4, 0, 2, 1][i];
+        let tracked = report["slots"].as_array().unwrap().iter().any(|slot| {
+            slot["reads"]
+                .as_array()
+                .is_some_and(|reads| reads.iter().any(|r| r == field))
+        });
+        assert_eq!(
+            turn["changed_fields"],
+            if tracked {
+                serde_json::json!([field])
+            } else {
+                serde_json::json!([])
+            }
+        );
+        assert_eq!(executed, ["fragment"]);
+        if *message == "ScrollSameFirst" {
+            assert!(changed.is_empty());
+        } else {
+            assert_eq!(changed, ["Fragment"]);
+        }
+        assert_eq!(
+            work,
+            [
+                [17, 0, 6, 0],
+                [18, 0, 6, 0],
+                [18, 0, 5, 1],
+                [18, 0, 5, 0],
+                [18, 0, 5, 0],
+                [19, 1, 4, 1],
+                [18, 0, 5, 0],
+                [19, 1, 5, 0],
+                [17, 0, 6, 0],
+            ][i]
+        );
     }
     Ok(())
 }

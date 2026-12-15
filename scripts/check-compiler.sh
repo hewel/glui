@@ -34,18 +34,21 @@ compile() (
     if [ "$2" = fragment ]; then export GLUI_FORCE_FRAGMENT=1; fi
     "$compiler" check
 )
-# Separate Gleam caches, identical source. Reject two fragment builds even
-# when their observable behavior agrees.
-pair() {
+# Separate Gleam caches, identical source. Semantic fixtures allow a normal
+# build to fall back at the root; always verify the forced reference.
+compile_pair() {
     for mode in template fragment; do
         dir="$work/$1-$mode"
         project "$dir"
         cp "$2" "$dir/src/main.gleam"
         compile "$dir" "$mode"
     done
-    jq -e '.summary.root_fragment == false' "$work/$1-template/report.json" >/dev/null
     jq -e '.summary.root_fragment and .summary.sites == 1 and .summary.slots == 1
         and .fallbacks[0].reason == "forced_fragment"' "$work/$1-fragment/report.json" >/dev/null
+}
+pair() {
+    compile_pair "$@"
+    jq -e '.summary.root_fragment == false' "$work/$1-template/report.json" >/dev/null
 }
 smoke_pair() {
     "$vm" "$1" --smoke "$3" > "$work/optimized.log"
@@ -108,7 +111,10 @@ jq -e '.slots[0].kind == "label" and .slots[0].reads == [2]' \
 jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
     == [["label","input","click"], ["label","input","click"]]' \
     "$work/semantics-template/report.json" >/dev/null
-GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_semantics -- --ignored
+for fixture in modifiers strict children workload; do
+    compile_pair "$fixture" "scripts/differential/$fixture.gleam"
+done
+GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_ -- --ignored --nocapture
 # Unsafe lexical prefixes must execute in source order, even for unused lets.
 trap_pair() {
     for mode in template fragment; do
