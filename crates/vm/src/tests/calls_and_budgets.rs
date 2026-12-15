@@ -536,6 +536,99 @@ fn deferred_rows_share_a_finite_turn_without_spending_the_event_budget() {
 }
 
 #[test]
+fn calls_and_slots_share_one_row_cap() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions
+        .push(function("slot", 1, 4096, vec![Op::Return(0)]));
+    p.slots.push(Slot {
+        function: 2,
+        reads: None,
+        owner: 0,
+        inputs: vec![],
+        kind: SlotKind::Binding,
+    });
+    let mut vm = Vm::new(p).unwrap();
+    let model = Value::Int(42);
+    let err = vm
+        .with_row_budget(|vm| {
+            // Each invocation pays for the frame and one return instruction.
+            for _ in 0..crate::exec::WORK_LIMIT / 4097 {
+                vm.call_slot(0, &model, |_| unreachable!())?;
+            }
+            vm.call(2, &[&model])
+        })
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("execution budget exceeded"));
+    assert_eq!(vm.row_work, crate::ROW_WORK_LIMIT - crate::exec::WORK_LIMIT);
+}
+
+#[test]
+fn row_trap_charges_spent_work_and_restores_ordinary_allowance() {
+    let mut vm = Vm::new(program(function(
+        "fail",
+        0,
+        1,
+        vec![Op::Panic("row trap".into())],
+    )))
+    .unwrap();
+    vm.execution.swap_allowance(17);
+    let err = vm
+        .with_row_budget(|vm| {
+            vm.call(1, &[&Value::Int(1), &Value::Int(2)])?;
+            vm.call(0, &[])
+        })
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("row trap"));
+    assert_eq!(vm.execution.remaining(), 17);
+    // Both frames, two instructions, and the panic message.
+    assert_eq!(vm.row_work, crate::ROW_WORK_LIMIT - 5 - "row trap".len());
+}
+
+#[test]
+fn nested_rows_settle_once_and_resume_with_only_available_work() {
+    let mut vm = Vm::new(program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Int(0, 42), Op::Return(0)],
+    )))
+    .unwrap();
+    vm.execution.swap_allowance(19);
+    vm.with_row_budget(|vm| {
+        vm.call(0, &[])?;
+        vm.with_row_budget(|vm| {
+            assert_eq!(vm.execution.remaining(), crate::exec::WORK_LIMIT);
+            vm.call(0, &[])
+        })?;
+        assert_eq!(vm.execution.remaining(), crate::exec::WORK_LIMIT - 3);
+        vm.call(0, &[])
+    })
+    .unwrap();
+    assert_eq!(vm.row_work, crate::ROW_WORK_LIMIT - 9);
+    assert_eq!(vm.execution.remaining(), 19);
+
+    vm.row_work = 10;
+    vm.with_row_budget(|vm| {
+        vm.call(0, &[])?;
+        vm.with_row_budget(|vm| {
+            assert_eq!(vm.execution.remaining(), 7);
+            vm.call(0, &[])
+        })?;
+        assert_eq!(vm.execution.remaining(), 4);
+        vm.call(0, &[])
+    })
+    .unwrap();
+    assert_eq!(vm.row_work, 1);
+    assert_eq!(vm.execution.remaining(), 19);
+    let err = vm
+        .with_row_budget(|vm| vm.with_row_budget(|vm| vm.call(0, &[])))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("execution budget exceeded"));
+    assert_eq!(vm.row_work, 0);
+    assert_eq!(vm.execution.remaining(), 19);
+}
+
+#[test]
 fn exhausted_tail_call_budget_is_shared_until_begin() {
     let mut vm = Vm::new(program(function(
         "busy",

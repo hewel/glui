@@ -270,6 +270,54 @@ impl Fragment {
     }
 }
 
+fn decode_key(value: &Value) -> Result<(Identity, usize)> {
+    match value {
+        Value::Text(text) => Ok((Identity::StringKey(text.clone()), text.len())),
+        Value::Int(n) => Ok((Identity::Key(*n), 0)),
+        _ => bail!("expected a string or integer sibling key"),
+    }
+}
+
+struct KeyedRows {
+    parent: usize,
+    previous: Option<usize>,
+    keys: HashSet<Identity>,
+}
+
+struct Candidate {
+    parent: usize,
+    key: Identity,
+    key_bytes: usize,
+    before: Option<usize>,
+}
+
+impl KeyedRows {
+    fn new(parent: usize, previous: Option<usize>) -> Self {
+        Self {
+            parent,
+            previous,
+            keys: HashSet::new(),
+        }
+    }
+
+    // Consume only the current key: an earlier renderer can trap before
+    // a later sibling's duplicate key is observable.
+    fn take(&mut self, matcher: &mut Matcher<'_>, value: &Value) -> Result<Candidate> {
+        let (key, key_bytes) = decode_key(value)?;
+        ensure!(
+            self.keys.insert(key.clone()),
+            "duplicate sibling key {key:?}"
+        );
+        let before = matcher.take_key(self.previous, &key);
+        Ok(Candidate {
+            parent: self.parent,
+            key,
+            key_bytes,
+            before,
+        })
+    }
+}
+
 struct Children {
     parent: Option<usize>,
     previous: Option<usize>,
@@ -471,55 +519,75 @@ impl Reconciler<'_> {
         if tag != ViewTag::Keyed {
             return self.visit_children(items, index, previous, depth + 1);
         }
-        let mut keys = HashSet::new();
+        let mut rows = KeyedRows::new(index, previous);
         for item in items {
-            let (key, key_bytes) = match item.field(0)? {
-                Value::Text(text) => (Identity::StringKey(text.clone()), text.len()),
-                Value::Int(n) => (Identity::Key(*n), 0),
-                _ => bail!("expected a string or integer sibling key"),
-            };
-            ensure!(keys.insert(key.clone()), "duplicate sibling key {key:?}");
-            let before = self.matcher.take_key(previous, &key);
+            let candidate = rows.take(&mut self.matcher, item.field(0)?)?;
             let renderer = item.field(1)?;
-            if let Some(i) = before
-                && let Some(row) = &self.nodes[i].render
-            {
-                let old = i..i + row.len;
-                if self
-                    .vm
-                    .same_bounded(&row.renderer, renderer, super::REUSE_WORK)
-                    == Some(true)
-                {
-                    self.budget.charge_nodes(row.len)?;
-                    self.budget.charge_bytes(row.bytes)?;
-                    self.plan.moved |= i != self.start + self.plan.len;
-                    self.plan.retained.push(Retain {
-                        at: self.plan.len,
-                        old,
-                        parent: index,
-                    });
-                    self.plan.len += row.len;
-                    self.budget.profile.count(|c| c.rows_reused += 1);
-                    continue;
-                }
-                self.matcher.index_children(i + 1..old.end);
-            }
-            let row = {
-                let _eval = self.budget.profile.enter(super::Stage::RowEval);
-                self.vm.render_row(renderer)?
-            };
-            self.budget.profile.count(|c| c.rows_created += 1);
-            let root = self.plan.placed.len();
-            let start = self.plan.len;
-            let bytes = self.budget.bytes();
-            self.budget.charge_bytes(key_bytes)?;
-            self.visit(&row, key, Some(index), before, depth + 1, None)?;
-            self.plan.placed[root].render = Some(Row {
-                renderer: renderer.clone(),
-                len: self.plan.len - start,
-                bytes: self.budget.bytes() - bytes,
-            });
+            self.keyed_row(
+                candidate,
+                renderer,
+                |vm| vm.render_row(renderer),
+                |builder, row, candidate| {
+                    builder.visit(
+                        &row,
+                        candidate.key,
+                        Some(candidate.parent),
+                        candidate.before,
+                        depth + 1,
+                        None,
+                    )
+                },
+            )?;
         }
+        Ok(())
+    }
+
+    fn keyed_row<T>(
+        &mut self,
+        candidate: Candidate,
+        renderer: &Value,
+        render: impl FnOnce(&mut Vm) -> Result<T>,
+        place: impl FnOnce(&mut Self, T, Candidate) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(i) = candidate.before
+            && let Some(row) = &self.nodes[i].render
+        {
+            let old = i..i + row.len;
+            if self
+                .vm
+                .same_bounded(&row.renderer, renderer, super::REUSE_WORK)
+                == Some(true)
+            {
+                self.budget.charge_nodes(row.len)?;
+                self.budget.charge_bytes(row.bytes)?;
+                self.plan.moved |= i != self.start + self.plan.len;
+                self.plan.retained.push(Retain {
+                    at: self.plan.len,
+                    old,
+                    parent: candidate.parent,
+                });
+                self.plan.len += row.len;
+                self.budget.profile.count(|c| c.rows_reused += 1);
+                return Ok(());
+            }
+            self.matcher.index_children(i + 1..old.end);
+        }
+
+        let row = {
+            let _eval = self.budget.profile.enter(super::Stage::RowEval);
+            render(self.vm)?
+        };
+        self.budget.profile.count(|c| c.rows_created += 1);
+        let root = self.plan.placed.len();
+        let start = self.plan.len;
+        let bytes = self.budget.bytes();
+        self.budget.charge_bytes(candidate.key_bytes)?;
+        place(self, row, candidate)?;
+        self.plan.placed[root].render = Some(Row {
+            renderer: renderer.clone(),
+            len: self.plan.len - start,
+            bytes: self.budget.bytes() - bytes,
+        });
         Ok(())
     }
 }

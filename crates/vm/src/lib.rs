@@ -289,6 +289,8 @@ pub struct Vm {
     program: Program,
     execution: exec::Execution,
     row_work: usize,
+    // Active row's remaining allowance at the last aggregate debit.
+    row_checkpoint: Option<usize>,
     comparison_work: usize,
 }
 
@@ -306,6 +308,7 @@ impl Vm {
             program,
             execution,
             row_work: ROW_WORK_LIMIT,
+            row_checkpoint: None,
             comparison_work: COMPARISON_WORK_LIMIT,
         })
     }
@@ -316,19 +319,41 @@ impl Vm {
 
     /// Start a turn with separate limits for ordinary execution and deferred rows.
     pub fn begin(&mut self) {
+        assert!(
+            self.row_checkpoint.is_none(),
+            "cannot begin a turn in a row"
+        );
         self.execution.begin();
         self.row_work = ROW_WORK_LIMIT;
         self.comparison_work = COMPARISON_WORK_LIMIT;
     }
 
-    /// Evaluate a deferred keyed row. All rows across slots, including nested
-    /// lists, draw from the same turn allowance, even when a renderer fails.
-    pub fn render_row(&mut self, renderer: &Value) -> Result<Value> {
+    fn settle_row(&mut self) {
+        if let Some(checkpoint) = self.row_checkpoint {
+            self.row_work -= checkpoint - self.execution.remaining();
+        }
+    }
+
+    /// Run all calls for one row under a single cap. Nested rows have their
+    /// own caps but share the turn's row pool, including work spent on errors.
+    pub fn with_row_budget<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.settle_row();
         let allowance = self.row_work.min(exec::WORK_LIMIT);
+        let nested = self.row_checkpoint.replace(allowance).is_some();
         let saved = self.execution.swap_allowance(allowance);
-        let result = self.apply(renderer, &[]);
-        self.row_work -= allowance - self.execution.swap_allowance(saved);
+        let result = f(self);
+        self.settle_row();
+        // Resume a suspended row from a fresh checkpoint, not its original
+        // allowance: its work before this scope has already been charged.
+        self.row_checkpoint = nested.then_some(saved.min(self.row_work));
+        self.execution
+            .swap_allowance(self.row_checkpoint.unwrap_or(saved));
         result
+    }
+
+    /// Evaluate a deferred keyed row.
+    pub fn render_row(&mut self, renderer: &Value) -> Result<Value> {
+        self.with_row_budget(|vm| vm.apply(renderer, &[]))
     }
 
     pub fn call(&mut self, id: Id, args: &[&Value]) -> Result<Value> {

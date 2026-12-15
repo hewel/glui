@@ -183,6 +183,10 @@ impl Execution {
         Ok(())
     }
 
+    pub(super) fn remaining(&self) -> usize {
+        self.remaining
+    }
+
     pub(super) fn swap_allowance(&mut self, allowance: usize) -> usize {
         std::mem::replace(&mut self.remaining, allowance)
     }
