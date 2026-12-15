@@ -217,6 +217,24 @@ impl Fragment {
             })
     }
 
+    // Retained ranges are ordered by destination. Compare only the gaps,
+    // including any trailing shell, while the old scene is still intact.
+    fn reordered_inside_shell(&self, old: &[Node], start: usize) -> bool {
+        let mut placed = self.placed.iter();
+        let mut at = 0;
+        let mut moved = false;
+        for row in &self.retained {
+            for node in &old[at..row.at] {
+                if placed.next().unwrap().id != node.id {
+                    return false;
+                }
+            }
+            moved |= row.old.start != start + row.at;
+            at = row.at + row.old.len();
+        }
+        moved && placed.map(|n| n.id).eq(old[at..].iter().map(|n| n.id))
+    }
+
     pub(super) fn commit(
         self,
         site: SiteRef,
@@ -226,6 +244,16 @@ impl Fragment {
     ) -> bool {
         let range = scene.structural_span(layout, site);
         let structural = self.moved || self.len != range.len();
+        painter.profile().count(|c| {
+            c.max_old_len = c.max_old_len.max(range.len() as u64);
+            c.max_new_len = c.max_new_len.max(self.len as u64);
+            c.max_retained_ranges = c.max_retained_ranges.max(self.retained.len() as u64);
+            c.placed_nodes += self.placed.len() as u64;
+            c.retained_nodes += (self.len - self.placed.len()) as u64;
+            if !structural {
+                c.in_place += 1;
+            }
+        });
         let mut interaction_changed = false;
         // Commits run right-to-left, so the old ID index is still valid here.
         for node in &self.placed {
@@ -261,6 +289,22 @@ impl Fragment {
             new_end = row.at;
             true
         });
+        painter.profile().count(|c| {
+            if self.retained.is_empty() {
+                c.full_replace += 1;
+            } else if retained_tail {
+                c.retained_tail += 1;
+            } else if self.len == range.len() && self.placed.is_empty() {
+                c.pure_reorder += 1;
+            } else {
+                c.mixed_structural += 1;
+                if self.len == range.len()
+                    && self.reordered_inside_shell(&scene.nodes[range.clone()], range.start)
+                {
+                    c.reorder_with_placed_shell += 1;
+                }
+            }
+        });
         if retained_tail {
             scene.nodes.splice(range.start..old_end, self.placed);
             for row in self.retained {
@@ -276,6 +320,11 @@ impl Fragment {
         } else {
             let mut replacement = Vec::with_capacity(self.len);
             let mut old_nodes: Vec<_> = scene.nodes.drain(range.clone()).map(Some).collect();
+            painter.profile().count(|c| {
+                c.commit_scratch_bytes += (replacement.capacity() * size_of::<Node>()
+                    + old_nodes.capacity() * size_of::<Option<Node>>())
+                    as u64;
+            });
             let mut placed = self.placed.into_iter();
             for Retain { at, old, parent } in self.retained {
                 replacement.extend(placed.by_ref().take(at - replacement.len()));
@@ -305,6 +354,62 @@ impl Fragment {
         }
         true
     }
+}
+
+#[test]
+fn commits_without_a_placed_shell_distinguish_retention_from_reordering() {
+    use super::{FrameProfile, ScopeState, paint::tests::node, window::tests::editor_package};
+
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(2, Kind::Text, Some(0), &[]),
+            node(3, Kind::Text, Some(0), &[]),
+        ],
+        scopes: vec![Some(ScopeState {
+            offsets: vec![1, 3],
+            ..Default::default()
+        })],
+        ..Default::default()
+    };
+    scene.reindex();
+    let layout = CompiledScope::compile(&editor_package().template);
+    let mut painter = Painter::default();
+    let profile = FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    for (first, second) in [(1, 2), (2, 1)] {
+        let plan = Fragment {
+            placed: Vec::new(),
+            retained: vec![
+                Retain {
+                    at: 0,
+                    old: first..first + 1,
+                    parent: 0,
+                },
+                Retain {
+                    at: 1,
+                    old: second..second + 1,
+                    parent: 0,
+                },
+            ],
+            moved: first != 1,
+            len: 2,
+        };
+        plan.commit(SiteRef::root(0), &layout, &mut scene, &mut painter);
+        let c = profile.take();
+        assert_eq!(
+            c.in_place + c.full_replace + c.retained_tail + c.pure_reorder + c.mixed_structural,
+            1
+        );
+        assert_eq!(c.in_place, u64::from(first == 1));
+        assert_eq!(c.pure_reorder, u64::from(first == 2));
+        assert_eq!(c.reorder_with_placed_shell, 0);
+        assert_eq!(
+            c.commit_scratch_bytes,
+            c.pure_reorder * 2 * (size_of::<Node>() + size_of::<Option<Node>>()) as u64
+        );
+    }
+    assert_eq!((scene.nodes[1].id, scene.nodes[2].id), (3, 2));
 }
 
 fn decode_key(value: &Value) -> Result<(Identity, usize)> {

@@ -93,21 +93,31 @@ impl StyleCache {
     fn get_or_insert(
         &mut self,
         key: StyleKey,
+        profile: &crate::app::FrameProfile,
         compute: impl FnOnce() -> Resolved,
     ) -> (Rc<Resolved>, InheritedKey, Option<&mut Option<FlexStyle>>) {
         // Bound retained capacity without disabling hits on large scenes.
         let cached = if self.entries.len() < 512 {
-            self.entries.entry(key).or_insert_with(|| {
-                let (resolved, inherited_key) = compute().shared();
-                CachedStyle {
-                    resolved,
-                    inherited_key,
-                    flex: None,
-                }
-            })
+            self.entries
+                .entry(key)
+                .and_modify(|_| profile.count(|c| c.style_cache_hits += 1))
+                .or_insert_with(|| {
+                    profile.count(|c| c.style_cache_misses += 1);
+                    let (resolved, inherited_key) = compute().shared();
+                    CachedStyle {
+                        resolved,
+                        inherited_key,
+                        flex: None,
+                    }
+                })
         } else if let Some(entry) = self.entries.get_mut(&key) {
+            profile.count(|c| c.style_cache_hits += 1);
             entry
         } else {
+            profile.count(|c| {
+                c.style_cache_misses += 1;
+                c.style_cache_saturated += 1;
+            });
             let (resolved, inherited_key) = compute().shared();
             return (resolved, inherited_key, None);
         };
@@ -136,6 +146,10 @@ struct LayoutPass {
 impl Painter {
     fn sync_tree(&mut self, scene: &Scene) -> bool {
         let _sync = self.profile().enter(Stage::TreeSync);
+        self.profile().count(|c| {
+            c.sync_live_before = self.nodes.len() as u64;
+            c.sync_cap_before = self.nodes.capacity() as u64;
+        });
         // Queued offsets are stale; dirty flags belong to stable IDs. Rebuild
         // the queue in new preorder while synchronizing the tree.
         // Parent links form the stack of open subtrees. Close each once,
@@ -189,6 +203,15 @@ impl Painter {
         let surviving = scene.nodes.len();
         let removed = self.nodes.len() - surviving;
         let rebuild = removed >= 512 && removed > surviving * 4;
+        self.profile().count(|c| {
+            c.sync_removed = removed as u64;
+            c.sync_reused = c.sync_live_before - c.sync_removed;
+            c.sync_inserted = surviving as u64 - c.sync_reused;
+            c.sync_peak_union = c.sync_peak_union.max(c.sync_live_before + c.sync_inserted);
+            c.sync_peak_live = c.sync_peak_live.max(self.nodes.len() as u64);
+            c.sync_cap_after_insert = self.nodes.capacity() as u64;
+            c.sync_taffy_rebuilt += u64::from(rebuild);
+        });
         if rebuild {
             self.tree.clear();
             self.constrained.clear();
@@ -225,9 +248,11 @@ impl Painter {
             }
             false
         });
-        self.shaper
-            .profile
-            .count(|c| c.nodes_removed += removed as u64);
+        self.profile().count(|c| {
+            c.nodes_removed += removed as u64;
+            c.sync_cap_after_remove = self.nodes.capacity() as u64;
+            c.sync_taffy_len = self.tree.total_node_count() as u64;
+        });
         drop(teardown);
         self.order.clear();
         let modal = scene
@@ -243,6 +268,8 @@ impl Painter {
             }
             if !item.children.is_empty() && self.tree.child_count(item.taffy) == 0 {
                 self.tree.set_children(item.taffy, &item.children).unwrap();
+                self.profile()
+                    .count(|c| c.children_attached += item.children.len() as u64);
                 changed = true;
             }
         }
@@ -266,6 +293,8 @@ impl Painter {
                     }))
             {
                 self.tree.set_children(id, &[]).unwrap();
+                self.profile()
+                    .count(|c| c.children_detached += old_len as u64);
                 changed = true;
             }
         }
@@ -306,7 +335,7 @@ impl Painter {
             self.constrained.clear();
             return;
         };
-        let style_pass = self.profile().enter(Stage::Style);
+        let refresh = self.profile().enter(Stage::Refresh);
         let mut pass = LayoutPass {
             root,
             viewport,
@@ -340,7 +369,7 @@ impl Painter {
             }
             self.apply_changes(scene, &mut pass, previous);
         }
-        drop(style_pass);
+        drop(refresh);
         if pass.refresh_sources {
             self.assets.trim();
             if scene.has_anchors || !self.anchors.is_empty() {
@@ -370,11 +399,13 @@ impl Painter {
                     item.stacking,
                 );
                 self.tree.set_style(item.taffy, flex).unwrap();
+                self.shaper.profile.count(|c| c.styles_written += 1);
             }
         }
         drop(constraints);
         self.measure_tree(root, viewport, zoom);
         if self.constrain_overlays(scale) {
+            self.profile().count(|c| c.anchor_second_passes += 1);
             self.measure_tree(root, viewport, zoom);
         }
         let _geometry = self.profile().enter(Stage::Geometry);
@@ -432,6 +463,7 @@ impl Painter {
             self.layout_runs += 1;
         }
         let _solver = self.profile().enter(Stage::Taffy);
+        self.profile().count(|c| c.taffy_solves += 1);
         let nodes = &mut self.nodes;
         self.tree
             .compute_layout_with_measure(
@@ -517,6 +549,7 @@ impl Painter {
     }
 
     fn refresh_node(&mut self, node: &Node, pass: &mut LayoutPass, visited_parent: bool) -> bool {
+        self.profile().count(|c| c.refresh_visits += 1);
         #[cfg(test)]
         {
             self.refresh_visits += 1;
@@ -597,6 +630,8 @@ impl Painter {
             }
             return false;
         }
+        let styling = self.profile().enter(Stage::Style);
+        let profile = self.shaper.profile.clone();
         let mut compute = || {
             let mut style =
                 node.style
@@ -632,10 +667,11 @@ impl Painter {
                 kind: node.kind as u8,
                 stacking,
             };
-            let (style, key, flex) = self.styles.get_or_insert(key, compute);
+            let (style, key, flex) = self.styles.get_or_insert(key, &profile, compute);
             (Some(style), key, flex)
         } else {
             let (style, key) = compute().shared();
+            self.shaper.profile.count(|c| c.style_cache_bypasses += 1);
             (Some(style), key, None)
         };
         let item = self.nodes.get_mut(&node.id).unwrap();
@@ -693,6 +729,7 @@ impl Painter {
             !blocked && (focusable(node) || (anchored && node.attrs.role == "tooltip"));
         item.selectable = node.selectable();
         item.stacking = stacking;
+        drop(styling);
         let mut asset_changed = false;
         if pass.refresh_sources {
             if item.asset.as_ref().map_or("", |slot| slot.source.as_ref()) != node.attrs.image {
@@ -800,6 +837,7 @@ impl Painter {
                 self.editor_dirty = true;
             } else if !is_new && (measured || item.label.is_some()) {
                 self.tree.mark_dirty(item.taffy).unwrap();
+                self.shaper.profile.count(|c| c.explicit_dirty_marks += 1);
                 pass.layout_changed = true;
             }
         }
@@ -808,6 +846,7 @@ impl Painter {
             item.inherited_key = inherited_key;
         }
         if needs_flex {
+            let _style = self.shaper.profile.enter(Stage::Style);
             let build = || {
                 flex_style(
                     node,
@@ -823,6 +862,7 @@ impl Painter {
             };
             if is_new || self.tree.style(item.taffy).unwrap() != &flex {
                 self.tree.set_style(item.taffy, flex).unwrap();
+                self.shaper.profile.count(|c| c.styles_written += 1);
                 pass.layout_changed = true;
             }
         }

@@ -206,6 +206,7 @@ impl Painter {
                 }
             }
             self.tree.set_style(item.taffy, style).unwrap();
+            self.shaper.profile.count(|c| c.styles_written += 1);
             self.constrained.push(overlay.id);
         }
         !self.constrained.is_empty()

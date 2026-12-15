@@ -31,12 +31,74 @@ pub(in crate::app) fn layout_nested<T: serde::Serialize>(
     json!({
         "tree_sync_us":metric(|c| c.us(TreeSync)),
         "tree_teardown_us":metric(|c| c.us(TreeTeardown)),
+        "refresh_us":metric(|c| c.us(Refresh)),
         "style_us":metric(|c| c.us(Style)),
         "text_build_us":metric(|c| c.us(TextBuild)),
         "taffy_us":metric(|c| c.us(Taffy)),
         "text_measure_us":metric(|c| c.us(TextMeasure)),
         "text_fit_us":metric(|c| c.us(TextFit)),
-        "geometry_us":metric(|c| c.us(Geometry))
+        "geometry_us":metric(|c| c.us(Geometry)),
+        "visibility_us":metric(|c| c.us(Visibility)),
+        "paint_prep_us":metric(|c| c.us(PaintPrep))
+    })
+}
+
+pub(in crate::app) fn fragment_commit<T: serde::Serialize>(
+    mut metric: impl FnMut(Metric) -> T,
+) -> Value {
+    json!({
+        "in_place":metric(|c| c.in_place),
+        "full_replace":metric(|c| c.full_replace),
+        "retained_tail":metric(|c| c.retained_tail),
+        "pure_reorder":metric(|c| c.pure_reorder),
+        "mixed_structural":metric(|c| c.mixed_structural),
+        "reorder_with_placed_shell":metric(|c| c.reorder_with_placed_shell),
+        "max_old_len":metric(|c| c.max_old_len),
+        "max_new_len":metric(|c| c.max_new_len),
+        "max_retained_ranges":metric(|c| c.max_retained_ranges),
+        "placed_nodes":metric(|c| c.placed_nodes),
+        "retained_nodes":metric(|c| c.retained_nodes),
+        "commit_scratch_bytes":metric(|c| c.commit_scratch_bytes)
+    })
+}
+
+pub(in crate::app) fn painter_sync<T: serde::Serialize>(
+    mut metric: impl FnMut(Metric) -> T,
+) -> Value {
+    json!({
+        "live_before":metric(|c| c.sync_live_before),
+        "removed":metric(|c| c.sync_removed),
+        "reused":metric(|c| c.sync_reused),
+        "inserted":metric(|c| c.sync_inserted),
+        "peak_union":metric(|c| c.sync_peak_union),
+        "peak_live":metric(|c| c.sync_peak_live),
+        "nodes_cap_before":metric(|c| c.sync_cap_before),
+        "nodes_cap_after_remove":metric(|c| c.sync_cap_after_remove),
+        "nodes_cap_after_insert":metric(|c| c.sync_cap_after_insert),
+        "taffy_len":metric(|c| c.sync_taffy_len),
+        "taffy_rebuilt":metric(|c| c.sync_taffy_rebuilt),
+        "children_detached":metric(|c| c.children_detached),
+        "children_attached":metric(|c| c.children_attached),
+        "styles_written":metric(|c| c.styles_written),
+        "explicit_dirty_marks":metric(|c| c.explicit_dirty_marks)
+    })
+}
+
+pub(in crate::app) fn layout_work<T: serde::Serialize>(
+    mut metric: impl FnMut(Metric) -> T,
+) -> Value {
+    json!({
+        "taffy_solves":metric(|c| c.taffy_solves),
+        "anchor_second_passes":metric(|c| c.anchor_second_passes),
+        "refresh_visits":metric(|c| c.refresh_visits),
+        "style_cache_hits":metric(|c| c.style_cache_hits),
+        "style_cache_misses":metric(|c| c.style_cache_misses),
+        "style_cache_bypasses":metric(|c| c.style_cache_bypasses),
+        "style_cache_saturated":metric(|c| c.style_cache_saturated),
+        "text_detachments":metric(|c| c.text_detachments),
+        "text_intrinsic_probes":metric(|c| c.text_intrinsic_probes),
+        "text_expensive_measures":metric(|c| c.text_expensive_measures),
+        "text_ellipsis_created":metric(|c| c.text_ellipsis_created)
     })
 }
 
@@ -280,6 +342,9 @@ impl Metrics {
                 "present_return_us":metric(|c| c.us(PresentReturn)),
                 "cpu_present_us":metric(|c| c.us(CpuPresent))
             },
+            "fragment_commit":fragment_commit(&mut metric),
+            "painter_sync":painter_sync(&mut metric),
+            "layout_work":layout_work(&mut metric),
             "work":work(metric)
         })
     }

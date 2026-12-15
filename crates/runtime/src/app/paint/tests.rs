@@ -7,6 +7,73 @@ use crate::app::Identity;
 
 mod popper;
 
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn m0_type_sizes() {
+    use crate::app::{Attributes, fragment::Row};
+
+    let sizes = [
+        ("Node", size_of::<Node>(), 640),
+        ("Attributes", size_of::<Attributes>(), 464),
+        ("Row", size_of::<Row>(), 40),
+        ("Option<Row>", size_of::<Option<Row>>(), 40),
+        ("PaintedNode", size_of::<PaintedNode>(), 624),
+        ("TextBlock", size_of::<TextBlock>(), 1352),
+        ("TextLayout", text::TEXT_LAYOUT_BYTES, 520),
+        ("Resolved", size_of::<Resolved>(), 584),
+        ("InheritedKey", size_of::<InheritedKey>(), 112),
+        (
+            "parley::Layout<Option<Color>>",
+            size_of::<Layout<Option<Color>>>(),
+            520,
+        ),
+        ("taffy::Style", size_of::<taffy::Style>(), 560),
+        ("taffy::Layout", size_of::<taffy::Layout>(), 92),
+        ("taffy::NodeId", size_of::<TaffyId>(), 8),
+        ("TaffyTree<NodeId>", size_of::<TaffyTree<NodeId>>(), 136),
+    ];
+    for (name, bytes, _) in sizes {
+        println!("{name}: {bytes} bytes");
+    }
+    for (name, bytes, baseline) in sizes {
+        assert_eq!(bytes, baseline, "{name}");
+    }
+}
+
+#[test]
+fn sync_peak_includes_new_nodes_before_old_nodes_are_removed() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(2, Kind::Text, Some(0), &[]),
+            node(3, Kind::Text, Some(0), &[]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    painter.prepare(&scene, (300, 160), 1.);
+    profile.take();
+    scene.nodes[1].id = 4;
+    scene.nodes.push(node(5, Kind::Text, Some(0), &[]));
+    scene.reindex();
+    painter.structure_changed(&scene);
+    painter.prepare(&scene, (300, 160), 1.);
+    let c = profile.take();
+    assert_eq!(
+        (c.sync_live_before, c.sync_removed, c.sync_inserted),
+        (3, 1, 2)
+    );
+    assert_eq!(c.sync_reused, c.sync_live_before - c.sync_removed);
+    assert_eq!(c.sync_inserted, painter.nodes.len() as u64 - c.sync_reused);
+    assert_eq!(c.sync_peak_union, c.sync_live_before + c.sync_inserted);
+    assert_eq!(c.sync_peak_live, 5);
+    assert_eq!(c.sync_taffy_len, 4);
+    assert_eq!((c.children_detached, c.children_attached), (2, 3));
+}
+
 impl Painter {
     fn rect(&self, id: NodeId) -> Option<Rect> {
         let item = self.nodes.get(&id)?;
@@ -154,6 +221,7 @@ fn bulk_teardown_preserves_surviving_content_focus_and_scroll() {
     painter.prepare(&scene, size, 1.);
     let counts = profile.take();
     assert_eq!(counts.nodes_removed, 600);
+    assert_eq!((counts.sync_taffy_rebuilt, counts.sync_taffy_len), (1, 5));
     assert_eq!((counts.text_shaped, counts.text_cache_hits), (0, 0));
     assert_eq!(label(&painter), before);
     assert_eq!(painter.nodes[&2].scroll, scroll);

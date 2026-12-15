@@ -493,7 +493,7 @@ impl Painter {
     }
 
     pub(super) fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
-        let _layout = self.profile().enter(super::Stage::Layout);
+        let _prep = self.profile().enter(super::Stage::PaintPrep);
         let generation = crate::resources::generation();
         if self.resource_generation != Some(generation) {
             self.resource_generation = Some(generation);
@@ -515,6 +515,7 @@ impl Painter {
             || self.viewport != Some((size, scale))
             || self.interaction != self.styled_interaction
         {
+            let _layout = self.profile().enter(super::Stage::Layout);
             self.layout(scene, size, scale);
         }
         if std::mem::take(&mut self.editor_dirty) {

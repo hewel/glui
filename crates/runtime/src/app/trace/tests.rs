@@ -318,7 +318,29 @@ fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<(
     assert_eq!(lines[1]["rows_removed"], 1);
     assert_eq!(lines[1]["rows_reused"], 1);
     assert_eq!(lines[1]["changed_targets"], json!(["Fragment@0"]));
-    assert_eq!(profile.take().rows_created, 3);
+    let c = profile.take();
+    assert_eq!(c.rows_created, 3);
+    assert_eq!(
+        (c.full_replace, c.retained_tail, c.mixed_structural),
+        (1, 0, 1)
+    );
+    assert_eq!(c.reorder_with_placed_shell, 0);
+    let scratch =
+        3 * (size_of::<crate::app::Node>() + size_of::<Option<crate::app::Node>>()) as u64;
+    assert_eq!(c.commit_scratch_bytes, scratch);
+
+    app.update(keyed(&[3, 2]))?;
+    let c = profile.take();
+    assert_eq!((c.mixed_structural, c.reorder_with_placed_shell), (1, 1));
+    assert_eq!((c.pure_reorder, c.commit_scratch_bytes), (0, scratch));
+    assert_eq!((c.placed_nodes, c.retained_nodes), (1, 2));
+
+    app.update(keyed(&[4, 3, 2]))?;
+    let c = profile.take();
+    assert_eq!(
+        (c.retained_tail, c.full_replace, c.commit_scratch_bytes),
+        (1, 0, 0)
+    );
     Ok(())
 }
 

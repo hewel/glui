@@ -224,6 +224,27 @@ fn wait_until(
     Ok(())
 }
 
+fn report_frame(profile: &FrameProfile, step: usize) {
+    let frame = profile.take();
+    let metric = |get: fn(&StageCounters) -> u64| get(&frame);
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "type":"smoke_frame", "step":step, "cold":step == 0,
+            "update_us":frame.us(Stage::Update),
+            "update_nested":perf::update_nested(metric),
+            "layout_us":frame.us(Stage::Layout),
+            "layout_nested":perf::layout_nested(metric),
+            "scene_encode_us":frame.us(Stage::SceneEncode),
+            "cpu_present_us":frame.us(Stage::CpuPresent),
+            "work":perf::work(metric),
+            "fragment_commit":perf::fragment_commit(metric),
+            "painter_sync":perf::painter_sync(metric),
+            "layout_work":perf::layout_work(metric)
+        })
+    );
+}
+
 pub(super) fn run(
     mut app: App,
     package: Option<&Path>,
@@ -233,6 +254,13 @@ pub(super) fn run(
     if matches!(mode, Headless::Inspect | Headless::Smoke(Some(_))) {
         app.enable_tools();
     }
+    let profile = (matches!(mode, Headless::Smoke(_))
+        && std::env::var("GLUI_PERF").as_deref() == Ok("json"))
+    .then(|| {
+        let profile = FrameProfile::enabled();
+        app.painter.set_profile(profile.clone());
+        profile
+    });
     let mut elapsed = Duration::ZERO;
     app.event("open", "")?;
     step_frame(&mut app, &mut elapsed)?;
@@ -245,6 +273,9 @@ pub(super) fn run(
     renderer.set_glyph_caching(true);
     let mut pixels = Vec::new();
     paint(&mut app, &mut renderer, &mut pixels);
+    if let Some(profile) = &profile {
+        report_frame(profile, 0);
+    }
     let path = match mode {
         Headless::Smoke(Some(path)) => path,
         Headless::Smoke(None) => {
@@ -317,13 +348,8 @@ pub(super) fn run(
             return Ok(());
         }
     };
-    // Script actions already paint. Start after warmup and sample those paints
-    // at snapshot boundaries, without timing PNG encoding or an extra redraw.
-    let profile = (std::env::var("GLUI_PERF").as_deref() == Ok("json")).then(|| {
-        let profile = FrameProfile::enabled();
-        app.painter.set_profile(profile.clone());
-        profile
-    });
+    // Script actions already paint. Sample at snapshot boundaries without
+    // timing PNG encoding or an extra redraw.
     let mut steps =
         std::fs::read_to_string(path).with_context(|| format!("opening {}", path.display()))?;
     let _fixture = if steps.lines().any(|line| line == "http_fixture") {
@@ -461,21 +487,7 @@ pub(super) fn run(
                 "snapshot" => {
                     snapshot(&app, &pixels, Path::new(arg))?;
                     if let Some(profile) = &profile {
-                        let frame = profile.take();
-                        let metric = |get: fn(&StageCounters) -> u64| get(&frame);
-                        eprintln!(
-                            "{}",
-                            serde_json::json!({
-                                "type":"smoke_frame", "step":line + 1,
-                                "update_us":frame.us(Stage::Update),
-                                "update_nested":perf::update_nested(metric),
-                                "layout_us":frame.us(Stage::Layout),
-                                "layout_nested":perf::layout_nested(metric),
-                                "scene_encode_us":frame.us(Stage::SceneEncode),
-                                "cpu_present_us":frame.us(Stage::CpuPresent),
-                                "work":perf::work(metric)
-                            })
-                        );
+                        report_frame(profile, line + 1);
                     }
                     return Ok(());
                 }

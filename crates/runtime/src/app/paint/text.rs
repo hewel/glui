@@ -446,6 +446,9 @@ enum TextLayout {
     Owned(Layout<Option<Color>>),
 }
 
+#[cfg(test)]
+pub(super) const TEXT_LAYOUT_BYTES: usize = size_of::<TextLayout>();
+
 pub(super) enum LabelSource {
     Cacheable,
     Private,
@@ -489,10 +492,13 @@ impl TextBlock {
         }
     }
 
-    fn layout_mut(&mut self) -> &mut Layout<Option<Color>> {
+    fn layout_mut(&mut self, profile: &crate::app::FrameProfile) -> &mut Layout<Option<Color>> {
         match &self.layout {
             TextLayout::Empty => self.layout = TextLayout::Owned(Layout::default()),
-            TextLayout::Shared(label) => self.layout = TextLayout::Owned(label.layout.clone()),
+            TextLayout::Shared(label) => {
+                profile.count(|c| c.text_detachments += 1);
+                self.layout = TextLayout::Owned(label.layout.clone());
+            }
             TextLayout::Owned(_) => {}
         }
         let TextLayout::Owned(layout) = &mut self.layout else {
@@ -694,9 +700,9 @@ impl TextBlock {
         Some(self.from_shaped(result.focus().index()))
     }
 
-    fn reflow(&mut self, width: Option<f32>) {
+    fn reflow(&mut self, width: Option<f32>, profile: &crate::app::FrameProfile) {
         if !self.broken || self.line_width != width {
-            self.layout_mut().break_all_lines(width);
+            self.layout_mut(profile).break_all_lines(width);
             self.line_width = width;
             self.broken = true;
         }
@@ -711,6 +717,7 @@ impl TextBlock {
         reserve_caret: bool,
         profile: &crate::app::FrameProfile,
     ) -> Size<f32> {
+        profile.count(|c| c.text_intrinsic_probes += 1);
         let room = width.or(match available {
             AvailableSpace::Definite(w) => Some(w),
             _ => None,
@@ -737,7 +744,10 @@ impl TextBlock {
             && available == AvailableSpace::MinContent
         {
             cached.min_content_size.get().unwrap_or_else(|| {
-                profile.count(|c| c.text_measured += 1);
+                profile.count(|c| {
+                    c.text_measured += 1;
+                    c.text_expensive_measures += 1;
+                });
                 let mut layout = cached.layout.clone();
                 layout.break_all_lines(limit);
                 let size = measured_size(&layout);
@@ -752,8 +762,11 @@ impl TextBlock {
         {
             *size
         } else {
-            profile.count(|c| c.text_measured += 1);
-            self.reflow(limit);
+            profile.count(|c| {
+                c.text_measured += 1;
+                c.text_expensive_measures += 1;
+            });
+            self.reflow(limit, profile);
             let size = measured_size(self.layout());
             self.measurements[1] = self.measurements[0];
             self.measurements[0] = Some((limit, size));
@@ -791,7 +804,7 @@ impl TextBlock {
         let use_intrinsic = matches!(self.layout, TextLayout::Shared(_))
             && (!wrap || (self.max <= width && style.align == TextAlign::Left));
         if !use_intrinsic {
-            self.reflow(wrap.then_some(width));
+            self.reflow(wrap.then_some(width), &shaper.profile);
         }
         // Measuring an alternate width does not invalidate the painted glyphs
         // if the final line breaks are restored before drawing.
@@ -807,7 +820,10 @@ impl TextBlock {
                     TextLayout::Owned(_) => self.truncate_value.as_deref().unwrap(),
                 };
                 self.prefix = shaper.ellipsize(
-                    self.ellipsis.get_or_insert_with(Layout::default),
+                    self.ellipsis.get_or_insert_with(|| {
+                        shaper.profile.count(|c| c.text_ellipsis_created += 1);
+                        Layout::default()
+                    }),
                     value,
                     style,
                     scale,
@@ -994,7 +1010,7 @@ mod tests {
         let mut label = TextBlock::default();
         assert_eq!(label.layout().height(), 0.);
         assert!(matches!(label.layout, TextLayout::Empty));
-        label.layout_mut();
+        label.layout_mut(&Default::default());
         assert!(matches!(label.layout, TextLayout::Owned(_)));
     }
 
