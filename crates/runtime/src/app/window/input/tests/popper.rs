@@ -117,21 +117,21 @@ fn layered_subtrees_share_paint_and_hit_order_but_not_tab_order() -> Result<()> 
         node(10, Kind::Button, Some(9), &[("width", 30), ("height", 20)]),
         node(11, Kind::Button, Some(9), &[("width", 30), ("height", 20)]),
     ];
-    nodes[9].attrs.role = "listbox".into();
+    nodes[9].attrs.extra_mut().role = "listbox".into();
     for (i, role) in [
         (5, "tooltip"),
         (7, "listbox"),
         (10, "tooltip"),
         (11, "listbox"),
     ] {
-        nodes[i].attrs.role = role.into();
+        nodes[i].attrs.extra_mut().role = role.into();
         nodes[i].attrs.set(
             "anchor",
             "bottom,start,8,8,true,true,parent",
             &mut Budget::new(0, 0)?,
         )?;
     }
-    nodes[7].attrs.tab_index = -1;
+    nodes[7].attrs.extra_mut().tab_index = -1;
     app.scene.nodes = nodes;
     for modal in [false, true] {
         app.scene.nodes[1].attrs.modal = modal;
@@ -381,9 +381,9 @@ fn parent_popup_escapes_clip_and_scroll_updates_every_consumer() -> Result<()> {
         "bottom,start,8,8,true,true,parent",
         &mut Budget::new(0, 0)?,
     )?;
-    app.scene.nodes[4].attrs.tab_index = 0;
-    app.scene.nodes[5].attrs.a11y_live = Some(accesskit::Live::Assertive);
-    app.scene.nodes[0].attrs.direction = "ltr".into();
+    app.scene.nodes[4].attrs.extra_mut().tab_index = 0;
+    app.scene.nodes[5].attrs.extra_mut().a11y_live = Some(accesskit::Live::Assertive);
+    app.scene.nodes[0].attrs.extra_mut().direction = "ltr".into();
     app.scene.reindex();
     app.painter.structure_changed(&app.scene);
     let mut input = Input::headless();

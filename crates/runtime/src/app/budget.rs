@@ -109,34 +109,37 @@ pub(super) fn retained_bytes(node: &Node) -> usize {
 }
 
 fn attribute_bytes(attrs: &Attributes) -> usize {
-    [
-        &attrs.id,
-        &attrs.role,
-        &attrs.label,
-        &attrs.mode,
-        &attrs.spans,
-        &attrs.scope,
-        &attrs.image,
-        &attrs.canvas,
-        &attrs.font,
-        &attrs.direction,
-        &attrs.locale,
-        &attrs.contrast,
-        &attrs.description,
-    ]
-    .into_iter()
-    .map(String::capacity)
-    .sum::<usize>()
-        + attrs
-            .anchor
-            .as_ref()
-            .map_or(0, |(target, _)| target.bytes())
+    let hot = attrs.id.capacity()
         + attrs.handlers.capacity() * size_of::<super::events::Handler>()
         + attrs
             .handlers
             .iter()
             .map(|handler| handler.name.capacity())
-            .sum::<usize>()
+            .sum::<usize>();
+    let Some(extra) = attrs.extra() else {
+        return hot;
+    };
+    hot + [
+        &extra.role,
+        &extra.label,
+        &extra.mode,
+        &extra.spans,
+        &extra.scope,
+        &extra.image,
+        &extra.canvas,
+        &extra.font,
+        &extra.direction,
+        &extra.locale,
+        &extra.contrast,
+        &extra.description,
+    ]
+    .into_iter()
+    .map(String::capacity)
+    .sum::<usize>()
+        + extra
+            .anchor
+            .as_ref()
+            .map_or(0, |(target, _)| target.bytes())
 }
 
 #[cfg(test)]
@@ -219,6 +222,56 @@ mod tests {
         .unwrap();
         let render = vm.call(0, &[]).unwrap();
         (vm, render)
+    }
+
+    #[test]
+    fn handler_only_attributes_charge_storage_without_cold_fields() {
+        let (_, callback) = runtime();
+        let mut attrs = Attributes::default();
+        let mut budget = Budget::new(0, 0).unwrap();
+        attrs
+            .listen(Ok("click"), false, &callback, &mut budget)
+            .unwrap();
+        assert!(attrs.extra().is_none());
+        assert_eq!(
+            attribute_bytes(&attrs),
+            size_of::<crate::app::events::Handler>() + 5
+        );
+        assert_eq!(budget.bytes(), attribute_bytes(&attrs));
+    }
+
+    #[test]
+    fn cold_payloads_use_the_same_limit_when_retained_or_replaced() {
+        let mut attrs = Attributes::default();
+        let mut budget = Budget::new(0, 0).unwrap();
+        for (key, value) in [
+            ("id", "id"),
+            ("role", "button"),
+            ("label", "label"),
+            ("mode", "password"),
+            ("spans", "v1;1,b"),
+            ("scope", "group"),
+            ("icon", "ok"),
+            (
+                "canvas",
+                "v1 contain 10 10\nfill evenodd solid 255 M 0 0 L 10 10 L 0 10 Z",
+            ),
+            ("font", "Mono"),
+            ("direction", "ltr"),
+            ("locale", "en"),
+            ("contrast", "normal"),
+            ("description", "help"),
+            ("anchor", "top,start,0,0,true,true,id:target"),
+        ] {
+            attrs.set(key, value, &mut budget).unwrap();
+            assert_eq!(attribute_bytes(&attrs), budget.bytes(), "{key}");
+        }
+        assert_eq!(attrs.image, "icon:ok");
+        let mut full = Budget::new(0, MAX_BYTES - budget.bytes()).unwrap();
+        full.charge_bytes(attribute_bytes(&attrs)).unwrap();
+        assert!(attrs.set("label", "longer", &mut full).is_err());
+        attrs.set("label", "short", &mut full).unwrap();
+        assert_eq!(full.bytes(), MAX_BYTES);
     }
 
     #[test]

@@ -72,10 +72,10 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
     let effects = crate::app::Effects::at(&package.namespace, storage)?;
     let mut app = App::new(package, None, 1, effects, "test", None)?;
     app.scene.nodes[1].attrs.id = "title".into();
-    app.scene.nodes[1].attrs.label = "Title".into();
+    app.scene.nodes[1].attrs.extra_mut().label = "Title".into();
     app.scene.nodes[2].attrs.id = "body".into();
-    app.scene.nodes[2].attrs.label = "Body".into();
-    app.scene.nodes[2].attrs.mode = "multiline".into();
+    app.scene.nodes[2].attrs.extra_mut().label = "Body".into();
+    app.scene.nodes[2].attrs.extra_mut().mode = "multiline".into();
     Ok(app)
 }
 
@@ -197,7 +197,7 @@ fn profile_counts_keyed_work_and_only_shapes_invalidated_text() -> Result<()> {
         (0, 0, 0)
     );
     let node = &mut app.scene.nodes[4];
-    node.attrs.direction = "rtl".into();
+    node.attrs.extra_mut().direction = "rtl".into();
     app.painter.invalidate(node.id);
     app.painter.prepare(&app.scene, resized, 1.);
     let change = profile.take();
@@ -349,7 +349,7 @@ fn stopped_keys_skip_defaults_but_release_still_bubbles() -> Result<()> {
         child.kind = Kind::Column;
         child.input = None;
         child.click = None;
-        child.attrs.tab_index = 0;
+        child.attrs.extra_mut().tab_index = 0;
         input.focus_headless(&mut app, Some(id))?;
         input.press(&mut app, key)?;
         assert_eq!(app.model.text()?, "unchanged");
@@ -440,7 +440,7 @@ fn selectable_rich_text_copies_without_editing() -> Result<()> {
     view.click = None;
     view.attrs.selectable = true;
     view.text = "hello world".into();
-    view.attrs.spans = "v1;2,b;4,i;5,u,@accent".into();
+    view.attrs.extra_mut().spans = "v1;2,b;4,i;5,u,@accent".into();
     let id = view.id;
     app.painter.invalidate(id);
     prepare_pointer(&mut app, None, true);

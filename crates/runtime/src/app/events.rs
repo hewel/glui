@@ -121,16 +121,28 @@ pub(super) fn live_mode(value: &str) -> Result<LiveMode> {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Default)]
 pub(super) struct Attributes {
     pub id: String,
+    pub handlers: Vec<Handler>,
+    extra: Option<Box<ExtraAttributes>>,
+    pub disabled: bool,
+    pub selected: bool,
+    pub checked: bool,
+    pub invalid: bool,
+    pub modal: bool,
+    pub selectable: bool,
+    pub focus: bool,
+}
+
+#[derive(PartialEq)]
+pub(super) struct ExtraAttributes {
     pub anchor: Option<(Anchor, Placement)>,
     pub anchor_backdrop: bool,
     pub role: String,
     pub cursor: Option<CursorIcon>,
     pub label: String,
     pub mode: String,
-    pub selectable: bool,
     pub spans: String,
     pub scope: String,
     pub image: String,
@@ -157,27 +169,20 @@ pub(super) struct Attributes {
     pub a11y_min: Option<f64>,
     pub a11y_max: Option<f64>,
     pub tab_index: i32,
-    pub disabled: bool,
-    pub selected: bool,
-    pub checked: bool,
-    pub invalid: bool,
-    pub modal: bool,
     pub prevent_close: bool,
-    pub focus: bool,
-    pub handlers: Vec<Handler>,
 }
 
-impl Default for Attributes {
-    fn default() -> Self {
+static DEFAULT_EXTRA: ExtraAttributes = ExtraAttributes::empty();
+
+impl ExtraAttributes {
+    const fn empty() -> Self {
         Self {
-            id: String::new(),
             anchor: None,
             anchor_backdrop: false,
             role: String::new(),
             cursor: None,
             label: String::new(),
             mode: String::new(),
-            selectable: false,
             spans: String::new(),
             scope: String::new(),
             image: String::new(),
@@ -204,20 +209,56 @@ impl Default for Attributes {
             a11y_min: None,
             a11y_max: None,
             tab_index: i32::MIN,
-            disabled: false,
-            selected: false,
-            checked: false,
-            invalid: false,
-            modal: false,
             prevent_close: false,
-            focus: false,
-            handlers: Vec::new(),
         }
     }
 }
 
+impl Default for ExtraAttributes {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl std::ops::Deref for Attributes {
+    type Target = ExtraAttributes;
+
+    fn deref(&self) -> &Self::Target {
+        self.extra.as_deref().unwrap_or(&DEFAULT_EXTRA)
+    }
+}
+
+impl PartialEq for Attributes {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.handlers == other.handlers
+            && self.disabled == other.disabled
+            && self.selected == other.selected
+            && self.checked == other.checked
+            && self.invalid == other.invalid
+            && self.modal == other.modal
+            && self.selectable == other.selectable
+            && self.focus == other.focus
+            && ((self.extra.is_none() && other.extra.is_none()) || **self == **other)
+    }
+}
+
+// Accessibility numbers are validated as finite before storage.
+impl Eq for Attributes {}
+
 impl Attributes {
+    pub(super) fn extra(&self) -> Option<&ExtraAttributes> {
+        self.extra.as_deref()
+    }
+
+    pub(super) fn extra_mut(&mut self) -> &mut ExtraAttributes {
+        self.extra.get_or_insert_with(Box::default)
+    }
+
     pub(super) fn content_changed(&self, other: &Self) -> bool {
+        if self.extra.is_none() && other.extra.is_none() {
+            return false;
+        }
         self.image != other.image
             || self.canvas != other.canvas
             || self.font != other.font
@@ -229,12 +270,8 @@ impl Attributes {
 
     pub(super) fn set(&mut self, key: &str, value: &str, budget: &mut Budget) -> Result<()> {
         budget.charge_attribute_work(value.len())?;
-        let mut replace = |target: &mut String, prefix: &str| -> Result<()> {
+        let replace = |target: &mut String, prefix: &str| {
             let bytes = prefix.len() + value.len();
-            budget.replace_bytes(target.capacity(), bytes)?;
-            if key == "canvas" {
-                super::canvas::validate(value)?;
-            }
             if target.capacity() == bytes {
                 target.clear();
             } else {
@@ -242,66 +279,91 @@ impl Attributes {
             }
             target.push_str(prefix);
             target.push_str(value);
-            Ok(())
         };
+        // Check the budget and validate before materializing cold storage.
+        macro_rules! text {
+            ($field:ident) => {
+                text!($field, "")
+            };
+            ($field:ident, $prefix:literal) => {{
+                let bytes = $prefix.len() + value.len();
+                budget.replace_bytes(self.$field.capacity(), bytes)?;
+                if key == "canvas" {
+                    super::canvas::validate(value)?;
+                }
+                if bytes != 0 || self.extra.is_some() {
+                    replace(&mut self.extra_mut().$field, $prefix);
+                }
+            }};
+        }
+        macro_rules! set_extra {
+            ($field:ident, $value:expr) => {{
+                let parsed = $value;
+                if self.extra.is_some() || parsed != DEFAULT_EXTRA.$field {
+                    self.extra_mut().$field = parsed;
+                }
+            }};
+        }
         match key {
-            "id" => replace(&mut self.id, "")?,
+            "id" => {
+                budget.replace_bytes(self.id.capacity(), value.len())?;
+                replace(&mut self.id, "");
+            }
             "anchor" => {
                 let previous = self.anchor.as_ref().map_or(0, |(target, _)| target.bytes());
-                self.anchor = Some(Anchor::parse(value, previous, budget)?);
+                let anchor = Anchor::parse(value, previous, budget)?;
+                self.extra_mut().anchor = Some(anchor);
             }
-            "anchor_backdrop" => self.anchor_backdrop = value.parse()?,
-            "role" => replace(&mut self.role, "")?,
-            "cursor" => self.cursor = Some(value.parse().context("invalid cursor")?),
-            "label" => replace(&mut self.label, "")?,
-            "mode" => replace(&mut self.mode, "")?,
+            "anchor_backdrop" => set_extra!(anchor_backdrop, value.parse()?),
+            "role" => text!(role),
+            "cursor" => self.extra_mut().cursor = Some(value.parse().context("invalid cursor")?),
+            "label" => text!(label),
+            "mode" => text!(mode),
             "selectable" => self.selectable = value.parse()?,
             "spans" => {
                 ensure!(value.len() <= 32 * 1024, "span metadata limit exceeded");
-                replace(&mut self.spans, "")?;
+                text!(spans);
             }
-            "scope" => replace(&mut self.scope, "")?,
-            "image" => replace(&mut self.image, "")?,
-            "canvas" => replace(&mut self.canvas, "")?,
-            "font" => replace(&mut self.font, "")?,
-            "direction" if matches!(value, "" | "auto" | "rtl" | "ltr") => {
-                replace(&mut self.direction, "")?
+            "scope" => text!(scope),
+            "image" => text!(image),
+            "canvas" => text!(canvas),
+            "font" => text!(font),
+            "direction" if matches!(value, "" | "auto" | "rtl" | "ltr") => text!(direction),
+            "locale" => text!(locale),
+            "contrast" if matches!(value, "" | "normal" | "high") => text!(contrast),
+            "description" => text!(description),
+            "a11y_hidden" => set_extra!(a11y_hidden, value.parse()?),
+            "a11y_private" => set_extra!(a11y_private, value.parse()?),
+            "decorations" => set_extra!(decorations, value.parse()?),
+            "transparent" => set_extra!(transparent, value.parse()?),
+            "window_persist" => set_extra!(window_persist, value.parse()?),
+            "drag_region" => set_extra!(drag_region, value.parse()?),
+            "drag_source" => set_extra!(drag_source, value.parse()?),
+            "drag_ghost" if matches!(value, "auto" | "true" | "none") => {
+                set_extra!(drag_ghost, value != "none")
             }
-            "locale" => replace(&mut self.locale, "")?,
-            "contrast" if matches!(value, "" | "normal" | "high") => {
-                replace(&mut self.contrast, "")?
-            }
-            "description" => replace(&mut self.description, "")?,
-            "a11y_hidden" => self.a11y_hidden = value.parse()?,
-            "a11y_private" => self.a11y_private = value.parse()?,
-            "decorations" => self.decorations = value.parse()?,
-            "transparent" => self.transparent = value.parse()?,
-            "window_persist" => self.window_persist = value.parse()?,
-            "drag_region" => self.drag_region = value.parse()?,
-            "drag_source" => self.drag_source = value.parse()?,
-            "drag_ghost" if matches!(value, "auto" | "none") => self.drag_ghost = value == "auto",
-            "gesture_scope" => self.gesture_scope = value.parse()?,
-            "a11y_level" => self.a11y_level = Some(value.parse()?),
-            "a11y_expanded" => self.a11y_expanded = Some(value.parse()?),
-            "a11y_live" => self.a11y_live = Some(live_mode(value)?),
-            "a11y_atomic" => self.a11y_atomic = Some(value.parse()?),
+            "gesture_scope" => set_extra!(gesture_scope, value.parse()?),
+            "a11y_level" => self.extra_mut().a11y_level = Some(value.parse()?),
+            "a11y_expanded" => self.extra_mut().a11y_expanded = Some(value.parse()?),
+            "a11y_live" => self.extra_mut().a11y_live = Some(live_mode(value)?),
+            "a11y_atomic" => self.extra_mut().a11y_atomic = Some(value.parse()?),
             "a11y_value" | "a11y_min" | "a11y_max" => {
                 let number = value.parse::<f64>()?;
                 ensure!(number.is_finite(), "expected finite accessibility value");
                 match key {
-                    "a11y_value" => self.a11y_value = Some(number),
-                    "a11y_min" => self.a11y_min = Some(number),
-                    _ => self.a11y_max = Some(number),
+                    "a11y_value" => self.extra_mut().a11y_value = Some(number),
+                    "a11y_min" => self.extra_mut().a11y_min = Some(number),
+                    _ => self.extra_mut().a11y_max = Some(number),
                 }
             }
-            "icon" => replace(&mut self.image, "icon:")?,
-            "tab_index" => self.tab_index = value.parse().context("invalid tab index")?,
+            "icon" => text!(image, "icon:"),
+            "tab_index" => set_extra!(tab_index, value.parse().context("invalid tab index")?),
             "disabled" => self.disabled = value.parse()?,
             "selected" => self.selected = value.parse()?,
             "checked" => self.checked = value.parse()?,
             "invalid" => self.invalid = value.parse()?,
             "modal" => self.modal = value.parse()?,
-            "prevent_close" => self.prevent_close = value.parse()?,
+            "prevent_close" => set_extra!(prevent_close, value.parse()?),
             "focus" => self.focus = value.parse()?,
             _ => bail!("unknown UI attribute {key:?}"),
         }
@@ -338,6 +400,144 @@ impl Attributes {
             capture,
             callback: callback.clone(),
         });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_and_default_values_leave_extra_absent() -> Result<()> {
+        let mut attrs = Attributes::default();
+        let mut budget = Budget::new(0, 0)?;
+        assert!(attrs.decorations && attrs.drag_ghost);
+        assert_eq!(attrs.tab_index, i32::MIN);
+        assert!(attrs.extra.is_none());
+        for (key, value) in [
+            ("decorations", "true"),
+            ("drag_ghost", "auto"),
+            ("drag_ghost", "true"),
+            ("tab_index", "-2147483648"),
+            ("a11y_hidden", "false"),
+            ("role", ""),
+            ("canvas", ""),
+            ("id", "save"),
+        ] {
+            attrs.set(key, value, &mut budget)?;
+            assert!(attrs.extra.is_none(), "{key}");
+        }
+        assert_eq!(budget.bytes(), 4);
+        let mut flags = Attributes::default();
+        for key in [
+            "disabled",
+            "selected",
+            "checked",
+            "invalid",
+            "modal",
+            "selectable",
+            "focus",
+        ] {
+            flags.set(key, "true", &mut budget)?;
+            assert!(flags.extra.is_none(), "{key}");
+        }
+        assert!(!flags.content_changed(&attrs));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_values_do_not_materialize_extra() -> Result<()> {
+        let mut attrs = Attributes::default();
+        for (key, value) in [
+            ("cursor", "bad-cursor"),
+            ("anchor", "top"),
+            ("canvas", "invalid"),
+            ("direction", "up"),
+            ("a11y_hidden", "yes"),
+            ("a11y_live", "urgent"),
+            ("a11y_value", "NaN"),
+            ("tab_index", "many"),
+        ] {
+            assert!(
+                attrs.set(key, value, &mut Budget::new(0, 0)?).is_err(),
+                "{key}"
+            );
+            assert!(attrs.extra.is_none(), "{key}");
+        }
+        let mut full = Budget::new(0, super::super::budget::MAX_BYTES)?;
+        assert!(attrs.set("role", "button", &mut full).is_err());
+        assert!(attrs.extra.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn resetting_cold_fields_restores_semantic_equality() -> Result<()> {
+        let absent = Attributes::default();
+        let mut attrs = Attributes::default();
+        let mut budget = Budget::new(0, 0)?;
+        attrs.set("image", "photo", &mut budget)?;
+        assert!(attrs.content_changed(&absent));
+        attrs.set("image", "", &mut budget)?;
+        attrs.set("decorations", "false", &mut budget)?;
+        assert!(attrs != absent);
+        attrs.set("decorations", "true", &mut budget)?;
+        assert!(attrs.extra.is_some());
+        assert!(attrs == absent && absent == attrs);
+        assert!(!absent.content_changed(&attrs));
+        assert_eq!(budget.bytes(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn cold_values_round_trip() -> Result<()> {
+        let mut attrs = Attributes::default();
+        let mut budget = Budget::new(0, 0)?;
+        macro_rules! check {
+            ($field:ident, $value:expr, $expected:expr) => {{
+                attrs.set(stringify!($field), $value, &mut budget)?;
+                assert_eq!(attrs.$field, $expected, "{}", stringify!($field));
+            }};
+        }
+        check!(role, "slider", "slider");
+        assert!(attrs.decorations && attrs.drag_ghost);
+        assert_eq!(attrs.tab_index, i32::MIN);
+        check!(label, "volume", "volume");
+        check!(mode, "password", "password");
+        check!(spans, "v1;1,b", "v1;1,b");
+        check!(scope, "group", "group");
+        check!(image, "logo", "logo");
+        let canvas = "v1 contain 10 10\nfill evenodd solid 255 M 0 0 L 10 10 L 0 10 Z";
+        check!(canvas, canvas, canvas);
+        check!(font, "Mono", "Mono");
+        check!(direction, "rtl", "rtl");
+        check!(locale, "ar", "ar");
+        check!(contrast, "high", "high");
+        check!(description, "details", "details");
+        attrs.set("anchor", "top,start,1,2,true,false,id:trigger", &mut budget)?;
+        assert!(matches!(&attrs.anchor, Some((Anchor::Id(id), Placement {
+            side: Side::Top, align: Align::Start, gap: 1, padding: 2, flip: true, shift: false
+        })) if id == "trigger"));
+        check!(anchor_backdrop, "true", true);
+        check!(cursor, "grab", Some(CursorIcon::Grab));
+        check!(tab_index, "-1", -1);
+        check!(a11y_hidden, "true", true);
+        check!(a11y_private, "true", true);
+        check!(decorations, "false", false);
+        check!(transparent, "true", true);
+        check!(window_persist, "true", true);
+        check!(drag_region, "true", true);
+        check!(drag_source, "true", true);
+        check!(drag_ghost, "none", false);
+        check!(gesture_scope, "true", true);
+        check!(prevent_close, "true", true);
+        check!(a11y_level, "2", Some(2));
+        check!(a11y_expanded, "false", Some(false));
+        check!(a11y_live, "polite", Some(LiveMode::Polite));
+        check!(a11y_atomic, "true", Some(true));
+        check!(a11y_value, "1.5", Some(1.5));
+        check!(a11y_min, "-2", Some(-2.0));
+        check!(a11y_max, "3", Some(3.0));
         Ok(())
     }
 }

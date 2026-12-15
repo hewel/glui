@@ -12,9 +12,16 @@ mod popper;
 fn m0_type_sizes() {
     use crate::app::{Attributes, fragment::Row};
 
+    println!("Node: {} bytes", size_of::<Node>());
+    println!("Attributes: {} bytes", size_of::<Attributes>());
+    println!(
+        "ExtraAttributes: {} bytes",
+        size_of::<crate::app::events::ExtraAttributes>()
+    );
+    assert!(size_of::<Node>() <= 240);
+    assert!(size_of::<Attributes>() <= 64);
+
     let sizes = [
-        ("Node", size_of::<Node>(), 640),
-        ("Attributes", size_of::<Attributes>(), 464),
         ("Row", size_of::<Row>(), 40),
         ("Option<Row>", size_of::<Option<Row>>(), 40),
         ("PaintedNode", size_of::<PaintedNode>(), 624),
@@ -373,7 +380,7 @@ fn bulk_teardown_preserves_surviving_content_focus_and_scroll() {
 fn pass_styles_match_uncached_across_inheritance_states_and_viewports() {
     let base = StyleRule::default();
     let mut root = node(1, Kind::Column, None, &[("theme", 0)]);
-    root.attrs.locale = "en".into();
+    root.attrs.extra_mut().locale = "en".into();
     let mut scene = Scene {
         nodes: vec![root],
         ..Default::default()
@@ -401,8 +408,8 @@ fn pass_styles_match_uncached_across_inheritance_states_and_viewports() {
         style.token(base, "accent", 0x345678 + i).unwrap();
         group.style = style.into();
         if i == 2 {
-            group.attrs.direction = "rtl".into();
-            group.attrs.contrast = "high".into();
+            group.attrs.extra_mut().direction = "rtl".into();
+            group.attrs.extra_mut().contrast = "high".into();
         }
         scene.nodes.push(group);
         for kind in [
@@ -489,7 +496,7 @@ fn inherited_ink_and_wrapping_span_brush_changes_repaint_without_layout() {
         let mut label = node(2, Kind::Text, Some(0), &[("width", 92), ("text_size", 24)]);
         label.text = "MMM MMM MMM".into();
         if rich {
-            label.attrs.spans = "v1;11,b,@accent".into();
+            label.attrs.extra_mut().spans = "v1;11,b,@accent".into();
         }
         let mut scene = Scene {
             nodes: vec![node(1, Kind::Column, None, &[]), label],
@@ -515,7 +522,7 @@ fn inherited_ink_and_wrapping_span_brush_changes_repaint_without_layout() {
         }
         if rich {
             for (spans, runs) in [("v1;11,b,@danger", 1), ("v1;11,i,@danger", 2)] {
-                scene.nodes[1].attrs.spans = spans.into();
+                scene.nodes[1].attrs.extra_mut().spans = spans.into();
                 painter.mark_changed(2, false);
                 let rendered = pixels(&mut painter, &scene);
                 assert_eq!(painter.layout_runs, runs);
@@ -676,7 +683,7 @@ fn press_feedback_only_tints_controls_without_an_active_style() {
     }
     for role in ["checkbox", "radio", "switch", "link", "slider"] {
         let mut control = node(1, Kind::Button, None, &[]);
-        control.attrs.role = role.into();
+        control.attrs.extra_mut().role = role.into();
         assert_eq!(press(control, false), idle, "{role}");
     }
     let mut selected = node(1, Kind::Button, None, &[]);
@@ -985,7 +992,9 @@ fn scroll_captions() -> Scene {
             &[("width", 100), ("height", 40), ("text_wrap", 2)],
         );
         label.text = "A caption too long to fit".into();
-        label.attrs.a11y_private = i == 2;
+        if i == 2 {
+            label.attrs.extra_mut().a11y_private = true;
+        }
         if i == 3 {
             label.text = label.text.repeat(32);
         }
@@ -1115,7 +1124,7 @@ fn clipped_rows_can_be_revealed_and_hit_after_scrolling_both_ways() {
 #[test]
 fn moving_a_button_into_a_modal_updates_inherited_text_and_hits() {
     let mut root = node(1, Kind::Row, None, &[("start", 0)]);
-    root.attrs.contrast = "normal".into();
+    root.attrs.extra_mut().contrast = "normal".into();
     let mut button = node(3, Kind::Button, Some(1), &[]);
     button.text = "Open".into();
     let mut modal = node(
@@ -1323,7 +1332,7 @@ fn fractional_breakpoints_only_restyle_crossings_and_changed_inheritance() {
     let base = StyleRule::default();
     let wide = base.and("min_width", 200).unwrap();
     let mut parent = node(2, Kind::Column, Some(0), &[]);
-    parent.attrs.direction = "rtl".into();
+    parent.attrs.extra_mut().direction = "rtl".into();
     let mut style = glui_bytecode::Style::default();
     style.token(base, "accent", 0x112233).unwrap();
     style.token(wide, "accent", 0x440033).unwrap();
@@ -1366,7 +1375,7 @@ fn dpi_resize_upgrades_visible_svg_pixels_without_changing_logical_size() {
 
     let mut image = node(2, Kind::Column, Some(0), &[("width", 48), ("height", 48)]);
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>"#;
-    image.attrs.image = format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
+    image.attrs.extra_mut().image = format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
     let mut scene = Scene {
         nodes: vec![node(1, Kind::Column, None, &[]), image],
         ..Scene::default()
@@ -1409,7 +1418,7 @@ fn dpi_resize_upgrades_visible_svg_pixels_without_changing_logical_size() {
 #[test]
 fn dpi_theme_and_contrast_refresh_inherited_styles_and_scaled_content() {
     let mut root = node(1, Kind::Column, None, &[]);
-    root.attrs.contrast = "normal".into();
+    root.attrs.extra_mut().contrast = "normal".into();
     let mut style = glui_bytecode::Style::default();
     let base = StyleRule::default();
     style.property(base, "theme", [0; 4]).unwrap();
@@ -1450,12 +1459,12 @@ fn dpi_theme_and_contrast_refresh_inherited_styles_and_scaled_content() {
     painter.set_system_dark(true);
     check_resize(&mut painter, &scene, (640, 400), 2., 3);
     assert_ne!(painter.nodes[&2].style.ink, light);
-    scene.nodes[0].attrs.contrast = "high".into();
+    scene.nodes[0].attrs.extra_mut().contrast = "high".into();
     painter.invalidate(1);
     check_resize(&mut painter, &scene, (641, 400), 2., 3);
     assert!(painter.nodes[&2].style.high_contrast);
-    scene.nodes[0].attrs.contrast.clear();
-    scene.nodes[2].attrs.contrast = "normal".into();
+    scene.nodes[0].attrs.extra_mut().contrast.clear();
+    scene.nodes[2].attrs.extra_mut().contrast = "normal".into();
     painter.invalidate(1);
     painter.invalidate(3);
     painter.prepare(&scene, (641, 400), 2.);
@@ -1620,7 +1629,7 @@ fn hover_ink_reaches_nested_text_and_focus_visible_changes_its_layout() {
     caption.style = caption_style.into();
     caption.text = "Open details".into();
     let mut root = node(1, Kind::Column, None, &[("start", 0), ("cross", 4)]);
-    root.attrs.contrast = "normal".into();
+    root.attrs.extra_mut().contrast = "normal".into();
     let mut scene = Scene {
         nodes: vec![root, card, node(3, Kind::Column, Some(1), &[]), caption],
         ..Scene::default()
@@ -1692,7 +1701,7 @@ fn interaction_layout_updates_stacked_child_hits() {
 #[test]
 fn textarea_scroll_survives_focus_and_bubbles_remaining_delta() {
     let mut input = node(2, Kind::Input, Some(0), &[("width", 100), ("height", 48)]);
-    input.attrs.mode = "multiline".into();
+    input.attrs.extra_mut().mode = "multiline".into();
     input.text = "line\n".repeat(20);
     let mut scene = Scene {
         nodes: vec![
@@ -1738,7 +1747,7 @@ fn textarea_scroll_survives_focus_and_bubbles_remaining_delta() {
 #[test]
 fn password_geometry_reports_original_bytes_and_masks_composition() {
     let mut input = node(2, Kind::Input, Some(0), &[("width", 116), ("height", 36)]);
-    input.attrs.mode = "password".into();
+    input.attrs.extra_mut().mode = "password".into();
     input.text = "中a👩‍💻".into();
     let len = input.text.len();
     let mut scene = Scene {

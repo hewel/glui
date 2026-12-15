@@ -15,9 +15,9 @@ fn smoke_matches_live_and_atomic_on_the_same_accessible_node() -> Result<()> {
         "a11y_focused",
         "TextInput | Title | live=off | atomic=false",
     )?;
-    app.scene.nodes[1].attrs.a11y_live = Some(Live::Polite);
-    app.scene.nodes[2].attrs.a11y_live = Some(Live::Assertive);
-    app.scene.nodes[2].attrs.a11y_atomic = Some(true);
+    app.scene.nodes[1].attrs.extra_mut().a11y_live = Some(Live::Polite);
+    app.scene.nodes[2].attrs.extra_mut().a11y_live = Some(Live::Assertive);
+    app.scene.nodes[2].attrs.extra_mut().a11y_atomic = Some(true);
     semantic(
         &app,
         &input,
@@ -34,7 +34,7 @@ fn smoke_matches_live_and_atomic_on_the_same_accessible_node() -> Result<()> {
         let arg = format!("TextInput | Title | {field}");
         assert!(semantic(&app, &input, "a11y", &arg).is_err());
     }
-    app.scene.nodes[2].attrs.a11y_live = Some(Live::Off);
+    app.scene.nodes[2].attrs.extra_mut().a11y_live = Some(Live::Off);
     semantic(
         &app,
         &input,

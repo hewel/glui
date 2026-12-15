@@ -55,7 +55,7 @@ fn anchored_repaint_keeps_constraints_until_placement_changes() {
     painter.prepare(&scene, (160, 160), 1.);
     assert_eq!(painter.layout_runs, runs + 1);
     assert_ne!(painter.rect(2), rect);
-    scene.nodes[2].attrs.anchor_backdrop = true;
+    scene.nodes[2].attrs.extra_mut().anchor_backdrop = true;
     painter.mark_changed(2, false);
     painter.prepare(&scene, (160, 160), 1.);
     assert_eq!(painter.layout_runs, runs + 2);
@@ -104,8 +104,8 @@ fn first_frame_edges_alignment_and_rtl() {
                     100,
                     &format!("{side},{align},8,8,true,true,id:trigger"),
                 );
-                scene.nodes[2].attrs.direction = if rtl { "rtl" } else { "ltr" }.into();
-                scene.nodes[0].attrs.direction = "ltr".into();
+                scene.nodes[2].attrs.extra_mut().direction = if rtl { "rtl" } else { "ltr" }.into();
+                scene.nodes[0].attrs.extra_mut().direction = "ltr".into();
                 let mut painter = Painter::default();
                 painter.prepare(&scene, (300, 300), 1.);
                 let (x, y) = positions[if rtl && matches!(side, "top" | "bottom") {
@@ -249,7 +249,7 @@ fn errors_are_recoverable_and_scoped() {
     scene.nodes[2].attrs.id = "popup".into();
     attach(&mut scene.nodes[1], "top,start,8,8,true,true,id:popup");
     check(&mut scene, &[(1, Cycle), (2, Cycle)]);
-    scene.nodes[1].attrs.anchor = None;
+    scene.nodes[1].attrs.extra_mut().anchor = None;
     attach(&mut scene.nodes[2], "top,start,8,8,true,true,id:popup");
     check(&mut scene, &[(2, Cycle)]);
     scene.nodes.push(node(3, Kind::Button, Some(2), &[]));

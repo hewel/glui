@@ -85,7 +85,7 @@ fn panes(storage: &std::path::Path) -> Result<App> {
     {
         node.attrs.id = id.into();
     }
-    app.scene.nodes[1].attrs.tab_index = 0;
+    app.scene.nodes[1].attrs.extra_mut().tab_index = 0;
     Ok(app)
 }
 

@@ -252,10 +252,9 @@ mod tests {
     }
 
     fn stop(index: i32) -> Attributes {
-        Attributes {
-            tab_index: index,
-            ..Default::default()
-        }
+        let mut attrs = Attributes::default();
+        attrs.extra_mut().tab_index = index;
+        attrs
     }
 
     fn scene(nodes: Vec<Node>) -> Scene {
@@ -342,26 +341,16 @@ mod tests {
     #[test]
     fn tab_orders_positive_stops_and_wraps_only_inside_current_scope() {
         let painter = Painter::default();
+        let mut group = Attributes::default();
+        group.extra_mut().scope = "group".into();
+        let mut disabled = stop(1);
+        disabled.disabled = true;
         let scene = scene(vec![
             node(1, None, stop(1)),
-            node(
-                2,
-                None,
-                Attributes {
-                    scope: "group".into(),
-                    ..Default::default()
-                },
-            ),
+            node(2, None, group),
             node(3, Some(1), stop(0)),
             node(4, Some(1), stop(2)),
-            node(
-                5,
-                Some(1),
-                Attributes {
-                    disabled: true,
-                    ..stop(1)
-                },
-            ),
+            node(5, Some(1), disabled),
             node(6, Some(1), stop(-1)),
         ]);
         assert_eq!(tab(&scene, &painter, None, false), Some(1));
@@ -377,15 +366,10 @@ mod tests {
         let painter = Painter::default();
         let mut focus = Focus::default();
         assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(2));
+        let mut modal = Attributes::default();
+        modal.modal = true;
         scene.nodes.extend([
-            node(
-                3,
-                None,
-                Attributes {
-                    modal: true,
-                    ..Default::default()
-                },
-            ),
+            node(3, None, modal),
             node(4, Some(2), stop(0)),
             node(5, Some(2), stop(0)),
         ]);
@@ -409,14 +393,9 @@ mod tests {
         let painter = Painter::default();
         let mut focus = Focus::default();
         focus.reconcile(&scene, &painter, Some(2));
-        scene.nodes.push(node(
-            5,
-            None,
-            Attributes {
-                modal: true,
-                ..stop(0)
-            },
-        ));
+        let mut modal = stop(0);
+        modal.modal = true;
+        scene.nodes.push(node(5, None, modal));
         scene.reindex();
         assert_eq!(focus.reconcile(&scene, &painter, Some(2)), Some(5));
         scene.nodes.pop();
@@ -427,17 +406,9 @@ mod tests {
 
     #[test]
     fn declarative_focus_requests_do_not_steal_focus_after_manual_navigation() {
-        let mut scene = scene(vec![
-            node(
-                1,
-                None,
-                Attributes {
-                    focus: true,
-                    ..stop(0)
-                },
-            ),
-            node(2, None, stop(0)),
-        ]);
+        let mut requested = stop(0);
+        requested.focus = true;
+        let mut scene = scene(vec![node(1, None, requested), node(2, None, stop(0))]);
         let painter = Painter::default();
         let mut focus = Focus::default();
         assert_eq!(focus.reconcile(&scene, &painter, None), Some(1));

@@ -973,13 +973,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        scene.nodes[1].attrs.role = "alert".into();
+        scene.nodes[1].attrs.extra_mut().role = "alert".into();
         scene.nodes[1].text = "secret".into();
         scene.reindex();
         let mut published = Published::default();
         let now = Instant::now();
         for key in ["a11y_hidden", "a11y_private", "password"] {
-            scene.nodes[0].attrs = Attributes {
+            *scene.nodes[0].attrs.extra_mut() = crate::app::events::ExtraAttributes {
                 a11y_hidden: key == "a11y_hidden",
                 a11y_private: key == "a11y_private",
                 mode: key.into(),
@@ -1016,10 +1016,11 @@ mod tests {
             click: None,
             input: None,
             render: None,
-            attrs: Attributes {
-                selectable: true,
-                spans: "v1;1,b;3,i".into(),
-                ..Default::default()
+            attrs: {
+                let mut attrs = Attributes::default();
+                attrs.selectable = true;
+                attrs.extra_mut().spans = "v1;1,b;3,i".into();
+                attrs
             },
         };
         let mut scene = Scene {
@@ -1068,11 +1069,13 @@ mod tests {
             click: None,
             input: Some(glui_vm::Value::Bool(true)),
             render: None,
-            attrs: Attributes {
-                mode: "password".into(),
-                role: "spinbutton".into(),
-                a11y_value: Some(123.0),
-                ..Attributes::default()
+            attrs: {
+                let mut attrs = Attributes::default();
+                let extra = attrs.extra_mut();
+                extra.mode = "password".into();
+                extra.role = "spinbutton".into();
+                extra.a11y_value = Some(123.0);
+                attrs
             },
         };
         let role = role(&view, false);
@@ -1124,27 +1127,8 @@ mod tests {
                     "background",
                     Attributes::default(),
                 ),
-                make(
-                    3,
-                    Some(0),
-                    Kind::Column,
-                    "",
-                    Attributes {
-                        modal: true,
-                        locale: "ar".into(),
-                        ..Attributes::default()
-                    },
-                ),
-                make(
-                    4,
-                    Some(2),
-                    Kind::Column,
-                    "",
-                    Attributes {
-                        a11y_private: true,
-                        ..Attributes::default()
-                    },
-                ),
+                make(3, Some(0), Kind::Column, "", Attributes::default()),
+                make(4, Some(2), Kind::Column, "", Attributes::default()),
                 make(
                     5,
                     Some(3),
@@ -1156,8 +1140,11 @@ mod tests {
             ],
             ..Scene::default()
         };
-        scene.nodes[1].attrs.role = "alert".into();
-        scene.nodes[4].attrs.role = "status".into();
+        scene.nodes[1].attrs.extra_mut().role = "alert".into();
+        scene.nodes[2].attrs.modal = true;
+        scene.nodes[2].attrs.extra_mut().locale = "ar".into();
+        scene.nodes[3].attrs.extra_mut().a11y_private = true;
+        scene.nodes[4].attrs.extra_mut().role = "status".into();
         scene.reindex();
         let snapshot = build(
             &scene,

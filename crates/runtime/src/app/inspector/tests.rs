@@ -65,13 +65,13 @@ fn app(dir: &Path, count: usize) -> App {
     if count >= 4 {
         let nodes = &mut app.scene.nodes;
         nodes[1].attrs.id = "heading".into();
-        nodes[1].attrs.role = "heading".into();
-        nodes[2].attrs.a11y_private = true;
+        nodes[1].attrs.extra_mut().role = "heading".into();
+        nodes[2].attrs.extra_mut().a11y_private = true;
         nodes[3].attrs.id = "SECRET-child".into();
         nodes[4].kind = Kind::Input;
-        nodes[4].attrs.mode = "password".into();
+        nodes[4].attrs.extra_mut().mode = "password".into();
         nodes[4].attrs.id = "SECRET-password".into();
-        nodes[4].attrs.label = "SECRET-label".into();
+        nodes[4].attrs.extra_mut().label = "SECRET-label".into();
         app.focused = Some(nodes[4].id);
         app.painter.prepare(&app.scene, (200, 200), 2.);
     }

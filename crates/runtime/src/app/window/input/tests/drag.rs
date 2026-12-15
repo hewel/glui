@@ -43,7 +43,7 @@ fn board(path: &std::path::Path, virtual_list: Option<bool>) -> Result<App> {
             &[("width", 60), ("height", 40), ("background", 0xff0000)],
         ),
     ];
-    nodes[2].attrs.drag_source = true;
+    nodes[2].attrs.extra_mut().drag_source = true;
     nodes[2].attrs.id = "card".into();
     if virtual_list.is_some() {
         nodes[1].attrs.handlers.push(handler("wheel"));
@@ -119,7 +119,7 @@ fn ghost_is_paint_only_and_keeps_its_grab_offset_when_culled() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = board(dir.path(), None)?;
     app.scene.nodes[1].attrs.modal = true;
-    app.scene.nodes[5].attrs.role = "tooltip".into();
+    app.scene.nodes[5].attrs.extra_mut().role = "tooltip".into();
     app.scene.reindex();
     app.painter.structure_changed(&app.scene);
     prepare_pointer(&mut app, None, true);
@@ -218,7 +218,7 @@ fn virtual_wheel_owns_deltas_and_declining_at_bounds_parks() -> Result<()> {
 fn fractional_motion_survives_rounding_and_opt_out_only_hides_preview() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = board(dir.path(), None)?;
-    app.scene.nodes[2].attrs.drag_ghost = false;
+    app.scene.nodes[2].attrs.extra_mut().drag_ghost = false;
     let mut input = grab(&mut app, None)?;
     input.pointer_move(&mut app, Position::new(50., 76.), 1., None)?;
     assert!(app.painter.drag_ghost.is_none());
