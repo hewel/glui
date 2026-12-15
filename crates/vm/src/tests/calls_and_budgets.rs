@@ -1,6 +1,126 @@
 use super::*;
 
 #[test]
+fn self_tail_calls_charge_the_frame_at_the_call_site_before_restarting() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions.push(function(
+        "collect",
+        3,
+        5,
+        vec![
+            Op::SwitchTag(0, vec![(0, 5)], Some(1)),
+            Op::Field(3, 0, 0),
+            Op::Field(4, 0, 1),
+            Op::List(3, vec![3], Some(2)),
+            Op::TailCall(2, vec![4, 1, 3]),
+            Op::Return(2),
+        ],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let items = Value::sequence(vec![Value::Int(1), Value::Int(2)]).unwrap();
+    let empty = Value::sequence(vec![]).unwrap();
+    let args = [&items, &Value::Bool(true), &empty];
+    // Each nonempty step costs 5 registers, 5 ops, one tag and one list item.
+    for (work, pc) in [(16, 4), (17, 0), (31, 5)] {
+        vm.execution.swap_allowance(work);
+        let err = vm.call(2, &args).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "in bytecode function `collect` (instruction {pc}): bytecode execution budget exceeded"
+            )
+        );
+    }
+    vm.execution.swap_allowance(32);
+    let result = vm.call(2, &args).unwrap();
+    assert_eq!(
+        result
+            .list_iter()
+            .unwrap()
+            .map(|v| v.int().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_eq!(vm.execution.swap_allowance(0), 0);
+}
+
+#[test]
+fn wide_self_tail_copy_preserves_duplicate_sources() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions.push(function(
+        "wide",
+        9,
+        9,
+        vec![
+            Op::SwitchTag(0, vec![(0, 3)], Some(1)),
+            Op::Bool(0, false),
+            Op::TailCall(2, vec![0, 8, 1, 1, 4, 5, 6, 7, 2]),
+            Op::MakeVariant(0, 0, vec![1, 2, 3, 8]),
+            Op::Return(0),
+        ],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let mut args: [Value; 9] = std::array::from_fn(|i| Value::Int(i as i64));
+    args[0] = Value::Bool(true);
+    let result = vm.call(2, &args.each_ref()).unwrap();
+    assert_eq!(
+        (0..4)
+            .map(|i| result.field(i).unwrap().int().unwrap())
+            .collect::<Vec<_>>(),
+        [8, 1, 1, 2]
+    );
+}
+
+#[test]
+fn leaf_calls_match_full_frames_at_work_depth_and_overflow_boundaries() {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions.push(function(
+        "caller",
+        1,
+        1,
+        vec![Op::Call(0, 3, vec![0]), Op::Return(0)],
+    ));
+    p.functions.push(function(
+        "inc",
+        1,
+        2,
+        vec![Op::Int(1, 1), Op::Add(0, 0, 1), Op::Return(0)],
+    ));
+    let mut vm = Vm::new(p).unwrap();
+    let limit = crate::exec::CALL_DEPTH_LIMIT;
+    for (input, depth, work) in [
+        (41, limit - 1, 5),
+        (i64::MAX, 1, 5),
+        (0, limit, 5),
+        (0, 1, 1),
+        (0, 1, 3),
+    ] {
+        let arg = Value::Int(input);
+        vm.execution.swap_allowance(work);
+        let full = vm
+            .execution
+            .call(&vm.program, 3, &[], std::iter::once(&arg), depth);
+        let remaining = vm
+            .execution
+            .swap_allowance(work + 2 + usize::from(full.is_ok()));
+        let nested = vm
+            .execution
+            .call(&vm.program, 2, &[], std::iter::once(&arg), depth - 1);
+        assert_eq!(vm.execution.swap_allowance(0), remaining);
+        match full {
+            Ok(value) => {
+                assert_eq!(value.int().unwrap(), 42);
+                assert_eq!(nested.unwrap().int().unwrap(), 42);
+            }
+            Err(err) => assert_eq!(
+                format!("{:#}", nested.unwrap_err()),
+                format!("in bytecode function `caller` (instruction 0): {err:#}")
+            ),
+        }
+    }
+}
+
+#[test]
 fn tail_calls_parallel_copy_arguments_without_consuming_call_depth() {
     let mut program = program(function(
         "init",

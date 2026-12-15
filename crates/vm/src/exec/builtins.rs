@@ -119,22 +119,19 @@ impl Execution {
         let items = first.sequence_ref()?;
         let result = match builtin {
             Builtin::Length => return Ok(Value::Int(i64::try_from(items.len())?)),
-            Builtin::IsEmpty => return Ok(Value::Bool(items.len() == 0)),
+            Builtin::IsEmpty => return Ok(Value::Bool(items.is_empty())),
             Builtin::Append => {
                 let second = get(1);
                 let tail = second.sequence_ref()?;
-                if items.len() == 0 {
+                if items.is_empty() {
                     return Ok(second.clone());
                 }
-                if tail.len() == 0 {
+                if tail.is_empty() {
                     return Ok(first.clone());
                 }
                 self.spend(items.len())?;
                 let appended = if items.len() == 1 {
-                    Sequence::prepend_one(
-                        items.iter().next().expect("one item").clone(),
-                        Some(tail),
-                    )?
+                    Sequence::prepend_one(items.head().expect("one item").clone(), Some(tail))?
                 } else {
                     Sequence::prepend(items.iter().cloned().collect(), Some(tail))?
                 };
@@ -184,7 +181,7 @@ impl Execution {
                 };
                 match builtin {
                     Builtin::Map => {
-                        if items.len() == 0 {
+                        if items.is_empty() {
                             return Ok(first.clone());
                         }
                         self.spend(items.len())?;
@@ -260,6 +257,9 @@ impl Execution {
                 let n = match key {
                     IntKey::Identity => value.int(),
                     IntKey::Field(index) => vm.field(value, index).and_then(|v| v.int()),
+                    IntKey::Function(id) if vm.leaves[usize::from(id)] => vm
+                        .call_leaf(program, id, |_| *value, depth + 2)
+                        .and_then(|v| v.int()),
                     IntKey::Function(id) => vm
                         .call(program, id, &[], std::iter::once(*value), depth + 2)
                         .and_then(|v| v.int()),
@@ -367,10 +367,10 @@ impl Execution {
     pub(super) fn reverse_list(&mut self, prefix: &Value, tail: Option<&Value>) -> Result<Value> {
         let items = prefix.sequence_ref()?;
         let tail_items = tail.map(Value::sequence_ref).transpose()?;
-        if items.len() == 0 {
+        if items.is_empty() {
             return Ok(tail.unwrap_or(prefix).clone());
         }
-        if items.len() == 1 && tail_items.is_none_or(|tail| tail.len() == 0) {
+        if items.len() == 1 && tail_items.is_none_or(|tail| tail.is_empty()) {
             return Ok(prefix.clone());
         }
         self.spend(items.len())?;

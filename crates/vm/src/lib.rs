@@ -22,7 +22,7 @@ pub enum Value {
     Text(Rc<String>),
     BitArray(Rc<BitArray>),
     Variant(Rc<Variant>),
-    List(Rc<Sequence>),
+    List(Sequence),
     Closure(Rc<Closure>),
     Dict(Rc<Dict>),
 }
@@ -223,7 +223,7 @@ impl Value {
     pub fn field(&self, index: u16) -> Result<&Value> {
         match self {
             Self::Variant(variant) => variant.fields.get(usize::from(index)),
-            Self::List(items) if index == 0 => items.iter().next(),
+            Self::List(items) if index == 0 => items.head(),
             Self::List(_) if index == 1 => bail!("list tail is not a borrowed field"),
             Self::List(_) => None,
             _ => bail!("expected a variant or list"),
@@ -246,7 +246,7 @@ impl Value {
         Ok(self.sequence_ref()?.retained_items())
     }
 
-    fn sequence_ref(&self) -> Result<&Rc<Sequence>> {
+    fn sequence_ref(&self) -> Result<&Sequence> {
         match self {
             Self::List(items) => Ok(items),
             _ => bail!("expected a list"),
@@ -271,7 +271,7 @@ impl Value {
         match self {
             Self::Variant(variant) => Ok(variant.tag),
             Self::Bool(value) => Ok(u16::from(*value)),
-            Self::List(items) => Ok(u16::from(items.len() != 0)),
+            Self::List(items) => Ok(u16::from(!items.is_empty())),
             _ => bail!("expected a variant, boolean, or list"),
         }
     }

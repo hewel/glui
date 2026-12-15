@@ -1,12 +1,18 @@
-use std::{cell::OnceCell, fmt, rc::Rc};
+use std::{cell::OnceCell, fmt, mem::ManuallyDrop, rc::Rc};
 
 use anyhow::{Context, Result};
 
 use crate::{Metadata, Value};
 
-// A cons cell is a single allocation. A literal is a contiguous chunk whose
-// slices share values and suffix metadata; neither operation copies a tail.
+// Leave four bytes for Value's discriminant on 64-bit targets. An ordinary
+// struct would pad this handle to 16 bytes before the discriminant is added.
+#[repr(packed(4))]
 pub struct Sequence {
+    node: Rc<Node>,
+    offset: u32,
+}
+
+struct Node {
     part: Part,
     flat: OnceCell<Vec<Value>>,
 }
@@ -16,36 +22,62 @@ enum Part {
     One {
         value: Value,
         metadata: Metadata,
-        next: Rc<Sequence>,
+        next: Sequence,
         len: usize,
     },
-    Many(Rc<Chunk>, usize),
+    Many(Box<Chunk>),
 }
 
 struct Chunk {
     items: Vec<Value>,
     suffix: Vec<Metadata>,
-    next: Rc<Sequence>,
+    next: Sequence,
     len: usize,
 }
 
 thread_local! {
-    static EMPTY: Rc<Sequence> = Sequence::new(Part::Empty);
+    static EMPTY: Sequence = Sequence::new(Part::Empty);
+}
+
+impl Clone for Sequence {
+    fn clone(&self) -> Self {
+        Self {
+            node: self.with_rc(Rc::clone),
+            offset: self.offset,
+        }
+    }
 }
 
 impl Sequence {
-    fn new(part: Part) -> Rc<Self> {
-        Rc::new(Self {
-            part,
-            flat: OnceCell::new(),
-        })
+    // Never form a reference to the potentially unaligned Rc field. The
+    // aligned temporary borrows the strong count; only the field drops it.
+    fn with_rc<T>(&self, f: impl FnOnce(&Rc<Node>) -> T) -> T {
+        // SAFETY: node is initialized, self lives through the callback, and
+        // the copy cannot be dropped, mutated or borrowed beyond this call.
+        let node = ManuallyDrop::new(unsafe { (&raw const self.node).read_unaligned() });
+        f(&node)
     }
 
-    fn shared_tail(tail: Option<&Rc<Self>>) -> Rc<Self> {
-        tail.map_or_else(|| EMPTY.with(Rc::clone), Rc::clone)
+    fn node(&self) -> &Node {
+        // SAFETY: self owns a strong reference for the returned lifetime.
+        unsafe { &*self.with_rc(Rc::as_ptr) }
     }
 
-    pub(super) fn prepend_one(item: Value, tail: Option<&Rc<Self>>) -> Result<Rc<Self>> {
+    fn new(part: Part) -> Self {
+        Self {
+            node: Rc::new(Node {
+                part,
+                flat: OnceCell::new(),
+            }),
+            offset: 0,
+        }
+    }
+
+    fn shared_tail(tail: Option<&Self>) -> Self {
+        tail.cloned().unwrap_or_else(|| EMPTY.with(Clone::clone))
+    }
+
+    pub(super) fn prepend_one(item: Value, tail: Option<&Self>) -> Result<Self> {
         let next = Self::shared_tail(tail);
         let len = next.len().checked_add(1).context("list length overflow")?;
         let mut metadata = next.metadata();
@@ -58,12 +90,14 @@ impl Sequence {
         }))
     }
 
-    pub(super) fn prepend(mut items: Vec<Value>, tail: Option<&Rc<Self>>) -> Result<Rc<Self>> {
+    pub(super) fn prepend(mut items: Vec<Value>, tail: Option<&Self>) -> Result<Self> {
         match items.len() {
             0 => return Ok(Self::shared_tail(tail)),
             1 => return Self::prepend_one(items.pop().expect("one item"), tail),
             _ => {}
         }
+        // Value::sequence also accepts host-provided vectors, outside VM budgets.
+        u32::try_from(items.len()).context("list length overflow")?;
         let next = Self::shared_tail(tail);
         let len = items
             .len()
@@ -75,100 +109,114 @@ impl Sequence {
             metadata.include(item)?;
             *entry = metadata;
         }
-        Ok(Self::new(Part::Many(
-            Rc::new(Chunk {
-                items,
-                suffix,
-                next,
-                len,
-            }),
-            0,
-        )))
+        Ok(Self::new(Part::Many(Box::new(Chunk {
+            items,
+            suffix,
+            next,
+            len,
+        }))))
     }
 
     pub(super) fn metadata(&self) -> Metadata {
-        match &self.part {
+        match &self.node().part {
             Part::Empty => Metadata {
                 depth: 1,
                 contains_closure: false,
             },
             Part::One { metadata, .. } => *metadata,
-            Part::Many(chunk, offset) => chunk.suffix[*offset],
+            Part::Many(chunk) => chunk.suffix[self.offset as usize],
         }
     }
 
     pub(super) fn len(&self) -> usize {
-        match &self.part {
-            Part::Empty => 0,
-            Part::One { len, .. } => *len,
-            Part::Many(chunk, offset) => chunk.len - offset,
+        self.node().len() - self.offset as usize
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self.node().part, Part::Empty)
+    }
+
+    pub(super) fn head(&self) -> Option<&Value> {
+        match &self.node().part {
+            Part::Empty => None,
+            Part::One { value, .. } => Some(value),
+            Part::Many(chunk) => Some(&chunk.items[self.offset as usize]),
         }
     }
 
-    pub(super) fn tail(&self) -> Result<Rc<Self>> {
-        match &self.part {
+    pub(super) fn tail(&self) -> Result<Self> {
+        match &self.node().part {
             Part::Empty => anyhow::bail!("cannot read the tail of an empty list"),
-            Part::One { next, .. } => Ok(Rc::clone(next)),
-            Part::Many(chunk, offset) if offset + 1 < chunk.items.len() => {
-                Ok(Self::new(Part::Many(Rc::clone(chunk), offset + 1)))
+            Part::One { next, .. } => Ok(next.clone()),
+            Part::Many(chunk) if self.offset as usize + 1 < chunk.items.len() => {
+                let mut tail = self.clone();
+                tail.offset += 1;
+                Ok(tail)
             }
-            Part::Many(chunk, _) => Ok(Rc::clone(&chunk.next)),
+            Part::Many(chunk) => Ok(chunk.next.clone()),
         }
     }
 
     pub(super) fn as_slice(&self) -> &[Value] {
-        match &self.part {
+        let node = self.node();
+        let offset = self.offset as usize;
+        match &node.part {
             Part::Empty => &[],
-            Part::One { value, next, .. } if next.len() == 0 => std::slice::from_ref(value),
-            Part::Many(chunk, offset) if chunk.next.len() == 0 => &chunk.items[*offset..],
-            _ => self.flat.get_or_init(|| self.iter().cloned().collect()),
+            Part::One { value, next, .. } if next.is_empty() => std::slice::from_ref(value),
+            Part::Many(chunk) if chunk.next.is_empty() => &chunk.items[offset..],
+            _ => {
+                // The first reader may itself be a suffix. Cache the whole node.
+                let flat = node
+                    .flat
+                    .get_or_init(|| Iter { node, index: 0 }.cloned().collect());
+                &flat[offset..]
+            }
         }
     }
 
     pub(super) fn iter(&self) -> Iter<'_> {
         Iter {
-            sequence: self,
-            index: 0,
+            node: self.node(),
+            index: self.offset as usize,
         }
     }
 
     pub(super) fn retained_items(&self) -> impl Iterator<Item = &Value> {
-        std::iter::successors(Some(self), |seq| match &seq.part {
+        std::iter::successors(Some(self.node()), |node| match &node.part {
             Part::Empty => None,
-            Part::One { next, .. } => Some(next.as_ref()),
-            Part::Many(chunk, _) => Some(chunk.next.as_ref()),
+            Part::One { next, .. } => Some(next.node()),
+            Part::Many(chunk) => Some(chunk.next.node()),
         })
-        .flat_map(|seq| {
-            let items = match &seq.part {
+        .flat_map(|node| {
+            let items = match &node.part {
                 Part::Empty => &[],
                 Part::One { value, .. } => std::slice::from_ref(value),
-                Part::Many(chunk, _) => chunk.items.as_slice(),
+                Part::Many(chunk) => chunk.items.as_slice(),
             };
-            items.iter().chain(seq.flat.get().into_iter().flatten())
+            items.iter().chain(node.flat.get().into_iter().flatten())
         })
     }
 
     pub(super) fn retain_spine<'a>(
-        self: &'a Rc<Self>,
+        &'a self,
         budget: &mut crate::retained::Budget<'a>,
     ) -> Option<()> {
-        let mut seq = self;
-        while budget.first(seq)? {
-            if let Some(flat) = seq.flat.get() {
+        let mut sequence = self;
+        while sequence.with_rc(|rc| budget.first(rc))? {
+            let node = sequence.node();
+            if let Some(flat) = node.flat.get() {
                 budget.buffer(flat)?;
                 budget.children(flat)?;
             }
-            seq = match &seq.part {
+            sequence = match &node.part {
                 Part::Empty => break,
                 Part::One { value, next, .. } => {
                     budget.children(std::slice::from_ref(value))?;
                     next
                 }
-                Part::Many(chunk, _) => {
+                Part::Many(chunk) => {
                     budget.visit()?;
-                    if !budget.first(chunk)? {
-                        break;
-                    }
+                    budget.charge(size_of::<Chunk>())?;
                     budget.buffer(&chunk.items)?;
                     budget.buffer(&chunk.suffix)?;
                     budget.children(&chunk.items)?;
@@ -178,6 +226,16 @@ impl Sequence {
             budget.visit()?;
         }
         Some(())
+    }
+}
+
+impl Node {
+    fn len(&self) -> usize {
+        match &self.part {
+            Part::Empty => 0,
+            Part::One { len, .. } => *len,
+            Part::Many(chunk) => chunk.len,
+        }
     }
 
     fn take_rest(&mut self) -> Option<Rc<Self>> {
@@ -190,13 +248,13 @@ impl Sequence {
                 mut value, next, ..
             } => {
                 crate::drop_deep(&mut value);
-                Some(next)
+                Some(next.node)
             }
-            Part::Many(chunk, _) => Rc::into_inner(chunk).map(|mut chunk| {
+            Part::Many(mut chunk) => {
                 // A suffix can still own a deeper prefix of the shared chunk.
                 chunk.items.iter_mut().for_each(crate::drop_deep);
-                chunk.next
-            }),
+                Some(chunk.next.node)
+            }
         }
     }
 }
@@ -207,35 +265,25 @@ impl fmt::Debug for Sequence {
     }
 }
 
-impl Drop for Sequence {
+impl Drop for Node {
     fn drop(&mut self) {
         // List length is independent of value depth; don't recurse through a
-        // long uniquely owned spine. Stop at the first still-shared chunk.
+        // long uniquely owned spine. Stop at the first still-shared node.
         let mut next = self.take_rest();
-        while let Some(sequence) = next.and_then(Rc::into_inner) {
-            let mut sequence = sequence;
-            next = sequence.take_rest();
+        while let Some(mut node) = next.and_then(Rc::into_inner) {
+            next = node.take_rest();
         }
     }
 }
 
 pub(super) struct Iter<'a> {
-    sequence: &'a Sequence,
+    node: &'a Node,
     index: usize,
 }
 
 impl Iter<'_> {
     pub(super) fn shares_remaining(&self, other: &Self) -> bool {
-        if std::ptr::eq(self.sequence, other.sequence) {
-            return self.index == other.index;
-        }
-        match (&self.sequence.part, &other.sequence.part) {
-            (Part::Many(a, start), Part::Many(b, end)) => {
-                Rc::ptr_eq(a, b) && start + self.index == end + other.index
-            }
-            (Part::Empty, Part::Empty) => true,
-            _ => false,
-        }
+        std::ptr::eq(self.node, other.node) && self.index == other.index
     }
 }
 
@@ -243,18 +291,17 @@ impl<'a> Iterator for Iter<'a> {
     type Item = &'a Value;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &self.sequence.part {
+        match &self.node.part {
             Part::Empty => None,
             Part::One { value, next, .. } => {
-                self.sequence = next;
+                *self = next.iter();
                 Some(value)
             }
-            Part::Many(chunk, offset) => {
-                let item = &chunk.items[offset + self.index];
+            Part::Many(chunk) => {
+                let item = &chunk.items[self.index];
                 self.index += 1;
-                if offset + self.index == chunk.items.len() {
-                    self.index = 0;
-                    self.sequence = &chunk.next;
+                if self.index == chunk.items.len() {
+                    *self = chunk.next.iter();
                 }
                 Some(item)
             }
@@ -262,7 +309,7 @@ impl<'a> Iterator for Iter<'a> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = self.sequence.len() - self.index;
+        let len = self.node.len() - self.index;
         (len, Some(len))
     }
 }

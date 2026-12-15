@@ -1,6 +1,52 @@
 use super::*;
 use crate::Sequence;
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn value_fits_two_words() {
+    assert_eq!(size_of::<Value>(), 16);
+}
+
+#[test]
+fn chunk_tails_share_storage_and_preserve_spliced_offsets() {
+    let list = Value::sequence((1..=4).map(Value::Int).collect()).unwrap();
+    let full = list.sequence_ref().unwrap();
+    let tail = full.tail().unwrap();
+    let mut cursor = full.iter();
+    assert!(!cursor.shares_remaining(&tail.iter()));
+    cursor.next();
+    // shares_remaining compares the backing node pointer and absolute offset.
+    assert!(cursor.shares_remaining(&tail.iter()));
+    assert_eq!(tail.head().unwrap().int().unwrap(), 2);
+    assert_eq!(tail.len(), 3);
+    assert!(std::ptr::eq(tail.as_slice(), &full.as_slice()[1..]));
+
+    let spliced = Sequence::prepend(vec![Value::Int(0), Value::Int(1)], Some(&tail)).unwrap();
+    let suffix = spliced.tail().unwrap();
+    let ints = |seq: &Sequence| seq.iter().map(|v| v.int().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ints(&suffix), [1, 2, 3, 4]);
+    assert!(suffix.tail().unwrap().iter().shares_remaining(&tail.iter()));
+    // Populate the flat cache through a suffix before reading the whole list.
+    assert_eq!(suffix.as_slice().len(), 4);
+    assert!(std::ptr::eq(suffix.as_slice(), &spliced.as_slice()[1..]));
+    assert_eq!(spliced.as_slice()[0].int().unwrap(), 0);
+    let mut vm = Vm::new(program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Int(0, 0), Op::Return(0)],
+    )))
+    .unwrap();
+    let suffix = Value::List(suffix);
+    assert_eq!(vm.same_bounded(&list, &suffix, 1), None);
+    assert_eq!(vm.same_bounded(&list, &suffix, 2), Some(true));
+    let whole = Value::List(spliced);
+    assert_eq!(
+        Value::retained_bytes_many([&whole, &suffix], usize::MAX, 100),
+        Some(bytes(&whole))
+    );
+}
+
 fn bytes(value: &Value) -> usize {
     value.retained_bytes(usize::MAX, usize::MAX).unwrap()
 }

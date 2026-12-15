@@ -14,11 +14,45 @@ pub use bits::BitArray;
 pub use stdlib::Dict;
 
 pub(super) const WORK_LIMIT: usize = 1_000_000;
-const CALL_DEPTH_LIMIT: usize = 64;
+pub(super) const CALL_DEPTH_LIMIT: usize = 64;
 // Oversized frames are legal but shouldn't remain pinned in the recycler.
 const CACHED_REGISTER_LIMIT: usize = 4096;
 
-type Registers = Vec<Option<Value>>;
+type Registers = [Option<Value>];
+type Frame = Vec<Option<Value>>;
+const SMALL_FRAME: usize = 8;
+
+fn tiny_leaf(function: &Function) -> bool {
+    usize::from(function.registers) <= SMALL_FRAME
+        && function.code.len() <= 16
+        && function.code.iter().all(|op| {
+            matches!(
+                op,
+                Op::Int(..)
+                    | Op::Float(..)
+                    | Op::Bool(..)
+                    | Op::Text(..)
+                    | Op::Move(..)
+                    | Op::Field(..)
+                    | Op::Add(..)
+                    | Op::Sub(..)
+                    | Op::Mul(..)
+                    | Op::Binary(..)
+                    | Op::Not(..)
+                    | Op::SwitchTag(..)
+                    | Op::Jump(..)
+                    | Op::Return(..)
+            )
+        })
+}
+
+fn clear_locals(locals: &mut Registers) {
+    for slot in locals {
+        if slot.is_some() {
+            *slot = None;
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Comparison {
@@ -58,7 +92,8 @@ impl<'a> Siblings<'a> {
 
 pub(super) struct Execution {
     pub(super) used_random: bool,
-    frames: Vec<Registers>,
+    frames: Vec<Frame>,
+    leaves: Vec<bool>,
     tail_args: Vec<Value>,
     literals: Vec<Literals>,
     remaining: usize,
@@ -104,6 +139,7 @@ impl Execution {
         Self {
             used_random: false,
             frames: Vec::new(),
+            leaves: program.functions.iter().map(tiny_leaf).collect(),
             tail_args: Vec::new(),
             literals: Literals::prepare(program),
             remaining: WORK_LIMIT,
@@ -244,7 +280,7 @@ impl Execution {
         function: &Function,
         captures: &'a [Value],
         args: impl Iterator<Item = &'a Value>,
-    ) -> Result<Registers> {
+    ) -> Result<Frame> {
         let count = usize::from(function.registers);
         self.spend(count)?;
         let mut registers = self.frames.pop().unwrap_or_default();
@@ -255,10 +291,67 @@ impl Execution {
         Ok(registers)
     }
 
-    fn recycle(&mut self, mut registers: Registers) {
+    fn recycle(&mut self, mut registers: Frame) {
         if registers.capacity() <= CACHED_REGISTER_LIMIT {
             registers.clear();
             self.frames.push(registers);
+        }
+    }
+
+    fn call_leaf<'a>(
+        &mut self,
+        program: &Program,
+        id: Id,
+        arg: impl Fn(usize) -> &'a Value,
+        depth: usize,
+    ) -> Result<Value> {
+        ensure!(
+            depth < CALL_DEPTH_LIMIT,
+            "bytecode call depth limit exceeded"
+        );
+        let function = &program.functions[usize::from(id)];
+        let count = usize::from(function.registers);
+        self.spend(count).with_context(|| site(function, 0))?;
+        let mut stack = [const { None }; SMALL_FRAME];
+        for i in 0..usize::from(function.arity) {
+            stack[i] = Some(arg(i).clone());
+        }
+        let mut pc = 0;
+        match self
+            .execute(program, id, &mut stack[..count], depth, &mut pc)
+            .with_context(|| site(function, pc))?
+        {
+            Exit::Return(value) => Ok(value),
+            _ => unreachable!("leaf functions cannot tail call"),
+        }
+    }
+
+    fn install_tail_args(&mut self, registers: &mut Registers) {
+        let arity = self.tail_args.len();
+        for (slot, value) in registers.iter_mut().zip(self.tail_args.drain(..)) {
+            *slot = Some(value);
+        }
+        clear_locals(&mut registers[arity..]);
+        if self.tail_args.capacity() > CACHED_REGISTER_LIMIT {
+            self.tail_args = Vec::new();
+        }
+    }
+
+    fn restart(&mut self, registers: &mut Registers, args: &[Reg], arity: Reg) {
+        if args.iter().copied().eq(0..arity) {
+            clear_locals(&mut registers[args.len()..]);
+        } else if args.len() <= SMALL_FRAME {
+            // Read all sources before overwriting any, including repeated sources.
+            let mut scratch = [const { None }; SMALL_FRAME];
+            for (slot, &reg) in scratch.iter_mut().zip(args) {
+                *slot = Some(read(registers, reg).clone());
+            }
+            registers[..args.len()].swap_with_slice(&mut scratch[..args.len()]);
+            clear_locals(&mut registers[args.len()..]);
+        } else {
+            self.tail_args
+                .extend(args.iter().map(|&reg| read(registers, reg).clone()));
+            self.install_tail_args(registers);
         }
     }
 
@@ -299,22 +392,25 @@ impl Execution {
             }
             // Only the arguments need a parallel copy. A forwarding tail call
             // leaves them in place; any other assignment uses reusable scratch.
-            if captures.is_empty() && args.iter().copied().eq(0..next.arity) {
-                registers.truncate(args.len());
-            } else {
+            let forward = captures.is_empty() && args.iter().copied().eq(0..next.arity);
+            if !forward {
                 self.tail_args.extend(
                     captures
                         .iter()
                         .chain(args.iter().map(|&reg| read(&registers, reg)))
                         .cloned(),
                 );
-                registers.clear();
-                registers.extend(self.tail_args.drain(..).map(Some));
-                if self.tail_args.capacity() > CACHED_REGISTER_LIMIT {
-                    self.tail_args = Vec::new();
-                }
             }
-            registers.resize_with(count, || None);
+            if registers.len() >= count {
+                registers.truncate(count);
+            } else {
+                registers.resize_with(count, || None);
+            }
+            if forward {
+                clear_locals(&mut registers[args.len()..]);
+            } else {
+                self.install_tail_args(&mut registers);
+            }
             function = next;
             id = next_id;
             pc = 0;
@@ -450,6 +546,9 @@ impl Execution {
                 Op::Call(dst, callee, args) => {
                     let value = match self.prepared(id, *pc, depth)? {
                         Some(value) => value,
+                        None if self.leaves[usize::from(*callee)] => {
+                            self.call_leaf(program, *callee, |i| get(args[i]), depth + 1)?
+                        }
                         None => self.call(
                             program,
                             *callee,
@@ -479,6 +578,13 @@ impl Execution {
                 ),
                 Op::Native(dst, native, args) => {
                     (*dst, self.native(program, *native, args, registers, depth)?)
+                }
+                // Direct TailCall supplies the entire argument list, never captures.
+                Op::TailCall(next, args) if *next == id => {
+                    self.spend(usize::from(function.registers))?;
+                    self.restart(registers, args, function.arity);
+                    *pc = 0;
+                    continue;
                 }
                 Op::TailCall(id, args) => return Ok(Exit::TailCall(*id, args)),
                 Op::TailApply(fun, args) => return Ok(Exit::TailApply(*fun, args)),

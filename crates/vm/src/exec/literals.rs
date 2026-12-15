@@ -443,7 +443,7 @@ mod tests {
         else {
             panic!("expected two style lists");
         };
-        assert!(Rc::ptr_eq(first_list, second_list));
+        assert!(first_list.iter().shares_remaining(&second_list.iter()));
 
         let property = first.field(1).unwrap();
         let (Value::Variant(call), Value::Variant(list_item)) =
