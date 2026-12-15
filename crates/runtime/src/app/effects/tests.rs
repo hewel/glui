@@ -7,6 +7,16 @@ use glui_bytecode::{Function, Op, Program, abi};
 use super::*;
 
 impl Effects {
+    fn subscribe(&mut self, value: &Value) -> Result<()> {
+        self.commit_subscriptions(self.prepare_subscriptions(value)?, false);
+        Ok(())
+    }
+
+    fn stage_subscriptions(&mut self, value: &Value) -> Result<()> {
+        self.commit_subscriptions(self.prepare_subscriptions(value)?, true);
+        Ok(())
+    }
+
     fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>> {
         self.poll_with_budget(vm, &mut StreamBudget::default())
     }
@@ -88,6 +98,24 @@ fn message(effects: &mut Effects, now: Instant, vm: &mut Vm) -> Option<Value> {
     effects
         .poll_job(now, &mut StreamBudget::default())
         .map(|message| message.deliver(vm).unwrap())
+}
+
+#[test]
+fn admission_does_not_prune_canceled_jobs_until_publish() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut effects = Effects::at("admission", dir.path())?;
+    effects.submit(&named("old", after(1000, "old")))?;
+    effects.submit(&cancel("old"))?;
+    let bytes = effects.pending_bytes;
+    assert!(bytes > 0);
+    assert!(effects.prepare(&value(999, vec![])).is_err());
+    let prepared = effects.prepare(&value(0, vec![]))?;
+    assert_eq!(effects.jobs.len(), 1);
+    assert_eq!(effects.pending_bytes, bytes);
+    effects.submit_prepared(prepared);
+    assert!(effects.jobs.is_empty());
+    assert_eq!(effects.pending_bytes, 0);
+    Ok(())
 }
 
 #[test]
@@ -1563,15 +1591,13 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
     let start = Instant::now();
     let clock = value(2, vec![Value::Int(100), callback]);
     for elapsed in [0, 50, 80] {
-        effects
-            .subscriptions
-            .replace(
-                &clock,
-                Some(&mut effects.actions.workers),
-                start + Duration::from_millis(elapsed),
-                Permissions::LEGACY,
-            )
-            .unwrap();
+        let prepared = Subscriptions::prepare_subscriptions(
+            &clock,
+            start + Duration::from_millis(elapsed),
+            Permissions::LEGACY,
+        )
+        .unwrap();
+        effects.commit_subscriptions(prepared, false);
     }
     let tick = effects
         .subscriptions
@@ -1602,14 +1628,14 @@ fn removing_a_scoped_timer_preserves_its_siblings_own_deadline() -> Result<()> {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let subs = &mut effects.subscriptions;
-    subs.replace(&timer("a"), None, at(0), Permissions::LEGACY)?;
-    subs.replace(
-        &group(1, vec![timer("a"), timer("b")]),
-        None,
-        at(30),
-        Permissions::LEGACY,
-    )?;
-    subs.replace(&timer("b"), None, at(70), Permissions::LEGACY)?;
+    for (ms, value) in [
+        (0, timer("a")),
+        (30, group(1, vec![timer("a"), timer("b")])),
+        (70, timer("b")),
+    ] {
+        let prepared = Subscriptions::prepare_subscriptions(&value, at(ms), Permissions::LEGACY)?;
+        subs.commit_subscriptions(prepared, None);
+    }
     let mut budget = StreamBudget::default();
     assert!(
         subs.poll(&mut effects.actions.workers, at(100), &mut budget)

@@ -26,6 +26,8 @@ pub(super) struct Subscriptions {
     pub(super) background: bool,
 }
 
+pub(in crate::app) struct PreparedSubscriptions(Vec<Entry>);
+
 struct Entry {
     scope: ScopePath,
     source: Source,
@@ -176,13 +178,11 @@ struct Watch {
 }
 
 impl Subscriptions {
-    pub(super) fn replace(
-        &mut self,
+    pub(super) fn prepare_subscriptions(
         value: &Value,
-        mut workers: Option<&mut Workers>,
         now: Instant,
         permissions: Permissions,
-    ) -> Result<()> {
+    ) -> Result<PreparedSubscriptions> {
         let mut entries = Vec::new();
         let budget = job::Budget {
             nodes: MAX_SUBSCRIPTIONS.into(),
@@ -208,6 +208,15 @@ impl Subscriptions {
                 );
             }
         }
+        Ok(PreparedSubscriptions(entries))
+    }
+
+    pub(super) fn commit_subscriptions(
+        &mut self,
+        PreparedSubscriptions(mut entries): PreparedSubscriptions,
+        mut workers: Option<&mut Workers>,
+    ) {
+        let now = Instant::now();
         if !entries
             .iter()
             .any(|entry| matches!(entry.source, Source::File(..)))
@@ -280,7 +289,6 @@ impl Subscriptions {
         if self.poll_start >= self.entries.len() {
             self.poll_start = 0;
         }
-        Ok(())
     }
 
     pub(super) fn start_watches(&mut self, workers: &mut Workers) {

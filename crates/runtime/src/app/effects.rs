@@ -29,6 +29,7 @@ use job::{Budget, Job};
 pub(super) use reply::Delivery;
 pub(in crate::app) use storage::Storage;
 pub(super) use stream::StreamBudget;
+pub(super) use subscriptions::PreparedSubscriptions;
 use subscriptions::Subscriptions;
 pub use workers::{Cancellation as HostCancellation, Error as HostError};
 use workers::{Cancellation, Workers};
@@ -219,8 +220,7 @@ impl Effects {
         });
     }
 
-    pub(super) fn prepare(&mut self, effect: &Value) -> Result<Prepared> {
-        self.prune_finished();
+    pub(super) fn prepare(&self, effect: &Value) -> Result<Prepared> {
         let budget = Budget {
             nodes: Cell::new(MAX_EFFECTS),
             bytes: Cell::new(MAX_PENDING_BYTES),
@@ -267,6 +267,7 @@ impl Effects {
     }
 
     pub(super) fn submit_prepared(&mut self, prepared: Prepared) {
+        self.prune_finished();
         self.enqueue(prepared, Instant::now());
     }
 
@@ -276,28 +277,24 @@ impl Effects {
             self.jobs.is_empty(),
             "startup effects must precede pending work"
         );
-        Self::validate_startup(&staged)?;
+        Self::validate_startup(staged.iter())?;
         self.subscriptions.start_watches(&mut self.actions.workers);
         for prepared in staged {
-            self.submit_prepared(prepared);
+            self.enqueue(prepared, Instant::now());
         }
         Ok(())
     }
 
     /// Bound staged startup work without publishing any of its effects.
-    pub(in crate::app) fn validate_startup(staged: &[Prepared]) -> Result<()> {
-        ensure!(
-            staged.len() <= MAX_EFFECTS
-                && staged
-                    .iter()
-                    .try_fold(0_usize, |total, Prepared(_, bytes)| {
-                        total
-                            .checked_add(*bytes)
-                            .filter(|total| *total <= MAX_PENDING_BYTES)
-                    })
-                    .is_some(),
-            "startup effects exceed the queue budget"
-        );
+    pub(super) fn validate_startup<'a>(staged: impl Iterator<Item = &'a Prepared>) -> Result<()> {
+        let mut remaining = MAX_PENDING_BYTES;
+        for (index, Prepared(_, bytes)) in staged.enumerate() {
+            ensure!(
+                index < MAX_EFFECTS && *bytes <= remaining,
+                "startup effects exceed the queue budget"
+            );
+            remaining -= bytes;
+        }
         Ok(())
     }
 
@@ -316,22 +313,13 @@ impl Effects {
         }
     }
 
-    pub(super) fn stage_subscriptions(&mut self, subscriptions: &Value) -> Result<()> {
-        self.subscriptions.replace(
-            subscriptions,
-            None,
-            Instant::now(),
-            self.actions.permissions,
-        )
+    pub(super) fn prepare_subscriptions(&self, value: &Value) -> Result<PreparedSubscriptions> {
+        Subscriptions::prepare_subscriptions(value, Instant::now(), self.actions.permissions)
     }
 
-    pub(super) fn subscribe(&mut self, subscriptions: &Value) -> Result<()> {
-        self.subscriptions.replace(
-            subscriptions,
-            Some(&mut self.actions.workers),
-            Instant::now(),
-            self.actions.permissions,
-        )
+    pub(super) fn commit_subscriptions(&mut self, prepared: PreparedSubscriptions, startup: bool) {
+        self.subscriptions
+            .commit_subscriptions(prepared, (!startup).then_some(&mut self.actions.workers));
     }
 
     // Resolve one deferred event against the current subscriptions. Keep its

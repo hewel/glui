@@ -28,6 +28,8 @@ mod style;
 mod test_seed;
 mod tools;
 mod trace;
+#[cfg(test)]
+mod transaction;
 mod window;
 
 use access::preferences::SystemPreferences;
@@ -197,6 +199,21 @@ enum Target {
     Fragment(usize),
 }
 
+enum Mount {
+    Startup(Option<Value>),
+    Replay,
+}
+
+struct ScenePlan {
+    next_id: NodeId,
+    bytes: usize,
+}
+
+struct PreparedWork {
+    effect: Option<effects::Prepared>,
+    subscriptions: Option<effects::PreparedSubscriptions>,
+}
+
 enum Change {
     Label(usize, Value),
     Click(usize, Value),
@@ -240,8 +257,8 @@ struct App {
     deps: Dependencies,
     targets: Vec<Target>,
     next_id: NodeId,
+    evaluated: Vec<Value>,
     pending: Vec<Change>,
-    pending_bytes: usize,
     startup: Option<Vec<effects::Prepared>>,
     scene: Scene,
     painter: paint::Painter,
@@ -388,8 +405,8 @@ impl App {
             deps,
             targets: Vec::new(),
             next_id,
+            evaluated: Vec::new(),
             pending: Vec::new(),
-            pending_bytes: 0,
             startup: Some(Vec::new()),
             scene: Scene::default(),
             painter: paint::Painter::default(),
@@ -398,8 +415,7 @@ impl App {
             focused: None,
             pressed: None,
         };
-        app.mount(&template)?;
-        app.schedule_for(&app.model.clone(), command)?;
+        app.mount(&template, app.model.clone(), Mount::Startup(command))?;
         app.platform("window_id", key)?;
         app.deliver_preferences(&windows.borrow(), true)?;
         Ok(app)
@@ -524,16 +540,32 @@ impl App {
         Ok((child, window))
     }
 
-    fn mount(&mut self, template: &Template) -> Result<()> {
+    fn mount(&mut self, template: &Template, model: Value, mode: Mount) -> Result<()> {
         ensure!(
             !template.sites.is_empty() && template.sites.len() <= MAX_NODES,
             "invalid UI template size"
         );
+        let mut values = Vec::with_capacity(self.vm.program().slots.len());
+        for slot in 0..self.vm.program().slots.len() {
+            let function = self.vm.program().slots[slot].function;
+            let value = self
+                .vm
+                .call(function, &[&model])
+                .with_context(|| format!("mounting slot {slot}"))?;
+            values.push(Some(value));
+        }
+        let subscriptions = match mode {
+            Mount::Startup(_) => self.evaluate_subscriptions(&model)?,
+            Mount::Replay => None,
+        };
+
+        let mut scene = Scene::default();
+        let mut next_id = self.next_id;
         let mut budget = budget::Budget::new(0, 0)?;
-        let mut targets = vec![None; self.vm.program().slots.len()];
+        let mut targets = vec![None; values.len()];
         let mut open = Vec::new();
         for (site, spec) in template.sites.iter().enumerate() {
-            let start = self.scene.nodes.len();
+            let start = scene.nodes.len();
             ensure!(start < MAX_NODES, "scene node limit exceeded");
             let parent = match spec.parent {
                 None => {
@@ -545,24 +577,19 @@ impl App {
                         open.pop();
                     }
                     ensure!(open.last() == Some(&p), "invalid parent at site {site}");
-                    Some(self.scene.offsets[p])
+                    Some(scene.offsets[p])
                 }
             };
             ensure!(
                 open.len() < glui_bytecode::abi::UI_DEPTH_LIMIT,
                 "UI nesting limit exceeded"
             );
-            self.scene.offsets.push(start);
+            scene.offsets.push(start);
             let mut bind = |slot: usize, target| -> Result<Value> {
-                let target_slot = targets.get_mut(slot).context("invalid UI binding")?;
-                ensure!(
-                    target_slot.replace(target).is_none(),
-                    "duplicate binding {slot}"
-                );
-                let function = self.vm.program().slots[slot].function;
-                self.vm
-                    .call(function, &[&self.model])
-                    .with_context(|| format!("mounting slot {slot}"))
+                *targets.get_mut(slot).context("invalid UI binding")? = Some(target);
+                values[slot]
+                    .take()
+                    .with_context(|| format!("duplicate binding {slot}"))
             };
             match &spec.content {
                 Content::Element {
@@ -617,35 +644,63 @@ impl App {
                         },
                         &mut budget,
                     )?;
-                    self.scene
+                    scene
                         .nodes
-                        .push(content.node(self.next_id, Identity::Root, parent));
-                    self.next_id += 1;
+                        .push(content.node(next_id, Identity::Root, parent));
+                    next_id += 1;
                 }
                 Content::Fragment(slot) => {
                     let value = bind(*slot, Target::Fragment(site))?;
                     let tree = Fragment::plan(
                         &mut self.vm,
-                        &mut self.next_id,
-                        &self.scene.nodes,
+                        &mut next_id,
+                        &scene.nodes,
                         start..start,
                         parent,
                         &value,
                         &mut budget,
                     )?;
-                    tree.mount(&mut self.scene.nodes);
+                    tree.mount(&mut scene.nodes);
                 }
             }
         }
-        self.targets = targets
+        let targets = targets
             .into_iter()
             .collect::<Option<_>>()
             .context("unbound UI slot")?;
-        self.scene.bytes = budget.bytes();
-        self.scene.offsets.push(self.scene.nodes.len());
-        self.scene.reindex();
-        self.scene_revision += 1;
+        scene.bytes = budget.bytes();
+        scene.offsets.push(scene.nodes.len());
+        scene.reindex();
+        let work = match mode {
+            Mount::Startup(command) => {
+                Some(self.prepare_work(command.as_ref(), subscriptions.as_ref())?)
+            }
+            Mount::Replay => None,
+        };
+
+        self.publish_mount(model, scene, targets, next_id, work);
         Ok(())
+    }
+
+    fn publish_mount(
+        &mut self,
+        model: Value,
+        scene: Scene,
+        targets: Vec<Target>,
+        next_id: NodeId,
+        work: Option<PreparedWork>,
+    ) {
+        let previous = std::mem::replace(&mut self.model, model);
+        if work.is_none() {
+            self.save_live(previous);
+        }
+        self.scene = scene;
+        self.targets = targets;
+        self.next_id = next_id;
+        self.scene_revision += 1;
+        if let Some(work) = work {
+            self.publish_work(work);
+        }
     }
 
     fn activate(&mut self, id: NodeId) -> Result<()> {
@@ -683,33 +738,94 @@ impl App {
         }
     }
 
-    fn update_inner(&mut self, msg: Value, observer: &mut impl Observer) -> Result<()> {
-        let _update = self.painter.profile().enter(Stage::Update);
-        let start = self.tools.enabled().then(Instant::now);
-        let transition = self
-            .vm
-            .call(self.vm.program().update, &[&self.model, &msg])?;
-        let (next, command) = split_transition(&self.vm, transition)?;
-        self.plan(&next, observer)?;
-        let trace = start.map(|_| self.describe_event(&msg, command.as_ref()));
-        self.schedule_for(&next, command)?;
-        let commit = observer.turn().map(|_| Instant::now());
-        self.publish(next, observer);
-        if let Some(start) = commit {
-            observer.turn().unwrap().commit_us = start.elapsed().as_micros() as u64;
+    // Keep scratch capacity, but never retain rejected values, trees or frame counts.
+    fn transaction(&mut self, run: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let mut before = None;
+        self.painter
+            .profile()
+            .count(|counts| before = Some(*counts));
+        let result = run(self);
+        if result.is_err() {
+            self.evaluated.clear();
+            self.pending.clear();
+            self.deps.dirty.clear();
+            if let Some(before) = before {
+                self.painter.profile().count(|counts| *counts = before);
+            }
         }
-        self.apply_focus();
-        if let (Some(start), Some(event)) = (start, trace) {
-            self.record(event, start.elapsed());
-        }
-        Ok(())
+        result
     }
 
-    fn plan(&mut self, next: &Value, observer: &mut impl Observer) -> Result<()> {
+    fn update_inner(&mut self, msg: Value, observer: &mut impl Observer) -> Result<()> {
+        self.transaction(|app| {
+            let _update = app.painter.profile().enter(Stage::Update);
+            let start = app.tools.enabled().then(Instant::now);
+            let transition = app.vm.call(app.vm.program().update, &[&app.model, &msg])?;
+            let (next, command) = split_transition(&app.vm, transition)?;
+            let (plan, subscriptions) = app.plan(&next, true, observer)?;
+            let work = app.prepare_work(command.as_ref(), subscriptions.as_ref())?;
+            let event = start.map(|_| app.describe_event(&msg, command.as_ref()));
+            let commit = observer.turn().map(|_| Instant::now());
+            app.publish(next, plan, observer);
+            app.publish_work(work);
+            if let Some(start) = commit {
+                observer.turn().unwrap().commit_us = start.elapsed().as_micros() as u64;
+            }
+            app.apply_focus();
+            if let (Some(start), Some(event)) = (start, event) {
+                app.record(event, start.elapsed());
+            }
+            Ok(())
+        })
+    }
+
+    fn evaluate_subscriptions(&mut self, model: &Value) -> Result<Option<Value>> {
+        self.vm
+            .program()
+            .subscriptions
+            .map(|id| self.vm.call(id, &[model]))
+            .transpose()
+    }
+
+    fn plan(
+        &mut self,
+        next: &Value,
+        live: bool,
+        observer: &mut impl Observer,
+    ) -> Result<(ScenePlan, Option<Value>)> {
         self.deps
             .schedule(&mut self.vm, &self.model, next, observer)?;
-        // Plan and validate every binding before publishing the model and scene.
-        self.pending.clear();
+        let mut profile = self.painter.profile().clone();
+        let before = observer.turn().map(|turn| {
+            turn.scheduled_slots.extend_from_slice(&self.deps.dirty);
+            profile.snapshot_or_enable()
+        });
+        // Gleam evaluates the whole view before the runtime decodes any node.
+        for &slot in &self.deps.dirty {
+            let function = self.vm.program().slots[slot].function;
+            let _eval = observer.turn().map(|turn| {
+                turn.executed_slots.push(slot);
+                profile.enter(Stage::SlotEval)
+            });
+            let value = self
+                .vm
+                .call(function, &[next])
+                .with_context(|| format!("refreshing slot {slot}"))?;
+            self.evaluated.push(value);
+        }
+        let subscriptions = if live {
+            self.evaluate_subscriptions(next)?
+        } else {
+            None
+        };
+        let plan = self.materialize(&profile)?;
+        if let Some(before) = before {
+            profile.count(|after| observer.turn().unwrap().measure(&before, after));
+        }
+        Ok((plan, subscriptions))
+    }
+
+    fn materialize(&mut self, profile: &FrameProfile) -> Result<ScenePlan> {
         let mut next_id = self.next_id;
         // Debit all replaced ranges first. A large subtree can move between
         // two slots without exceeding the limit in the finished scene.
@@ -729,22 +845,8 @@ impl App {
             }
         }
         let mut budget = budget::Budget::new(count, bytes)?;
-        budget.profile = self.painter.profile().clone();
-        let before = observer.turn().map(|turn| {
-            turn.scheduled_slots.extend_from_slice(&self.deps.dirty);
-            budget.profile.snapshot_or_enable()
-        });
-        for &slot in &self.deps.dirty {
-            let function = self.vm.program().slots[slot].function;
-            let eval = observer.turn().map(|turn| {
-                turn.executed_slots.push(slot);
-                budget.profile.enter(Stage::SlotEval)
-            });
-            let value = self
-                .vm
-                .call(function, &[next])
-                .with_context(|| format!("refreshing slot {slot}"))?;
-            drop(eval);
+        budget.profile = profile.clone();
+        for (&slot, value) in self.deps.dirty.iter().zip(self.evaluated.drain(..)) {
             self.pending.push(match self.targets[slot] {
                 Target::Label(site) => {
                     let node = &self.scene.nodes[self.scene.offsets[site]];
@@ -775,21 +877,18 @@ impl App {
                 }
             });
         }
-        if let Some(before) = before {
-            budget
-                .profile
-                .count(|after| observer.turn().unwrap().measure(&before, after));
-        }
-        self.next_id = next_id;
-        self.pending_bytes = budget.bytes();
-        Ok(())
+        Ok(ScenePlan {
+            next_id,
+            bytes: budget.bytes(),
+        })
     }
 
-    fn publish(&mut self, next: Value, observer: &mut impl Observer) {
+    fn publish(&mut self, next: Value, plan: ScenePlan, observer: &mut impl Observer) {
         self.scene_revision += 1;
         let _commit = self.painter.profile().enter(Stage::SceneCommit);
         self.model = next;
-        self.scene.bytes = self.pending_bytes;
+        self.next_id = plan.next_id;
+        self.scene.bytes = plan.bytes;
         // A later fragment may use offsets from the old tree. Commit right-to-left.
         self.pending.sort_unstable_by_key(|change| {
             std::cmp::Reverse(match change {
@@ -835,28 +934,38 @@ impl App {
         }
     }
 
-    fn schedule_for(&mut self, model: &Value, command: Option<Value>) -> Result<()> {
-        let prepared = command
-            .as_ref()
-            .map(|effect| self.effects.prepare(effect))
+    fn prepare_work(
+        &self,
+        command: Option<&Value>,
+        subscriptions: Option<&Value>,
+    ) -> Result<PreparedWork> {
+        let effect = command
+            .map(|value| self.effects.prepare(value))
             .transpose()?;
-        if let Some(id) = self.vm.program().subscriptions {
-            let subscriptions = self.vm.call(id, &[model])?;
-            if self.startup.is_some() {
-                self.effects.stage_subscriptions(&subscriptions)?;
-            } else {
-                self.effects.subscribe(&subscriptions)?;
-            }
+        if let (Some(startup), Some(effect)) = (&self.startup, &effect) {
+            Effects::validate_startup(startup.iter().chain([effect]))?;
         }
-        if let Some(effect) = prepared {
+        let subscriptions = subscriptions
+            .map(|value| self.effects.prepare_subscriptions(value))
+            .transpose()?;
+        Ok(PreparedWork {
+            effect,
+            subscriptions,
+        })
+    }
+
+    fn publish_work(&mut self, work: PreparedWork) {
+        if let Some(subscriptions) = work.subscriptions {
+            self.effects
+                .commit_subscriptions(subscriptions, self.startup.is_some());
+        }
+        if let Some(effect) = work.effect {
             if let Some(startup) = &mut self.startup {
                 startup.push(effect);
-                Effects::validate_startup(startup)?;
             } else {
                 self.effects.submit_prepared(effect);
             }
         }
-        Ok(())
     }
 
     #[cfg(test)]

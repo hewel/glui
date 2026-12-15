@@ -112,6 +112,7 @@ fn compiled_view_semantics() -> Result<()> {
         assert_eq!(error.root_cause().to_string(), "change failed");
     }
     for (label, reason) in [
+        ("order", "later slot"),
         ("both", "change failed"),
         ("submit", "submit failed"),
         ("overflow", "integer multiplication overflow"),

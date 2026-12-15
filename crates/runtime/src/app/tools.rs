@@ -24,6 +24,7 @@ struct Frame {
 
 struct Live {
     model: Value,
+    targets: Vec<Target>,
     scene: super::Scene,
     painter: super::paint::Painter,
     hovered: Option<NodeId>,
@@ -140,7 +141,6 @@ impl App {
     }
 
     pub(super) fn handle_error(&mut self, error: anyhow::Error) {
-        self.pending.clear();
         self.pressed = None;
         self.vm.begin();
         let error = if self
@@ -246,38 +246,42 @@ impl App {
         }
         self.vm.begin();
         if self.tools.live.is_none() {
-            // Keep the entire live tree, scroll positions and cached layout.
-            let profile = self.painter.profile().clone();
-            // Resume must not depend on a fresh successful VM evaluation.
-            self.tools.live = Some(Box::new(Live {
-                model: std::mem::replace(&mut self.model, next),
-                scene: std::mem::take(&mut self.scene),
-                painter: std::mem::take(&mut self.painter),
-                hovered: self.hovered.take(),
-                focused: self.focused.take(),
-                pressed: self.pressed.take(),
-            }));
-            self.painter.set_profile(profile);
-            self.painter.set_system_dark(self.theme.unwrap_or(false));
-            self.painter
-                .set_system_high_contrast(self.preferences.high_contrast);
-            self.painter.set_system_locale(&self.preferences.locale);
-            if let Err(error) = self.mount(&self.template.clone()) {
-                self.resume_live()?;
-                return Err(error);
-            }
+            self.mount(&self.template.clone(), next, super::Mount::Replay)?;
         } else {
-            self.plan(&next, &mut ())?;
-            self.publish(next, &mut ());
+            self.transaction(|app| {
+                let (plan, _) = app.plan(&next, false, &mut ())?;
+                app.publish(next, plan, &mut ());
+                Ok(())
+            })?;
         }
         self.tools.cursor = Some(index);
         Ok(())
+    }
+
+    // Only called after the replay tree has been fully validated.
+    pub(super) fn save_live(&mut self, model: Value) {
+        let profile = self.painter.profile().clone();
+        self.tools.live = Some(Box::new(Live {
+            model,
+            targets: std::mem::take(&mut self.targets),
+            scene: std::mem::take(&mut self.scene),
+            painter: std::mem::take(&mut self.painter),
+            hovered: self.hovered.take(),
+            focused: self.focused.take(),
+            pressed: self.pressed.take(),
+        }));
+        self.painter.set_profile(profile);
+        self.painter.set_system_dark(self.theme.unwrap_or(false));
+        self.painter
+            .set_system_high_contrast(self.preferences.high_contrast);
+        self.painter.set_system_locale(&self.preferences.locale);
     }
 
     pub(super) fn resume_live(&mut self) -> Result<()> {
         if let Some(live) = self.tools.live.take() {
             self.tools.cursor = None;
             self.model = live.model;
+            self.targets = live.targets;
             self.scene = live.scene;
             self.scene_revision += 1;
             self.painter = live.painter;
