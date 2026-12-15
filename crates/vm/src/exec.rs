@@ -57,6 +57,7 @@ impl<'a> Siblings<'a> {
 }
 
 pub(super) struct Execution {
+    pub(super) used_random: bool,
     frames: Vec<Registers>,
     tail_args: Vec<Value>,
     literals: Vec<Literals>,
@@ -101,6 +102,7 @@ pub(super) fn target(program: &Program, id: Id, arity: usize) -> Result<&Functio
 impl Execution {
     pub(super) fn new(program: &Program) -> Self {
         Self {
+            used_random: false,
             frames: Vec::new(),
             tail_args: Vec::new(),
             literals: Literals::prepare(program),

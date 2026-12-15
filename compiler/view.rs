@@ -1,4 +1,7 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use super::{
     Result,
@@ -35,6 +38,14 @@ pub(super) struct Binding<'a> {
     pub module: &'a Module,
     // Borrow the whole assignment so the RHS, pattern and assertion stay together.
     pub assignment: &'a TypedAssignment,
+    pub input: Option<Input<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Input<'a> {
+    pub slot: usize,
+    // When only one name is live the producer returns that component directly.
+    pub projected: Option<&'a str>,
 }
 
 impl<'a> Binding<'a> {
@@ -55,7 +66,7 @@ pub(super) struct SlotFrame<'a> {
     pub module: &'a Module,
     pub bindings: Vec<Binding<'a>>,
     // Evaluate together, before replacing the caller's lexical environment.
-    pub arguments: Vec<(&'a str, &'a Expr)>,
+    pub arguments: Vec<(&'a str, &'a Expr, Option<usize>)>,
 }
 
 pub(super) struct ScopedSlot<'a> {
@@ -64,11 +75,13 @@ pub(super) struct ScopedSlot<'a> {
     pub expr: &'a Expr,
     pub env: ScopeEnv<'a>,
     pub output: Output<'a>,
+    pub inputs: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Output<'a> {
     Value,
+    Projection(&'a TypedPattern, &'a str),
     Flag,
     Attribute(&'a Expr),
     Handler(&'a Expr, &'a Expr),
@@ -77,7 +90,6 @@ pub(super) enum Output<'a> {
 type TaskId = usize;
 
 // A task's index is its execution position, independent of its template target.
-// Each emitted binding currently takes just the model.
 pub(super) struct Task<'a> {
     pub slot: ScopedSlot<'a>,
     pub site: usize,
@@ -86,6 +98,7 @@ pub(super) struct Task<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum TaskKind<'a> {
+    Derived,
     Label,
     Input,
     Click,
@@ -114,18 +127,34 @@ impl Uses {
         *self.0.entry(location).or_default() += 1;
     }
 
-    fn needs(&self, pattern: &TypedPattern) -> bool {
+    fn live<'a>(&self, pattern: &'a TypedPattern, visit: &mut impl FnMut(&'a str, usize)) {
         match pattern {
-            Pattern::Variable { location, .. } => self.0.contains_key(location),
-            Pattern::Assign {
-                location, pattern, ..
-            } => self.0.contains_key(location) || self.needs(pattern),
-            Pattern::Tuple { elements, .. } => elements.iter().any(|p| self.needs(p)),
-            Pattern::Constructor { arguments, .. } => {
-                arguments.iter().any(|a| self.needs(&a.value))
+            Pattern::Variable { location, name, .. } | Pattern::Assign { location, name, .. } => {
+                if let Some(&count) = self.0.get(location) {
+                    visit(name.as_str(), count);
+                }
+                if let Pattern::Assign { pattern, .. } = pattern {
+                    self.live(pattern, visit);
+                }
             }
-            _ => false,
+            Pattern::Tuple { elements, .. } => {
+                for p in elements {
+                    self.live(p, visit);
+                }
+            }
+            Pattern::Constructor { arguments, .. } => {
+                for a in arguments {
+                    self.live(&a.value, visit);
+                }
+            }
+            _ => (),
         }
+    }
+
+    fn needs(&self, pattern: &TypedPattern) -> bool {
+        let mut needed = false;
+        self.live(pattern, &mut |_, _| needed = true);
+        needed
     }
 }
 
@@ -174,6 +203,89 @@ impl<'a> Visit<'a> for Uses {
             self.visit_typed_expr(message);
         }
     }
+}
+
+// Follow named references (including callbacks) with a worklist so recursive
+// helpers do not recurse on the compiler stack. An indirect call is not proof
+// of purity, even when the callee itself came from a tracked model field.
+#[derive(Default)]
+struct Effects<'a> {
+    pending: Vec<(&'a str, &'a str)>,
+    seen: HashSet<(&'a str, &'a str)>,
+    unknown: bool,
+}
+
+impl<'a> Visit<'a> for Effects<'a> {
+    fn visit_typed_expr(&mut self, expr: &'a Expr) {
+        if self.unknown {
+            return;
+        }
+        if let Some((module, name)) = expr.module_function_name() {
+            let key = (module.as_str(), name.as_str());
+            if self.seen.insert(key) {
+                self.pending.push(key);
+            }
+        }
+        if let Expr::Call { fun, arguments, .. } = expr {
+            self.unknown = callee(fun).is_none()
+                || arguments.iter().any(|arg| {
+                    matches!(collapse_links(arg.value.type_()).as_ref(), Type::Fn { .. })
+                        && !matches!(arg.value, Expr::Fn { .. })
+                        && callee(&arg.value).is_none()
+                });
+        }
+        visit::visit_typed_expr(self, expr);
+    }
+
+    fn visit_typed_assignment(&mut self, assignment: &'a TypedAssignment) {
+        visit::visit_typed_assignment(self, assignment);
+        if let AssignmentKind::Assert {
+            message: Some(message),
+            ..
+        } = &assignment.kind
+        {
+            self.visit_typed_expr(message);
+        }
+    }
+}
+
+fn deterministic<'a>(slot: &ScopedSlot<'a>, functions: &Functions<'a>) -> bool {
+    use super::lower::Intrinsic;
+    use glui_bytecode::Native;
+    let mut effects = Effects::default();
+    if let ScopeEnv::ScopedExpr(frames) = &slot.env {
+        for frame in frames {
+            for &(_, arg, input) in &frame.arguments {
+                if input.is_none() {
+                    effects.visit_typed_expr(arg);
+                }
+            }
+            for binding in &frame.bindings {
+                if binding.input.is_none() {
+                    effects.visit_typed_expr(&binding.assignment.value);
+                }
+            }
+        }
+    }
+    effects.visit_typed_expr(slot.expr);
+    while let Some((module, name)) = effects.pending.pop() {
+        if let Some((intrinsic, _)) = Intrinsic::standard(module, name) {
+            if matches!(intrinsic, Intrinsic::Native(Native::FloatRandom)) {
+                return false;
+            }
+            continue;
+        }
+        let Some((_, function)) = functions.get(&(module, name)) else {
+            return false;
+        };
+        if function.body_start.is_none() {
+            return false;
+        }
+        for statement in function.body.iter() {
+            effects.visit_typed_statement(statement);
+        }
+    }
+    !effects.unknown
 }
 
 fn total_constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) -> bool {
@@ -230,9 +342,12 @@ pub(super) struct View<'m, 'a> {
     tasks: Vec<Task<'a>>,
     // Ordered strict argument uses; None marks possibly trapping body work.
     order: Vec<(usize, Option<usize>)>,
+    // A strict node let may be replayed only once, in the next task's prefix.
+    deferred: Vec<(TaskId, Binding<'a>)>,
     fuel: usize,
 }
 
+const MAX_SLOT_INPUTS: usize = 256;
 const WRAPPER_DEPTH: usize = 8;
 const EXPANSION_FUEL: usize = 8192;
 
@@ -255,6 +370,7 @@ struct Parameter<'a> {
     value: Node<'a>,
     structural: bool,
     strict: bool,
+    input: Option<usize>,
 }
 
 fn node_type(ty: std::sync::Arc<Type>) -> bool {
@@ -453,83 +569,135 @@ impl<'m, 'a> View<'m, 'a> {
             sites: Vec::new(),
             tasks: Vec::new(),
             order: Vec::new(),
+            deferred: Vec::new(),
             fuel: EXPANSION_FUEL,
         };
-        if !matches!(body, [TypedStatement::Expression(_)])
-            && (forced || !view.scopes[0].extend(body))
-        {
-            let reason = if forced {
-                "forced_fragment"
-            } else {
-                "scoped_view"
-            };
-            let slot = ScopedSlot {
+        if !forced && view.extend(0, body) {
+            view.visit(0, root, None, 0)?;
+            if view
+                .tasks
+                .iter()
+                .all(|t| t.slot.inputs.len() <= MAX_SLOT_INPUTS)
+                && view.valid_deferred()
+            {
+                return Ok(view);
+            }
+        }
+        view.tasks.clear();
+        view.sites.clear();
+        view.push_fragment(
+            None,
+            ScopedSlot {
                 module,
                 expr: root,
                 env: ScopeEnv::Body(body),
                 output: Output::Value,
-            };
-            view.push_fragment(
-                None,
-                slot,
-                Fallback {
-                    reason,
-                    trigger: root,
+                inputs: Vec::new(),
+            },
+            Fallback {
+                reason: if forced {
+                    "forced_fragment"
+                } else {
+                    "scoped_view"
                 },
-            );
-        } else if forced {
-            view.fragment(0, root, None, "forced_fragment", root);
-        } else {
-            view.visit(0, root, None, 0)?;
-        }
+                trigger: root,
+            },
+        );
         Ok(view)
     }
 }
 
 impl<'m, 'a> Evaluator<'m, 'a> {
-    fn extend(&mut self, body: &'a [TypedStatement]) -> bool {
-        let [prefix @ .., TypedStatement::Expression(_)] = body else {
-            return false;
-        };
-        let start = self.bindings.len();
-        for statement in prefix {
-            let TypedStatement::Assignment(assignment) = statement else {
-                self.bindings.truncate(start);
-                return false;
-            };
-            if !matches!(assignment.kind, AssignmentKind::Let)
-                || !self.irrefutable(&assignment.pattern)
-                || !self.total(&assignment.value)
-            {
-                self.bindings.truncate(start);
-                return false;
+    fn uses(&mut self) -> &Uses {
+        self.uses.get_or_insert_with(|| {
+            let mut uses = Uses::default();
+            for statement in self.function.body.iter() {
+                uses.visit_typed_statement(statement);
             }
-            if let Pattern::Variable { location, .. } = &assignment.pattern {
-                if value_or_list(&assignment.value, "glui", "Node") {
-                    let uses = self.uses.get_or_insert_with(|| {
-                        let mut uses = Uses::default();
-                        for statement in self.function.body.iter() {
-                            uses.visit_typed_statement(statement);
-                        }
-                        uses
-                    });
-                    if uses.0.get(location) == Some(&1) {
-                        let _ = self.nodes.insert(*location, &assignment.value);
-                    }
-                } else if let Some(value) = self.evaluate(&assignment.value) {
-                    let _ = self.locals.insert(*location, value);
-                }
-            }
-            self.bindings.push(Binding {
-                module: self.module,
-                assignment,
-            });
-        }
-        true
+            uses
+        })
     }
 }
 
 impl<'m, 'a> View<'m, 'a> {
+    fn valid_deferred(&self) -> bool {
+        self.deferred.iter().all(|&(mark, binding)| {
+            let mut consumers = self
+                .tasks
+                .iter()
+                .enumerate()
+                .skip(mark)
+                .filter(|(_, task)| {
+                    matches!(&task.slot.env, ScopeEnv::ScopedExpr(frames) if frames.iter().any(|f|
+                    f.bindings.iter().any(|b| std::ptr::eq(b.assignment, binding.assignment))))
+                });
+            matches!(consumers.next(), Some((i, _)) if i == mark) && consumers.next().is_none()
+        })
+    }
+
+    fn extend(&mut self, scope: usize, body: &'a [TypedStatement]) -> bool {
+        let [prefix @ .., TypedStatement::Expression(_)] = body else {
+            return false;
+        };
+        for statement in prefix {
+            let TypedStatement::Assignment(assignment) = statement else {
+                return false;
+            };
+            let frame = &mut self.scopes[scope];
+            let pattern = &assignment.pattern;
+            if !matches!(assignment.kind, AssignmentKind::Let) || !frame.irrefutable(pattern) {
+                return false;
+            }
+            let expr = &assignment.value;
+            let total = frame.total(expr);
+            let mut binding = Binding {
+                module: frame.module,
+                assignment,
+                input: None,
+            };
+            let mut names = 0;
+            let mut references = 0;
+            let mut single = None;
+            frame.uses().live(pattern, &mut |name, count| {
+                names += 1;
+                references += count;
+                single = Some(name);
+            });
+            if value_or_list(expr, "glui", "Node") {
+                if !total {
+                    if references != 1 {
+                        return false;
+                    }
+                    self.deferred.push((self.tasks.len(), binding));
+                } else if references == 1
+                    && let Pattern::Variable { location, .. } = pattern
+                {
+                    let _ = frame.nodes.insert(*location, expr);
+                }
+            } else if let Some(value) = frame.evaluate(expr) {
+                if let Pattern::Variable { location, .. } = pattern {
+                    let _ = frame.locals.insert(*location, value);
+                }
+            } else if !total
+                || matches!(expr, Expr::Case { .. })
+                || (references > 1 && !matches!(expr, Expr::Var { .. } | Expr::ModuleSelect { .. }))
+            {
+                let projected =
+                    single.filter(|_| names == 1 && !matches!(pattern, Pattern::Variable { .. }));
+                let output =
+                    projected.map_or(Output::Value, |name| Output::Projection(pattern, name));
+                let slot = self.output_slot(scope, expr, output);
+                if !deterministic(&slot, &self.scopes[scope].functions) {
+                    return false;
+                }
+                let slot = self.schedule(self.sites.len(), slot, TaskKind::Derived);
+                binding.input = Some(Input { slot, projected });
+            }
+            self.scopes[scope].bindings.push(binding);
+        }
+        true
+    }
+
     fn barrier(&mut self, mut scope: usize, expr: &Expr) {
         if scope != 0 && !self.scopes[scope].total(expr) {
             while scope != 0 {
@@ -545,18 +713,21 @@ impl<'m, 'a> View<'m, 'a> {
 
     fn output_slot(&mut self, scope: usize, expr: &'a Expr, output: Output<'a>) -> ScopedSlot<'a> {
         let extra = match output {
-            Output::Value | Output::Flag => [None, None],
+            Output::Value | Output::Projection(..) | Output::Flag => [None, None],
             Output::Attribute(value) => [Some(value), None],
             Output::Handler(capture, callback) => [Some(capture), Some(callback)],
         };
         let expressions = std::iter::once(expr).chain(extra.into_iter().flatten());
         let mut frames = Vec::new();
+        let mut inputs = Vec::new();
         if scope != 0 || !self.scopes[scope].bindings.is_empty() {
             let mut uses = Uses::default();
             for expr in expressions.clone() {
                 uses.visit_typed_expr(expr);
             }
-            self.dependencies(scope, uses, &mut frames);
+            self.dependencies(scope, uses, &mut frames, &mut inputs);
+            inputs.sort_unstable();
+            inputs.dedup();
         }
         for expr in expressions {
             self.barrier(scope, expr);
@@ -565,16 +736,27 @@ impl<'m, 'a> View<'m, 'a> {
             module: self.scopes[scope].module,
             expr,
             env: ScopeEnv::ScopedExpr(frames),
+            inputs,
             output,
         }
     }
 
-    fn dependencies(&mut self, scope: usize, mut uses: Uses, frames: &mut Vec<SlotFrame<'a>>) {
+    fn dependencies(
+        &mut self,
+        scope: usize,
+        mut uses: Uses,
+        frames: &mut Vec<SlotFrame<'a>>,
+        inputs: &mut Vec<usize>,
+    ) {
         let frame = &self.scopes[scope];
         let mut bindings = Vec::new();
         for binding in frame.bindings.iter().rev() {
             if uses.needs(&binding.assignment.pattern) {
-                uses.visit_typed_expr(&binding.assignment.value);
+                if let Some(input) = binding.input {
+                    inputs.push(input.slot);
+                } else {
+                    uses.visit_typed_expr(&binding.assignment.value);
+                }
                 bindings.push(*binding);
             }
         }
@@ -585,11 +767,15 @@ impl<'m, 'a> View<'m, 'a> {
             let mut outer = Uses::default();
             for param in &frame.params {
                 if uses.0.contains_key(&param.location) {
-                    outer.visit_typed_expr(param.value.expr);
-                    arguments.push((param.name, param.value.expr));
+                    if let Some(input) = param.input {
+                        inputs.push(input);
+                    } else {
+                        outer.visit_typed_expr(param.value.expr);
+                    }
+                    arguments.push((param.name, param.value.expr, param.input));
                 }
             }
-            self.dependencies(caller, outer, frames);
+            self.dependencies(caller, outer, frames, inputs);
             for i in 0..self.scopes[scope].params.len() {
                 let p = &self.scopes[scope].params[i];
                 if uses.0.contains_key(&p.location) && p.strict {
@@ -656,6 +842,7 @@ impl<'m, 'a> View<'m, 'a> {
         let start = self.sites.len();
         let tasks_mark = self.tasks.len();
         let order_mark = self.order.len();
+        let deferred_mark = self.deferred.len();
         let bindings = self.scopes[scope].bindings.len();
         let result = self.element(scope, Node::new(expr), parent, depth, Layers::default());
         self.scopes[scope].bindings.truncate(bindings);
@@ -665,6 +852,7 @@ impl<'m, 'a> View<'m, 'a> {
                 self.sites.truncate(start);
                 self.tasks.truncate(tasks_mark);
                 self.order.truncate(order_mark);
+                self.deferred.truncate(deferred_mark);
                 self.fragment(scope, expr, parent, reason, trigger);
             }
             Err(error) => return Err(error),
@@ -763,25 +951,64 @@ impl<'m, 'a> View<'m, 'a> {
                 Node::new(&arg.value)
             };
             let structural = value_or_list(value.expr, "glui", "Node");
-            let strict = structural || !caller.total(value.expr);
-            if !structural && let Some(v) = caller.evaluate(value.expr) {
+            let strict = if !structural && let Some(v) = caller.evaluate(value.expr) {
                 let _ = frame.locals.insert(location, v);
-            }
+                false
+            } else {
+                structural || !caller.total(value.expr)
+            };
             frame.params.push(Parameter {
                 name,
                 location,
                 value,
                 structural,
                 strict,
+                input: None,
             });
         }
-        if !frame.extend(body) {
-            return false;
+        let start = self.tasks.len();
+        // Lift through the last shared strict argument, including earlier strict
+        // scalars, so argument evaluation still precedes any body work.
+        let mut prefix = Uses::default();
+        for statement in &body[..body.len() - 1] {
+            prefix.visit_typed_statement(statement);
+        }
+        let lift = (0..frame.params.len()).rev().find(|&i| {
+            let p = &frame.params[i];
+            let location = p.location;
+            p.strict
+                && !p.structural
+                && (prefix.0.contains_key(&location)
+                    || frame.uses().0.get(&location).is_some_and(|&n| n > 1))
+        });
+        if let Some(last) = lift {
+            for p in &mut frame.params[..=last] {
+                if !p.strict {
+                    continue;
+                }
+                if p.structural {
+                    return false;
+                }
+                let slot = self.slot(scope, p.value.expr);
+                if !deterministic(&slot, &frame.functions) {
+                    return false;
+                }
+                p.input = Some(self.schedule(self.sites.len(), slot, TaskKind::Derived));
+                p.strict = false;
+            }
         }
         let id = self.scopes.len();
         let mark = self.order.len();
         self.scopes.push(frame);
-        let result = self.element(id, Node::new(root), parent, depth, layers);
+        let result = if !self.extend(id, body) {
+            let _ = self.scopes.pop();
+            return false;
+        } else if self.tasks.len() > start && layers.modifiers.is_empty() {
+            // A dynamic final expression need not swallow the wrapper's prefix.
+            self.visit(id, root, parent, depth).map(Ok)
+        } else {
+            self.element(id, Node::new(root), parent, depth, layers)
+        };
         let frame = self.scopes.pop().unwrap();
         if !matches!(result, Ok(Ok(()))) || frame.recursive || self.fuel == 0 {
             return false;
@@ -855,9 +1082,14 @@ impl<'m, 'a> View<'m, 'a> {
             }
             let expr = node.expr;
             if let Expr::Block { statements, .. } = expr {
+                let mark = self.tasks.len();
                 if let TypedStatement::Expression(last) = statements.last()
-                    && self.scopes[scope].extend(statements.as_slice())
+                    && self.extend(scope, statements.as_slice())
                 {
+                    if self.tasks.len() > mark && layers.modifiers.is_empty() {
+                        self.visit(scope, last, parent, depth)?;
+                        return Ok(Ok(()));
+                    }
                     node = Node::new(last);
                     continue;
                 }
@@ -980,6 +1212,10 @@ impl<'m, 'a> View<'m, 'a> {
             _ => return Ok(Err(("expression", base))),
         };
         if parent.is_none() && !matches!(kind, Kind::Column | Kind::Row) {
+            if !self.tasks.is_empty() {
+                // The prefix must run before the runtime checks the root kind.
+                return Ok(Err(("expression", base)));
+            }
             return Err((base.location(), "The window root must be a column or row."));
         }
         if kind != Kind::Button && layers.has_click {

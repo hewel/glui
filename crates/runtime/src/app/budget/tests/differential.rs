@@ -281,6 +281,81 @@ fn compiled_view_modifiers() -> Result<()> {
 
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_derived() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("derived", &dir)?;
+    let trace = apps[0].attach_trace()?;
+    let slots = &apps[0].vm.program().slots;
+    let graph = slots[..11]
+        .iter()
+        .map(|s| (s.kind, s.reads.as_deref(), s.inputs.as_slice()))
+        .collect::<Vec<_>>();
+    use glui_bytecode::SlotKind::{Binding, Derived};
+    let expected: &[(glui_bytecode::SlotKind, Option<&[u16]>, &[usize])] = &[
+        (Derived, Some(&[0][..]), &[][..]),
+        (Derived, Some(&[1][..]), &[0][..]),
+        (Binding, Some(&[][..]), &[1][..]),
+        (Derived, Some(&[2, 3][..]), &[][..]),
+        (Binding, Some(&[][..]), &[3][..]),
+        (Binding, Some(&[][..]), &[3][..]),
+        (Derived, Some(&[0][..]), &[][..]),
+        (Binding, Some(&[][..]), &[6][..]),
+        (Binding, Some(&[][..]), &[6][..]),
+        (Derived, Some(&[4][..]), &[][..]),
+        (Binding, Some(&[][..]), &[9][..]),
+    ];
+    assert_eq!(graph, expected);
+    for label in ["nudge", "scroll", "replace", "buy"] {
+        click(&mut apps, label)?;
+    }
+    let nodes = &apps[0].scene.nodes;
+    assert_eq!(nodes[1].text, "5");
+    assert_eq!(nodes[3].text, "left:21");
+    assert_eq!(nodes[4].text, "right:21");
+    assert_eq!(nodes[6].text, "11");
+    assert_eq!(nodes[7].text, "12");
+    assert_eq!(nodes[8].text, "safe");
+    let turns = std::fs::read_to_string(trace.path())?
+        .lines()
+        .map(serde_json::from_str::<Json>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(turns[0]["derived_equal_cutoffs"], 1);
+    assert_eq!(turns.len(), 4);
+    for (turn, expected) in turns.iter().zip([
+        serde_json::json!([0, 6, 7, 8]),
+        serde_json::json!([0, 1, 2, 6, 7, 8]),
+        serde_json::json!([1, 2]),
+        serde_json::json!([3, 4, 5]),
+    ]) {
+        assert_eq!(turn["executed_slots"], expected);
+    }
+    reject(&mut apps, "fail", "chosen failure")
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_random() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for mode in ["template", "fragment"] {
+        let mut app = mount("random", mode, &dir, None)?;
+        let trace = app.attach_trace()?;
+        app.activate(button(&app, "again"))?;
+        assert_eq!(app.scene.nodes[1].text, app.scene.nodes[2].text);
+        let turn: Json = serde_json::from_str(&std::fs::read_to_string(trace.path())?)?;
+        assert_eq!(turn["executed_slots"], serde_json::json!([0]));
+        assert!(
+            app.vm
+                .program()
+                .slots
+                .iter()
+                .all(|s| s.kind == glui_bytecode::SlotKind::Binding)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_strict() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("strict", &dir)?;

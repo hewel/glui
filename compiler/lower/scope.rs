@@ -85,6 +85,17 @@ impl<'p, 'a> Frame<'p, 'a> {
         })
     }
 
+    pub(super) fn reserve_inputs(&mut self, count: usize, span: SrcSpan) -> Result<()> {
+        debug_assert_eq!(self.registers, self.arity);
+        self.arity = narrow(
+            usize::from(self.arity) + count,
+            span,
+            "Too many slot arguments.",
+        )?;
+        self.registers = self.arity;
+        Ok(())
+    }
+
     pub(super) fn source(&self) -> &'a Module {
         self.source
     }

@@ -143,6 +143,7 @@ impl Scene {
 struct Dependencies {
     fields: BTreeMap<u16, Vec<usize>>,
     whole: Vec<usize>,
+    volatile: Vec<usize>,
     dirty: Vec<usize>,
     consumers: Vec<Vec<usize>>,
     dirty_mask: Vec<bool>,
@@ -211,6 +212,14 @@ impl Dependencies {
         }
     }
 
+    // Once observed, keep this subscription even across failed turns. An
+    // unnecessary evaluation is safe; losing the last committed draw is not.
+    fn observe_random(&mut self, slot: usize) {
+        if let Err(index) = self.volatile.binary_search(&slot) {
+            self.volatile.insert(index, slot);
+        }
+    }
+
     fn next_dirty(&mut self) -> Option<usize> {
         if self.dirty_mask.is_empty() {
             return self.pending_slots.next().map(|i| self.dirty[i]);
@@ -239,6 +248,7 @@ impl Dependencies {
                 Self::enqueue(&mut self.dirty_mask, &mut self.pending_slots, users);
             }
         };
+        seed(&self.volatile);
         if !self.whole.is_empty() {
             let same = vm.same_bounded(previous, next, REUSE_WORK);
             if let Some(turn) = observer.turn() {
@@ -246,6 +256,9 @@ impl Dependencies {
                 turn.whole_model_conservative = same.is_none();
             }
             if same == Some(true) {
+                if self.dirty_mask.is_empty() {
+                    self.pending_slots = 0..self.dirty.len();
+                }
                 return Ok(());
             }
             seed(&self.whole);
@@ -673,6 +686,9 @@ impl App {
                 .vm
                 .call_slot(slot, &model, |i| scene.derived[i].as_ref().unwrap())
                 .with_context(|| format!("mounting slot {slot}"))?;
+            if self.vm.slot_used_random() {
+                self.deps.observe_random(slot);
+            }
             if self.vm.program().slots[slot].kind == SlotKind::Derived {
                 scene.derived[slot] = Some(value);
                 targets[slot] = Some(Target::Derived);
@@ -909,6 +925,9 @@ impl App {
                     .call_slot(slot, next, |i| deps.derived(&self.scene, i))
                     .with_context(|| format!("refreshing slot {slot}"))?
             };
+            if self.vm.slot_used_random() {
+                deps.observe_random(slot);
+            }
             if !derived {
                 self.evaluated.push((slot, value));
                 continue;

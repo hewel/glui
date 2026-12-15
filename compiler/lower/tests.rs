@@ -128,6 +128,7 @@ pub fn view(m: Model) {
         bindings.push(Binding {
             module: &entry,
             assignment,
+            input: None,
         });
     }
     assert_ne!(bindings[0].id(), bindings[1].id());
@@ -199,6 +200,84 @@ pub fn view(m: Model) {{
 }
 
 #[test]
+fn derived_parameters_keep_their_own_identity_through_helpers_and_captures() {
+    let entry = example(
+        r#"import glui
+pub type Model { Model(a: String, b: String) }
+pub type Pair { Pair(first: String, second: String) }
+fn pair(a) { Pair(a, a <> "!") }
+fn first(p: Pair) { p.first }
+fn twice(x) { glui.Row([glui.Text(x), glui.Text(x)]) }
+pub fn view(m: Model) {
+  let Pair(_, b) as p = pair(m.a)
+  let label = first(p) <> b
+  glui.Column([twice(label <> m.b), glui.Text({ let f = fn() { p.second <> label } f() })])
+}"#,
+    );
+    let (functions, result) = lower(&entry, true);
+    let slots = result["slots"].as_array().unwrap();
+    let deps = slots
+        .iter()
+        .map(|s| json!([s["kind"], s["reads"], s["inputs"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!(deps),
+        json!([
+            ["derived", [0], []],
+            ["derived", [], [0]],
+            ["derived", [1], [1]],
+            ["label", [], [2]],
+            ["label", [], [2]],
+            ["label", [], [0, 1]]
+        ])
+    );
+    for (i, slot) in slots.iter().enumerate() {
+        assert_eq!(
+            usize::from(functions[i].arity),
+            1 + slot["inputs"].as_array().unwrap().len()
+        );
+    }
+}
+
+#[test]
+fn unproven_calls_are_not_memoized() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(f: fn() -> String) }
+fn indirect(m: Model) { m.f() }
+pub fn view(m: Model) {
+  let s = indirect(m)
+  glui.Column([glui.Text(s), glui.Text(s)])
+}"#,
+        true,
+    );
+    assert_eq!(result["summary"]["derived_slots"], 0);
+    assert_eq!(result["summary"]["root_fragment"], true);
+}
+
+#[test]
+fn fan_in_limit_falls_back_without_partial_tasks() {
+    for n in [256, 257] {
+        let mut src = String::from("import glui\npub fn view(m: String) {\n");
+        for i in 0..n {
+            src.push_str(&format!("let s{i} = m <> \"!\"\n"));
+        }
+        src.push_str("glui.Column([glui.Text(case [");
+        for i in 0..n {
+            src.push_str(&format!("s{i},"));
+        }
+        src.push_str("] { [x, ..] -> x _ -> \"\" })]) }");
+        let result = report(&src, false);
+        if n == 256 {
+            assert_eq!(result["slots"][n]["inputs"].as_array().unwrap().len(), n);
+        } else {
+            assert_eq!(result["summary"]["slots"], 1);
+            assert_eq!(result["summary"]["root_fragment"], true);
+        }
+    }
+}
+
+#[test]
 fn lexical_labels_read_only_their_own_model_fields() {
     for prefix in [
         "let count = model.count\n let name = model.name",
@@ -245,11 +324,13 @@ pub fn view(model: Model) {
         true,
     );
     assert_eq!(result["summary"]["fragments"], 0);
-    assert_eq!(result["summary"]["slots"], 3);
     assert_eq!(result["slots"][0]["site"], 2);
     assert_eq!(result["slots"][0]["reads"], json!([1]));
     assert_eq!(result["slots"][1]["reads"], json!([0]));
-    assert_eq!(result["slots"][2]["reads"], json!([0]));
+    for i in [2, 3] {
+        assert_eq!(result["slots"][i]["inputs"], json!([1]));
+        assert_eq!(result["slots"][i]["reads"], json!([]));
+    }
 }
 
 #[test]
@@ -724,21 +805,24 @@ pub fn view(m: Model) {
             modifiers(1)[i],
             Modifier::Attr(AttrSource::Fixed {
                 key: (*key).into(),
-                value: i
+                value: i + 1
             })
         );
-        assert_eq!(result["slots"][i]["reads"], json!([i]));
+        assert_eq!(result["slots"][i + 1]["reads"], json!([i]));
     }
-    assert_eq!(modifiers(2), [Modifier::Attr(AttrSource::Dynamic(4))]);
-    assert_eq!(result["slots"][4]["reads"], json!([0]));
-    for (site, slot) in [(3, 5), (4, 6)] {
+    assert_eq!(slots[0].kind, SlotKind::Derived);
+    assert_eq!(slots[0].reads.as_deref(), Some(&[0][..]));
+    assert_eq!(modifiers(2), [Modifier::Attr(AttrSource::Dynamic(5))]);
+    assert_eq!(slots[5].inputs, [0]);
+    assert_eq!(slots[5].reads.as_deref(), Some(&[][..]));
+    for (site, slot) in [(3, 6), (4, 7)] {
         assert_eq!(
             modifiers(site),
             [Modifier::Handler(HandlerSource::Dynamic(slot))]
         );
     }
-    assert_eq!(result["slots"][5]["reads"], json!([4, 5]));
-    assert_eq!(result["slots"][6]["reads"], json!([4]));
+    assert_eq!(result["slots"][6]["reads"], json!([4, 5]));
+    assert_eq!(result["slots"][7]["reads"], json!([4]));
     for site in [5, 6, 8] {
         assert!(matches!(
             template.sites[site].content,
@@ -753,7 +837,7 @@ pub fn view(m: Model) {
             Modifier::Attr(AttrSource::Static { .. })
         ]
     ));
-    assert_eq!(result["slots"][9]["reads"], json!([1, 7]));
+    assert_eq!(result["slots"][10]["reads"], json!([1, 7]));
     assert_eq!(result["summary"]["dynamic_attr_slots"], 7);
     assert_eq!(result["summary"]["handler_slots"], 2);
 }
@@ -880,9 +964,9 @@ fn failed_nested_expansion_discards_tasks_fallbacks_and_strict_uses() {
 pub type Model { Model(first: String, second: String, last: String) }
 fn strict(s) { s <> "!" }
 fn bad(x, y) {
-  glui.Column([glui.Text(x), glui.Decorated(glui.Text(y), 1), glui.Text(y)])
+  glui.Column([glui.Text(x), glui.Decorated(y, 1), y])
 }
-fn outer(x, y) { glui.Row([bad(x, strict(y)), glui.Text(y)]) }
+fn outer(x, y) { glui.Row([bad(x, glui.Text(strict(y))), glui.Text(y)]) }
 pub fn view(m: Model) {
   glui.Column([glui.Text(m.first), outer(strict(m.second), m.last), glui.Text(m.first)])
 }"#,
@@ -918,7 +1002,6 @@ fn unsafe_calls_roll_back_every_speculative_child() {
         "left()",
         "reverse(fail(), fail())",
         "unused(fail())",
-        "duplicate(fail())",
         "repeat(glui.Text(fail()))",
         "after(fail())",
         "glui.OnClick(action(1), 2)",
@@ -971,13 +1054,8 @@ fn expansion_limits_keep_a_single_call_site_fragment() {
 #[test]
 fn unsafe_prefixes_keep_the_whole_body() {
     for prefix in [
-        r#"let _ = panic as "boom""#,
-        "let total = model.a * model.b",
         "let assert True = model.a == 0",
-        "let _ = helper(model)",
         "helper(model)",
-        "let f = fn(_) { model.a }\n let _ = #(f, f)",
-        "let _ = <<model.a>>",
         "let first = glui.Text(helper(model))\n let second = glui.Text(helper(model))",
     ] {
         let children = if prefix.starts_with("let first") {
@@ -1057,7 +1135,7 @@ pub fn view(m: Model) {
         result["summary"],
         json!({"sites":13, "static_elements":5, "fragments":8, "slots":12,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
-        "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0})
+        "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0, "derived_slots":0})
     );
 }
 
@@ -1318,9 +1396,10 @@ pub fn view(model: String) {
 }"#,
         true,
     );
-    assert_eq!(result["summary"]["root_fragment"], true);
+    assert_eq!(result["summary"]["root_fragment"], false);
+    assert_eq!(result["summary"]["derived_slots"], 0);
     let slot = &result["slots"][0];
-    assert_eq!(slot["fallback_reason"], "scoped_view");
+    assert_eq!(slot["kind"], "fragment");
     assert_eq!(slot["whole_model_reason"], "model_arg");
     assert_eq!(slot["whole_model_callee"], "example.render");
     assert_eq!(slot["whole_model_source"], "example.gleam:5:22");

@@ -132,7 +132,7 @@ fn emit_jobs<'a>(
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or((view.location, "A native bytecode function was not emitted."))?;
-    let slots = summaries::resolve(&mut functions, slot_entries, report);
+    let slots = summaries::resolve(&mut functions, slot_entries, tasks, report);
     Ok((functions, slots))
 }
 
@@ -263,7 +263,7 @@ fn find_function<'a>(module: &'a Module, name: &str) -> Option<&'a TypedFunction
 }
 
 #[derive(Clone, Copy)]
-enum Intrinsic {
+pub(super) enum Intrinsic {
     Variant(u16),
     Bool(bool),
     Builtin(Builtin),
@@ -272,7 +272,7 @@ enum Intrinsic {
 }
 
 impl Intrinsic {
-    fn standard(module: &str, name: &str) -> Option<(Self, u16)> {
+    pub(super) fn standard(module: &str, name: &str) -> Option<(Self, u16)> {
         if let Some(native) = Native::lookup(module, name) {
             return Some((Self::Native(native), native.arity().try_into().ok()?));
         }

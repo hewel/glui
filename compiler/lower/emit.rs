@@ -65,6 +65,11 @@ impl<'w, 'a> Emitter<'w, 'a> {
             *operand = Operand::Param(Parameter::Model(project));
         }
         let slot = &task.slot;
+        self.frame
+            .reserve_inputs(slot.inputs.len(), slot.expr.location())?;
+        // Unlike the model, an input may be any variant. Treat it as a normal
+        // register: matching must test its tag and it contributes no model reads.
+        let input = |id| Operand::Register(1 + slot.inputs.binary_search(&id).unwrap() as Reg);
         match &slot.env {
             ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
             ScopeEnv::ScopedExpr(frames) => {
@@ -72,15 +77,28 @@ impl<'w, 'a> Emitter<'w, 'a> {
                     if index != 0 {
                         // All RHSs see the same caller, including closure captures.
                         let mut locals = Vec::with_capacity(frame.arguments.len());
-                        for &(name, value) in &frame.arguments {
-                            locals.push((name, self.expr(value)?));
+                        for &(name, value, derived) in &frame.arguments {
+                            let operand = match derived {
+                                Some(id) => input(id),
+                                None => self.expr(value)?,
+                            };
+                            locals.push((name, operand));
                         }
                         self.frame.locals = locals;
                     }
                     *error_module = frame.module;
                     self.frame.set_source(frame.module);
                     for binding in &frame.bindings {
-                        let _ = self.assignment(binding)?;
+                        if let Some(source) = binding.input {
+                            let value = input(source.slot);
+                            if let Some(name) = source.projected {
+                                self.frame.locals.push((name, value));
+                            } else {
+                                self.pattern(&binding.assignment.pattern, value, &mut None)?;
+                            }
+                        } else {
+                            let _ = self.assignment(binding)?;
+                        }
                     }
                 }
                 *error_module = slot.module;
@@ -90,6 +108,15 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let span = slot.expr.location();
                 let (tag, fields) = match slot.output {
                     Output::Value => return self.return_expr(slot.expr),
+                    Output::Projection(pattern, name) => {
+                        let value = self.expr(slot.expr)?;
+                        self.pattern(pattern, value, &mut None)?;
+                        let component = self
+                            .frame
+                            .resolve(name, span)?
+                            .expect("live pattern binding");
+                        return self.return_value(component, span);
+                    }
                     Output::Flag => {
                         let flag = self.read(slot.expr)?;
                         let branch = self.check_tag(flag, 1, span)?;
@@ -184,6 +211,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
             TypedStatement::Assignment(assignment) => self.assignment(&Binding {
                 module: self.frame.source(),
                 assignment,
+                input: None,
             }),
             TypedStatement::Assert(assert) => {
                 let value = self.read(&assert.value)?;

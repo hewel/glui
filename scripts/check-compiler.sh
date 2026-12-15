@@ -138,7 +138,21 @@ jq -e '.slots[0].kind == "label" and .slots[0].reads == [2]' \
 jq -e '[.slots | group_by(.site)[] | map(.kind) | select(index("input"))]
     == [["label","input","click"], ["label","input","click"]]' \
     "$work/semantics-template/report.json" >/dev/null
-for fixture in modifiers strict children workload; do
+cat > "$work/random.gleam" <<'EOF'
+import gleam/float
+import glui
+pub fn init() { Nil }
+pub fn update(m, _: Nil) { m }
+fn draw() { float.random() }
+fn sample() { float.to_string(draw()) }
+pub fn view(_) {
+  let x = sample()
+  glui.column([glui.text(x), glui.text(x), glui.button("again") |> glui.on_click(Nil)])
+}
+EOF
+compile_pair random "$work/random.gleam"
+jq -e '.summary.derived_slots == 0' "$work/random-template/report.json" >/dev/null
+for fixture in modifiers strict children workload derived; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
 done
 jq -e '.summary.handler_slots == 9 and .summary.dynamic_attr_slots == 4
@@ -171,8 +185,14 @@ EOF
         compile "$dir" "$mode"
         reason=${4:-scoped_view}
         if [ "$mode" = fragment ]; then reason=forced_fragment; fi
-        jq -e --arg reason "$reason" '.summary.root_fragment and .fallbacks[0].reason == $reason' \
-            "$dir/report.json" >/dev/null
+        if [ "$reason" = ordered ]; then
+            jq -e '[.slots[].kind] == ["label","derived","label","label"]' "$dir/report.json" >/dev/null
+        elif [ "$reason" = derived ]; then
+            jq -e '.slots[0].slot_kind == "derived"' "$dir/report.json" >/dev/null
+        else
+            jq -e --arg reason "$reason" '.summary.root_fragment and .fallbacks[0].reason == $reason' \
+                "$dir/report.json" >/dev/null
+        fi
         if "$vm" "$dir/application.glui" --smoke > "$dir/error" 2>&1; then exit 1; fi
         grep -Fq "$2" "$dir/error"
     done
@@ -181,11 +201,11 @@ trap_pair unused_arg 'strict argument' 'let label = ignore({
     let _ = fail("strict argument")
     model
   })
-  glui.text(label)'
+  glui.text(label)' derived
 trap_pair unused boom 'let _ = panic as "boom"
-  glui.column([])'
+  glui.column([])' derived
 trap_pair overflow 'integer multiplication overflow' 'let total = model.a * model.b
-  glui.column([glui.text(int.to_string(total))])'
+  glui.column([glui.text(int.to_string(total))])' derived
 trap_pair assertion 'let assert pattern did not match' 'let assert True = model.a == 0
   glui.column([])'
 trap_pair reordered 'first failure' 'let a = glui.text(fail("first failure"))
@@ -193,7 +213,11 @@ trap_pair reordered 'first failure' 'let a = glui.text(fail("first failure"))
   glui.column([b, a])'
 trap_pair reverse 'first failure' 'let x = "second failure"
   reverse(fail("first failure"), fail(x))' non_primitive_call
-trap_pair twice 'once' 'twice(fail("once"))' non_primitive_call
+trap_pair twice 'once' 'twice(fail("once"))' derived
+trap_pair sibling 'first failure' 'glui.column([glui.text(fail("first failure")), {
+    let shared = fail("later failure")
+    glui.row([glui.text(shared), glui.text(shared)])
+  }])' ordered
 trap_pair drop 'strict' 'drop(fail("strict"))' non_primitive_call
 trap_pair duplicate 'duplicate on_click' 'action(Nil) |> glui.on_click(Nil)' non_primitive_call
 # Neither an outer override nor a deferred callback may hide a mount error.
@@ -312,13 +336,14 @@ EOF
     ready
     cp application.glui before.glui
     jq -e '[.slots[] | select(.kind == "label") | .reads] == [[0], [0]]' report.json >/dev/null
-    sed 's/m\.name/m.email/' src/helper.gleam > edited
+    sed 's/m\.name/m.email/; s/{ glui.text(m.email) }/{ let name = m.email <> ""\n  glui.text(name) }/' src/helper.gleam > edited
     mv edited src/helper.gleam
     printf '\n' >&3
     exec 3>&-
     ready
     wait "$pid"
-    jq -e '[.slots[] | select(.kind == "label") | .reads] == [[1], [1]]' report.json >/dev/null
+    jq -e '[.slots[:3][] | [.kind,.reads,.inputs]] ==
+        [["derived",[1],[]], ["label",[],[0]], ["label",[1],[]]]' report.json >/dev/null
     cp src/*.gleam "$work/clean/src/"
 )
 compile "$work/clean" template
@@ -330,7 +355,7 @@ jq -se '.[-2].executed_slots == [] and .[-1].executed_slots == [0, 1]' "$work/tu
 printf 'see second\nabsent first\nclick swap\nsee first\nabsent second\n' > "$work/helper.smoke"
 smoke_pair "$work/clean/application.glui" "$work/incremental/application.glui" "$work/helper.smoke"
 GLUI_SLOT_TRACE="$work/edited-turns" "$vm" "$work/incremental/application.glui" --smoke "$work/helper.smoke"
-jq -se '.[-1].executed_slots == [0, 1]' "$work/edited-turns" >/dev/null
+jq -se '.[-1].executed_slots == [0, 1, 2]' "$work/edited-turns" >/dev/null
 echo 'Incremental helper edit and clean compilation agree'
 
 for entry in counter todos grid gallery notepad; do
@@ -351,6 +376,15 @@ cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$wo
 # Both projects use the same path dependency and locked manifest. Carry only
 # its config fingerprint so Gleam doesn't re-resolve locked versions via Hex.
 cp "$work/clean/build/packages/glui.config_fingerprint" "$work/examples/build/packages/"
+# Each entry needs its own typed module cache, as in the SDK builds above.
+for entry in counter grid; do
+    GLUI_COMPILER="$compiler" GLUI_REACTIVITY_REPORT="$work/$entry.json" \
+        scripts/build.sh --check --project "$work/examples" --entry "$entry"
+done
+jq -e '.summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
+jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
+    and (.slots[0].source | startswith("grid.gleam:262:"))
+    and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null
 (cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
 jq -e '.summary.root_fragment == false and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])' \
     "$work/notepad.json" >/dev/null

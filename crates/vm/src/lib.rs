@@ -345,9 +345,15 @@ impl Vm {
         input: impl FnMut(usize) -> &'a Value,
     ) -> Result<Value> {
         let slot = self.program.slots.get(index).context("invalid slot")?;
+        self.execution.used_random = false;
         let args = std::iter::once(model).chain(slot.inputs.iter().copied().map(input));
         self.execution
             .call(&self.program, slot.function, &[], args, 0)
+    }
+
+    /// Query immediately after `call_slot`, including random draws in callees.
+    pub fn slot_used_random(&self) -> bool {
+        self.execution.used_random
     }
 
     pub fn apply(&mut self, fun: &Value, args: &[&Value]) -> Result<Value> {

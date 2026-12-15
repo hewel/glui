@@ -90,6 +90,7 @@ impl Execution {
             FloatLog => finite(float(0)?.ln())?,
             FloatExp => finite(float(0)?.exp())?,
             FloatRandom => {
+                self.used_random = true;
                 let mut bytes = [0; 8];
                 getrandom::fill(&mut bytes)
                     .map_err(|error| anyhow::anyhow!("random source unavailable: {error}"))?;

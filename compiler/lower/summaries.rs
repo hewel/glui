@@ -91,6 +91,7 @@ fn parameters(owner: Id, function: &mut Function, summaries: &[Vec<ParamRead>]) 
 pub(super) fn resolve<'a>(
     functions: &mut [Function],
     entries: Vec<(Id, Reads<'a>)>,
+    tasks: &[super::Task<'a>],
     mut report: Option<&mut Report<'a>>,
 ) -> Vec<Slot> {
     // Only named functions reachable from a deferred model argument matter.
@@ -159,8 +160,11 @@ pub(super) fn resolve<'a>(
             Slot {
                 function,
                 reads,
-                inputs: Vec::new(),
-                kind: SlotKind::Binding,
+                inputs: tasks[index].slot.inputs.clone(),
+                kind: match tasks[index].kind {
+                    super::super::view::TaskKind::Derived => SlotKind::Derived,
+                    _ => SlotKind::Binding,
+                },
             }
         })
         .collect()

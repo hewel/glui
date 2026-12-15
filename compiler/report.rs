@@ -86,6 +86,7 @@ impl<'a> Report<'a> {
         };
         debug_assert_eq!(self.bindings.len(), slots.len());
         let mut constant = 0;
+        let mut derived = 0;
         let mut fields = 0;
         let mut whole = 0;
         let mut root_fragment = false;
@@ -111,6 +112,10 @@ impl<'a> Report<'a> {
             let parent = template.sites[site].parent;
             let mut callee = None;
             let (kind, fallback) = match binding.kind {
+                TaskKind::Derived => {
+                    derived += 1;
+                    ("derived", None)
+                }
                 TaskKind::Label => ("label", None),
                 TaskKind::Input => ("input", None),
                 TaskKind::Click => ("click", None),
@@ -166,6 +171,7 @@ impl<'a> Report<'a> {
             "summary": {
                 "sites": sites, "static_elements": sites - fragments, "fragments": fragments,
                 "slots": slots.len(), "constant_slots": constant, "field_slots": fields,
+                "derived_slots": derived,
                 "whole_model_slots": whole, "root_fragment": root_fragment,
                 "dynamic_attr_slots": dynamic_attr_slots, "handler_slots": handler_slots,
                 "dynamic_style_slots": dynamic_style_slots,
