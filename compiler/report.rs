@@ -1,8 +1,10 @@
-use super::view::{Task, TaskKind, callee};
+use super::view::{Task, TaskKind, callee, input_key};
 use crate::{ast::TypedExpr as Expr, build::Module};
+use glui_bytecode::SlotInput;
 use glui_bytecode::{Content, FragmentShape, Slot, SlotKind, Template};
 use serde_json::{Value, json};
 use src_span::SrcSpan;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct Fallback<'a> {
@@ -43,6 +45,13 @@ struct SlotReport<'a> {
 #[derive(Default)]
 pub(super) struct Report<'a> {
     bindings: Vec<SlotReport<'a>>,
+}
+
+fn input_json(input: &SlotInput) -> Value {
+    match input {
+        SlotInput::Derived(id) => json!(id),
+        SlotInput::Param { .. } => json!(input),
+    }
 }
 
 fn name(fun: &Expr) -> Option<String> {
@@ -95,7 +104,7 @@ impl<'a> Report<'a> {
         let mut handler_slots = 0;
         let mut fallbacks = Vec::new();
         let mut details = Vec::with_capacity(slots.len());
-        for (slot, binding) in self.bindings.into_iter().enumerate() {
+        for (slot, binding) in self.bindings.iter().enumerate() {
             let entry = &slots[slot];
             let reads = entry.reads.as_deref();
             let slot_kind = match entry.kind {
@@ -118,6 +127,7 @@ impl<'a> Report<'a> {
                     ("derived", None)
                 }
                 TaskKind::Select => ("selector", None),
+                TaskKind::Keyed { .. } => ("keyed", None),
                 TaskKind::Label => ("label", None),
                 TaskKind::Input => ("input", None),
                 TaskKind::Click => ("click", None),
@@ -167,21 +177,20 @@ impl<'a> Report<'a> {
             details.push(json!({
                 "slot": slot, "site": site, "kind": kind, "reads": reads,
                 "slot_kind": slot_kind, "owner": entry.owner,
-                "inputs": entry.inputs.iter().map(|input| match input {
-                    glui_bytecode::SlotInput::Derived(id) => json!(id),
-                    glui_bytecode::SlotInput::Param { .. } => json!(input),
-                }).collect::<Vec<_>>(),
+                "inputs": entry.inputs.iter().map(input_json).collect::<Vec<_>>(),
                 "source": source(binding.module, binding.span), "callee": callee.as_ref().or(model_callee.as_ref()),
                 "fallback_reason": fallback.map(|f| f.reason),
                 "whole_model_reason": binding.whole.map(|(usage, ..)| usage.reason()),
                 "whole_model_source": binding.whole.map(|(_, module, span)| source(module, span)),
                 "whole_model_callee": model_callee,
-                "whole_model_detail": binding.detail.map(|(function, reason)| json!({
+                "whole_model_detail": binding.detail.as_ref().map(|(function, reason)| json!({
                     "function": function, "reason": reason,
                 })),
             }));
         }
         let mut branches = Vec::new();
+        let mut keyed = Vec::new();
+        let mut whole_row_fragments = 0;
         let mut children_branches = 0;
         let mut static_elements = 0;
         let mut fragments = 0;
@@ -203,7 +212,45 @@ impl<'a> Report<'a> {
                             "arms": arms, "params": arms.iter().map(|&arm| template.subs[arm].params).collect::<Vec<_>>(),
                         }));
                     }
-                    Content::Keyed { .. } => (),
+                    Content::Keyed { list, row } => {
+                        let whole = matches!(
+                            template.subs[*row].sites[0].content,
+                            Content::Fragment { .. }
+                        );
+                        whole_row_fragments += usize::from(whole);
+                        let mut fields = Some(BTreeSet::new());
+                        let mut inputs = Vec::new();
+                        let mut reasons = Vec::new();
+                        let TaskKind::Keyed { end, .. } = self.bindings[*list].kind else {
+                            unreachable!()
+                        };
+                        for i in list + 1..end {
+                            let slot = &slots[i];
+                            match &slot.reads {
+                                None => fields = None,
+                                Some(reads) => {
+                                    if let Some(union) = &mut fields {
+                                        union.extend(reads.iter().copied());
+                                    }
+                                }
+                            }
+                            inputs.extend(slot.inputs.iter().filter(|input| match input {
+                                SlotInput::Derived(id) => slots[*id].owner < *row,
+                                SlotInput::Param { owner, .. } => *owner < *row,
+                            }));
+                            if let TaskKind::Fragment(fallback) = self.bindings[i].kind {
+                                reasons.push(fallback.reason);
+                            }
+                        }
+                        inputs.sort_unstable_by_key(|input| input_key(input));
+                        inputs.dedup();
+                        keyed.push(json!({
+                            "owner": owner, "site": site, "list": list, "row": row,
+                            "whole_row_fragment": whole, "external_model_reads": fields,
+                            "external_inputs": inputs.into_iter().map(input_json).collect::<Vec<_>>(),
+                            "row_fallback_reasons": reasons,
+                        }));
+                    }
                 }
             }
         }
@@ -213,6 +260,8 @@ impl<'a> Report<'a> {
                 "sites": sites, "static_elements": static_elements, "fragments": fragments,
                 "fragment_sites": fragments, "subtemplates": template.subs.len(), "branches": branches.len(),
                 "children_branches": children_branches,
+                "keyed_sites": keyed.len(), "row_templates": keyed.len(),
+                "whole_row_fragments": whole_row_fragments,
                 "slots": slots.len(), "constant_slots": constant, "field_slots": fields,
                 "derived_slots": derived,
                 "whole_model_slots": whole, "root_fragment": root_fragment,
@@ -221,6 +270,7 @@ impl<'a> Report<'a> {
             },
         });
         report["branches"] = Value::Array(branches);
+        report["keyed"] = Value::Array(keyed);
         report["fallbacks"] = Value::Array(fallbacks);
         report["slots"] = Value::Array(details);
         report

@@ -101,6 +101,134 @@ fn lower_modules(modules: &[&Module], project_model: bool) -> (Vec<Function>, Va
     (functions, report.json(entry, &template, &slots))
 }
 
+fn keyed_example(source: &str) -> (Vec<Function>, Value) {
+    let ui = format!(
+        r#"{UI}
+pub fn keyed_list(items _: List(a), key _: fn(a) -> Int, render _: fn(a) -> Node) {{ Column([]) }}
+pub fn keyed_list_by(items _: List(a), key _: fn(a) -> String, render _: fn(a) -> Node) {{ Column([]) }}
+pub fn id(node: Node, _: String) {{ node }}
+"#
+    );
+    let sdk = module("glui", &ui, vec![]);
+    let entry = module("example", source, vec![("glui", "glui", &ui)]);
+    lower_modules(&[&entry, &sdk], true)
+}
+
+#[test]
+fn keyed_intervals_separate_key_and_row_captures() {
+    let (functions, result) = keyed_example(
+        r#"
+import glui
+pub type Model { Model(items: List(String), prefix: String, draft: String, id: String) }
+fn named(x) { glui.Text(x) }
+pub fn view(m: Model) {
+  let suffix = case m.draft { "" -> "-" x -> x }
+  glui.Column([
+    case m.id {
+      id -> glui.keyed_list_by(render: fn(x) { glui.Text(x <> id <> suffix <> m.draft) },
+        key: fn(x) { m.prefix <> x }, items: m.items) |> glui.id(m.id)
+    },
+    glui.keyed_list_by(m.items, fn(x) { x }, named),
+    glui.keyed_list([1], fn(x) { x }, fn(_) { glui.Text("constant") }),
+  ])
+}
+"#,
+    );
+    let slots = &result["slots"];
+    assert_eq!(result["summary"]["keyed_sites"], 3);
+    assert_eq!(slots[2]["reads"], json!([0, 1]));
+    assert_eq!(slots[2]["inputs"], json!([]));
+    let row = result["keyed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|site| site["list"] == 2)
+        .unwrap();
+    assert_eq!(row["external_model_reads"], json!([2]));
+    assert_eq!(
+        row["external_inputs"],
+        json!([0,{"Param":{"owner":1,"index":0}}])
+    );
+    assert_eq!(slots[3]["owner"], 2);
+    assert_eq!(slots[4]["kind"], "attr");
+    assert_eq!(slots[4]["owner"], 1);
+    assert_eq!(slots[6]["inputs"], json!([{"Param":{"owner":3,"index":0}}]));
+    assert!(
+        matches!(functions[5].code.as_slice(), [Op::Field(..), Op::MakeVariant(_, _, args), Op::Return(_)] if args[0] == args[1])
+    );
+    assert!(
+        matches!(functions[7].code.as_slice(), [Op::Int(..), Op::List(..), Op::Closure(_, id, captures), Op::Builtin(_, Builtin::Map, _), Op::MakeVariant(..), Op::Return(_)]
+        if captures.is_empty() && matches!(functions[*id as usize].code.as_slice(), [Op::IntToString(..), Op::Return(_)]))
+    );
+}
+
+#[test]
+fn keyed_row_input_limit_includes_the_item() {
+    for count in [255, 256] {
+        let mut src = String::from("import glui\npub fn view(m: String) {\n");
+        for i in 0..count {
+            src.push_str(&format!("let s{i} = case m {{ \"\" -> \"!\" _ -> m }}\n"));
+        }
+        src.push_str(
+            "glui.Column([glui.keyed_list_by([m], fn(k) { k }, fn(x) { glui.Text(case [x,",
+        );
+        for i in 0..count {
+            src.push_str(&format!("s{i},"));
+        }
+        src.push_str("] { [head, ..] -> head _ -> \"\" }) }), glui.Text(m)]) }");
+        let (_, report) = keyed_example(&src);
+        if count == 255 {
+            assert_eq!(
+                report["slots"][count + 1]["inputs"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                256
+            );
+            assert_eq!(report["summary"]["keyed_sites"], 1);
+        } else {
+            assert_eq!(report["summary"]["subtemplates"], 1);
+            assert_eq!(
+                report["fallbacks"][0]["reason"],
+                "unsupported_renderer_capture"
+            );
+            assert_eq!(report["slots"][count + 1]["kind"], "label");
+        }
+    }
+}
+
+#[test]
+fn keyed_fallback_rolls_back_row_prefix_and_keeps_siblings() {
+    let (_, result) = keyed_example(
+        r#"
+import glui
+fn factory(s) { fn(x) { glui.Text(x <> s) } }
+pub fn view(m: String) {
+  glui.Column([
+    glui.keyed_list_by([m], fn(x) { x }, factory(m)),
+    glui.keyed_list_by([m], fn(x) { x }, fn(x) {
+      let label = case x { "" -> "none" _ -> m }
+      let assert True = label == m
+      glui.Text(label)
+    }),
+    glui.keyed_list_by([m], fn(x) { x }, fn(x) { glui.Text(x) }),
+  ])
+}
+"#,
+    );
+    assert_eq!(result["fallbacks"][0]["reason"], "indirect_renderer");
+    assert_eq!(
+        result["fallbacks"][1]["reason"],
+        "unsupported_renderer_capture"
+    );
+    assert_eq!(result["summary"]["subtemplates"], 2);
+    assert_eq!(result["keyed"][0]["list"], 2);
+    assert_eq!(
+        result["slots"][3]["inputs"],
+        json!([{"Param":{"owner":1,"index":0}}])
+    );
+}
+
 #[test]
 fn scoped_bindings_preserve_shadowing_and_block_projection() {
     let entry = example(
@@ -1844,6 +1972,7 @@ pub fn view(m: Model) {
         result["summary"],
         json!({"sites":21, "static_elements":13, "fragments":7, "slots":13,
         "fragment_sites":7, "subtemplates":2, "branches":1, "children_branches":0,
+        "keyed_sites":0, "row_templates":0, "whole_row_fragments":0,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
         "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0, "derived_slots":0})
     );

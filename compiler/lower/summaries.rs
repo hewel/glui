@@ -128,6 +128,58 @@ fn parameters(owner: Id, function: &mut Function, summaries: &[Vec<ParamRead>]) 
     reads
 }
 
+pub(super) fn singleton_rows<'a>(
+    functions: &[Function],
+    entries: &mut [(Id, Reads<'a>)],
+    tasks: &[super::Task<'a>],
+) {
+    // The specialized equivalent of singleton_callbacks: [model] escapes
+    // only through the key and the slots consuming the row's item parameter.
+    // Require the complete producer so unrelated model uses cannot be lost.
+    for (index, task) in tasks.iter().enumerate() {
+        let super::super::view::TaskKind::Keyed { row, end } = task.kind else {
+            continue;
+        };
+        let (id, reads) = &entries[index];
+        if reads.whole.is_none() {
+            continue;
+        }
+        let [
+            Op::List(_, values, None),
+            Op::Closure(key, key_id, captures),
+            adapter @ ..,
+            Op::Builtin(_, glui_bytecode::Builtin::Map, _),
+            Op::MakeVariant(..),
+            Op::Return(_),
+        ] = functions[usize::from(*id)].code.as_slice()
+        else {
+            continue;
+        };
+        if values != &[0]
+            || !captures.is_empty()
+            || !(adapter.is_empty()
+                || matches!(adapter, [Op::Closure(_, _, args)] if args == &[*key]))
+        {
+            continue;
+        }
+        let (prefix, rest) = entries.split_at_mut(index + 1);
+        let reads = &mut prefix[index].1;
+        let reason = reads.whole.take().unwrap();
+        reads.calls.push((*key_id, 0, reason));
+        for ((function, _), consumer) in rest.iter().zip(&tasks[index + 1..end]) {
+            if let Some(param) = consumer.slot.inputs.iter().position(|input| {
+                *input
+                    == glui_bytecode::SlotInput::Param {
+                        owner: row,
+                        index: 0,
+                    }
+            }) {
+                reads.calls.push((*function, param + 1, reason));
+            }
+        }
+    }
+}
+
 pub(super) fn resolve<'a>(
     functions: &mut [Function],
     entries: Vec<(Id, Reads<'a>)>,

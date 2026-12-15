@@ -58,6 +58,7 @@ impl<'a> Binding<'a> {
 }
 
 pub(super) enum ScopeEnv<'a> {
+    NamedRow,
     Body(&'a [TypedStatement]),
     ScopedExpr(Vec<SlotFrame<'a>>),
 }
@@ -90,6 +91,7 @@ pub(super) struct ScopedSlot<'a> {
 }
 
 pub(super) enum Output<'a> {
+    KeyedList { key: &'a Expr, int_key: bool },
     Select(Vec<Vec<&'a str>>),
     Value,
     Projection(&'a TypedPattern, &'a str),
@@ -110,6 +112,7 @@ pub(super) struct Task<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum TaskKind<'a> {
+    Keyed { row: usize, end: usize },
     Select,
     Derived,
     Label,
@@ -130,6 +133,31 @@ fn local(expr: &Expr) -> Option<SrcSpan> {
         return Some(*location);
     }
     None
+}
+
+fn parameter(names: &ArgNames) -> Option<(&str, SrcSpan)> {
+    match names {
+        ArgNames::Named { name, location }
+        | ArgNames::NamedLabelled {
+            name,
+            name_location: location,
+            ..
+        } => Some((name.as_str(), *location)),
+        _ => None,
+    }
+}
+
+pub(super) fn identity(expr: &Expr) -> bool {
+    if let Expr::Fn {
+        arguments, body, ..
+    } = expr
+        && let [arg] = arguments.as_slice()
+        && let Some((_, location)) = parameter(&arg.names)
+        && let [TypedStatement::Expression(value)] = body.as_slice()
+    {
+        return local(value) == Some(location);
+    }
+    false
 }
 
 #[derive(Default)]
@@ -526,6 +554,35 @@ struct Parameter<'a> {
     input: Option<usize>,
 }
 
+// A lambda forwarding to an unknown Node callback is still indirect, even
+// when a layout helper wraps the callback's result (e.g. virtualized rows).
+#[derive(Default)]
+struct IndirectRenderer(bool);
+
+impl<'a> Visit<'a> for IndirectRenderer {
+    fn visit_typed_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Call { fun, .. } = expr
+            && callee(fun).is_none()
+            && node_type(expr.type_())
+        {
+            self.0 = true;
+        } else if !self.0 && !matches!(expr, Expr::Fn { .. }) {
+            visit::visit_typed_expr(self, expr);
+        }
+    }
+}
+
+fn indirect_renderer(render: &Expr) -> bool {
+    let Expr::Fn { body, .. } = render else {
+        return callee(render).is_none();
+    };
+    let mut indirect = IndirectRenderer::default();
+    for statement in body.iter() {
+        indirect.visit_typed_statement(statement);
+    }
+    indirect.0
+}
+
 fn node_type(ty: std::sync::Arc<Type>) -> bool {
     matches!(collapse_links(ty).as_ref(), Type::Named { module, name, .. }
         if module == "glui" && name == "Node")
@@ -592,7 +649,7 @@ impl PendingSite {
             }
         }
         match &self.part {
-            Part::Element { .. } => RootId::Anonymous,
+            Part::Element { .. } | Part::Keyed { .. } => RootId::Anonymous,
             Part::Fragment(_, _, id) => *id,
             Part::Branch { arms, .. } => arms
                 .iter()
@@ -606,6 +663,10 @@ impl PendingSite {
 }
 
 enum Part {
+    Keyed {
+        list: TaskId,
+        row: usize,
+    },
     Element {
         kind: Kind,
         style: Style,
@@ -1183,7 +1244,7 @@ impl<'m, 'a> View<'m, 'a> {
             Output::Value | Output::Projection(..) | Output::Flag | Output::Select(_) => {
                 [None, None]
             }
-            Output::Attribute(value) => [Some(value), None],
+            Output::Attribute(value) | Output::KeyedList { key: value, .. } => [Some(value), None],
             Output::Handler(capture, callback) => [Some(capture), Some(callback)],
         };
         let expressions = std::iter::once(expr).chain(extra.into_iter().flatten());
@@ -1218,8 +1279,8 @@ impl<'m, 'a> View<'m, 'a> {
             inputs.sort_unstable_by_key(input_key);
             inputs.dedup();
         }
-        if matches!(output, Output::Select(_)) {
-            // A strict argument cannot move into a conditionally executed arm.
+        if matches!(output, Output::Select(_) | Output::KeyedList { .. }) {
+            // A strict argument cannot move into a conditional arm or a deferred row.
             let mut caller = scope;
             while caller != 0 {
                 self.order.push((caller, None));
@@ -1571,15 +1632,7 @@ impl<'m, 'a> View<'m, 'a> {
             scope,
         );
         for (i, (param, arg)) in function.arguments.iter().zip(args).enumerate() {
-            let (name, location) = match &param.names {
-                ArgNames::Named { name, location }
-                | ArgNames::NamedLabelled {
-                    name,
-                    name_location: location,
-                    ..
-                } => (name.as_str(), *location),
-                _ => return Err(reason),
-            };
+            let (name, location) = parameter(&param.names).ok_or(reason)?;
             let value = if i == 0
                 && let Some(pipe) = pipe
             {
@@ -1608,6 +1661,15 @@ impl<'m, 'a> View<'m, 'a> {
         // scalars, so argument evaluation still precedes any body work.
         let mut prefix = Uses::default();
         for statement in &body[..body.len() - 1] {
+            // Structural lets may never reach element() if their use would
+            // reorder strict work. Preserve the reason at the wrapper boundary.
+            if let TypedStatement::Assignment(assignment) = statement
+                && let Some(("glui", "keyed_list" | "keyed_list_by", [_, _, render])) =
+                    call(&assignment.value)
+                && indirect_renderer(&render.value)
+            {
+                return Err("indirect_renderer");
+            }
             prefix.visit_typed_statement(statement);
         }
         let lift = (0..frame.params.len()).rev().find(|&i| {
@@ -1649,8 +1711,12 @@ impl<'m, 'a> View<'m, 'a> {
         };
         self.restore_extensions(extensions);
         let frame = self.scopes.pop().unwrap();
-        if let Ok(Err(("dynamic_child_id", _))) = result {
-            return Err("dynamic_child_id");
+        if let Ok(Err((
+            cause @ ("dynamic_child_id" | "indirect_renderer" | "unsupported_renderer_capture"),
+            _,
+        ))) = result
+        {
+            return Err(cause);
         }
         if !matches!(result, Ok(Ok(()))) || frame.recursive || self.fuel == 0 {
             return Err(reason);
@@ -1802,6 +1868,147 @@ impl<'m, 'a> View<'m, 'a> {
         Ok(())
     }
 
+    fn keyed(
+        &mut self,
+        scope: usize,
+        [items, key, render]: [&'a Expr; 3],
+        int_key: bool,
+        parent: Option<usize>,
+        depth: usize,
+    ) -> Result<(), &'static str> {
+        let indirect = "indirect_renderer";
+        if indirect_renderer(render) {
+            return Err(indirect);
+        }
+        let unsupported = "unsupported_renderer_capture";
+        let caller = &self.scopes[scope];
+        let (named, arguments, body) = match render {
+            Expr::Fn {
+                arguments, body, ..
+            } => (None, arguments.as_slice(), body.as_slice()),
+            fun => {
+                let &(module, function) = caller
+                    .functions
+                    .get(&callee(fun).ok_or(indirect)?)
+                    .ok_or(indirect)?;
+                if function.body_start.is_none() || !node_type(function.return_type.clone()) {
+                    return Err(indirect);
+                }
+                if self.scopes.len() > 64
+                    || self
+                        .scopes
+                        .iter()
+                        .any(|s| std::ptr::eq(s.function, function))
+                {
+                    return Err(unsupported);
+                }
+                let frame = Evaluator::frame(
+                    caller.modules,
+                    module,
+                    function,
+                    caller.functions.clone(),
+                    scope,
+                );
+                (
+                    Some(frame),
+                    function.arguments.as_slice(),
+                    function.body.as_slice(),
+                )
+            }
+        };
+        let [arg] = arguments else {
+            return Err(indirect);
+        };
+        let Some(TypedStatement::Expression(root)) = body.last() else {
+            return Err(unsupported);
+        };
+
+        // The enclosing visit owns rollback. Restore lexical state before it
+        // decides whether to keep this entire list/row interval.
+        let owner = self.owner;
+        let site = self.subs[owner].sites.len();
+        let row = self.subs.len();
+        let slot = self.output_slot(scope, items, Output::KeyedList { key, int_key });
+        let list = self.schedule(site, slot, TaskKind::Keyed { row, end: 0 });
+        self.subs.push(PendingSub {
+            params: 1,
+            sites: Vec::new(),
+        });
+        self.owner = row;
+        let mark = self.checkpoint();
+        let frame = if let Some(frame) = named {
+            self.scopes.push(frame);
+            self.scopes.len() - 1
+        } else {
+            scope
+        };
+        let bindings = self.scopes[frame].bindings.len();
+        if let Some((name, location)) = parameter(&arg.names) {
+            self.scopes[frame].bindings.push(Local::Param {
+                name,
+                location,
+                owner: row,
+                index: 0,
+            });
+        }
+        let mut valid = self.extend(frame, body)
+            && self.visit(frame, root, None, depth + 1).is_ok()
+            && self.valid_deferred(mark.deferred);
+        self.restore_extensions(mark.extensions);
+        self.scopes[frame].bindings.truncate(bindings);
+        if frame != scope {
+            // A named renderer has no lexical caller arguments. If structural
+            // lets cannot be split safely, keep its entire body in one row slot.
+            self.order.truncate(mark.order);
+            if !valid
+                && body[..body.len() - 1].iter().all(|s| {
+                    matches!(s,
+                TypedStatement::Assignment(a) if matches!(a.kind, AssignmentKind::Let)
+                    && self.scopes[frame].irrefutable(&a.pattern))
+                })
+            {
+                self.rollback(mark);
+                self.push_fragment(
+                    None,
+                    FragmentShape::Node,
+                    RootId::Dynamic,
+                    ScopedSlot {
+                        module: self.scopes[scope].module,
+                        expr: render,
+                        env: ScopeEnv::NamedRow,
+                        output: Output::Value,
+                        inputs: vec![SlotInput::Param {
+                            owner: row,
+                            index: 0,
+                        }],
+                    },
+                    Fallback {
+                        reason: "scoped_view",
+                        trigger: render,
+                    },
+                );
+                valid = true;
+            }
+            let _ = self.scopes.pop();
+        }
+        self.owner = owner;
+        if !valid
+            || self.tasks[list..]
+                .iter()
+                .any(|t| t.slot.inputs.len() > MAX_SLOT_INPUTS)
+        {
+            return Err(unsupported);
+        }
+        self.tasks[list].kind = TaskKind::Keyed {
+            row,
+            end: self.tasks.len(),
+        };
+        self.subs[owner]
+            .sites
+            .push(PendingSite::new(parent, Part::Keyed { list, row }));
+        Ok(())
+    }
+
     fn element(
         &mut self,
         mut scope: usize,
@@ -1892,6 +2099,22 @@ impl<'m, 'a> View<'m, 'a> {
         let mut input = None;
         let mut placeholder = String::new();
         let kind = match call(base) {
+            Some(("glui", name @ ("keyed_list" | "keyed_list_by"), [items, key, render]))
+                if !layers.has_click && depth + 1 < UI_DEPTH_LIMIT =>
+            {
+                let index = self.subs[self.owner].sites.len();
+                if let Err(reason) = self.keyed(
+                    scope,
+                    [&items.value, &key.value, &render.value],
+                    name == "keyed_list",
+                    parent,
+                    depth,
+                ) {
+                    return Ok(Err((reason, base)));
+                }
+                self.apply_layers(index, layers)?;
+                return Ok(Ok(()));
+            }
             Some(("glui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
                 children = Some(&arg.value);
                 if matches!(name, "row" | "Row") {
@@ -2279,6 +2502,7 @@ impl PendingSub {
         {
             let content = match part {
                 Part::Fragment(slot, shape, _) => Content::Fragment { slot, shape },
+                Part::Keyed { list, row } => Content::Keyed { list, row },
                 Part::Branch {
                     selector,
                     shape,

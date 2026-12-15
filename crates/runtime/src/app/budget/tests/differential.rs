@@ -557,6 +557,56 @@ fn compiled_view_random() -> Result<()> {
 
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_keyed_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("keyed_order", &dir)?;
+    let trace = apps[0].attach_trace()?;
+    for app in &apps {
+        let keys: Vec<_> = app
+            .scene
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.identity {
+                Identity::StringKey(key) => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, ["-1", "-2", "a!"]);
+    }
+    for (action, text) in [
+        ("count", "before1!"),
+        ("count", "before1?"),
+        ("edit", "after1?"),
+    ] {
+        click(&mut apps, action)?;
+        assert!(apps[0].scene.nodes.iter().any(|n| n.text == text));
+    }
+    let trace = std::fs::read_to_string(trace.path())?;
+    let turns = trace
+        .lines()
+        .map(serde_json::from_str::<Json>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(turns[0]["derived_equal_cutoffs"], 1);
+    assert_eq!(turns[0]["row_slots_executed"], 0);
+    for turn in &turns[1..] {
+        assert!(turn["row_slots_executed"].as_u64().unwrap() > 0);
+    }
+    for (action, reason) in [
+        ("items", "items first"),
+        ("factory", "key factory"),
+        ("key", "later key"),
+        ("first", "first row"),
+        ("style", "outer style"),
+        ("sub", "subscription"),
+        ("second", "duplicate sibling key StringKey(\"-1\")"),
+    ] {
+        reject(&mut apps, action, reason)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_strict() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("strict", &dir)?;
@@ -875,13 +925,13 @@ fn check_workload(mode: &str, messages: &[&str], file: tempfile::NamedTempFile) 
                 "ToggleMenu" => (&["children"], &["Fragment"], [u64::from(i == 1), 0, 0, 0]),
                 "Search" => (&["label"], &["Label"], [0; 4]),
                 "Filter" => (
-                    &["derived", "fragment"],
+                    &["derived", "keyed"],
                     &["Fragment"],
                     if i == 2 { [1, 0, 3, 1] } else { [2, 1, 3, 0] },
                 ),
                 "ScrollSameFirst" => (&["derived"], &[], [0; 4]),
                 "ScrollNextFirst" => (
-                    &["derived", "derived", "fragment"],
+                    &["derived", "derived", "keyed"],
                     &["Fragment"],
                     [2, 1, 1, 1],
                 ),

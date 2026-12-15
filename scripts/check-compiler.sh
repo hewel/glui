@@ -167,6 +167,10 @@ jq -e '.summary.branches == 2 and .summary.subtemplates == 6
     and .branches[0].params == [2,0,0] and .branches[0].arms == [1,4,5]
     and .slots[0].reads == [0,1,4] and .slots[1].reads == [2]
     and .slots[4].reads == [3]' "$work/branches-template/report.json" >/dev/null
+pair keyed_order scripts/differential/keyed_order.gleam
+jq -e '.summary.keyed_sites == 2 and .summary.whole_row_fragments == 0
+    and .keyed[0].external_model_reads == [0,2] and .keyed[0].external_inputs == [0]
+    and .keyed[1].row_fallback_reasons == []' "$work/keyed_order-template/report.json" >/dev/null
 for fixture in modifiers strict children workload derived lifecycle; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
 done
@@ -368,6 +372,17 @@ done
 diff -u "$work/layout-template/text" "$work/layout-fragment/text"
 diff -u "$work/layout-template/scene" "$work/layout-fragment/scene"
 pair keyed scripts/differential/keyed.gleam
+jq -e '.keyed[0].row as $row | .summary.keyed_sites == 1 and .keyed[0].external_model_reads == [1]
+    and .keyed[0].whole_row_fragment == false
+    and any(.branches[]; .owner == $row and .shape == "Node")' "$work/keyed-template/report.json" >/dev/null
+# Identity string keys reuse the items register. Only the final pair is packed.
+"$vm" "$work/keyed-template/application.glui" --dump > "$work/keyed.dump"
+awk -v slot="$(jq '.keyed[0].list' "$work/keyed-template/report.json")" '
+    /^fn / { active = ($3 == "view$slot" slot "/1") }
+    active && /Closure|Builtin|Call|Apply/ { exit 1 }
+    active && /MakeVariant/ { pairs++ }
+    END { if (pairs != 1) exit 1 }
+' "$work/keyed.dump"
 smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/application.glui" \
     scripts/differential/keyed.smoke
 
@@ -376,7 +391,7 @@ smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/applica
 project "$work/incremental"
 project "$work/clean"
 project "$work/spread"
-for edit in two-arm three-arm reordered empty-arm multi-arm nested; do
+for edit in two-arm three-arm reordered empty-arm multi-arm nested row-name row-email; do
     project "$work/$edit"
 done
 (
@@ -481,6 +496,11 @@ EOF
     done
     compare_edit nested '{ let body = case m.name { "" -> glui.row([]) x -> glui.row(case m.email { "" -> [] y -> [glui.text(x), glui.text(y)] }) }\n body |> glui.id(m.name) }'
     jq -e '[.branches[].shape] == ["Node","Children"] and .branches[1].owner != 0' report.json >/dev/null
+    for field in name email; do
+        compare_edit "row-$field" "glui.keyed_list_by([\"a\"], fn(k) { k }, fn(k) { glui.text(k <> m.$field) })"
+        if [ "$field" = name ]; then index=0; else index=1; fi
+        jq -e ".keyed[0].external_model_reads == [$index]" report.json >/dev/null
+    done
     exec 3>&-
     wait "$pid"
 )
@@ -520,11 +540,13 @@ done
 jq -e '.summary.root_fragment == false and .summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
 # Results, actions and status, plus the nested clear-completed case in actions.
 jq -e '.summary.root_fragment == false and .summary.branches == 4
+    and .summary.keyed_sites == 1 and .keyed[0].owner == .branches[0].arms[3]
     and [.branches[] | select(.owner == 0 and .shape == "Node") | .arms | length] == [4,2,4]' \
     "$work/todos.json" >/dev/null
 jq -e '.summary.root_fragment == false and .summary.branches == 1
     and any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
-jq -e '.summary.root_fragment == false and .summary.children_branches >= 1' "$work/gallery.json" >/dev/null
+jq -e '.summary.root_fragment == false and .summary.children_branches >= 1
+    and .summary.keyed_sites >= 1' "$work/gallery.json" >/dev/null
 GLUI_GALLERY_FIXTURE="$PWD/build/gallery.glui" cargo test --locked -q -p glui --lib compiled_gallery -- --ignored
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
     and (.slots[0].source | startswith("grid.gleam:262:"))

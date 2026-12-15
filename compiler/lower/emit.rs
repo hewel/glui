@@ -86,6 +86,14 @@ impl<'w, 'a> Emitter<'w, 'a> {
         };
         match &slot.env {
             ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
+            ScopeEnv::NamedRow => {
+                let span = slot.expr.location();
+                let (module, name) = super::super::view::callee(slot.expr).unwrap();
+                let id = self.work.named(module, name, span)?;
+                // Register zero is the model, followed by the sole row input.
+                self.frame.push(span, Op::TailCall(id, vec![1]));
+                Ok(())
+            }
             ScopeEnv::ScopedExpr(frames) => {
                 for (index, frame) in frames.iter().enumerate() {
                     if index != 0 {
@@ -133,6 +141,11 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let span = slot.expr.location();
                 let (tag, fields) = match &slot.output {
                     Output::Value => return self.return_expr(slot.expr),
+                    Output::KeyedList { key, int_key } => {
+                        let items = self.read(slot.expr)?;
+                        let keys = self.keys(items, key, *int_key)?;
+                        (TUPLE, vec![items, keys])
+                    }
                     Output::Select(exports) => {
                         let Expr::Case {
                             subjects, clauses, ..
@@ -178,6 +191,30 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 self.return_value(Operand::Register(result), span)
             }
         }
+    }
+
+    fn keys(&mut self, items: Reg, key: &'a Expr, int_key: bool) -> Result<Reg> {
+        let span = key.location();
+        let callback = if super::super::view::identity(key) {
+            if !int_key {
+                return Ok(items);
+            }
+            let id =
+                self.work
+                    .wrapper(("gleam/int", "to_string"), 1, Intrinsic::IntToString, span)?;
+            self.emit(span, |dst| Op::Closure(dst, id, Vec::new()))?
+        } else {
+            let callback = self.read(key)?;
+            if int_key {
+                let id = self.work.int_key(span)?;
+                self.emit(span, |dst| Op::Closure(dst, id, vec![callback]))?
+            } else {
+                callback
+            }
+        };
+        self.emit(span, |dst| {
+            Op::Builtin(dst, glui_bytecode::Builtin::Map, vec![items, callback])
+        })
     }
 
     pub(super) fn finish(self, name: String, span: SrcSpan) -> Result<(Function, Vec<Reg>)> {

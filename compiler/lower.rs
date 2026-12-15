@@ -137,6 +137,9 @@ fn emit_jobs<'a>(
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or((view.location, "A native bytecode function was not emitted."))?;
+    if project_model == Projection::Total {
+        summaries::singleton_rows(&functions, &mut slot_entries, tasks);
+    }
     let slots = summaries::resolve(&mut functions, slot_entries, tasks, report);
     Ok((functions, slots))
 }
@@ -153,6 +156,7 @@ struct Worklist<'a> {
     modules: BTreeMap<&'a str, &'a Module>,
     ids: BTreeMap<Name<'a>, Id>,
     pending: VecDeque<(Id, Job<'a>)>,
+    int_key: Option<Id>,
     functions: Vec<Option<Function>>,
 }
 
@@ -165,6 +169,7 @@ impl<'a> Worklist<'a> {
                 .collect(),
             ids: BTreeMap::new(),
             pending: VecDeque::new(),
+            int_key: None,
             functions: Vec::new(),
         }
     }
@@ -218,6 +223,30 @@ impl<'a> Worklist<'a> {
         let function = find_function(module, name).ok_or(error)?;
         let id = self.queue(Job::Named(module, name, function), span)?;
         let _ = self.ids.insert(key, id);
+        Ok(id)
+    }
+
+    // Capture the key function once, not the item or renderer. Closure
+    // captures precede explicit arguments in the VM's register layout.
+    fn int_key(&mut self, span: SrcSpan) -> Result<Id> {
+        if let Some(id) = self.int_key {
+            return Ok(id);
+        }
+        let id = self.add(
+            Function {
+                name: "glui.$int_key".into(),
+                arity: 2,
+                registers: 4,
+                code: vec![
+                    Op::Apply(2, 0, vec![1]),
+                    Op::IntToString(3, 2),
+                    Op::Return(3),
+                ],
+                locations: Vec::new(),
+            },
+            span,
+        )?;
+        self.int_key = Some(id);
         Ok(id)
     }
 
