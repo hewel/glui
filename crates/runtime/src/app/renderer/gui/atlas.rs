@@ -2,14 +2,12 @@ use super::{
     textures::{CopyRect, Gpu, Surface},
     wgpu::{BindGroup, TextureFormat, TextureUsages},
 };
+use crate::app::FastMap;
 use anyrender::{Glyph, GlyphPixelSnap, ImageRenderer, PaintScene, recording::GlyphRunCommand};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Point, Rect, Vec2};
 use peniko::{Color, Fill};
-use std::{
-    collections::HashMap,
-    hash::{DefaultHasher, Hash, Hasher},
-};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -38,8 +36,31 @@ struct Page {
     height: u32,
     used: u64,
     ordered: bool,
+    pixels: Vec<u8>,
+    dirty: Option<[u32; 4]>,
 }
 impl Page {
+    fn stride(&self) -> u32 {
+        self.surface.texture.width() * if self.mask { 1 } else { 4 }
+    }
+
+    fn flush(&mut self, gpu: &Gpu, copies: &mut Vec<CopyRect>) -> u32 {
+        let Some([x, y, right, bottom]) = self.dirty.take() else {
+            return 0;
+        };
+        let stride = self.stride();
+        let offset = y * stride + x * if self.mask { 1 } else { 4 };
+        self.surface.upload(
+            gpu,
+            [x, y, right - x, bottom - y],
+            &self.pixels[offset as usize..],
+            stride,
+            false,
+            copies,
+        );
+        1
+    }
+
     fn place(&mut self, w: u32, h: u32) -> Option<[u32; 4]> {
         let edge = self.surface.texture.width();
         if self.x + w > edge {
@@ -60,10 +81,12 @@ impl Page {
 #[derive(Default)]
 pub(super) struct Atlas {
     pages: Vec<Page>,
-    entries: HashMap<Key, Option<Entry>>,
+    entries: FastMap<Key, Option<Entry>>,
+    pub uploads: u32,
+    #[cfg(test)]
+    pub per_glyph: bool,
     renderer: Option<VelloCpuImageRenderer>,
     rgba: Vec<u8>,
-    packed: Vec<u8>,
     #[cfg(test)]
     pub resets: usize,
 }
@@ -73,7 +96,13 @@ impl Atlas {
     pub fn bytes(&self, mask: bool) -> usize {
         self.pages.iter().filter(|p| p.mask == mask).count() << 20
     }
+    pub fn flush(&mut self, gpu: &Gpu, copies: &mut Vec<CopyRect>) {
+        for page in &mut self.pages {
+            self.uploads += page.flush(gpu, copies);
+        }
+    }
     pub fn begin(&mut self) {
+        self.uploads = 0;
         for p in &mut self.pages {
             p.ordered = false;
         }
@@ -109,6 +138,8 @@ impl Atlas {
                 height: 0,
                 used: 0,
                 ordered: false,
+                pixels: Vec::new(),
+                dirty: None,
             });
             self.pages.len() - 1
         } else {
@@ -137,8 +168,13 @@ impl Atlas {
         copies: &mut Vec<CopyRect>,
         mut draw: impl FnMut(&BindGroup, Rect, Vec2, bool, usize),
     ) {
-        let mut hash = DefaultHasher::new();
-        run.normalized_coords.hash(&mut hash);
+        let coords = if run.normalized_coords.is_empty() {
+            0
+        } else {
+            let mut hash = DefaultHasher::new();
+            run.normalized_coords.hash(&mut hash);
+            hash.finish()
+        };
         let [a, b, c, d, _, _] = run.transform.as_coeffs();
         let linear = Affine::new([a, b, c, d, 0., 0.]);
         let skew = run.glyph_transform.unwrap_or_default();
@@ -148,7 +184,7 @@ impl Atlas {
             id: 0,
             size: run.font_size.to_bits(),
             snap: run.pixel_snap,
-            coords: hash.finish(),
+            coords,
             matrix: [a, b, c, d].map(|v| (v as f32).to_bits()),
             glyph_matrix: skew.as_coeffs().map(|v| (v as f32).to_bits()),
             phase: [0; 2],
@@ -284,14 +320,35 @@ impl Atlas {
         let width = right - left + 2;
         let height = bottom - top + 2;
         let (page, rect) = self.allocate(gpu, mask, width, height);
+        let p = &mut self.pages[page];
+        // Preserve the pre-eviction pixels for draws before the first ordered
+        // copy. Keep the mirror current even for copies: a later frame's dirty
+        // rectangle can span occupied space between two shelves.
+        if p.ordered {
+            self.uploads += p.flush(gpu, copies);
+        }
+        let [x, y, ..] = rect;
         let channels = if mask { 1 } else { 4 };
-        let stride = width * channels;
-        self.packed.clear();
-        self.packed.resize((height * stride) as usize, 0);
-        for y in top..bottom {
+        let stride = p.stride();
+        let offset = (y * stride + x * channels) as usize;
+        let len = ((y + height) * stride) as usize;
+        if len > p.pixels.len() {
+            p.pixels.resize(len.next_power_of_two(), 0);
+        }
+        let rows = p.pixels[offset..]
+            .chunks_mut(stride as usize)
+            .take(height as usize);
+        for (i, row) in rows.enumerate() {
+            let row = &mut row[..(width * channels) as usize];
+            if i == 0 || i == height as usize - 1 {
+                row.fill(0);
+                continue;
+            }
+            let y = top + i as u32 - 1;
             let src = &self.rgba[((y * w + left) * 4) as usize..((y * w + right) * 4) as usize];
-            let offset = ((y - top + 1) * stride + channels) as usize;
-            let dst = &mut self.packed[offset..offset + ((width - 2) * channels) as usize];
+            row[..channels as usize].fill(0);
+            row[((width - 1) * channels) as usize..].fill(0);
+            let dst = &mut row[channels as usize..((width - 1) * channels) as usize];
             if mask {
                 for (out, p) in dst.iter_mut().zip(src.chunks_exact(4)) {
                     *out = p[3];
@@ -300,9 +357,18 @@ impl Atlas {
                 dst.copy_from_slice(src);
             }
         }
-        let p = &self.pages[page];
-        p.surface
-            .upload(gpu, rect, &self.packed, stride, p.ordered, copies);
+        if p.ordered {
+            p.surface
+                .upload(gpu, rect, &p.pixels[offset..], stride, true, copies);
+            self.uploads += 1;
+        } else {
+            let [l, t, r, b] = p.dirty.unwrap_or([x, y, 0, 0]);
+            p.dirty = Some([l.min(x), t.min(y), r.max(x + width), b.max(y + height)]);
+            #[cfg(test)]
+            if self.per_glyph {
+                self.uploads += p.flush(gpu, copies);
+            }
+        }
         Some(Entry {
             page,
             rect,

@@ -1,5 +1,6 @@
 //! Direct-to-swapchain GUI geometry. Only device discovery is shared with
 //! wgpu_context: no SurfaceRenderer, storage texture or blit pass.
+use std::mem::size_of_val;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -144,6 +145,10 @@ impl Gui {
                 "allocations":report.as_ref().map(|r|r.allocations.len()),
                 "blocks":report.as_ref().map(|r|r.blocks.len()),
                 "instances":self.batches.instances.len(),"batches":self.batches.draws.len(),
+                "uploaded_bytes":self.pipeline.uploaded_bytes,
+                "full_buffer_bytes":size_of_val(self.batches.instances.as_slice())
+                    + size_of_val(self.batches.views.as_slice()) + size_of_val(self.batches.clips.as_slice()),
+                "atlas_uploads":self.pipeline.resources.atlas.uploads,
             })
         );
     }

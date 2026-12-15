@@ -20,6 +20,10 @@ pub(super) struct Pipeline {
     instances: Buffer,
     clips: Buffer,
     bindings: BindGroup,
+    prev_views: Vec<[f32; 4]>,
+    prev_instances: Vec<Instance>,
+    prev_clips: Vec<Shape>,
+    pub uploaded_bytes: u64,
 }
 
 fn storage(device: &Device, size: u64) -> Buffer {
@@ -31,17 +35,54 @@ fn storage(device: &Device, size: u64) -> Buffer {
     })
 }
 
-fn upload(device: &Device, queue: &Queue, buffer: &mut Buffer, data: &[u8]) -> bool {
-    if data.is_empty() {
-        return false;
-    }
-    let size = data.len() as u64;
+fn upload<T: bytemuck::Pod>(
+    device: &Device,
+    queue: &Queue,
+    buffer: &mut Buffer,
+    prev: &mut Vec<T>,
+    data: &[T],
+    uploaded: &mut u64,
+) -> bool {
+    let size = std::mem::size_of_val(data) as u64;
     let grow = size > buffer.size();
     if grow {
         let limit = u64::from(device.limits().max_storage_buffer_binding_size);
         *buffer = storage(device, (size + size / 4).min(limit));
+        prev.clear();
     }
-    queue.write_buffer(buffer, 0, data);
+    prev.truncate(data.len());
+    let mut start = 0;
+    let mut end = 0;
+    let mut writes = 0;
+    let mut patch = |prev: &mut Vec<T>, start: usize, end: usize| {
+        let bytes = cast_slice(&data[start..end]);
+        queue.write_buffer(buffer, (start * size_of::<T>()) as u64, bytes);
+        *uploaded += bytes.len() as u64;
+        let common = end.min(prev.len());
+        prev[start..common].copy_from_slice(&data[start..common]);
+        prev.extend_from_slice(&data[common..end]);
+    };
+    // Compare bits (including signed zero). Treat a newly active tail as one
+    // dirty run and bound staging overhead even for scattered edits.
+    let common = prev.len();
+    let tail = common < data.len();
+    for i in 0..common + usize::from(tail) {
+        if i < common && bytemuck::bytes_of(&prev[i]) == bytemuck::bytes_of(&data[i]) {
+            continue;
+        }
+        if end != 0 && writes < 7 && (i - end) * size_of::<T>() > 256 {
+            patch(prev, start, end);
+            writes += 1;
+            end = 0;
+        }
+        if end == 0 {
+            start = i;
+        }
+        end = if i == common { data.len() } else { i + 1 };
+    }
+    if end != 0 {
+        patch(prev, start, end);
+    }
     grow
 }
 
@@ -168,6 +209,10 @@ impl Pipeline {
             instances,
             clips,
             bindings,
+            prev_views: Vec::new(),
+            prev_instances: Vec::new(),
+            prev_clips: Vec::new(),
+            uploaded_bytes: 0,
         }
     }
 
@@ -192,6 +237,7 @@ impl Pipeline {
                 .binding
         });
         batches.lower(&gpu, &mut self.resources, list, size);
+        self.resources.atlas.flush(&gpu, &mut batches.copies);
     }
 
     pub fn encode(
@@ -202,19 +248,31 @@ impl Pipeline {
         clear: Color,
         batches: &Batches,
     ) -> CommandEncoder {
+        self.uploaded_bytes = 0;
         let views_resized = upload(
             device,
             queue,
             &mut self.viewport,
-            cast_slice(&batches.views),
+            &mut self.prev_views,
+            &batches.views,
+            &mut self.uploaded_bytes,
         );
         let resized = upload(
             device,
             queue,
             &mut self.instances,
-            cast_slice(&batches.instances),
+            &mut self.prev_instances,
+            &batches.instances,
+            &mut self.uploaded_bytes,
         );
-        let clips_resized = upload(device, queue, &mut self.clips, cast_slice(&batches.clips));
+        let clips_resized = upload(
+            device,
+            queue,
+            &mut self.clips,
+            &mut self.prev_clips,
+            &batches.clips,
+            &mut self.uploaded_bytes,
+        );
         if resized || clips_resized || views_resized {
             self.bindings = bindings(
                 device,
@@ -271,6 +329,8 @@ impl Pipeline {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
             let base = index as u32 * 6;
+            let mut bound = None;
+            let mut scissor = None;
             while let Some((draw, rest)) = draws.split_first() {
                 if draw.target != index || draw.copies != copied {
                     break;
@@ -279,9 +339,16 @@ impl Pipeline {
                 if draw.range.is_empty() {
                     continue;
                 }
-                pass.set_bind_group(1, draw.texture.as_ref().or(self.fallback.as_ref()), &[]);
-                let [x, y, w, h] = draw.scissor;
-                pass.set_scissor_rect(x - ox as u32, y - oy as u32, w, h);
+                let texture = draw.texture.as_ref().or(self.fallback.as_ref());
+                if bound != texture {
+                    pass.set_bind_group(1, texture, &[]);
+                    bound = texture;
+                }
+                if scissor != Some(draw.scissor) {
+                    let [x, y, w, h] = draw.scissor;
+                    pass.set_scissor_rect(x - ox as u32, y - oy as u32, w, h);
+                    scissor = Some(draw.scissor);
+                }
                 pass.draw(base..base + 6, draw.range.clone());
             }
         }

@@ -1,6 +1,6 @@
 use super::wgpu::*;
+use crate::app::FastMap;
 use peniko::{ImageAlphaType, ImageData};
-use std::collections::HashMap;
 
 pub(super) struct Gpu<'a> {
     pub device: &'a Device,
@@ -157,7 +157,7 @@ const TILE: u32 = 1024;
 type ImageKey = (u64, u32, u32);
 #[derive(Default)]
 pub(super) struct Images {
-    entries: HashMap<ImageKey, (Surface, u64)>,
+    entries: FastMap<ImageKey, (Surface, u64)>,
     bytes: u64,
     scratch: Vec<u8>,
     spill: Option<Surface>,

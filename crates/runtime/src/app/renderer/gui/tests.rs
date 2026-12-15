@@ -136,6 +136,55 @@ fn offscreen(
 }
 
 #[test]
+fn retained_geometry_matches_full_uploads() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut frame = |count: usize, edits: &[usize], radius: f64, size| {
+        let mut list = PaintList::default();
+        list.push(
+            ID,
+            Item::PushClip(ClipShape::RoundedRect(CANVAS.to_rounded_rect(radius))),
+        );
+        for i in 0..count {
+            let x = (i % 32 * 2) as f64;
+            let y = (i / 32 * 2) as f64;
+            let color = if edits.contains(&i) {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            list.push(ID, Item::Rect(Rect::new(x, y, x + 2., y + 2.), color));
+        }
+        list.push(ID, Item::PopClip);
+        let actual = offscreen(&handle, &mut pipeline, &mut list, size);
+        let mut fresh = Pipeline::new(&handle.device, Format::Rgba8Unorm);
+        let expected = offscreen(&handle, &mut fresh, &mut list, size);
+        assert!(
+            actual == expected,
+            "count={count} edits={edits:?} radius={radius}"
+        );
+        pipeline.uploaded_bytes
+    };
+    let size = (64, 64);
+    let instance = size_of::<batch::Instance>() as u64;
+    let full = frame(256, &[], 3., size);
+    assert_eq!(frame(256, &[], 3., size), 0);
+    let small = frame(256, &[80], 3., size);
+    assert_eq!(small, instance);
+    assert!(small * 10 < full);
+    assert_eq!(frame(256, &[34, 80, 245], 3., size), 2 * instance);
+    assert_eq!(
+        frame(256, &[34, 80, 245], 8., size),
+        size_of::<batch::Shape>() as u64
+    );
+    assert_eq!(frame(512, &[], 8., size), 512 * instance);
+    assert_eq!(frame(64, &[], 8., size), 0);
+    assert_eq!(frame(80, &[40, 73], 8., size), 17 * instance);
+    assert_eq!(frame(80, &[40, 73], 8., (80, 64)), 16);
+}
+
+#[test]
 fn geometry_matches_vello_cpu() {
     let context = WGPUContext::new();
     let Ok(handle) = pollster::block_on(context.create_device_handle(None)) else {
@@ -587,6 +636,16 @@ fn eviction_keeps_previously_encoded_glyphs_intact() {
     };
     scene.reindex();
     let mut list = paint(&mut Painter::default(), &scene, (1024, 150), 1., None);
+    let mut reference = Pipeline::new(&handle.device, Format::Rgba8Unorm);
+    reference.resources.atlas.per_glyph = true;
+    let size = (1024, 150);
+    let cold = offscreen(&handle, &mut pipeline, &mut list, size);
+    assert_eq!(pipeline.resources.atlas.uploads, 1);
+    assert_eq!(cold, offscreen(&handle, &mut reference, &mut list, size));
+    assert!(reference.resources.atlas.uploads > 1);
+    assert_eq!(cold, offscreen(&handle, &mut pipeline, &mut list, size));
+    assert_eq!(pipeline.resources.atlas.uploads, 0);
+    assert_eq!(pipeline.uploaded_bytes, 0);
     let run = list
         .items
         .iter()
@@ -598,6 +657,7 @@ fn eviction_keeps_previously_encoded_glyphs_intact() {
     }
     let first = compare(&handle, &mut pipeline, &mut list, (1024, 150), "eviction");
     assert!(pipeline.resources.atlas.resets > 0);
+    assert_eq!(first, offscreen(&handle, &mut reference, &mut list, size));
     assert_eq!(pipeline.resources.atlas.bytes(true), 4 << 20);
     assert_eq!(
         first,

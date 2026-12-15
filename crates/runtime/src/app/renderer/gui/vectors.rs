@@ -2,11 +2,11 @@ use super::{
     textures::{CopyRect, Gpu, Surface},
     wgpu::{BindGroup, TextureFormat, TextureUsages},
 };
+use crate::app::FastMap;
 use crate::app::paint::list::{Vector, VectorSource};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Rect, Vec2};
-use std::collections::HashMap;
 
 const TILE: u32 = 256;
 // Reserve room for the ordered spill texture even when all entries are pinned.
@@ -34,7 +34,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Vectors {
-    entries: HashMap<Key, Entry>,
+    entries: FastMap<Key, Entry>,
     pub(super) bytes: u64,
     spill: Option<Surface>,
     renderer: Option<VelloCpuImageRenderer>,
