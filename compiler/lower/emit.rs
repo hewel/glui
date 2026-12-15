@@ -20,6 +20,12 @@ mod bits;
 #[path = "matching.rs"]
 mod matching;
 
+enum CaseResult<'s, 'a> {
+    Assign(Reg),
+    Return,
+    Select(&'s [Vec<&'a str>]),
+}
+
 pub(super) struct Emitter<'w, 'a> {
     work: &'w mut Worklist<'a>,
     reads: &'w mut Reads<'a>,
@@ -69,7 +75,15 @@ impl<'w, 'a> Emitter<'w, 'a> {
             .reserve_inputs(slot.inputs.len(), slot.expr.location())?;
         // Unlike the model, an input may be any variant. Treat it as a normal
         // register: matching must test its tag and it contributes no model reads.
-        let input = |id| Operand::Register(1 + slot.inputs.binary_search(&id).unwrap() as Reg);
+        use super::super::view::{Local, input_key};
+        use glui_bytecode::SlotInput;
+        let input = |source| {
+            let index = slot
+                .inputs
+                .binary_search_by_key(&input_key(&source), input_key)
+                .unwrap();
+            Operand::Register(1 + index as Reg)
+        };
         match &slot.env {
             ScopeEnv::Body(body) => self.function_body(body.iter(), slot.expr.location()),
             ScopeEnv::ScopedExpr(frames) => {
@@ -79,7 +93,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
                         let mut locals = Vec::with_capacity(frame.arguments.len());
                         for &(name, value, derived) in &frame.arguments {
                             let operand = match derived {
-                                Some(id) => input(id),
+                                Some(id) => input(SlotInput::Derived(id)),
                                 None => self.expr(value)?,
                             };
                             locals.push((name, operand));
@@ -88,9 +102,20 @@ impl<'w, 'a> Emitter<'w, 'a> {
                     }
                     *error_module = frame.module;
                     self.frame.set_source(frame.module);
-                    for binding in &frame.bindings {
+                    for local in &frame.bindings {
+                        let binding = match local {
+                            Local::Let(binding) => binding,
+                            &Local::Param {
+                                name, owner, index, ..
+                            } => {
+                                self.frame
+                                    .locals
+                                    .push((name, input(SlotInput::Param { owner, index })));
+                                continue;
+                            }
+                        };
                         if let Some(source) = binding.input {
-                            let value = input(source.slot);
+                            let value = input(SlotInput::Derived(source.slot));
                             if let Some(name) = source.projected {
                                 self.frame.locals.push((name, value));
                             } else {
@@ -106,8 +131,17 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 use super::super::view::Output;
                 use glui_bytecode::abi::{Attribute, TUPLE};
                 let span = slot.expr.location();
-                let (tag, fields) = match slot.output {
+                let (tag, fields) = match &slot.output {
                     Output::Value => return self.return_expr(slot.expr),
+                    Output::Select(exports) => {
+                        let Expr::Case {
+                            subjects, clauses, ..
+                        } = slot.expr
+                        else {
+                            unreachable!()
+                        };
+                        return self.case(subjects, clauses, span, CaseResult::Select(exports));
+                    }
                     Output::Projection(pattern, name) => {
                         let value = self.expr(slot.expr)?;
                         self.pattern(pattern, value, &mut None)?;
@@ -269,7 +303,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 clauses,
                 location,
                 ..
-            } => self.case(subjects, clauses, *location, None),
+            } => self.case(subjects, clauses, *location, CaseResult::Return),
             Expr::Call {
                 fun,
                 arguments,
@@ -491,7 +525,7 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 subjects, clauses, ..
             } => {
                 let dst = self.frame.register(span)?;
-                self.case(subjects, clauses, span, Some(dst))?;
+                self.case(subjects, clauses, span, CaseResult::Assign(dst))?;
                 dst
             }
             Expr::Panic { .. } | Expr::Todo { .. } => {

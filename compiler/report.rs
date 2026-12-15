@@ -117,6 +117,7 @@ impl<'a> Report<'a> {
                     derived += 1;
                     ("derived", None)
                 }
+                TaskKind::Select => ("selector", None),
                 TaskKind::Label => ("label", None),
                 TaskKind::Input => ("input", None),
                 TaskKind::Click => ("click", None),
@@ -144,7 +145,8 @@ impl<'a> Report<'a> {
                 }
             };
             if let Some(fallback) = fallback {
-                root_fragment |= parent.is_none();
+                let root = entry.owner == 0 && parent.is_none();
+                root_fragment |= root;
                 if matches!(
                     fallback.reason,
                     "non_primitive_call" | "modifier_unsupported"
@@ -153,7 +155,7 @@ impl<'a> Report<'a> {
                     callee = name(fun);
                 }
                 fallbacks.push(json!({
-                    "slot": slot, "site": site, "parent": parent, "root": parent.is_none(),
+                    "slot": slot, "site": site, "parent": parent, "root": root,
                     "reason": fallback.reason, "callee": callee, "source": source(binding.module, fallback.trigger.location()),
                 }));
             }
@@ -178,12 +180,29 @@ impl<'a> Report<'a> {
                 })),
             }));
         }
-        let sites: usize = template.subs.iter().map(|sub| sub.sites.len()).sum();
-        let fragments = fallbacks.len();
+        let mut branches = Vec::new();
+        let mut static_elements = 0;
+        let mut fragments = 0;
+        let mut sites = 0;
+        for (owner, sub) in template.subs.iter().enumerate() {
+            sites += sub.sites.len();
+            for (site, spec) in sub.sites.iter().enumerate() {
+                match &spec.content {
+                    Content::Element { .. } => static_elements += 1,
+                    Content::Fragment { .. } => fragments += 1,
+                    Content::Branch { selector, shape, arms } => branches.push(json!({
+                        "owner": owner, "site": site, "selector": selector, "shape": shape,
+                        "arms": arms, "params": arms.iter().map(|&arm| template.subs[arm].params).collect::<Vec<_>>(),
+                    })),
+                    Content::Keyed { .. } => (),
+                }
+            }
+        }
         let mut report = json!({
             "entry": entry.name,
             "summary": {
-                "sites": sites, "static_elements": sites - fragments, "fragments": fragments,
+                "sites": sites, "static_elements": static_elements, "fragments": fragments,
+                "fragment_sites": fragments, "subtemplates": template.subs.len(), "branches": branches.len(),
                 "slots": slots.len(), "constant_slots": constant, "field_slots": fields,
                 "derived_slots": derived,
                 "whole_model_slots": whole, "root_fragment": root_fragment,
@@ -191,6 +210,7 @@ impl<'a> Report<'a> {
                 "dynamic_style_slots": dynamic_style_slots,
             },
         });
+        report["branches"] = Value::Array(branches);
         report["fallbacks"] = Value::Array(fallbacks);
         report["slots"] = Value::Array(details);
         report

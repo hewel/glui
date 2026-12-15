@@ -152,6 +152,12 @@ pub fn view(_) {
 EOF
 compile_pair random "$work/random.gleam"
 jq -e '.summary.derived_slots == 0' "$work/random-template/report.json" >/dev/null
+pair branches scripts/differential/branches.gleam
+jq -e '.summary.branches == 2 and .summary.subtemplates == 6
+    and .summary.fragment_sites == 1 and .fallbacks[0].reason == "dynamic_hint"
+    and .branches[0].params == [2,0,0] and .branches[0].arms == [1,4,5]
+    and .slots[0].reads == [0,1,4] and .slots[1].reads == [2]
+    and .slots[4].reads == [3]' "$work/branches-template/report.json" >/dev/null
 for fixture in modifiers strict children workload derived; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
 done
@@ -292,6 +298,7 @@ smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/applica
 project "$work/incremental"
 project "$work/clean"
 project "$work/spread"
+project "$work/case-edit"
 (
     cd "$work/incremental"
     cat > src/main.gleam <<'EOF'
@@ -358,15 +365,29 @@ EOF
     sed 's/glui.text("b")/..tail(m)/' src/main.gleam > edited
     mv edited src/main.gleam
     printf '\n' >&3
-    exec 3>&-
     ready
-    wait "$pid"
     jq -e '.summary.root_fragment == false and
         [.slots[] | select(.kind == "children") | .reads] == [[1]]' report.json >/dev/null
     cp src/*.gleam "$work/spread/src/"
     compile "$work/spread" template
     cmp "$work/spread/application.glui" application.glui
     cmp "$work/spread/report.json" report.json
+
+    for cases in '"" -> glui.text("empty") x -> glui.text(x)' \
+        '"a" <> rest -> glui.text(rest) "b" -> glui.text("b") _ -> glui.row([])'; do
+        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/case m.name { $cases }/" \
+            "$work/spread/src/main.gleam" > edited
+        mv edited src/main.gleam
+        printf '\n' >&3
+        ready
+    done
+    exec 3>&-
+    wait "$pid"
+    jq -e '.branches[0].params == [1,0,0]' report.json >/dev/null
+    cp src/*.gleam "$work/case-edit/src/"
+    compile "$work/case-edit" template
+    cmp "$work/case-edit/application.glui" application.glui
+    cmp "$work/case-edit/report.json" report.json
 )
 echo 'Incremental child spread and clean compilation agree'
 printf 'see first\nsee outer:first\nclick email\nsee outer:first\nclick swap\nsee outer:unrelated\n' > "$work/before.smoke"
@@ -397,17 +418,20 @@ cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$wo
 # its config fingerprint so Gleam doesn't re-resolve locked versions via Hex.
 cp "$work/clean/build/packages/glui.config_fingerprint" "$work/examples/build/packages/"
 # Each entry needs its own typed module cache, as in the SDK builds above.
-for entry in counter grid gallery; do
+for entry in counter todos grid gallery; do
     GLUI_COMPILER="$compiler" GLUI_REACTIVITY_REPORT="$work/$entry.json" \
         scripts/build.sh --check --project "$work/examples" --entry "$entry"
 done
-jq -e '.summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
+jq -e '.summary.root_fragment == false and .summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
+jq -e '.summary.root_fragment == false and any(.branches[]; .shape == "Node" and (.arms | length) == 4)' "$work/todos.json" >/dev/null
+jq -e 'any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
 jq -e '.summary.root_fragment == false and any(.slots[]; .kind == "children")' "$work/gallery.json" >/dev/null
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
     and (.slots[0].source | startswith("grid.gleam:262:"))
     and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null
 (cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
-jq -e '.summary.root_fragment == false and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])' \
+jq -e '.summary.root_fragment == false and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])
+    and any(.slots[]; .kind == "selector" and (.source | startswith("notepad.gleam:137:")))' \
     "$work/notepad.json" >/dev/null
 GLUI_NOTEPAD_FIXTURE="$work/examples/application.glui" cargo test --locked -q -p glui --lib compiled_notepad -- --ignored
 for module in standard language; do

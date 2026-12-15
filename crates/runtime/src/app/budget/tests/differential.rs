@@ -281,6 +281,53 @@ fn compiled_view_modifiers() -> Result<()> {
 
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_branches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("branches", &dir)?;
+    let trace = apps[0].attach_trace()?;
+    for (action, text) in [
+        ("change", "second:safe"),
+        ("other", "third!safe"),
+        ("guard", "outer"),
+        ("return", "first:safe"),
+        ("leave", "outer"),
+        ("return", "first:safe"),
+    ] {
+        click(&mut apps, action)?;
+        let nodes = &apps[0].scene.nodes;
+        if text == "outer" {
+            assert_eq!(nodes[1].text, text);
+        } else {
+            assert_eq!(nodes[2].text, text);
+            assert_eq!(nodes[3].text, text);
+            assert_eq!(
+                nodes[4].text,
+                format!("{} nested", text.split([':', '!']).next().unwrap())
+            );
+        }
+    }
+    let turns = std::fs::read_to_string(trace.path())?
+        .lines()
+        .map(serde_json::from_str::<Json>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(turns.len(), 6);
+    for (turn, expected) in turns.iter().zip([
+        serde_json::json!([0, 1, 2, 3, 5]),
+        serde_json::json!([0, 1, 2, 3, 5]),
+        serde_json::json!([0]),
+        serde_json::json!([0, 1, 2, 3, 4, 5]),
+        serde_json::json!([0, 7]),
+        serde_json::json!([0, 1, 2, 3, 4, 5]),
+    ]) {
+        assert_eq!(turn["executed_slots"], expected);
+    }
+    reject(&mut apps, "nested", "nested failure")?;
+    reject(&mut apps, "both", "first subject")?;
+    reject(&mut apps, "second", "second subject")
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_derived() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("derived", &dir)?;

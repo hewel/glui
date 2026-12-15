@@ -10,7 +10,7 @@ use super::{
 use crate::{
     ast::{
         ArgNames, AssignmentKind, BinOp, BitArraySize, CallArg, Constant, ImplicitCallArgOrigin,
-        Pattern, TypedAssignment, TypedBitArraySize, TypedClauseGuard, TypedConstant,
+        Pattern, TypedAssignment, TypedBitArraySize, TypedClause, TypedClauseGuard, TypedConstant,
         TypedExpr as Expr, TypedFunction, TypedPattern, TypedStatement,
         visit::{self, Visit},
     },
@@ -20,8 +20,8 @@ use crate::{
 };
 use ecow::EcoString;
 use glui_bytecode::{
-    AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, Style, StyleRule,
-    StyleSource, SubTemplate, Template, Utility, abi::UI_DEPTH_LIMIT,
+    AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, SlotInput, Style,
+    StyleRule, StyleSource, SubTemplate, Template, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
@@ -62,9 +62,20 @@ pub(super) enum ScopeEnv<'a> {
     ScopedExpr(Vec<SlotFrame<'a>>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Local<'a> {
+    Let(Binding<'a>),
+    Param {
+        name: &'a str,
+        location: SrcSpan,
+        owner: usize,
+        index: u16,
+    },
+}
+
 pub(super) struct SlotFrame<'a> {
     pub module: &'a Module,
-    pub bindings: Vec<Binding<'a>>,
+    pub bindings: Vec<Local<'a>>,
     // Evaluate together, before replacing the caller's lexical environment.
     pub arguments: Vec<(&'a str, &'a Expr, Option<usize>)>,
 }
@@ -75,11 +86,11 @@ pub(super) struct ScopedSlot<'a> {
     pub expr: &'a Expr,
     pub env: ScopeEnv<'a>,
     pub output: Output<'a>,
-    pub inputs: Vec<usize>,
+    pub inputs: Vec<SlotInput>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum Output<'a> {
+    Select(Vec<Vec<&'a str>>),
     Value,
     Projection(&'a TypedPattern, &'a str),
     Flag,
@@ -92,12 +103,14 @@ type TaskId = usize;
 // A task's index is its execution position, independent of its template target.
 pub(super) struct Task<'a> {
     pub slot: ScopedSlot<'a>,
+    pub owner: usize,
     pub site: usize,
     pub kind: TaskKind<'a>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum TaskKind<'a> {
+    Select,
     Derived,
     Label,
     Input,
@@ -127,19 +140,49 @@ impl Uses {
         *self.0.entry(location).or_default() += 1;
     }
 
-    fn live<'a>(&self, pattern: &'a TypedPattern, visit: &mut impl FnMut(&'a str, usize)) {
+    fn live<'a>(&self, pattern: &'a TypedPattern, visit: &mut impl FnMut(&'a str, SrcSpan, usize)) {
+        let mut bound = |name: &'a str, location| {
+            if let Some(&count) = self.0.get(&location) {
+                visit(name, location, count);
+            }
+        };
         match pattern {
             Pattern::Variable { location, name, .. } | Pattern::Assign { location, name, .. } => {
-                if let Some(&count) = self.0.get(location) {
-                    visit(name.as_str(), count);
-                }
+                bound(name.as_str(), *location);
                 if let Pattern::Assign { pattern, .. } = pattern {
                     self.live(pattern, visit);
                 }
             }
-            Pattern::Tuple { elements, .. } => {
+            Pattern::Tuple { elements, .. } | Pattern::List { elements, .. } => {
                 for p in elements {
                     self.live(p, visit);
+                }
+                if let Pattern::List {
+                    tail: Some(tail), ..
+                } = pattern
+                {
+                    self.live(&tail.pattern, visit);
+                }
+            }
+            Pattern::StringPrefix {
+                left_side_assignment,
+                right_side_assignment,
+                right_location,
+                ..
+            } => {
+                if let Some(alias) = left_side_assignment {
+                    bound(
+                        &alias.name,
+                        SrcSpan::new(alias.name_start_position, alias.location.end),
+                    );
+                }
+                if let Some(name) = right_side_assignment.assigned_name() {
+                    bound(name, *right_location);
+                }
+            }
+            Pattern::BitArray { segments, .. } => {
+                for segment in segments {
+                    self.live(&segment.value, visit);
                 }
             }
             Pattern::Constructor { arguments, .. } => {
@@ -147,13 +190,18 @@ impl Uses {
                     self.live(&a.value, visit);
                 }
             }
-            _ => (),
+            Pattern::Int { .. }
+            | Pattern::Float { .. }
+            | Pattern::String { .. }
+            | Pattern::Discard { .. }
+            | Pattern::BitArraySize(_)
+            | Pattern::Invalid { .. } => (),
         }
     }
 
     fn needs(&self, pattern: &TypedPattern) -> bool {
         let mut needed = false;
-        self.live(pattern, &mut |_, _| needed = true);
+        self.live(pattern, &mut |_, _, _| needed = true);
         needed
     }
 }
@@ -261,7 +309,9 @@ fn deterministic<'a>(slot: &ScopedSlot<'a>, functions: &Functions<'a>) -> bool {
                 }
             }
             for binding in &frame.bindings {
-                if binding.input.is_none() {
+                if let Local::Let(binding) = binding
+                    && binding.input.is_none()
+                {
                     effects.visit_typed_expr(&binding.assignment.value);
                 }
             }
@@ -373,13 +423,23 @@ fn total_pattern(pattern: &TypedPattern) -> bool {
 /// Partial evaluation is an optimization, not a grammar for application code.
 pub(super) struct View<'m, 'a> {
     scopes: Vec<Evaluator<'m, 'a>>,
-    sites: Vec<(Option<usize>, Part)>,
+    // Structural arguments can extend an earlier caller's scope.
+    extensions: Vec<(usize, usize)>,
+    owner: usize,
+    subs: Vec<PendingSub>,
     tasks: Vec<Task<'a>>,
     // Ordered strict argument uses; None marks possibly trapping body work.
     order: Vec<(usize, Option<usize>)>,
     // A strict node let may be replayed only once, in the next task's prefix.
     deferred: Vec<(TaskId, Binding<'a>)>,
     fuel: usize,
+}
+
+pub(super) fn input_key(input: &SlotInput) -> (bool, usize, u16) {
+    match *input {
+        SlotInput::Derived(id) => (false, id, 0),
+        SlotInput::Param { owner, index } => (true, owner, index),
+    }
 }
 
 const MAX_SLOT_INPUTS: usize = 256;
@@ -430,6 +490,12 @@ fn value_or_list(expr: &Expr, module_name: &str, type_name: &str) -> bool {
     matches!(ty.as_ref(), Type::Named { module, name, .. } if module == module_name && name == type_name)
 }
 
+#[derive(Default)]
+struct PendingSub {
+    params: u16,
+    sites: Vec<(Option<usize>, Part)>,
+}
+
 enum Part {
     Element {
         kind: Kind,
@@ -443,6 +509,10 @@ enum Part {
         modifiers: Vec<Modifier>,
     },
     Fragment(TaskId, FragmentShape),
+    Branch {
+        selector: TaskId,
+        arms: Vec<usize>,
+    },
 }
 
 fn call(expr: &Expr) -> Option<(&str, &str, &[CallArg<Expr>])> {
@@ -594,7 +664,9 @@ impl<'m, 'a> View<'m, 'a> {
         };
         let mut view = Self {
             scopes: vec![Evaluator::new(modules, module, function)],
-            sites: Vec::new(),
+            extensions: Vec::new(),
+            owner: 0,
+            subs: vec![PendingSub::default()],
             tasks: Vec::new(),
             order: Vec::new(),
             deferred: Vec::new(),
@@ -606,13 +678,14 @@ impl<'m, 'a> View<'m, 'a> {
                 .tasks
                 .iter()
                 .all(|t| t.slot.inputs.len() <= MAX_SLOT_INPUTS)
-                && view.valid_deferred()
+                && view.valid_deferred(0)
             {
                 return Ok(view);
             }
         }
         view.tasks.clear();
-        view.sites.clear();
+        view.subs.truncate(1);
+        view.subs[0].sites.clear();
         view.push_fragment(
             None,
             FragmentShape::Node,
@@ -649,8 +722,8 @@ impl<'m, 'a> Evaluator<'m, 'a> {
 }
 
 impl<'m, 'a> View<'m, 'a> {
-    fn valid_deferred(&self) -> bool {
-        self.deferred.iter().all(|&(mark, binding)| {
+    fn valid_deferred(&self, start: usize) -> bool {
+        self.deferred[start..].iter().all(|&(mark, binding)| {
             let mut consumers = self
                 .tasks
                 .iter()
@@ -658,7 +731,7 @@ impl<'m, 'a> View<'m, 'a> {
                 .skip(mark)
                 .filter(|(_, task)| {
                     matches!(&task.slot.env, ScopeEnv::ScopedExpr(frames) if frames.iter().any(|f|
-                    f.bindings.iter().any(|b| std::ptr::eq(b.assignment, binding.assignment))))
+                    f.bindings.iter().any(|b| matches!(b, Local::Let(b) if std::ptr::eq(b.assignment, binding.assignment)))))
                 });
             matches!(consumers.next(), Some((i, _)) if i == mark) && consumers.next().is_none()
         })
@@ -668,6 +741,10 @@ impl<'m, 'a> View<'m, 'a> {
         let [prefix @ .., TypedStatement::Expression(_)] = body else {
             return false;
         };
+        if !prefix.is_empty() {
+            self.extensions
+                .push((scope, self.scopes[scope].bindings.len()));
+        }
         for statement in prefix {
             let TypedStatement::Assignment(assignment) = statement else {
                 return false;
@@ -687,7 +764,7 @@ impl<'m, 'a> View<'m, 'a> {
             let mut names = 0;
             let mut references = 0;
             let mut single = None;
-            frame.uses().live(pattern, &mut |name, count| {
+            frame.uses().live(pattern, &mut |name, _, count| {
                 names += 1;
                 references += count;
                 single = Some(name);
@@ -698,6 +775,7 @@ impl<'m, 'a> View<'m, 'a> {
                     // still evaluate this let once. Check actual consumers afterwards.
                     self.deferred.push((self.tasks.len(), binding));
                 } else if references == 1
+                    && !matches!(expr, Expr::Case { .. })
                     && let Pattern::Variable { location, .. } = pattern
                 {
                     let _ = frame.nodes.insert(*location, expr);
@@ -718,12 +796,28 @@ impl<'m, 'a> View<'m, 'a> {
                 if !deterministic(&slot, &self.scopes[scope].functions) {
                     return false;
                 }
-                let slot = self.schedule(self.sites.len(), slot, TaskKind::Derived);
+                let slot =
+                    self.schedule(self.subs[self.owner].sites.len(), slot, TaskKind::Derived);
                 binding.input = Some(Input { slot, projected });
             }
-            self.scopes[scope].bindings.push(binding);
+            self.scopes[scope].bindings.push(Local::Let(binding));
         }
         true
+    }
+
+    fn restore_extensions(&mut self, mark: usize) {
+        while self.extensions.len() > mark {
+            let (scope, len) = self.extensions.pop().unwrap();
+            let frame = &mut self.scopes[scope];
+            for binding in frame.bindings.drain(len..) {
+                if let Local::Let(binding) = binding
+                    && let Pattern::Variable { location, .. } = &binding.assignment.pattern
+                {
+                    let _ = frame.nodes.remove(location);
+                    let _ = frame.locals.remove(location);
+                }
+            }
+        }
     }
 
     fn barrier(&mut self, mut scope: usize, expr: &Expr) {
@@ -741,7 +835,9 @@ impl<'m, 'a> View<'m, 'a> {
 
     fn output_slot(&mut self, scope: usize, expr: &'a Expr, output: Output<'a>) -> ScopedSlot<'a> {
         let extra = match output {
-            Output::Value | Output::Projection(..) | Output::Flag => [None, None],
+            Output::Value | Output::Projection(..) | Output::Flag | Output::Select(_) => {
+                [None, None]
+            }
             Output::Attribute(value) => [Some(value), None],
             Output::Handler(capture, callback) => [Some(capture), Some(callback)],
         };
@@ -750,15 +846,44 @@ impl<'m, 'a> View<'m, 'a> {
         let mut inputs = Vec::new();
         if scope != 0 || !self.scopes[scope].bindings.is_empty() {
             let mut uses = Uses::default();
-            for expr in expressions.clone() {
-                uses.visit_typed_expr(expr);
+            if let Output::Select(_) = output {
+                let Expr::Case {
+                    subjects, clauses, ..
+                } = expr
+                else {
+                    unreachable!()
+                };
+                for subject in subjects {
+                    uses.visit_typed_expr(subject);
+                }
+                for clause in clauses {
+                    for pattern in clause.patterns().flatten() {
+                        uses.visit_typed_pattern(pattern);
+                    }
+                    if let Some(guard) = &clause.guard {
+                        uses.visit_typed_clause_guard(guard);
+                    }
+                }
+            } else {
+                for expr in expressions.clone() {
+                    uses.visit_typed_expr(expr);
+                }
             }
             self.dependencies(scope, uses, &mut frames, &mut inputs);
-            inputs.sort_unstable();
+            inputs.sort_unstable_by_key(input_key);
             inputs.dedup();
         }
-        for expr in expressions {
-            self.barrier(scope, expr);
+        if matches!(output, Output::Select(_)) {
+            // A strict argument cannot move into a conditionally executed arm.
+            let mut caller = scope;
+            while caller != 0 {
+                self.order.push((caller, None));
+                caller = self.scopes[caller].caller;
+            }
+        } else {
+            for expr in expressions {
+                self.barrier(scope, expr);
+            }
         }
         ScopedSlot {
             module: self.scopes[scope].module,
@@ -774,19 +899,30 @@ impl<'m, 'a> View<'m, 'a> {
         scope: usize,
         mut uses: Uses,
         frames: &mut Vec<SlotFrame<'a>>,
-        inputs: &mut Vec<usize>,
+        inputs: &mut Vec<SlotInput>,
     ) {
         let frame = &self.scopes[scope];
         let mut bindings = Vec::new();
-        for binding in frame.bindings.iter().rev() {
-            if uses.needs(&binding.assignment.pattern) {
-                if let Some(input) = binding.input {
-                    inputs.push(input.slot);
-                } else {
-                    uses.visit_typed_expr(&binding.assignment.value);
+        for &local in frame.bindings.iter().rev() {
+            match local {
+                Local::Let(binding) if uses.needs(&binding.assignment.pattern) => {
+                    if let Some(input) = binding.input {
+                        inputs.push(SlotInput::Derived(input.slot));
+                    } else {
+                        uses.visit_typed_expr(&binding.assignment.value);
+                    }
                 }
-                bindings.push(*binding);
+                Local::Param {
+                    location,
+                    owner,
+                    index,
+                    ..
+                } if uses.0.contains_key(&location) => {
+                    inputs.push(SlotInput::Param { owner, index });
+                }
+                _ => continue,
             }
+            bindings.push(local);
         }
         bindings.reverse();
         let mut arguments = Vec::new();
@@ -796,7 +932,7 @@ impl<'m, 'a> View<'m, 'a> {
             for param in &frame.params {
                 if uses.0.contains_key(&param.location) {
                     if let Some(input) = param.input {
-                        inputs.push(input);
+                        inputs.push(SlotInput::Derived(input));
                     } else {
                         outer.visit_typed_expr(param.value.expr);
                     }
@@ -825,7 +961,12 @@ impl<'m, 'a> View<'m, 'a> {
 
     fn schedule(&mut self, site: usize, slot: ScopedSlot<'a>, kind: TaskKind<'a>) -> TaskId {
         let id = self.tasks.len();
-        self.tasks.push(Task { slot, site, kind });
+        self.tasks.push(Task {
+            owner: self.owner,
+            slot,
+            site,
+            kind,
+        });
         id
     }
 
@@ -841,8 +982,14 @@ impl<'m, 'a> View<'m, 'a> {
         slot: ScopedSlot<'a>,
         fallback: Fallback<'a>,
     ) {
-        let id = self.schedule(self.sites.len(), slot, TaskKind::Fragment(fallback));
-        self.sites.push((parent, Part::Fragment(id, shape)));
+        let id = self.schedule(
+            self.subs[self.owner].sites.len(),
+            slot,
+            TaskKind::Fragment(fallback),
+        );
+        self.subs[self.owner]
+            .sites
+            .push((parent, Part::Fragment(id, shape)));
     }
 
     fn fragment(
@@ -873,24 +1020,28 @@ impl<'m, 'a> View<'m, 'a> {
             return Err((expr.location(), "UI nesting limit exceeded."));
         }
         // A failed expansion replaces the entire speculative subtree with one task.
-        let start = self.sites.len();
+        let start = self.subs[self.owner].sites.len();
         let tasks_mark = self.tasks.len();
         let order_mark = self.order.len();
         let deferred_mark = self.deferred.len();
-        let bindings = self.scopes[scope].bindings.len();
+        let subs = self.subs.len();
+        let extensions = self.extensions.len();
         let result = self.element(scope, Node::new(expr), parent, depth, Layers::default());
-        self.scopes[scope].bindings.truncate(bindings);
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err((reason, trigger))) => {
-                self.sites.truncate(start);
-                self.tasks.truncate(tasks_mark);
-                self.order.truncate(order_mark);
-                self.deferred.truncate(deferred_mark);
-                self.fragment(scope, expr, parent, reason, trigger);
-            }
+        self.restore_extensions(extensions);
+        let (reason, trigger) = match result {
+            Ok(Ok(())) if self.valid_deferred(deferred_mark) => return Ok(()),
+            Ok(Ok(())) => ("scoped_view", expr),
+            Ok(Err(fallback)) => fallback,
+            // A bad UI expression in an inactive arm must not fail compilation.
+            Err(_) if self.owner != 0 => ("expression", expr),
             Err(error) => return Err(error),
-        }
+        };
+        self.subs.truncate(subs);
+        self.subs[self.owner].sites.truncate(start);
+        self.tasks.truncate(tasks_mark);
+        self.order.truncate(order_mark);
+        self.deferred.truncate(deferred_mark);
+        self.fragment(scope, expr, parent, reason, trigger);
         Ok(())
     }
 
@@ -1042,22 +1193,24 @@ impl<'m, 'a> View<'m, 'a> {
                 if !deterministic(&slot, &frame.functions) {
                     return Err(reason);
                 }
-                p.input = Some(self.schedule(self.sites.len(), slot, TaskKind::Derived));
+                p.input =
+                    Some(self.schedule(self.subs[self.owner].sites.len(), slot, TaskKind::Derived));
                 p.strict = false;
             }
         }
         let id = self.scopes.len();
         let mark = self.order.len();
         self.scopes.push(frame);
+        let extensions = self.extensions.len();
         let result = if !self.extend(id, body) {
-            let _ = self.scopes.pop();
-            return Err(reason);
+            Ok(Err((reason, step)))
         } else if self.tasks.len() > start && layers.modifiers.is_empty() {
             // A dynamic final expression need not swallow the wrapper's prefix.
             self.visit(id, root, parent, depth).map(Ok)
         } else {
             self.element(id, Node::new(root), parent, depth, layers)
         };
+        self.restore_extensions(extensions);
         let frame = self.scopes.pop().unwrap();
         if let Ok(Err(("dynamic_id", _))) = result {
             return Err("dynamic_id");
@@ -1113,6 +1266,89 @@ impl<'m, 'a> View<'m, 'a> {
             }
         }
         self.order.truncate(write);
+        Ok(())
+    }
+
+    fn branch(
+        &mut self,
+        scope: usize,
+        expr: &'a Expr,
+        clauses: &'a [TypedClause],
+        parent: Option<usize>,
+        depth: usize,
+    ) -> Result<(), &'static str> {
+        // The enclosing visit owns the checkpoint, including any wrapper prefix.
+        if depth + 1 >= UI_DEPTH_LIMIT || clauses.len() > u16::MAX as usize {
+            return Err("branch_limit");
+        }
+        let owner = self.owner;
+        let site = self.subs[owner].sites.len();
+        let slot = self.output_slot(
+            scope,
+            expr,
+            Output::Select(Vec::with_capacity(clauses.len())),
+        );
+        let selector = self.schedule(site, slot, TaskKind::Select);
+        let mut arms = Vec::with_capacity(clauses.len());
+        for clause in clauses {
+            let arm = self.subs.len();
+            let mut uses = Uses::default();
+            uses.visit_typed_expr(&clause.then);
+            let frame = &mut self.scopes[scope];
+            let mark = frame.bindings.len();
+            let mut names = Vec::new();
+            // Gleam resolves uses to the initial pattern. Each alternative
+            // binds the same names, not necessarily in the same positions.
+            for pattern in &clause.pattern {
+                uses.live(pattern, &mut |name, location, _| {
+                    frame.bindings.push(Local::Param {
+                        name,
+                        location,
+                        owner: arm,
+                        index: names.len() as u16,
+                    });
+                    names.push(name);
+                });
+            }
+            let Ok(params) = u16::try_from(names.len()) else {
+                frame.bindings.truncate(mark);
+                return Err("branch_limit");
+            };
+            let Output::Select(layouts) = &mut self.tasks[selector].slot.output else {
+                unreachable!()
+            };
+            layouts.push(names);
+            self.owner = arm;
+            self.subs.push(PendingSub {
+                params,
+                sites: Vec::new(),
+            });
+            let result = self.visit(scope, &clause.then, None, depth + 1);
+            self.owner = owner;
+            self.scopes[scope].bindings.truncate(mark);
+            result.map_err(|_| "branch_limit")?;
+            if let Part::Fragment(slot, _) = self.subs[arm].sites[0].1
+                && matches!(
+                    self.tasks[slot].kind,
+                    TaskKind::Fragment(Fallback {
+                        reason: "dynamic_id",
+                        ..
+                    })
+                )
+            {
+                return Err("dynamic_id");
+            }
+            arms.push(arm);
+        }
+        if self.tasks[selector..]
+            .iter()
+            .any(|task| task.slot.inputs.len() > MAX_SLOT_INPUTS)
+        {
+            return Err("branch_limit");
+        }
+        self.subs[owner]
+            .sites
+            .push((parent, Part::Branch { selector, arms }));
         Ok(())
     }
 
@@ -1204,6 +1440,14 @@ impl<'m, 'a> View<'m, 'a> {
             }
             break expr;
         };
+        if let Expr::Case { clauses, .. } = base
+            && !clauses.is_empty()
+            && layers.modifiers.is_empty()
+        {
+            return Ok(self
+                .branch(scope, base, clauses, parent, depth)
+                .map_err(|reason| (reason, base)));
+        }
         let mut submit = None;
         let mut label = None;
         let mut children = &[][..];
@@ -1260,7 +1504,7 @@ impl<'m, 'a> View<'m, 'a> {
             _ if matches!(base, Expr::Call { .. }) => return Ok(Err(("non_primitive_call", base))),
             _ => return Ok(Err(("expression", base))),
         };
-        if parent.is_none() && !matches!(kind, Kind::Column | Kind::Row) {
+        if self.owner == 0 && parent.is_none() && !matches!(kind, Kind::Column | Kind::Row) {
             if !self.tasks.is_empty() {
                 // The prefix must run before the runtime checks the root kind.
                 return Ok(Err(("expression", base)));
@@ -1277,11 +1521,11 @@ impl<'m, 'a> View<'m, 'a> {
             }
             _ => String::new(),
         };
-        let index = self.sites.len();
+        let index = self.subs[self.owner].sites.len();
         let label = label.map(|e| self.bind(index, scope, e, TaskKind::Label));
         let input = input.map(|e| self.bind(index, scope, e, TaskKind::Input));
         let click = submit.map(|e| self.bind(index, scope, e, TaskKind::Click));
-        self.sites.push((
+        self.subs[self.owner].sites.push((
             parent,
             Part::Element {
                 kind,
@@ -1312,11 +1556,12 @@ impl<'m, 'a> View<'m, 'a> {
                 owner = caller;
                 child = actual.expr;
             }
-            let site = self.sites.len();
+            let site = self.subs[self.owner].sites.len();
             self.visit(owner, child, Some(index), depth + 1)?;
             // Only direct siblings can exchange ids. Count the spread as one
             // possible owner, and ignore ids nested inside static children.
-            let can_own_id = match &self.sites[site].1 {
+            let can_own_id = match &self.subs[self.owner].sites[site].1 {
+                Part::Branch { .. } => true,
                 Part::Fragment(slot, _) => {
                     dynamic_id |= matches!(
                         self.tasks[*slot].kind,
@@ -1435,7 +1680,7 @@ impl<'m, 'a> View<'m, 'a> {
             outer_styles: outer,
             modifiers: layers,
             ..
-        } = &mut self.sites[index].1
+        } = &mut self.subs[self.owner].sites[index].1
         else {
             unreachable!("the base element was reserved before visiting children")
         };
@@ -1450,15 +1695,41 @@ impl<'m, 'a> View<'m, 'a> {
         if let Some(report) = report {
             report.bind(&self.tasks);
         }
-        let mut sites = Vec::with_capacity(self.sites.len());
         let mut styles = HashMap::new();
         let mut intern = |style| {
             let next = styles.len();
             *styles.entry(style).or_insert(next)
         };
+        let subs = self
+            .subs
+            .into_iter()
+            .map(|sub| sub.emit(&mut intern))
+            .collect();
+        let mut template = Template {
+            styles: vec![Style::default(); styles.len()],
+            subs,
+        };
+        for (style, id) in styles {
+            template.styles[id] = style;
+        }
+        (template, self.tasks)
+    }
+}
+
+impl PendingSub {
+    fn emit(self, intern: &mut impl FnMut(Style) -> usize) -> SubTemplate {
+        let mut sites = Vec::with_capacity(self.sites.len());
         for (parent, part) in self.sites {
             let (content, modifiers) = match part {
                 Part::Fragment(slot, shape) => (Content::Fragment { slot, shape }, Vec::new()),
+                Part::Branch { selector, arms } => (
+                    Content::Branch {
+                        selector,
+                        arms,
+                        shape: FragmentShape::Node,
+                    },
+                    Vec::new(),
+                ),
                 Part::Element {
                     kind,
                     style,
@@ -1499,14 +1770,10 @@ impl<'m, 'a> View<'m, 'a> {
                 modifiers,
             });
         }
-        let mut template = Template {
-            styles: vec![Style::default(); styles.len()],
-            subs: vec![SubTemplate { params: 0, sites }],
-        };
-        for (style, id) in styles {
-            template.styles[id] = style;
+        SubTemplate {
+            params: self.params,
+            sites,
         }
-        (template, self.tasks)
     }
 }
 
@@ -1520,7 +1787,7 @@ struct Evaluator<'m, 'a> {
     caller: usize,
     recursive: bool,
     params: Vec<Parameter<'a>>,
-    bindings: Vec<Binding<'a>>,
+    bindings: Vec<Local<'a>>,
     locals: HashMap<SrcSpan, Static>,
     nodes: HashMap<SrcSpan, &'a Expr>,
     uses: Option<Uses>,
@@ -1627,8 +1894,8 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             }
         }
         let expr = if let Some(id) = local(expr) {
-            let Some(binding) = self.bindings.iter().find(|b| {
-                matches!(&b.assignment.pattern, Pattern::Variable { location, .. } if *location == id)
+            let Some(Local::Let(binding)) = self.bindings.iter().find(|b| {
+                matches!(b, Local::Let(b) if matches!(&b.assignment.pattern, Pattern::Variable { location, .. } if *location == id))
             }) else { return false };
             &binding.assignment.value
         } else {
@@ -1810,6 +2077,25 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 self.expr(left, env, depth, remaining)?,
                 self.expr(right, env, depth, remaining)?,
             )?,
+            // A wrapper may forward a literal id through a record argument.
+            // Inspect only a direct constructor, never a call returning a record.
+            // The argument itself remains subject to strict evaluation checks.
+            Expr::RecordAccess { record, index, .. } if env.is_empty() => {
+                let location = local(record)?;
+                let param = self.params.iter().find(|p| p.location == location)?;
+                let Expr::Call { fun, arguments, .. } = param.value.expr else {
+                    return None;
+                };
+                if fun.module_function_name().is_some() || callee(fun).is_none() {
+                    return None;
+                }
+                let Expr::String { value, .. } =
+                    &arguments.get(usize::try_from(*index).ok()?)?.value
+                else {
+                    return None;
+                };
+                Static::Text(convert_string_escape_chars(value))
+            }
             Expr::List {
                 elements,
                 tail: None,

@@ -144,7 +144,10 @@ pub fn view(m: Model) {
     block.slot.expr = expr;
     block.slot.env = ScopeEnv::ScopedExpr(vec![super::super::view::SlotFrame {
         module: &entry,
-        bindings,
+        bindings: bindings
+            .into_iter()
+            .map(super::super::view::Local::Let)
+            .collect(),
         arguments: vec![],
     }]);
     let (actual, slot) = emit(&entry, block, true);
@@ -261,6 +264,217 @@ pub fn view(m: Model) {
 }
 
 #[test]
+fn selectors_share_alternative_layout_and_keep_arm_reads_local() {
+    let entry = example(
+        r#"import glui
+pub type Choice { A(String, String) B(String, String) Empty }
+pub type Model { Model(choice: Choice, flag: Bool, guard: String, extra: String) }
+fn left(c) { c }
+fn right(b) { b }
+pub fn view(m: Model) {
+  let x = m.extra
+  let before = x
+  glui.Column([
+    case left(m.choice), right(m.flag) {
+      A(x,y), True | B(y,x), True if y != m.guard -> {
+        let value = before <> x <> y
+        glui.Row([glui.Text(value), glui.Text(value)])
+      }
+      _, _ -> glui.Text(x)
+    },
+    glui.Text(m.guard),
+  ])
+}"#,
+    );
+    let (functions, result) = lower(&entry, true);
+    let selector = &functions[1];
+    let calls: Vec<_> = selector
+        .code
+        .iter()
+        .filter_map(|op| match op {
+            Op::Call(_, id, _) => Some(functions[usize::from(*id)].name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["example.left", "example.right"]);
+    let variants: Vec<_> = selector
+        .code
+        .iter()
+        .filter_map(|op| match op {
+            Op::MakeVariant(_, tag, fields) => Some((*tag, fields.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(variants, [(0, 2), (0, 2), (1, 0)]);
+    let slots = result["slots"].as_array().unwrap();
+    let graph: Vec<_> = slots
+        .iter()
+        .map(|s| json!([s["owner"], s["kind"], s["reads"], s["inputs"]]))
+        .collect();
+    assert_eq!(
+        json!(graph),
+        json!([
+            [0,"derived",[3],[]],
+            [0,"selector",[0,1,2],[]],
+            [1,"derived",[],[0,{"Param":{"owner":1,"index":0}},{"Param":{"owner":1,"index":1}}]],
+            [1,"label",[],[2]],
+            [1,"label",[],[2]],
+            [2,"label",[],[0]],
+            [0,"label",[2],[]]
+        ])
+    );
+}
+
+#[test]
+fn selectors_export_destructured_bindings_and_capture_outer_sizes() {
+    let result = report(
+        r#"import glui
+pub type Model { Model(strings: List(String), bits: BitArray, size: Int) }
+pub fn view(m: Model) {
+  let width = m.size
+  glui.Column([
+    case m.strings {
+      ["a" as prefix <> rest, ..tail] ->
+        case tail {
+          [next, ..] -> glui.Text(prefix <> rest <> next)
+          _ -> glui.Text(rest)
+        }
+      _ -> glui.Text("")
+    },
+    case m.bits {
+      <<n:size(width), _:bits>> -> glui.Text(case n { 0 -> "zero" _ -> "more" })
+      _ -> glui.Text("")
+    },
+  ])
+}"#,
+        true,
+    );
+    let slots = &result["slots"];
+    assert_eq!(result["branches"][0]["params"], json!([3, 0]));
+    assert_eq!(slots[1]["inputs"], json!([{"Param":{"owner":1,"index":2}}]));
+    assert_eq!(
+        slots[2]["inputs"],
+        json!([
+            {"Param":{"owner":1,"index":0}}, {"Param":{"owner":1,"index":1}}, {"Param":{"owner":2,"index":0}}
+        ])
+    );
+    assert_eq!(slots[4]["reads"], json!([1, 2]));
+    assert_eq!(slots[5]["inputs"], json!([{"Param":{"owner":5,"index":0}}]));
+}
+
+#[test]
+fn failed_branch_rollback_keeps_siblings_and_rejects_outer_layers() {
+    let result = report(
+        r#"import glui
+fn strict(s: String) {
+  case True { True -> glui.Text(s) False -> glui.Text("") }
+}
+fn fail() -> String { panic }
+pub fn view(m: Bool) {
+  glui.Column([
+    strict(fail()),
+    glui.Styled(case m { True -> glui.Text("") False -> glui.Text("b") }, []),
+    case m { True -> glui.Text("ok") False -> glui.Decorated(glui.Text("fallback"), 1) },
+  ])
+}"#,
+        false,
+    );
+    assert_eq!(result["summary"]["subtemplates"], 3);
+    assert_eq!(result["branches"][0]["arms"], json!([1, 2]));
+    assert_eq!(result["branches"][0]["selector"], 2);
+    assert_eq!(result["slots"][3]["owner"], 2);
+    assert_eq!(result["summary"]["fragment_sites"], 3);
+    assert_eq!(result["summary"]["root_fragment"], false);
+}
+
+#[test]
+fn mixed_arm_inputs_respect_the_slot_limit_and_rollback_nested_subs() {
+    for n in [255, 256] {
+        let mut src = String::from("import glui\npub fn view(m: String) {\n");
+        for i in 0..n {
+            src.push_str(&format!("let s{i} = case m {{ \"\" -> \"!\" _ -> m }}\n"));
+        }
+        src.push_str("glui.Column([case m { x -> glui.Text(case [x,");
+        for i in 0..n {
+            src.push_str(&format!("s{i},"));
+        }
+        src.push_str("] { [head, ..] -> head _ -> \"\" }) }, glui.Text(m)]) }");
+        let result = report(&src, false);
+        if n == 255 {
+            assert_eq!(
+                result["slots"][n + 1]["inputs"].as_array().unwrap().len(),
+                256
+            );
+            assert_eq!(result["slots"][n + 1]["owner"], 1);
+        } else {
+            assert_eq!(result["summary"]["subtemplates"], 1);
+            assert_eq!(result["slots"][n]["kind"], "fragment");
+            assert_eq!(result["slots"][n + 1]["kind"], "label");
+        }
+    }
+}
+
+#[test]
+fn literal_record_field_ids_allow_branch_expansion_without_skipping_arguments() {
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let sdk = module("glui", &ui, vec![]);
+    for (id, branches) in [("\"stable\"", 1), ("m", 0)] {
+        let entry = module(
+            "example",
+            &format!(
+                r#"import glui
+pub type Item {{ Item(id: String, label: String) }}
+fn render(item: Item) {{ glui.Text(item.label) |> glui.id(item.id) }}
+fn checked(s) {{ case s {{ "" -> panic _ -> s }} }}
+pub fn view(m: String) {{
+  glui.Column([
+    case m {{
+      "" -> glui.Text("empty")
+      _ -> render(Item({id}, checked(m)))
+    }},
+    glui.Text("sibling") |> glui.id("fixed"),
+  ])
+}}"#
+            ),
+            vec![("glui", "glui", &ui)],
+        );
+        let (_, result) = lower_modules(&[&entry, &sdk], false);
+        assert_eq!(result["summary"]["branches"], branches);
+        if branches == 1 {
+            assert_eq!(result["slots"][1]["kind"], "derived");
+            assert_eq!(result["slots"][1]["owner"], 2);
+            assert_eq!(result["slots"][2]["inputs"], json!([1]));
+        } else {
+            assert_eq!(result["fallbacks"][0]["reason"], "dynamic_child_id");
+        }
+    }
+}
+
+#[test]
+fn dynamic_arm_identity_groups_the_siblings_in_one_fragment() {
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let entry = module(
+        "example",
+        r#"import glui
+pub fn view(m: String) {
+  glui.Column([
+    case m {
+      "" -> glui.Text("a")
+      id -> glui.Text("b") |> glui.id(id)
+    },
+    glui.Text("c") |> glui.id("fixed"),
+  ])
+}"#,
+        vec![("glui", "glui", &ui)],
+    );
+    let sdk = module("glui", &ui, vec![]);
+    let (_, result) = lower_modules(&[&entry, &sdk], false);
+    assert_eq!(result["fallbacks"][0]["reason"], "dynamic_child_id");
+    assert_eq!(result["summary"]["subtemplates"], 1);
+    assert_eq!(result["summary"]["slots"], 1);
+}
+
+#[test]
 fn fan_in_limit_falls_back_without_partial_tasks() {
     for n in [256, 257] {
         let mut src = String::from("import glui\npub fn view(m: String) {\n");
@@ -354,7 +568,8 @@ pub fn view(model: #(Int, String)) {
 }"#,
         true,
     );
-    assert_eq!(result["summary"]["fragments"], 2);
+    assert_eq!(result["summary"]["fragments"], 1);
+    assert_eq!(result["slots"][1]["kind"], "selector");
     assert_eq!(result["slots"][0]["reads"], json!([0, 1]));
     assert_eq!(result["slots"][1]["reads"], json!([0]));
     assert_eq!(result["slots"][2]["reads"], json!([1]));
@@ -1213,7 +1428,6 @@ pub fn view(m: Model) {
             "modifier_unsupported",
             "modifier_unsupported",
             "modifier_unsupported",
-            "expression",
         ]
     );
     assert_eq!(fallbacks[6]["callee"], "example.wrap");
@@ -1222,7 +1436,8 @@ pub fn view(m: Model) {
     assert_eq!(result["slots"][2]["kind"], "click");
     assert_eq!(
         result["summary"],
-        json!({"sites":15, "static_elements":7, "fragments":8, "slots":12,
+        json!({"sites":16, "static_elements":8, "fragments":7, "slots":13,
+        "fragment_sites":7, "subtemplates":2, "branches":1,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
         "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0, "derived_slots":0})
     );

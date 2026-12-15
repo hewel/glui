@@ -10,18 +10,20 @@ impl<'a> Emitter<'_, 'a> {
         subjects: &'a [Expr],
         clauses: &'a [TypedClause],
         span: SrcSpan,
-        dst: Option<Reg>,
+        result: CaseResult<'_, 'a>,
     ) -> Result<()> {
         let subjects = subjects
             .iter()
             .map(|subject| self.expr(subject))
             .collect::<Result<Vec<_>>>()?;
-        let candidates = clauses
-            .iter()
-            .flat_map(|clause| clause.patterns().map(move |patterns| (clause, patterns)));
+        let candidates = clauses.iter().enumerate().flat_map(|(index, clause)| {
+            clause
+                .patterns()
+                .map(move |patterns| (index, clause, patterns))
+        });
         let mut exits = Vec::new();
         let mut failures = Some(Vec::new());
-        for (clause, patterns) in candidates {
+        for (index, clause, patterns) in candidates {
             self.patch_failures(failures.as_deref().unwrap_or_default(), clause.location)?;
             if let Some(failures) = &mut failures {
                 failures.clear();
@@ -40,12 +42,29 @@ impl<'a> Emitter<'_, 'a> {
                     let src = this.guard(guard)?;
                     this.test(src, 1, guard.location(), &mut failures)?;
                 }
-                if let Some(dst) = dst {
-                    let value = this.read(&clause.then)?;
-                    this.frame
-                        .push(clause.then.location(), Op::Move(dst, value));
-                } else {
-                    this.return_expr(&clause.then)?;
+                match result {
+                    CaseResult::Select(exports) => {
+                        let tag = narrow(index, clause.location, "Too many branch arms.")?;
+                        let fields = exports[index]
+                            .iter()
+                            .map(|name| {
+                                let value = this
+                                    .frame
+                                    .resolve(name, clause.location)?
+                                    .expect("live clause binding");
+                                this.value(value, clause.location)
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        let result =
+                            this.emit(clause.location, |dst| Op::MakeVariant(dst, tag, fields))?;
+                        this.frame.push(clause.location, Op::Return(result));
+                    }
+                    CaseResult::Assign(dst) => {
+                        let value = this.read(&clause.then)?;
+                        this.frame
+                            .push(clause.then.location(), Op::Move(dst, value));
+                    }
+                    CaseResult::Return => this.return_expr(&clause.then)?,
                 }
                 Ok(())
             })?;
@@ -53,7 +72,7 @@ impl<'a> Emitter<'_, 'a> {
                 // This pattern and guard always succeed; later clauses are unreachable.
                 break;
             }
-            if dst.is_some() {
+            if matches!(result, CaseResult::Assign(_)) {
                 exits.push(self.frame.code.len());
                 self.frame.push(clause.location, Op::Jump(0));
             }
