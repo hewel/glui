@@ -8,7 +8,6 @@ use anyrender::{AntiAliasing, Scene as PaintFragment};
 use kurbo::{Affine, Rect, Vec2};
 use parley::Layout;
 use peniko::Color;
-use taffy::prelude::{NodeId as TaffyId, TaffyTree};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::style::{InheritedKey, Resolved};
@@ -36,8 +35,12 @@ use text::{Shaper, TextBlock, caret_rect, frame};
 const AA: AntiAliasing = AntiAliasing::Enabled;
 
 struct PaintedNode {
-    taffy: TaffyId,
-    children: Vec<TaffyId>,
+    flex: Rc<taffy::Style>,
+    solver: layout::SolverState,
+    child_start: u32,
+    child_len: u32,
+    moved_or_new: bool,
+    subtree_changed: bool,
     parent: Option<NodeId>,
     parent_changed: bool,
     depth: usize,
@@ -84,14 +87,19 @@ struct PaintedNode {
 }
 
 impl PaintedNode {
-    fn new(taffy: TaffyId) -> Self {
+    fn new() -> Self {
         thread_local! {
+            static DEFAULT_FLEX: Rc<taffy::Style> = Rc::default();
             static DEFAULT_STYLE: (Rc<Resolved>, InheritedKey) = Resolved::default().shared();
         }
         let (style, inherited_key) = DEFAULT_STYLE.with(Clone::clone);
         Self {
-            taffy,
-            children: Vec::new(),
+            flex: DEFAULT_FLEX.with(Clone::clone),
+            solver: layout::SolverState::default(),
+            child_start: 0,
+            child_len: 0,
+            moved_or_new: true,
+            subtree_changed: true,
             parent: None,
             parent_changed: false,
             depth: 0,
@@ -215,13 +223,10 @@ struct NodeRef {
 
 pub(crate) struct Painter {
     shaper: Shaper,
-    tree: TaffyTree<NodeId>,
-    // Guaranteed capacity: Taffy doesn't expose spare slots after incremental growth.
-    tree_capacity: usize,
+    child_slots: Vec<Slot>,
+    next_child_slots: Vec<Slot>,
     nodes: PaintedNodes,
     obsolete: Vec<NodeId>,
-    #[cfg(test)]
-    taffy_creations: usize,
     styles: layout::StyleCache,
     // Rebuilt together after sync_tree finishes moving nodes. Separate
     // arrays avoid padding each slot to the alignment of a NodeId.
@@ -265,12 +270,10 @@ impl Default for Painter {
     fn default() -> Self {
         Self {
             shaper: Shaper::default(),
-            tree: TaffyTree::with_capacity(0),
-            tree_capacity: 0,
+            child_slots: Vec::new(),
+            next_child_slots: Vec::new(),
             nodes: PaintedNodes::default(),
             obsolete: Vec::new(),
-            #[cfg(test)]
-            taffy_creations: 0,
             styles: layout::StyleCache::default(),
             order: Vec::new(),
             order_slots: Vec::new(),

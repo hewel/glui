@@ -1,4 +1,4 @@
-use std::ops::Index;
+use std::ops::{Index, IndexMut};
 
 use super::{FastMap, NodeId, PaintedNode};
 use crate::app::MAX_NODES;
@@ -6,6 +6,26 @@ use crate::app::MAX_NODES;
 // A traversal slot is valid only until the next removal or compaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Slot(u32);
+
+impl Slot {
+    pub(super) fn to_taffy(self) -> taffy::NodeId {
+        taffy::NodeId::new(self.0 as u64)
+    }
+}
+
+impl Index<Slot> for PaintedNodes {
+    type Output = PaintedNode;
+
+    fn index(&self, slot: Slot) -> &PaintedNode {
+        &self.entries[slot.0 as usize].1
+    }
+}
+
+impl IndexMut<Slot> for PaintedNodes {
+    fn index_mut(&mut self, slot: Slot) -> &mut PaintedNode {
+        &mut self.entries[slot.0 as usize].1
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PaintedNodes {
@@ -18,6 +38,14 @@ impl PaintedNodes {
         self.entries.len()
     }
 
+    #[allow(clippy::wrong_self_convention)]
+    pub(super) fn from_taffy(&self, id: taffy::NodeId) -> Slot {
+        let index = u64::from(id);
+        assert!(index < self.len() as u64, "invalid layout slot");
+        Slot(index as u32)
+    }
+
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -101,21 +129,43 @@ impl PaintedNodes {
         &mut self,
         id: NodeId,
         make: impl FnOnce() -> PaintedNode,
-    ) -> &mut PaintedNode {
-        let slot = self
-            .slots
-            .entry(id)
-            .or_insert_with(|| Self::push(&mut self.entries, id, make()));
-        &mut self.entries[*slot as usize].1
+    ) -> Slot {
+        Slot(
+            *self
+                .slots
+                .entry(id)
+                .or_insert_with(|| Self::push(&mut self.entries, id, make())),
+        )
     }
 
-    pub(super) fn remove(&mut self, id: &NodeId) -> Option<PaintedNode> {
+    pub(super) fn remove(&mut self, id: &NodeId) -> Option<(Slot, PaintedNode)> {
         let slot = self.slots.remove(id)?;
         let (_, node) = self.entries.swap_remove(slot as usize);
         if let Some((moved, _)) = self.entries.get(slot as usize) {
             *self.slots.get_mut(moved).unwrap() = slot;
         }
-        Some(node)
+        Some((Slot(slot), node))
+    }
+
+    // Undo swap_removes in LIFO order as new nodes fill the holes. Any tail
+    // survivor restored to its original slot can keep its cached measurements.
+    pub(super) fn fill_holes(&mut self, ids: impl Iterator<Item = NodeId>, holes: &mut Vec<Slot>) {
+        for id in ids {
+            let std::collections::hash_map::Entry::Vacant(entry) = self.slots.entry(id) else {
+                continue;
+            };
+            let hole = holes.pop().unwrap();
+            entry.insert(hole.0);
+            let mut new = (id, PaintedNode::new());
+            if let Some(displaced) = self.entries.get_mut(hole.0 as usize) {
+                std::mem::swap(displaced, &mut new);
+                *self.slots.get_mut(&new.0).unwrap() = self.entries.len() as u32;
+            }
+            self.entries.push(new);
+            if holes.is_empty() {
+                break;
+            }
+        }
     }
 
     pub(super) fn retain_compact(
@@ -140,10 +190,6 @@ impl PaintedNodes {
 
     pub(super) fn keys(&self) -> impl Iterator<Item = &NodeId> {
         self.iter().map(|(id, _)| id)
-    }
-
-    pub(super) fn values(&self) -> impl Iterator<Item = &PaintedNode> {
-        self.iter().map(|(_, node)| node)
     }
 
     pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut PaintedNode> {

@@ -188,7 +188,7 @@ impl Painter {
             );
         }
         self.paint_layer(node, item, target, scale, transform);
-        let clipped = item.clips && !item.children.is_empty();
+        let clipped = item.clips && item.child_len != 0;
         if clipped {
             let shape = item.rect.to_rounded_rect(item.style.radii(scale));
             target.push_clip_layer(Fill::NonZero, transform, &shape);

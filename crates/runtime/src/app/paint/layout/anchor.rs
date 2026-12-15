@@ -179,22 +179,23 @@ impl Painter {
         }
     }
 
-    pub(super) fn constrain_overlays(&mut self, scale: f64) -> bool {
+    pub(super) fn constrain_overlays(&mut self, scene: &Scene, scale: f64) -> bool {
         use taffy::prelude::length;
         let _style = self.profile().enter(crate::app::Stage::Style);
         for overlay in &self.anchors.overlays {
             if overlay.backdrop {
                 continue;
             }
-            let item = &self.nodes[&overlay.id];
-            let size = self.tree.layout(item.taffy).unwrap().size;
+            let slot = self.nodes.slot(&overlay.id).unwrap();
+            let item = &mut self.nodes[slot];
+            let size = item.solver.final_layout.size;
             let view = overlay.placement.viewport(self.bounds, scale);
             let width = view.width().floor() as f32;
             let height = view.height().floor() as f32;
             if size.width <= width && size.height <= height {
                 continue;
             }
-            let mut style = self.tree.style(item.taffy).unwrap().clone();
+            let style = std::rc::Rc::make_mut(&mut item.flex);
             if size.width > width {
                 style.max_size.width = length(width);
                 style.min_size.width = length(0.);
@@ -206,7 +207,7 @@ impl Painter {
                     style.min_size.height = length(0.);
                 }
             }
-            self.tree.set_style(item.taffy, style).unwrap();
+            self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
             self.shaper.profile.count(|c| c.styles_written += 1);
             self.constrained.push(overlay.id);
         }

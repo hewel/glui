@@ -280,7 +280,7 @@ pub(super) fn border(
 impl PaintedNode {
     pub(super) fn needs_child_clip(&self, scale: f64) -> bool {
         self.clips
-            && !self.children.is_empty()
+            && self.child_len != 0
             && !(self.visual_rect.contains_rect(self.clip)
                 && self.visual_rect == self.visual_rect.round()
                 && self.transform.as_coeffs()[1] == 0.

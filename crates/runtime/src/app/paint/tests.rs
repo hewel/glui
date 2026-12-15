@@ -19,7 +19,7 @@ impl Painter {
 fn stale_slot_rejects_the_node_swapped_into_it() {
     let mut nodes = PaintedNodes::default();
     for id in [1, 2] {
-        nodes.insert(id, PaintedNode::new(id.into()));
+        nodes.insert(id, PaintedNode::new());
     }
     let stale = nodes.slot(&1).unwrap();
     nodes.remove(&1);
@@ -31,27 +31,33 @@ fn dense_updates_and_swap_removals_preserve_identity() {
     let mut nodes = PaintedNodes::default();
     let mut ids = vec![91, 7, u64::MAX, 0, 52, 13, 48, 99];
     for &id in &ids {
-        assert!(nodes.insert(id, PaintedNode::new(id.into())).is_none());
+        let mut item = PaintedNode::new();
+        item.parent = Some(id);
+        assert!(nodes.insert(id, item).is_none());
     }
-    let old = nodes.insert(7, PaintedNode::new(123_u64.into())).unwrap();
-    assert_eq!(old.taffy, 7_u64.into());
-    assert_eq!(
-        nodes.get_or_insert_with(7, || unreachable!()).taffy,
-        123_u64.into()
-    );
+    let mut replacement = PaintedNode::new();
+    replacement.parent = Some(123);
+    let old = nodes.insert(7, replacement).unwrap();
+    assert_eq!(old.parent, Some(7));
+    let slot = nodes.get_or_insert_with(7, || unreachable!());
+    assert_eq!(nodes[slot].parent, Some(123));
     assert!(nodes.keys().copied().eq(ids.iter().copied()));
 
     // First, middle, last, then repeatedly evict the moved tail.
     for index in [0, 3, 5, 0, 0, 0, 0, 0] {
         let id = ids.swap_remove(index);
-        let handle = |id: NodeId| TaffyId::from(if id == 7 { 123 } else { id });
-        assert_eq!(nodes.remove(&id).unwrap().taffy, handle(id));
+        let parent = |id| Some(if id == 7 { 123 } else { id });
+        assert_eq!(nodes.remove(&id).unwrap().1.parent, parent(id));
         assert!(nodes.remove(&id).is_none());
         assert!(nodes.get_mut(&id).is_none());
         nodes.assert_consistent();
         assert!(nodes.keys().copied().eq(ids.iter().copied()));
         for &live in &ids {
-            assert_eq!(nodes[&live].taffy, handle(live));
+            let slot = nodes.slot(&live).unwrap();
+            assert_eq!(
+                nodes[nodes.from_taffy(slot.to_taffy())].parent,
+                parent(live)
+            );
         }
     }
     assert!(nodes.is_empty());
@@ -66,18 +72,18 @@ fn dense_compaction_reindexes_survivors_and_reuses_both_allocations() {
     let capacities = (nodes.capacity(), nodes.index_capacity());
     for divisor in [1, 17, 101] {
         for id in 1..=100 {
-            nodes.get_or_insert_with(id, || PaintedNode::new(id.into()));
+            nodes.get_or_insert_with(id, PaintedNode::new);
         }
         nodes.retain_compact(|id, node| {
-            node.taffy = (id + 100).into();
+            node.parent = Some(id + 100);
             id % divisor == 0
         });
         nodes.assert_consistent();
         assert_eq!((nodes.capacity(), nodes.index_capacity()), capacities);
         for id in 1..=100 {
             assert_eq!(
-                nodes.get(&id).map(|node| node.taffy),
-                (id % divisor == 0).then(|| (id + 100).into())
+                nodes.get(&id).and_then(|node| node.parent),
+                (id % divisor == 0).then_some(id + 100)
             );
         }
     }
@@ -90,12 +96,12 @@ fn dense_capacity_limits_headroom_even_without_explicit_reservation() {
     nodes.reserve(17);
     assert_eq!(nodes.capacity(), 19);
     for id in 0..19 {
-        nodes.insert(id, PaintedNode::new(id.into()));
+        nodes.insert(id, PaintedNode::new());
     }
-    nodes.get_or_insert_with(19, || PaintedNode::new(19_u64.into()));
+    nodes.get_or_insert_with(19, PaintedNode::new);
     assert_eq!(nodes.capacity(), 22);
     for id in 20..23 {
-        nodes.insert(id, PaintedNode::new(id.into()));
+        nodes.insert(id, PaintedNode::new());
     }
     assert_eq!(nodes.capacity(), 25);
     nodes.reserve(3);
@@ -113,6 +119,7 @@ fn m0_type_sizes() {
     use crate::app::{Attributes, fragment::Row};
 
     println!("Node: {} bytes", size_of::<Node>());
+    println!("taffy::Cache: {} bytes", size_of::<taffy::Cache>());
     println!("Attributes: {} bytes", size_of::<Attributes>());
     println!(
         "ExtraAttributes: {} bytes",
@@ -124,7 +131,16 @@ fn m0_type_sizes() {
     let sizes = [
         ("Row", size_of::<Row>(), 40),
         ("Option<Row>", size_of::<Option<Row>>(), 40),
-        ("PaintedNode", size_of::<PaintedNode>(), 624),
+        (
+            "PaintedNode",
+            size_of::<PaintedNode>(),
+            608 + size_of::<layout::SolverState>(),
+        ),
+        (
+            "SolverState",
+            size_of::<layout::SolverState>(),
+            216 + size_of::<taffy::Cache>(),
+        ),
         ("TextBlock", size_of::<TextBlock>(), 328),
         ("TextLayout", text::TEXT_LAYOUT_BYTES, 16),
         ("Resolved", size_of::<Resolved>(), 584),
@@ -136,8 +152,7 @@ fn m0_type_sizes() {
         ),
         ("taffy::Style", size_of::<taffy::Style>(), 552),
         ("taffy::Layout", size_of::<taffy::Layout>(), 92),
-        ("taffy::NodeId", size_of::<TaffyId>(), 8),
-        ("TaffyTree<NodeId>", size_of::<TaffyTree<NodeId>>(), 136),
+        ("Slot", size_of::<Slot>(), 4),
     ];
     for (name, bytes, _) in sizes {
         println!("{name}: {bytes} bytes");
@@ -204,20 +219,113 @@ fn sync_and_compare(
 }
 
 #[test]
-fn taffy_target_capacity_bounds() {
-    use crate::app::MAX_NODES;
-    use layout::taffy_target_capacity;
-
-    assert_eq!(taffy_target_capacity(0), 16);
-    assert_eq!(taffy_target_capacity(1), 16);
-    assert_eq!(taffy_target_capacity(16), 17);
-    assert_eq!(taffy_target_capacity(17), 19);
-    assert_eq!(taffy_target_capacity(10_221), 10_860);
-    assert_eq!(taffy_target_capacity(MAX_NODES), MAX_NODES);
+fn same_slot_replacement_invalidates_cached_ancestors() {
+    let mut painter = Painter::default();
+    let mut scene = flat_scene(1, 3);
+    scene.nodes[1] = node(2, Kind::Column, Some(0), &[]);
+    scene.nodes[2].parent = Some(1);
+    sync_and_compare(&mut painter, &mut scene);
+    let slot = painter.order_slots[2];
+    let old_height = painter.nodes[&2].rect.height();
+    scene.nodes[2] = node(4, Kind::Column, Some(1), &[("height", 48)]);
+    sync_and_compare(&mut painter, &mut scene);
+    assert_eq!(painter.nodes.slot(&4), Some(slot));
+    assert!(painter.nodes[&2].rect.height() > old_height);
 }
 
 #[test]
-fn large_growth_relinks_survivors_and_preserves_layout() {
+fn sliding_window_preserves_retained_slots_and_intrinsic_measurements() {
+    let mut scene = flat_scene(1, 11);
+    for child in &mut scene.nodes[1..] {
+        child.kind = Kind::Text;
+        child.text = "retained".into();
+    }
+    let mut painter = Painter::default();
+    sync_and_compare(&mut painter, &mut scene);
+    let retained = painter.order_slots[5..].to_vec();
+    scene.nodes.drain(1..5);
+    scene
+        .nodes
+        .extend((12..16).map(|id| node(id, Kind::Column, Some(0), &[("height", 12)])));
+    let c = sync_and_compare(&mut painter, &mut scene);
+    assert_eq!(painter.order_slots[1..7], retained);
+    assert_eq!(c.text_intrinsic_probes, 0);
+    scene.nodes.drain(1..4);
+    scene.nodes.push(node(16, Kind::Column, Some(0), &[]));
+    sync_and_compare(&mut painter, &mut scene);
+}
+
+#[test]
+fn compaction_and_swap_removal_relocate_hoisted_grid_children() {
+    for count in [1, 512] {
+        let mut painter = Painter::default();
+        let mut scene = flat_scene(1, count + 1);
+        let grid = scene.nodes.len();
+        scene.nodes.push(node(
+            900,
+            Kind::Column,
+            Some(0),
+            &[("layout", 3), ("height", 60)],
+        ));
+        scene.nodes.push(node(
+            901,
+            Kind::Column,
+            Some(grid),
+            &[
+                ("position", 1),
+                ("span", 2),
+                ("left", 7),
+                ("width", 40),
+                ("height", 20),
+            ],
+        ));
+        sync_and_compare(&mut painter, &mut scene);
+        let old = painter.nodes.slot(&901).unwrap();
+        scene.nodes.drain(1..grid);
+        scene.nodes[2].parent = Some(1);
+        let c = sync_and_compare(&mut painter, &mut scene);
+        assert_eq!(c.sync_taffy_rebuilt, u64::from(count == 512));
+        let slot = painter.nodes.slot(&901).unwrap();
+        assert_ne!(old, slot);
+        let grid = &painter.nodes[&900].solver;
+        assert!(matches!(grid.detailed, taffy::DetailedLayoutInfo::Grid(_)));
+        assert_eq!(grid.hoisted, [slot]);
+        assert_eq!(painter.nodes[slot].location.x, 7.);
+        assert_eq!(sync_and_compare(&mut painter, &mut scene).taffy_solves, 0);
+        scene.nodes.pop();
+        sync_and_compare(&mut painter, &mut scene);
+        assert!(painter.nodes[&900].solver.hoisted.is_empty());
+        assert!(matches!(
+            painter.nodes[&900].solver.detailed,
+            taffy::DetailedLayoutInfo::None
+        ));
+    }
+}
+
+#[test]
+fn fractional_grid_reorder_and_resize_preserve_unrounded_layout() {
+    let mut painter = Painter::default();
+    let mut scene = flat_scene(1, 4);
+    scene.nodes[0] = node(1, Kind::Column, None, &[("layout", 3)]);
+    scene.reindex();
+    for width in [301, 302, 301] {
+        scene.nodes.swap(1, 3);
+        scene.reindex();
+        painter.structure_changed(&scene);
+        let size = (width, 160);
+        painter.prepare(&scene, size, 1.25);
+        painter.assert_fresh(&scene, size, 1.25);
+        let solver = &painter.nodes[&3].solver;
+        assert_ne!(
+            solver.unrounded_layout.size.width,
+            solver.final_layout.size.width
+        );
+        assert_eq!(solver.final_layout.size.width.fract(), 0.);
+    }
+}
+
+#[test]
+fn large_growth_preserves_layout_without_rebuilding_survivors() {
     let mut grid = node(2, Kind::Column, Some(0), &[("layout", 3), ("height", 48)]);
     grid.attrs.extra_mut().direction = "rtl".into();
     let mut trigger = node(3, Kind::Column, Some(1), &[("span", 2), ("layout", 65)]);
@@ -252,8 +360,8 @@ fn large_growth_relinks_survivors_and_preserves_layout() {
         .nodes
         .extend((8..=1024).map(|id| node(id, Kind::Column, Some(0), &[("height", 12)])));
     let c = sync_and_compare(&mut painter, &mut scene);
-    assert_eq!((c.sync_reused, c.sync_taffy_rebuilt), (7, 1));
-    assert_eq!(painter.tree_capacity, 1088);
+    assert_eq!((c.sync_reused, c.sync_taffy_rebuilt), (7, 0));
+    assert_eq!(painter.child_slots.len(), 1023);
     assert_eq!(painter.rect(7).unwrap(), popup);
     assert_eq!(painter.rect(4).unwrap(), painter.rect(5).unwrap());
     let span = painter.rect(3).unwrap();
@@ -263,13 +371,25 @@ fn large_growth_relinks_survivors_and_preserves_layout() {
     painter.prepare(&scene, (360, 180), 1.);
     painter.assert_fresh(&scene, (360, 180), 1.);
     assert_eq!(painter.nodes[&3].rect.width(), 240.);
+
+    scene.nodes[6].style = node(7, Kind::Button, Some(0), &[("width", 500), ("height", 10)]).style;
+    painter.invalidate(7);
+    sync_and_compare(&mut painter, &mut scene);
+    assert_eq!(painter.constrained, [7]);
+    scene.nodes[6].parent = Some(1);
+    sync_and_compare(&mut painter, &mut scene);
+    assert_eq!(painter.constrained, [7]);
+    painter.prepare(&scene, (600, 180), 1.);
+    painter.assert_fresh(&scene, (600, 180), 1.);
+    assert!(painter.constrained.is_empty());
+    assert_eq!(painter.nodes[&7].rect.width(), 500.);
 }
 
 #[test]
 fn same_size_disjoint_replacement_never_materializes_union() {
     let mut painter = Painter::default();
     sync_and_compare(&mut painter, &mut flat_scene(1, 10_000));
-    assert!((10_000..=11_000).contains(&painter.tree_capacity));
+    assert!((10_000..=11_000).contains(&painter.child_slots.capacity()));
     let cap = painter.nodes.capacity();
     let c = sync_and_compare(&mut painter, &mut flat_scene(10_001, 10_000));
     assert_eq!((c.sync_reused, c.sync_peak_union), (0, 20_000));
@@ -278,7 +398,7 @@ fn same_size_disjoint_replacement_never_materializes_union() {
 }
 
 #[test]
-fn bulk_replacement_creates_each_final_taffy_node_once() {
+fn bulk_replacement_compacts_only_above_threshold() {
     for (removed, kept, bulk) in [
         (511, 1, false),
         (512, 1, true),
@@ -292,15 +412,11 @@ fn bulk_replacement_creates_each_final_taffy_node_once() {
         for item in &mut scene.nodes[kept as usize..] {
             item.id += len;
         }
-        let before = painter.taffy_creations;
         let c = sync_and_compare(&mut painter, &mut scene);
         assert_eq!(c.sync_taffy_rebuilt, u64::from(bulk));
         assert_eq!(c.nodes_created, removed);
         assert_eq!(c.sync_taffy_len, len);
-        assert_eq!(
-            painter.taffy_creations - before,
-            if bulk { len } else { removed } as usize
-        );
+        assert_eq!(painter.child_slots.len(), len as usize - 1);
     }
 }
 
@@ -310,16 +426,17 @@ fn surviving_child_moves_out_of_removed_parent() {
     let mut scene = flat_scene(1, 3);
     scene.nodes[2].parent = Some(1);
     sync_and_compare(&mut painter, &mut scene);
-    let child = painter.nodes[&3].taffy;
+    let child = painter.nodes.slot(&3);
     scene.nodes.remove(1);
     scene.nodes[1].parent = Some(0);
     let c = sync_and_compare(&mut painter, &mut scene);
-    assert_eq!(painter.nodes[&3].taffy, child);
-    assert_eq!((c.children_detached, c.children_attached), (2, 1));
+    assert_ne!(painter.nodes.slot(&3), child);
+    assert_eq!(painter.nodes[&3].parent, Some(1));
+    assert_eq!((c.children_detached, c.children_attached), (1, 1));
 }
 
 #[test]
-fn sibling_parent_swap_detaches_before_reattachment() {
+fn sibling_parent_swap_rebuilds_both_child_ranges() {
     let mut painter = Painter::default();
     let mut scene = flat_scene(1, 5);
     scene.nodes[2].parent = Some(1);
@@ -331,10 +448,9 @@ fn sibling_parent_swap_detaches_before_reattachment() {
     let c = sync_and_compare(&mut painter, &mut scene);
     assert_eq!((c.children_detached, c.children_attached), (2, 2));
     for (parent, child) in [(2, 5), (4, 3)] {
-        assert_eq!(
-            painter.tree.parent(painter.nodes[&child].taffy),
-            Some(painter.nodes[&parent].taffy)
-        );
+        let start = painter.nodes[&parent].child_start as usize;
+        assert_eq!(Some(painter.child_slots[start]), painter.nodes.slot(&child));
+        assert_eq!(painter.nodes[&child].parent, Some(parent));
     }
 }
 
@@ -360,12 +476,13 @@ fn repeated_hide_restore_reuses_capacity() {
     let mut hidden = flat_scene(1, 1);
     sync_and_compare(&mut painter, &mut full);
     let cap = painter.nodes.capacity();
-    let tree_cap = painter.tree_capacity;
+    let edge_cap = painter.child_slots.capacity();
     for _ in 0..4 {
         for scene in [&mut hidden, &mut full] {
             let c = sync_and_compare(&mut painter, scene);
             assert_eq!(c.sync_peak_live, 1_001);
-            assert_eq!(painter.tree_capacity, tree_cap);
+            assert!(painter.child_slots.capacity() <= edge_cap);
+            assert!(painter.next_child_slots.capacity() <= edge_cap);
             assert_eq!(c.sync_taffy_rebuilt, u64::from(scene.nodes.len() == 1));
             assert_eq!(painter.nodes.capacity(), cap);
         }
@@ -473,6 +590,7 @@ fn siblings_share_the_same_resolved_style() {
     let mut painter = Painter::default();
     painter.prepare(&scene, (300, 160), 1.);
     assert_eq!(painter.nodes[&2].style.text.size, 21.);
+    assert!(Rc::ptr_eq(&painter.nodes[&2].flex, &painter.nodes[&3].flex));
     assert!(Rc::ptr_eq(
         &painter.nodes[&2].style,
         &painter.nodes[&3].style
@@ -667,12 +785,7 @@ fn pass_styles_match_uncached_across_inheritance_states_and_viewports() {
             let a = &cached.nodes[&n.id];
             let b = &direct.nodes[&n.id];
             assert_eq!(a.style, b.style, "style of {}", n.id);
-            assert_eq!(
-                cached.tree.style(a.taffy).unwrap(),
-                direct.tree.style(b.taffy).unwrap(),
-                "flex of {}",
-                n.id
-            );
+            assert_eq!(a.flex, b.flex, "flex of {}", n.id);
         }
     }
 }

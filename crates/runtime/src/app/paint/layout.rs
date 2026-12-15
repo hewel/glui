@@ -3,12 +3,10 @@ use std::{
     rc::Rc,
 };
 
+use super::Slot;
 use glui_bytecode::{Kind, StyleRule};
 use kurbo::{Rect, Vec2};
-use taffy::{
-    compute::compute_leaf_layout,
-    prelude::{AvailableSpace, Size, Style as FlexStyle, TraversePartialTree},
-};
+use taffy::prelude::{AvailableSpace, Size, Style as FlexStyle};
 
 use super::text::LabelSource;
 use super::{Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText, focusable};
@@ -20,6 +18,8 @@ pub(super) use anchor::Anchors;
 #[cfg(test)]
 pub(in crate::app) use anchor::{AnchorDiagnostic, AnchorFailure};
 mod geometry;
+mod solver;
+pub(super) use solver::SolverState;
 mod style;
 
 pub(super) use geometry::{content_rect, content_rect_parts, hit_shape, positive};
@@ -70,7 +70,7 @@ struct CachedStyle {
     resolved: Rc<Resolved>,
     inherited_key: InheritedKey,
     // Don't allocate grid tracks for paint-only changes.
-    flex: Option<FlexStyle>,
+    flex: Option<Rc<FlexStyle>>,
 }
 
 #[derive(Default)]
@@ -95,7 +95,11 @@ impl StyleCache {
         key: StyleKey,
         profile: &crate::app::FrameProfile,
         compute: impl FnOnce() -> Resolved,
-    ) -> (Rc<Resolved>, InheritedKey, Option<&mut Option<FlexStyle>>) {
+    ) -> (
+        Rc<Resolved>,
+        InheritedKey,
+        Option<&mut Option<Rc<FlexStyle>>>,
+    ) {
         // Bound retained capacity without disabling hits on large scenes.
         let cached = if self.entries.len() < 512 {
             self.entries
@@ -143,9 +147,11 @@ struct LayoutPass {
     geometry_changed: bool,
 }
 
-pub(super) fn taffy_target_capacity(live: usize) -> usize {
-    // SlotMap reserves its sentinel separately.
-    live.saturating_add(live.div_ceil(16)).clamp(16, MAX_NODES)
+fn prepare_slots(slots: &mut Vec<Slot>, len: usize) {
+    slots.clear();
+    if slots.capacity() < len {
+        slots.reserve_exact((len + len.div_ceil(16)).min(MAX_NODES));
+    }
 }
 
 impl Painter {
@@ -165,83 +171,131 @@ impl Painter {
         let kept = old_len - removed;
         let inserted = final_len - kept;
         let bulk = removed >= 512 && removed > 4 * kept;
-        let grow = final_len > self.tree_capacity
-            && (self.nodes.is_empty() || bulk || (final_len >= 512 && 4 * kept < final_len));
-        let rebuild = bulk || (grow && old_len != 0);
-        if grow || removed != 0 {
-            let _teardown = (old_len != 0).then(|| self.profile().enter(Stage::TreeTeardown));
-            if grow {
-                self.tree_capacity = taffy_target_capacity(final_len);
-                self.tree = super::TaffyTree::with_capacity(self.tree_capacity);
-            } else if bulk {
-                self.tree.clear();
-            }
-            if rebuild {
-                self.rebuild_survivors(scene);
-            } else if removed != 0 {
-                self.remove_obsolete();
+        let reuse = !bulk && inserted != 0 && removed != 0;
+        let scratch_len = if reuse {
+            final_len.max(removed)
+        } else {
+            final_len
+        };
+        prepare_slots(&mut self.next_child_slots, scratch_len);
+        if removed != 0 {
+            let _teardown = self.profile().enter(Stage::TreeTeardown);
+            if bulk {
+                self.constrained.clear();
+                self.responsive.clear();
+                self.nodes.retain_compact(|id, item| {
+                    if !scene.index.contains_key(id) {
+                        return false;
+                    }
+                    item.dirty = true;
+                    item.parent_changed = true;
+                    true
+                });
+            } else {
+                for id in &self.obsolete {
+                    let (hole, _) = self.nodes.remove(id).unwrap();
+                    if reuse {
+                        self.next_child_slots.push(hole);
+                    }
+                    self.responsive.remove(id);
+                }
+                self.constrained.retain(|id| self.nodes.contains_key(id));
             }
         }
         debug_assert_eq!(self.nodes.len(), kept);
         let cap_after_remove = self.nodes.capacity();
         self.nodes.reserve(inserted);
+        if reuse {
+            self.nodes.fill_holes(
+                scene.nodes.iter().rev().map(|node| node.id),
+                &mut self.next_child_slots,
+            );
+        }
 
-        // Queued offsets are stale; dirty flags belong to stable IDs. Rebuild
-        // the queue in new preorder while synchronizing the tree.
-        // Parent links form the stack of open subtrees. Close each once,
-        // rather than walking the entire tree backwards to propagate ends.
-        let mut open: Option<NodeId> = None;
-        let mut depth = 0;
+        // Borrow the spare edge buffer for the new preorder. Keep the old
+        // preorder intact until every survivor has checked its old slot.
+        self.next_child_slots.clear();
+        self.order.clear();
+        self.order.reserve(final_len);
         self.invalidated.clear();
+        let mut changed = removed != 0 || inserted != 0;
         for (index, node) in scene.nodes.iter().enumerate() {
-            let parent = node.parent.map(|index| scene.nodes[index].id);
-            while open != parent {
-                let item = self
-                    .nodes
-                    .get_mut(&open.expect("preorder ancestor"))
-                    .unwrap();
-                item.subtree_end = index;
-                open = item.parent;
-                depth -= 1;
-            }
-            let item = self.nodes.get_or_insert_with(node.id, || {
-                self.shaper.profile.count(|c| c.nodes_created += 1);
-                #[cfg(test)]
-                {
-                    self.taffy_creations += 1;
-                }
-                PaintedNode::new(
-                    self.tree
-                        .new_leaf_with_context(FlexStyle::default(), node.id)
-                        .unwrap(),
-                )
-            });
-            item.children.clear();
-            item.depth = depth;
-            item.subtree_end = if scene
-                .nodes
-                .get(index + 1)
-                .is_some_and(|n| n.parent == Some(index))
-            {
-                open = Some(node.id);
-                depth += 1;
-                scene.nodes.len()
-            } else {
-                index + 1
-            };
+            let slot = self.nodes.get_or_insert_with(node.id, PaintedNode::new);
+            let parent = node.parent.map(|i| self.order[i]);
+            let depth = node
+                .parent
+                .map_or(0, |i| self.nodes[self.next_child_slots[i]].depth + 1);
+            let item = &mut self.nodes[slot];
             item.parent_changed |= item.parent != parent;
+            item.moved_or_new =
+                item.kind.is_none() || item.parent_changed || self.order_slots[item.index] != slot;
             item.parent = parent;
             item.index = index;
-            let id = item.taffy;
-            if let Some(parent) = parent {
-                self.nodes.get_mut(&parent).unwrap().children.push(id);
-            }
+            item.depth = depth;
+            item.subtree_end = index + 1;
+            self.order.push(node.id);
+            self.next_child_slots.push(slot);
         }
+        std::mem::swap(&mut self.order_slots, &mut self.next_child_slots);
+        prepare_slots(&mut self.next_child_slots, final_len);
         debug_assert_eq!(self.nodes.len(), final_len);
         #[cfg(any(debug_assertions, test))]
         self.nodes.assert_consistent();
-        debug_assert_eq!(self.tree.total_node_count(), final_len);
-        self.tree_capacity = self.tree_capacity.max(final_len);
+
+        // Children finish first. A replaced or relocated child can have
+        // exactly the same numeric slot as the child it replaced. Old edges
+        // are valid only for comparison, never for indexing the new store.
+        for index in (0..final_len).rev() {
+            let slot = self.order_slots[index];
+            let item = &self.nodes[slot];
+            let end = item.subtree_end;
+            let start = self.next_child_slots.len();
+            let mut child = index + 1;
+            let mut direct_change = false;
+            let mut dirty = item.moved_or_new || (removed != 0 && !item.solver.hoisted.is_empty());
+            while child < end {
+                let child_slot = self.order_slots[child];
+                self.next_child_slots.push(child_slot);
+                let entry = &self.nodes[child_slot];
+                direct_change |= entry.moved_or_new;
+                dirty |= entry.subtree_changed;
+                child = entry.subtree_end;
+            }
+            let old_start = item.child_start as usize;
+            let old = &self.child_slots[old_start..old_start + item.child_len as usize];
+            let new = &self.next_child_slots[start..];
+            if direct_change || old != new {
+                dirty = true;
+                self.shaper.profile.count(|c| {
+                    c.children_detached += old.len() as u64;
+                    c.children_attached += new.len() as u64;
+                });
+            }
+            let item = &mut self.nodes[slot];
+            item.child_start = start as u32;
+            item.child_len = new.len() as u32;
+            item.subtree_changed = dirty;
+            if dirty {
+                changed = true;
+                item.solver.invalidate();
+            }
+            if let Some(parent) = scene.nodes[index].parent {
+                let parent = &mut self.nodes[self.order_slots[parent]];
+                parent.subtree_end = parent.subtree_end.max(end);
+            }
+        }
+        std::mem::swap(&mut self.child_slots, &mut self.next_child_slots);
+
+        let modal = scene
+            .modal
+            .map(|start| start..self.nodes[self.order_slots[start]].subtree_end);
+        for &slot in &self.order_slots {
+            let item = &self.nodes[slot];
+            let blocked = item.disabled || modal.as_ref().is_some_and(|r| !r.contains(&item.index));
+            if item.dirty || item.parent_changed || item.blocked != blocked {
+                self.invalidated.push(item.index);
+            }
+        }
         self.profile().count(|c| {
             c.sync_live_before = old_len as u64;
             c.sync_removed = removed as u64;
@@ -252,110 +306,11 @@ impl Painter {
             c.sync_cap_before = cap_before as u64;
             c.sync_cap_after_remove = cap_after_remove as u64;
             c.sync_cap_after_insert = self.nodes.capacity() as u64;
-            c.sync_taffy_rebuilt += u64::from(rebuild);
+            c.sync_taffy_rebuilt += u64::from(bulk);
+            c.nodes_created += inserted as u64;
             c.nodes_removed += removed as u64;
-            c.sync_taffy_len = self.tree.total_node_count() as u64;
+            c.sync_taffy_len = final_len as u64;
         });
-
-        // Teardown may already have detached a surviving parent's last child.
-        let membership_changed = removed != 0 || inserted != 0 || rebuild;
-        let mut changed = membership_changed
-            || self.order.first().copied() != scene.nodes.first().map(|node| node.id);
-        if !rebuild {
-            changed |= self.detach_changed_children();
-        }
-        self.order.clear();
-        self.order_slots.clear();
-        self.order_slots.reserve(final_len);
-        let modal = scene
-            .modal
-            .map(|start| start..self.nodes[&scene.nodes[start].id].subtree_end);
-        for node in &scene.nodes {
-            let slot = self.nodes.slot(&node.id).unwrap();
-            self.order.push(node.id);
-            self.order_slots.push(slot);
-            let item = self.nodes.get_slot(slot, node.id);
-            // A modal can block an otherwise untouched sibling subtree.
-            let blocked = item.disabled || modal.as_ref().is_some_and(|r| !r.contains(&item.index));
-            if item.dirty || item.parent_changed || item.blocked != blocked {
-                self.invalidated.push(item.index);
-            }
-            if !item.children.is_empty() && self.tree.child_count(item.taffy) == 0 {
-                self.tree.set_children(item.taffy, &item.children).unwrap();
-                self.profile()
-                    .count(|c| c.children_attached += item.children.len() as u64);
-                changed = true;
-            }
-        }
-        if membership_changed {
-            debug_assert!(changed, "layout must rebuild visible slots");
-        }
-        changed
-    }
-
-    fn rebuild_survivors(&mut self, scene: &Scene) {
-        self.constrained.clear();
-        self.responsive.clear();
-        self.nodes.retain_compact(|id, item| {
-            if !scene.index.contains_key(id) {
-                return false;
-            }
-            item.taffy = self
-                .tree
-                .new_leaf_with_context(FlexStyle::default(), *id)
-                .unwrap();
-            #[cfg(test)]
-            {
-                self.taffy_creations += 1;
-            }
-            // Reinstall flex and inheritance without discarding content caches.
-            item.dirty = true;
-            item.parent_changed = true;
-            true
-        });
-    }
-
-    fn remove_obsolete(&mut self) {
-        // Sever both sides before freeing any handles. Per-child removal
-        // otherwise repeatedly scans and shifts the same sibling list.
-        for &id in &self.obsolete {
-            let item = &self.nodes[&id];
-            let parent = item.parent.and_then(|id| self.nodes.get(&id));
-            for node in parent.into_iter().chain([item]) {
-                let len = self.tree.child_count(node.taffy);
-                if len != 0 {
-                    self.tree.set_children(node.taffy, &[]).unwrap();
-                    self.profile().count(|c| c.children_detached += len as u64);
-                }
-            }
-        }
-        for id in &self.obsolete {
-            let item = self.nodes.remove(id).unwrap();
-            self.tree.remove(item.taffy).unwrap();
-            self.responsive.remove(id);
-        }
-        self.constrained.retain(|id| self.nodes.contains_key(id));
-    }
-
-    fn detach_changed_children(&mut self) -> bool {
-        let mut changed = false;
-        // Finish every detach before attaching anything: surviving parents
-        // can exchange children or even reverse their ancestor relationship.
-        for item in self.nodes.values() {
-            let id = item.taffy;
-            let old_len = self.tree.child_count(id);
-            if old_len != 0
-                && (old_len != item.children.len()
-                    || item.children.iter().enumerate().any(|(index, &child)| {
-                        self.tree.child_at_index(id, index).unwrap() != child
-                    }))
-            {
-                self.tree.set_children(id, &[]).unwrap();
-                self.profile()
-                    .count(|c| c.children_detached += old_len as u64);
-                changed = true;
-            }
-        }
         changed
     }
 
@@ -411,8 +366,8 @@ impl Painter {
         };
         self.modal = scene.modal;
         if refresh_all {
-            for (index, node) in scene.nodes.iter().enumerate() {
-                self.refresh_node(index, node, &mut pass, true);
+            for index in 0..scene.nodes.len() {
+                self.refresh_node(index, scene, &mut pass, true);
             }
         } else {
             if viewport_changed {
@@ -448,28 +403,28 @@ impl Painter {
         // Only full layout measures natural sizes. Never carry the previous
         // viewport's cap into a new measurement, including after reparenting.
         for id in self.constrained.drain(..) {
-            if let Some(item) = self.nodes.get(&id) {
-                let flex = flex_style(
-                    &scene.nodes[item.index],
-                    &item.style,
-                    zoom,
-                    (id == root).then_some(viewport),
-                    item.stacking,
-                );
-                self.tree.set_style(item.taffy, flex).unwrap();
-                self.shaper.profile.count(|c| c.styles_written += 1);
-            }
+            let slot = self.nodes.slot(&id).unwrap();
+            let item = &mut self.nodes[slot];
+            *Rc::make_mut(&mut item.flex) = flex_style(
+                &scene.nodes[item.index],
+                &item.style,
+                zoom,
+                (id == root).then_some(viewport),
+                item.stacking,
+            );
+            self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
+            self.shaper.profile.count(|c| c.styles_written += 1);
         }
         drop(constraints);
-        self.measure_tree(root, viewport, zoom);
-        if self.constrain_overlays(scale) {
+        self.measure_tree(scene, viewport, zoom);
+        if self.constrain_overlays(scene, scale) {
             self.profile().count(|c| c.anchor_second_passes += 1);
-            self.measure_tree(root, viewport, zoom);
+            self.measure_tree(scene, viewport, zoom);
         }
         let _geometry = self.profile().enter(Stage::Geometry);
         for (index, node) in scene.nodes.iter().enumerate() {
             let item = self.nodes.get_slot_mut(self.order_slots[index], node.id);
-            let layout = self.tree.layout(item.taffy).unwrap();
+            let layout = &item.solver.final_layout;
             item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
             // A dismissal shield follows its anchor's visibility, not its
             // dimensions. Keep it out of the trigger's scrollable overflow.
@@ -515,62 +470,6 @@ impl Painter {
         self.update_geometry();
     }
 
-    fn measure_tree(&mut self, root: NodeId, viewport: Size<f32>, zoom: f32) {
-        #[cfg(test)]
-        {
-            self.layout_runs += 1;
-        }
-        let _solver = self.profile().enter(Stage::Taffy);
-        self.profile().count(|c| c.taffy_solves += 1);
-        let nodes = &mut self.nodes;
-        self.tree
-            .compute_layout_with_measure(
-                nodes[&root].taffy,
-                viewport.map(AvailableSpace::Definite),
-                |input, _, context, style| {
-                    compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| {
-                            let Some(item) = context.and_then(|id| nodes.get_mut(id)) else {
-                                return Size::ZERO;
-                            };
-                            if let Some(label) = &mut item.label {
-                                let _measure = self.shaper.profile.enter(Stage::TextMeasure);
-                                return label.measure(
-                                    known.width,
-                                    available.width,
-                                    item.wrap,
-                                    zoom,
-                                    item.kind == Some(Kind::Input),
-                                    &self.shaper.profile,
-                                );
-                            }
-                            let mut size = item
-                                .asset
-                                .as_ref()
-                                .and_then(|slot| slot.ready())
-                                .map_or(Size::ZERO, |asset| asset.size(zoom, item.style.text.size));
-                            if size.width > 0.0 && size.height > 0.0 {
-                                let aspect = size.width / size.height;
-                                size.width = known
-                                    .width
-                                    .or_else(|| known.height.map(|h| h * aspect))
-                                    .unwrap_or(size.width);
-                                size.height = known
-                                    .height
-                                    .or_else(|| known.width.map(|w| w / aspect))
-                                    .unwrap_or(size.height);
-                            }
-                            size
-                        },
-                    )
-                },
-            )
-            .unwrap();
-    }
-
     fn apply_changes(&mut self, scene: &Scene, pass: &mut LayoutPass, previous: Interaction) {
         let mut indices = std::mem::take(&mut self.invalidated);
         indices.extend(
@@ -585,7 +484,7 @@ impl Painter {
         let mut pending = indices.drain(..).peekable();
         while let Some(index) = pending.next() {
             let node = &scene.nodes[index];
-            if !self.refresh_node(index, node, pass, false) {
+            if !self.refresh_node(index, scene, pass, false) {
                 continue;
             }
             // Preorder ensures any parent state change is applied before a
@@ -598,7 +497,7 @@ impl Painter {
             while at < end {
                 let child = &scene.nodes[at];
                 pending.next_if_eq(&at);
-                if self.refresh_node(at, child, pass, true) {
+                if self.refresh_node(at, scene, pass, true) {
                     at += 1;
                 } else {
                     at = self
@@ -615,10 +514,11 @@ impl Painter {
     fn refresh_node(
         &mut self,
         index: usize,
-        node: &Node,
+        scene: &Scene,
         pass: &mut LayoutPass,
         visited_parent: bool,
     ) -> bool {
+        let node = &scene.nodes[index];
         self.profile().count(|c| c.refresh_visits += 1);
         #[cfg(test)]
         {
@@ -626,7 +526,7 @@ impl Painter {
         }
         let slot = self.order_slots[index];
         let old = self.nodes.get_slot(slot, node.id);
-        let parent = old.parent.map(|id| &self.nodes[&id]);
+        let parent = node.parent.map(|i| &self.nodes[self.order_slots[i]]);
         let parent_style = parent.map(|item| item.style.as_ref());
         let stacking = parent_style.is_some_and(|style| style.stack);
         let (disabled, blocked) = if pass.refresh_sources {
@@ -938,19 +838,14 @@ impl Painter {
                 )
             };
             let flex = match cached_flex {
-                Some(slot) => slot.get_or_insert_with(build).clone(),
-                None => build(),
+                Some(slot) => Rc::clone(slot.get_or_insert_with(|| Rc::new(build()))),
+                None => Rc::new(build()),
             };
-            if is_new || self.tree.style(item.taffy).unwrap() != &flex {
-                self.tree.set_style(item.taffy, flex).unwrap();
+            if !Rc::ptr_eq(&item.flex, &flex) && *item.flex != *flex {
+                item.flex = flex;
                 self.shaper.profile.count(|c| c.styles_written += 1);
                 style_written = true;
             }
-        }
-        // set_style already invalidates this node and its ancestors.
-        if !is_new && intrinsic_changed && !style_written {
-            self.tree.mark_dirty(item.taffy).unwrap();
-            self.shaper.profile.count(|c| c.explicit_dirty_marks += 1);
         }
         pass.layout_changed |= style_written || intrinsic_changed;
         if let Some(scale) = pass.scroll_scale {
@@ -960,6 +855,12 @@ impl Painter {
             item.fit_label(&mut self.shaper, self.viewport.unwrap().1);
         }
         let propagate = item.inherited_changed || stack_changed;
+        if !is_new && (style_written || intrinsic_changed) {
+            self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
+            if !style_written {
+                self.shaper.profile.count(|c| c.explicit_dirty_marks += 1);
+            }
+        }
         if geometry_changed && !pass.layout_changed {
             let _geometry = self.profile().enter(Stage::Geometry);
             pass.geometry_changed = true;
