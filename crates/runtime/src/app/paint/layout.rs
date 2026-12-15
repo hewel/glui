@@ -1,4 +1,7 @@
-use std::ops::{Range, RangeInclusive};
+use std::{
+    ops::{Range, RangeInclusive},
+    rc::Rc,
+};
 
 use glui_bytecode::{Kind, StyleRule};
 use kurbo::{Rect, Vec2};
@@ -64,7 +67,8 @@ struct StyleKey {
 }
 
 struct CachedStyle {
-    resolved: Resolved,
+    resolved: Rc<Resolved>,
+    inherited_key: InheritedKey,
     // Don't allocate grid tracks for paint-only changes.
     flex: Option<FlexStyle>,
 }
@@ -89,20 +93,29 @@ impl StyleCache {
     fn get_or_insert(
         &mut self,
         key: StyleKey,
-        mut compute: impl FnMut() -> Resolved,
-    ) -> (Resolved, Option<&mut Option<FlexStyle>>) {
+        compute: impl FnOnce() -> Resolved,
+    ) -> (Rc<Resolved>, InheritedKey, Option<&mut Option<FlexStyle>>) {
         // Bound retained capacity without disabling hits on large scenes.
         let cached = if self.entries.len() < 512 {
-            self.entries.entry(key).or_insert_with(|| CachedStyle {
-                resolved: compute(),
-                flex: None,
+            self.entries.entry(key).or_insert_with(|| {
+                let (resolved, inherited_key) = compute().shared();
+                CachedStyle {
+                    resolved,
+                    inherited_key,
+                    flex: None,
+                }
             })
         } else if let Some(entry) = self.entries.get_mut(&key) {
             entry
         } else {
-            return (compute(), None);
+            let (resolved, inherited_key) = compute().shared();
+            return (resolved, inherited_key, None);
         };
-        (cached.resolved.clone(), Some(&mut cached.flex))
+        (
+            Rc::clone(&cached.resolved),
+            cached.inherited_key,
+            Some(&mut cached.flex),
+        )
     }
 }
 
@@ -386,21 +399,26 @@ impl Painter {
                 *item.fragment.get_mut() = None;
             }
             item.clips = node.id == root || item.style.overflow != Overflow::Visible;
+            let was_scrollable = item.scroll_enabled;
             item.scroll_enabled = item.style.overflow == Overflow::Scroll
                 || (node.id == root && item.style.overflow != Overflow::Clip);
-            let overflow = if item.scroll_enabled {
+            if item.scroll_enabled {
                 let reversed = layout.scrollable_overflow_rect.is_reversed();
-                Vec2::new(
+                let overflow = Vec2::new(
                     f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
                     f64::from(layout.scroll_height().max(0.0))
                         * if reversed.y { -1.0 } else { 1.0 },
-                )
-            } else {
-                Vec2::ZERO
-            };
-            item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
-            item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
-            item.clamp_scroll();
+                );
+                item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
+                item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
+                if item.scroll != Vec2::ZERO {
+                    item.clamp_scroll();
+                }
+            } else if was_scrollable {
+                item.scroll_min = Vec2::ZERO;
+                item.scroll_max = Vec2::ZERO;
+                item.scroll = Vec2::ZERO;
+            }
             if item.eager_fit() {
                 item.fit_label(&mut self.shaper, scale);
             }
@@ -505,7 +523,7 @@ impl Painter {
         }
         let old = &self.nodes[&node.id];
         let parent = old.parent.map(|id| &self.nodes[&id]);
-        let parent_style = parent.map(|item| &item.style);
+        let parent_style = parent.map(|item| item.style.as_ref());
         let stacking = parent_style.is_some_and(|style| style.stack);
         let (disabled, blocked) = if pass.refresh_sources {
             let disabled = node.attrs.disabled || parent.is_some_and(|item| item.disabled);
@@ -518,7 +536,8 @@ impl Painter {
         } else {
             (old.disabled, old.blocked)
         };
-        let crossed = pass.viewport_changed
+        let crossed = !old.dirty
+            && pass.viewport_changed
             && self
                 .responsive
                 .get(&node.id)
@@ -596,9 +615,9 @@ impl Painter {
             }
             style
         };
-        let (resolved, cached_flex) = if !resolve {
-            (None, None)
-        } else if let Some(parent) = parent_style
+        let (resolved, inherited_key, cached_flex) = if !resolve {
+            (None, old.inherited_key, None)
+        } else if let Some(parent) = parent
             && node.attrs.locale.is_empty()
             && node.attrs.direction.is_empty()
             && node.attrs.font.is_empty()
@@ -608,20 +627,22 @@ impl Painter {
         {
             let key = StyleKey {
                 style: node.style.identity(),
-                inherited: parent.inherited_key(),
+                inherited: parent.inherited_key,
                 states,
                 kind: node.kind as u8,
                 stacking,
             };
-            let (style, flex) = self.styles.get_or_insert(key, compute);
-            (Some(style), flex)
+            let (style, key, flex) = self.styles.get_or_insert(key, compute);
+            (Some(style), key, flex)
         } else {
-            (Some(compute()), None)
+            let (style, key) = compute().shared();
+            (Some(style), key, None)
         };
         let item = self.nodes.get_mut(&node.id).unwrap();
+        let is_new = item.kind.is_none();
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
-        let style_changed = resolved.as_ref().is_some_and(|style| *style != item.style);
+        let style_changed = is_new || (!Rc::ptr_eq(&item.style, style) && **style != *item.style);
         if resolve {
             self.shaper.profile.count(|c| {
                 c.nodes_styled += 1;
@@ -629,9 +650,9 @@ impl Painter {
             });
         }
         // Stacking changes direct children's placement, not their inherited styles.
-        let stack_changed = item.style.stack != style.stack;
-        item.inherited_changed =
-            disabled != item.disabled || (style_changed && !item.style.inherits_like(style));
+        let stack_changed = !is_new && style_changed && item.style.stack != style.stack;
+        item.inherited_changed = !is_new
+            && (disabled != item.disabled || (style_changed && !item.style.inherits_like(style)));
         item.states = states;
         item.state_mask = state_mask;
         let anchored = node.attrs.anchor.is_some();
@@ -651,24 +672,21 @@ impl Painter {
             && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
         pass.geometry_changed |= item.popup != popup;
         item.popup = popup;
-        let needs_flex = parent_changed
+        let needs_flex = is_new
+            || parent_changed
             || pass.scroll_scale.is_some()
             || root_resized
             || item.kind != Some(node.kind)
             || item.stacking != stacking
             || (style_changed && !flex_like(&item.style, style));
-        if item.blocked != blocked
-            || style_changed
-            || pass.scroll_scale.is_some()
-            || item.content_dirty
-        {
-            *item.fragment.get_mut() = None;
-        }
-        let geometry_changed = item.style.shadows != style.shadows
-            || item.style.ring != style.ring
-            || item.style.translate != style.translate
-            || item.style.rotate != style.rotate
-            || item.style.scale != style.scale;
+        let blocked_changed = item.blocked != blocked;
+        let geometry_changed = !is_new
+            && style_changed
+            && (item.style.shadows != style.shadows
+                || item.style.ring != style.ring
+                || item.style.translate != style.translate
+                || item.style.rotate != style.rotate
+                || item.style.scale != style.scale);
         item.disabled = disabled;
         item.blocked = blocked;
         item.interactive =
@@ -693,7 +711,7 @@ impl Painter {
         let metrics_changed = std::mem::take(&mut item.content_dirty)
             || asset_changed
             || pass.scroll_scale.is_some()
-            || item.style.text != style.text
+            || (style_changed && item.style.text != style.text)
             || item.kind != Some(node.kind);
         let mut brushes_changed = false;
         let mut span_metrics_changed = false;
@@ -706,6 +724,9 @@ impl Painter {
                 label.set_spans(&node.attrs.spans, style, &node.text);
         }
         let needs_rebuild = metrics_changed || span_metrics_changed || brushes_changed;
+        if !is_new && (blocked_changed || style_changed || needs_rebuild) {
+            *item.fragment.get_mut() = None;
+        }
         if needs_rebuild {
             let _build = self.shaper.profile.enter(Stage::TextBuild);
             let wrap = wraps(node, style);
@@ -734,7 +755,6 @@ impl Painter {
             };
             item.wrap = wrap;
             item.multiline = node.attrs.mode == "multiline";
-            *item.fragment.get_mut() = None;
             item.kind = Some(node.kind);
             let measured = item.label.is_some() || item.asset.is_some() || asset_changed;
             let is_asset = item
@@ -778,13 +798,14 @@ impl Painter {
                     )
             {
                 self.editor_dirty = true;
-            } else if measured || item.label.is_some() {
+            } else if !is_new && (measured || item.label.is_some()) {
                 self.tree.mark_dirty(item.taffy).unwrap();
                 pass.layout_changed = true;
             }
         }
         if let Some(style) = resolved {
             item.style = style;
+            item.inherited_key = inherited_key;
         }
         if needs_flex {
             let build = || {
@@ -800,7 +821,7 @@ impl Painter {
                 Some(slot) => slot.get_or_insert_with(build).clone(),
                 None => build(),
             };
-            if self.tree.style(item.taffy).unwrap() != &flex {
+            if is_new || self.tree.style(item.taffy).unwrap() != &flex {
                 self.tree.set_style(item.taffy, flex).unwrap();
                 pass.layout_changed = true;
             }
@@ -817,11 +838,8 @@ impl Painter {
             pass.geometry_changed = true;
             let mut next = Some(node.id);
             while let Some(id) = next {
-                if !self.refresh_bounds(id) {
-                    break;
-                }
-                next = self.nodes[&id]
-                    .parent
+                next = self
+                    .refresh_bounds(id)
                     .filter(|parent| !self.nodes[parent].clips);
             }
         }

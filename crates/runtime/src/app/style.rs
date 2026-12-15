@@ -427,6 +427,11 @@ pub(super) struct InheritedKey {
 }
 
 impl Resolved {
+    pub(super) fn shared(self) -> (Rc<Self>, InheritedKey) {
+        let key = self.inherited_key();
+        (Rc::new(self), key)
+    }
+
     // Inspector output is also a JSON input to the Gleam debugger. Do not
     // serialize a copy of the inherited palette or font internals per node.
     pub(super) fn describe(&self) -> String {
@@ -514,7 +519,7 @@ impl Resolved {
         self.surface.unwrap_or(Color::WHITE)
     }
 
-    pub(super) fn inherited_key(&self) -> InheritedKey {
+    fn inherited_key(&self) -> InheritedKey {
         let bits = |color: Color| color.components.map(f32::to_bits);
         InheritedKey {
             overrides: self

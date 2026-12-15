@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    hash::{BuildHasher, Hash, Hasher, RandomState},
+    hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
 };
@@ -117,7 +117,6 @@ const LABEL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct LabelCache {
-    text_hash: RandomState,
     entries: super::FastMap<u64, Rc<CachedLabel>>,
     fifo: VecDeque<u64>,
     bytes: usize,
@@ -228,9 +227,9 @@ impl Shaper {
         // Hash only for indexing. Always compare every input on a hit;
         // a collision simply bypasses insertion rather than aliasing styles.
         let text = style.text;
-        let mut hash = self.labels.text_hash.build_hasher();
+        let mut hash = crate::app::IdHasher::default();
+        value.as_bytes().hash(&mut hash);
         (
-            value,
             text.font,
             text.size.to_bits(),
             text.weight.to_bits(),
@@ -439,15 +438,12 @@ fn measured_size(layout: &Layout<Option<Color>>) -> Size<f32> {
     }
 }
 
+#[derive(Default)]
 enum TextLayout {
+    #[default]
+    Empty,
     Shared(Rc<CachedLabel>),
     Owned(Layout<Option<Color>>),
-}
-
-impl Default for TextLayout {
-    fn default() -> Self {
-        Self::Owned(Layout::default())
-    }
 }
 
 pub(super) enum LabelSource {
@@ -483,14 +479,21 @@ pub(super) struct TextBlock {
 impl TextBlock {
     pub(super) fn layout(&self) -> &Layout<Option<Color>> {
         match &self.layout {
+            TextLayout::Empty => {
+                static EMPTY: std::sync::LazyLock<Layout<Option<Color>>> =
+                    std::sync::LazyLock::new(Layout::default);
+                &EMPTY
+            }
             TextLayout::Shared(label) => &label.layout,
             TextLayout::Owned(layout) => layout,
         }
     }
 
     fn layout_mut(&mut self) -> &mut Layout<Option<Color>> {
-        if let TextLayout::Shared(label) = &self.layout {
-            self.layout = TextLayout::Owned(label.layout.clone());
+        match &self.layout {
+            TextLayout::Empty => self.layout = TextLayout::Owned(Layout::default()),
+            TextLayout::Shared(label) => self.layout = TextLayout::Owned(label.layout.clone()),
+            TextLayout::Owned(_) => {}
         }
         let TextLayout::Owned(layout) = &mut self.layout else {
             unreachable!()
@@ -500,6 +503,9 @@ impl TextBlock {
 
     /// Update in place, reporting changes to metrics and brushes separately.
     pub fn set_spans(&mut self, encoded: &str, style: &Resolved, text: &str) -> (bool, bool) {
+        if encoded.is_empty() && self.spans.is_empty() {
+            return (false, false);
+        }
         let mut count = 0;
         let mut metrics = false;
         let mut brushes = false;
@@ -584,8 +590,8 @@ impl TextBlock {
             self.broken = true;
         } else {
             // Rebuilding replaces the glyphs; never detach by cloning stale data.
-            if matches!(self.layout, TextLayout::Shared(_)) {
-                self.layout = TextLayout::default();
+            if !matches!(self.layout, TextLayout::Owned(_)) {
+                self.layout = TextLayout::Owned(Layout::default());
             }
             let TextLayout::Owned(layout) = &mut self.layout else {
                 unreachable!()
@@ -796,6 +802,7 @@ impl TextBlock {
             self.use_ellipsis = self.max > width || self.layout().len() > 1;
             if self.use_ellipsis {
                 let value = match &self.layout {
+                    TextLayout::Empty => unreachable!("truncation requires a rebuilt label"),
                     TextLayout::Shared(label) => &*label.value,
                     TextLayout::Owned(_) => self.truncate_value.as_deref().unwrap(),
                 };
@@ -981,6 +988,15 @@ pub(super) fn draw_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_layout_is_lazy_until_mutated() {
+        let mut label = TextBlock::default();
+        assert_eq!(label.layout().height(), 0.);
+        assert!(matches!(label.layout, TextLayout::Empty));
+        label.layout_mut();
+        assert!(matches!(label.layout, TextLayout::Owned(_)));
+    }
 
     #[test]
     fn rich_ranges_validate_utf8_coverage_count_and_bytes() {

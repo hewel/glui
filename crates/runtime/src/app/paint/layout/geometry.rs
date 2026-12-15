@@ -46,7 +46,9 @@ impl Painter {
 
     // Child bounds already include their local transforms. A clipping
     // container bounds its descendants regardless of their scroll offset.
-    pub(super) fn refresh_bounds(&mut self, id: NodeId) -> bool {
+    // Cell lets us update both cached bounds through the same lookup while
+    // reading children from the map. Only changed bounds propagate upward.
+    pub(super) fn refresh_bounds(&self, id: NodeId) -> Option<NodeId> {
         let scale = self.viewport.unwrap().1;
         let item = &self.nodes[&id];
         let paint_bounds = item.local_paint_bounds(scale);
@@ -56,19 +58,18 @@ impl Painter {
             while child < item.subtree_end {
                 let next = &self.nodes[&self.order[child]];
                 if next.anchor_attr.is_none() {
-                    bounds = bounds.union(next.subtree_bounds);
+                    bounds = bounds.union(next.subtree_bounds.get());
                 }
                 child = next.subtree_end;
             }
         }
         let bounds = item.local_transform(scale).transform_rect_bbox(bounds);
-        let item = self.nodes.get_mut(&id).unwrap();
-        item.paint_bounds = paint_bounds;
-        if bounds == item.subtree_bounds {
-            return false;
+        item.paint_bounds.set(paint_bounds);
+        if bounds == item.subtree_bounds.get() {
+            return None;
         }
-        item.subtree_bounds = bounds;
-        true
+        item.subtree_bounds.set(bounds);
+        item.parent
     }
 
     // Offscreen rows do not maintain world geometry on every wheel event.
@@ -165,7 +166,7 @@ impl Painter {
             };
             if !positive(clip)
                 || !positive(
-                    base.transform_rect_bbox(current.subtree_bounds)
+                    base.transform_rect_bbox(current.subtree_bounds.get())
                         .intersect(clip),
                 )
             {

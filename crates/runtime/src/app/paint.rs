@@ -1,4 +1,8 @@
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
 
 use anyrender::{AntiAliasing, Scene as PaintFragment};
 use kurbo::{Affine, Rect, Vec2};
@@ -7,7 +11,7 @@ use peniko::Color;
 use taffy::prelude::{NodeId as TaffyId, TaffyTree};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::style::Resolved;
+use super::style::{InheritedKey, Resolved};
 use super::{FastMap, Kind, Node, NodeId, Scene};
 
 mod assets;
@@ -41,9 +45,9 @@ struct PaintedNode {
     rect: Rect,
     location: Vec2,
     // Conservative subtree bounds in the parent's unscrolled coordinates.
-    subtree_bounds: Rect,
+    subtree_bounds: Cell<Rect>,
     // Local ink, never used for pointer or scroll geometry.
-    paint_bounds: Rect,
+    paint_bounds: Cell<Rect>,
     transform: Affine,
     inverse: Affine,
     visual_rect: Rect,
@@ -54,7 +58,8 @@ struct PaintedNode {
     scroll: Vec2,
     scroll_min: Vec2,
     scroll_max: Vec2,
-    style: Resolved,
+    style: Rc<Resolved>,
+    inherited_key: InheritedKey,
     stacking: bool,
     popup: bool,
     anchor_attr: Option<Box<(super::events::Anchor, super::events::Placement)>>,
@@ -79,6 +84,10 @@ struct PaintedNode {
 
 impl PaintedNode {
     fn new(taffy: TaffyId) -> Self {
+        thread_local! {
+            static DEFAULT_STYLE: (Rc<Resolved>, InheritedKey) = Resolved::default().shared();
+        }
+        let (style, inherited_key) = DEFAULT_STYLE.with(Clone::clone);
         Self {
             taffy,
             children: Vec::new(),
@@ -90,8 +99,8 @@ impl PaintedNode {
             kind: None,
             rect: Rect::ZERO,
             location: Vec2::ZERO,
-            subtree_bounds: Rect::ZERO,
-            paint_bounds: Rect::ZERO,
+            subtree_bounds: Cell::new(Rect::ZERO),
+            paint_bounds: Cell::new(Rect::ZERO),
             transform: Affine::IDENTITY,
             inverse: Affine::IDENTITY,
             visual_rect: Rect::ZERO,
@@ -102,7 +111,8 @@ impl PaintedNode {
             scroll: Vec2::ZERO,
             scroll_min: Vec2::ZERO,
             scroll_max: Vec2::ZERO,
-            style: Resolved::default(),
+            style,
+            inherited_key,
             stacking: false,
             popup: false,
             anchor_attr: None,

@@ -100,10 +100,10 @@ impl Painter {
                     None,
                 );
             }
-            let ink = if item.paint_bounds == item.rect {
+            let ink = if item.paint_bounds.get() == item.rect {
                 item.visual_rect
             } else {
-                item.transform.transform_rect_bbox(item.paint_bounds)
+                item.transform.transform_rect_bbox(item.paint_bounds.get())
             };
             if positive(item.clip.intersect(ink)) {
                 self.paint_layer(node, item, target, scale, item.transform);
@@ -203,7 +203,7 @@ impl Painter {
             if child.anchor_attr.is_none()
                 && Some(index) != self.modal
                 && positive(
-                    base.transform_rect_bbox(child.subtree_bounds)
+                    base.transform_rect_bbox(child.subtree_bounds.get())
                         .intersect(self.bounds),
                 )
             {

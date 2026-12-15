@@ -54,6 +54,26 @@ fn pixels(painter: &mut Painter, scene: &Scene) -> Vec<u8> {
 }
 
 #[test]
+fn siblings_share_the_same_resolved_style() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(2, Kind::Text, Some(0), &[("text_size", 21)]),
+            node(3, Kind::Text, Some(0), &[("text_size", 21)]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (300, 160), 1.);
+    assert_eq!(painter.nodes[&2].style.text.size, 21.);
+    assert!(Rc::ptr_eq(
+        &painter.nodes[&2].style,
+        &painter.nodes[&3].style
+    ));
+}
+
+#[test]
 fn profile_separates_cached_rebuild_and_refit_from_solver_and_teardown() {
     use crate::app::{FrameProfile, Stage::*};
 
@@ -604,19 +624,19 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
     let mut painter = Painter::default();
     painter.prepare(&scene, (100, 60), 1.);
     assert_eq!(
-        painter.nodes[&2].paint_bounds,
+        painter.nodes[&2].paint_bounds.get(),
         Rect::new(-10., -8., 26., 28.)
     );
     assert!(!painter.visible.contains(&2));
     painter.set_focus(Some(2));
     painter.prepare(&scene, (100, 60), 1.);
     assert!(painter.visible.contains(&2));
-    assert_eq!(painter.nodes[&2].paint_bounds.x0, -22.);
+    assert_eq!(painter.nodes[&2].paint_bounds.get().x0, -22.);
     assert_eq!(painter.hit(99., 20.), None);
     painter.set_focus(None);
     painter.set_pressed(&scene, Some(2));
     painter.prepare(&scene, (100, 60), 1.);
-    assert_eq!(painter.nodes[&2].paint_bounds.x0, -27.);
+    assert_eq!(painter.nodes[&2].paint_bounds.get().x0, -27.);
     assert_eq!(painter.layout_runs, 1);
     assert!(painter.visible.contains(&2));
 }
