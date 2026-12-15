@@ -14,6 +14,7 @@ use glui_bytecode::{
 use glui_vm::{ExecutionPlan, Step, Value, Vm};
 
 mod access;
+mod branch;
 mod budget;
 mod canvas;
 #[cfg(test)]
@@ -41,51 +42,41 @@ mod trace;
 mod transaction;
 mod window;
 
-fn verify_runtime_support(template: &Template, program: &Program) -> Result<()> {
-    ensure!(
-        template.subs.len() == 1
-            && template.subs[0].params == 0
-            && program.slots.iter().all(|slot| slot.owner == 0
-                && slot
-                    .inputs
-                    .iter()
-                    .all(|input| matches!(input, SlotInput::Derived(_)))),
-        "unsupported scoped UI template"
-    );
-    for (index, site) in template.subs[0].sites.iter().enumerate() {
-        match &site.content {
-            Content::Element {
-                kind, click, input, ..
-            } => compose::element_slots(
-                *kind,
-                site.parent.is_some(),
-                click.is_some(),
-                input.is_some(),
-                index,
-            )?,
-            Content::Fragment { .. } => {
-                ensure!(site.modifiers.is_empty(), "unsupported fragment modifiers")
-            }
-            Content::Branch { .. } | Content::Keyed { .. } => {
-                anyhow::bail!("unsupported scoped UI template")
+fn verify_runtime_support(template: &Template) -> Result<()> {
+    let mut inherited = vec![false; template.subs.len()];
+    for (sub, scope) in template.subs.iter().enumerate() {
+        for (index, site) in scope.sites.iter().enumerate() {
+            let has_parent = inherited[sub] || site.parent.is_some();
+            match &site.content {
+                Content::Element {
+                    kind, click, input, ..
+                } => compose::element_slots(
+                    *kind,
+                    has_parent,
+                    click.is_some(),
+                    input.is_some(),
+                    index,
+                )?,
+                Content::Fragment { .. } => {
+                    ensure!(site.modifiers.is_empty(), "unsupported fragment modifiers")
+                }
+                Content::Branch {
+                    shape: FragmentShape::Node,
+                    arms,
+                    ..
+                } => {
+                    ensure!(site.modifiers.is_empty(), "unsupported branch modifiers");
+                    for &arm in arms {
+                        inherited[arm] = has_parent;
+                    }
+                }
+                Content::Branch { .. } | Content::Keyed { .. } => {
+                    anyhow::bail!("unsupported scoped UI template")
+                }
             }
         }
     }
     Ok(())
-}
-
-fn root_slot(step: &Step) -> usize {
-    match *step {
-        Step::Evaluate(slot) => slot,
-        Step::Select { .. } | Step::DeferRows { .. } => unreachable!("unsupported scoped UI"),
-    }
-}
-
-fn root_input(input: &SlotInput) -> usize {
-    match *input {
-        SlotInput::Derived(slot) => slot,
-        SlotInput::Param { .. } => unreachable!("unsupported scoped UI"),
-    }
 }
 
 use access::preferences::SystemPreferences;
@@ -260,17 +251,31 @@ struct Dependencies {
     dirty_mask: Vec<bool>,
     pending_slots: std::ops::Range<usize>,
     candidates: Vec<Option<Value>>,
-    derived_slots: Vec<usize>,
+    derived_slots: Vec<(usize, usize)>,
+    param_consumers: Vec<Vec<Vec<usize>>>,
+    sub_slot_ranges: Vec<std::ops::Range<usize>>,
+    staged: branch::Staged,
     #[cfg(test)]
     derived_limit: Option<usize>,
 }
 
 impl Dependencies {
-    fn new(program: &Program) -> Self {
-        let mut deps = Self::default();
+    fn new(program: &Program, template: &Template) -> Self {
+        let n = template.subs.len();
+        let mut deps = Self {
+            param_consumers: template
+                .subs
+                .iter()
+                .map(|s| vec![Vec::new(); s.params.into()])
+                .collect(),
+            sub_slot_ranges: vec![0..0; n],
+            staged: branch::Staged::new(n),
+            ..Default::default()
+        };
+        deps.staged.bindings.resize(program.slots.len(), None);
         for (index, slot) in program.slots.iter().enumerate() {
             if slot.kind == SlotKind::Derived {
-                deps.derived_slots.push(index);
+                deps.derived_slots.push((index, slot.owner));
             }
             if let Some(fields) = &slot.reads {
                 for &field in fields {
@@ -280,16 +285,37 @@ impl Dependencies {
                 deps.whole.push(index);
             }
         }
-        if !deps.derived_slots.is_empty() {
+        if n > 1 || !deps.derived_slots.is_empty() {
             let len = program.slots.len();
             deps.consumers.resize_with(len, Vec::new);
             deps.dirty_mask.resize(len, false);
             deps.candidates.resize(len, None);
             deps.dirty.reserve(len);
             for (index, slot) in program.slots.iter().enumerate() {
+                let range = &mut deps.sub_slot_ranges[slot.owner];
+                if range.end == 0 {
+                    range.start = index;
+                }
+                range.end = index + 1;
                 for input in &slot.inputs {
-                    if let SlotInput::Derived(dep) = *input {
-                        deps.consumers[dep].push(index);
+                    match *input {
+                        SlotInput::Derived(dep) => deps.consumers[dep].push(index),
+                        SlotInput::Param {
+                            owner,
+                            index: param,
+                        } => deps.param_consumers[owner][usize::from(param)].push(index),
+                    }
+                }
+            }
+            // Every nonempty child interval immediately follows its selector.
+            for (sub, scope) in template.subs.iter().enumerate().rev() {
+                for site in &scope.sites {
+                    if let Content::Branch { arms, .. } = &site.content {
+                        for &arm in arms {
+                            deps.sub_slot_ranges[sub].end = deps.sub_slot_ranges[sub]
+                                .end
+                                .max(deps.sub_slot_ranges[arm].end);
+                        }
                     }
                 }
             }
@@ -297,11 +323,18 @@ impl Dependencies {
         deps
     }
 
-    fn derived<'a>(&'a self, scene: &'a Scene, slot: usize) -> &'a Value {
-        self.candidates[slot]
-            .as_ref()
-            .or(scene.derived[slot].as_ref())
-            .expect("verified derived input")
+    fn input<'a>(&'a self, scene: &'a Scene, input: &SlotInput) -> &'a Value {
+        match *input {
+            SlotInput::Derived(slot) => self.candidates[slot]
+                .as_ref()
+                .unwrap_or_else(|| scene.derived[slot].as_ref().expect("active derived input")),
+            SlotInput::Param { owner, index } => {
+                &self.staged.scopes[owner]
+                    .as_ref()
+                    .unwrap_or_else(|| scene.scope(owner))
+                    .params[usize::from(index)]
+            }
+        }
     }
 
     fn check_retained(&self, scene: &Scene) -> Result<()> {
@@ -311,12 +344,15 @@ impl Dependencies {
         let values = self
             .derived_slots
             .iter()
-            .filter_map(|&i| self.candidates[i].as_ref().or(scene.derived[i].as_ref()))
+            .filter(|&&(_, sub)| !self.staged.outgoing[sub])
+            .filter_map(|&(i, _)| self.candidates[i].as_ref().or(scene.derived[i].as_ref()))
             .chain(
                 scene
                     .scopes
                     .iter()
-                    .flatten()
+                    .enumerate()
+                    .filter(|(sub, _)| !self.staged.outgoing[*sub])
+                    .filter_map(|(sub, scope)| self.staged.scopes[sub].as_ref().or(scope.as_ref()))
                     .flat_map(|scope| &scope.params),
             );
         Value::retained_bytes_many(values, limit, MAX_DERIVED_VISITS)
@@ -341,23 +377,6 @@ impl Dependencies {
         if let Err(index) = self.volatile.binary_search(&slot) {
             self.volatile.insert(index, slot);
         }
-    }
-
-    fn next_dirty(&mut self, block: &[Step]) -> Option<usize> {
-        // Runtime support currently guarantees one root step per slot, so
-        // sparse schedules can seek directly to the next pending step.
-        if self.dirty_mask.is_empty() {
-            return self
-                .pending_slots
-                .next()
-                .map(|i| root_slot(&block[self.dirty[i]]));
-        }
-        let slot = self.pending_slots.by_ref().find_map(|i| {
-            let slot = root_slot(&block[i]);
-            std::mem::take(&mut self.dirty_mask[slot]).then_some(slot)
-        })?;
-        self.dirty.push(slot);
-        Some(slot)
     }
 
     fn schedule(
@@ -421,6 +440,7 @@ enum Target {
     // Dense dynamic modifier index; static attributes consume no storage.
     Modifier { site: SiteRef, index: usize },
     Fragment(SiteRef, FragmentShape),
+    Select(SiteRef),
 }
 
 impl Target {
@@ -451,7 +471,8 @@ impl Target {
                     Content::Fragment { slot, shape } => {
                         targets[slot] = Self::Fragment(site, shape)
                     }
-                    Content::Branch { .. } | Content::Keyed { .. } => {
+                    Content::Branch { selector, .. } => targets[selector] = Self::Select(site),
+                    Content::Keyed { .. } => {
                         unreachable!("unsupported scoped UI")
                     }
                 }
@@ -480,7 +501,7 @@ impl Target {
     }
 
     fn structural(self) -> bool {
-        matches!(self, Self::Fragment(..))
+        matches!(self, Self::Fragment(..) | Self::Select(_))
     }
 
     fn site(self) -> SiteRef {
@@ -490,6 +511,7 @@ impl Target {
             | Self::Click(site)
             | Self::Input(site)
             | Self::Modifier { site, .. }
+            | Self::Select(site)
             | Self::Fragment(site, _) => site,
         }
     }
@@ -516,6 +538,7 @@ enum Change {
     Input(SiteRef, Value),
     Element(SiteRef, Box<Node>),
     Fragment(SiteRef, Fragment),
+    Branch(SiteRef, usize, Fragment),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -673,8 +696,8 @@ impl App {
         effects.set_permissions(&package.permissions);
         let mut vm = Vm::new(package.program)?;
         let plan = vm.verify_execution_plan(&package.template)?;
-        verify_runtime_support(&package.template, vm.program())?;
-        let deps = Dependencies::new(vm.program());
+        verify_runtime_support(&package.template)?;
+        let deps = Dependencies::new(vm.program(), &package.template);
         let targets = Target::compile(&package.template, vm.program());
         let layout = CompiledScope::compile(&package.template);
         vm.begin();
@@ -846,27 +869,17 @@ impl App {
     }
 
     fn mount(&mut self, template: &Template, model: Value, mode: Mount) -> Result<()> {
+        self.transaction(|app| app.mount_inner(template, model, mode))
+    }
+
+    fn mount_inner(&mut self, template: &Template, model: Value, mode: Mount) -> Result<()> {
         let mut scene = Scene::default();
         scene.derived.resize(self.deps.candidates.len(), None);
-        let count = self.vm.program().slots.len();
-        let mut values = vec![None; count];
-        for slot in self.plan.blocks[0].iter().map(root_slot) {
-            let _eval = self.painter.profile().enter(Stage::SlotEval);
-            let value = self
-                .vm
-                .call_slot(slot, &model, |input| {
-                    scene.derived[root_input(input)].as_ref().unwrap()
-                })
-                .with_context(|| format!("mounting slot {slot}"))?;
-            if self.vm.slot_used_random() {
-                self.deps.observe_random(slot);
-            }
-            if self.vm.program().slots[slot].kind == SlotKind::Derived {
-                scene.derived[slot] = Some(value);
-            } else {
-                values[slot] = Some(value);
-            }
-        }
+        scene.scopes.resize_with(self.layout.len(), || None);
+        self.deps.dirty.clear();
+        self.deps.staged.activate(0, Vec::new());
+        let profile = self.painter.profile().clone();
+        self.evaluate_block(0, true, &model, &profile, &mut ())?;
         let subscriptions = match mode {
             Mount::Startup(_) => self.evaluate_subscriptions(&model)?,
             Mount::Replay => None,
@@ -874,56 +887,22 @@ impl App {
 
         let mut next_id = self.next_id;
         let mut budget = budget::Budget::new(0, 0)?;
-        let mut root = ScopeState::default();
-        root.offsets.reserve(template.subs[0].sites.len() + 1);
-        for (i, spec) in template.subs[0].sites.iter().enumerate() {
-            let site = SiteRef::root(i);
-            let start = scene.nodes.len();
-            let parent = spec.parent.map(|p| root.offsets[p]);
-            root.offsets.push(start);
-            match &spec.content {
-                Content::Element { .. } => {
-                    let mut cache = Vec::new();
-                    let content = compose::element(template, site, None, &mut budget, |slot| {
-                        let value = values[slot].as_ref().context("missing UI binding")?;
-                        if matches!(self.targets[slot], Target::Modifier { .. }) {
-                            cache.push(value.clone());
-                        }
-                        Ok(Some(value))
-                    })?;
-                    if !cache.is_empty() {
-                        scene.modifiers.insert(site, cache);
-                    }
-                    scene
-                        .nodes
-                        .push(content.node(next_id, Identity::Root, parent));
-                    next_id += 1;
-                }
-                Content::Fragment { slot, shape } => {
-                    let value = values[*slot].as_ref().context("missing UI binding")?;
-                    let tree = Fragment::plan(
-                        &mut self.vm,
-                        &mut next_id,
-                        &scene.nodes,
-                        start..start,
-                        parent,
-                        *shape,
-                        value,
-                        &mut budget,
-                    )?;
-                    values[*slot] = None;
-                    tree.mount(&mut scene.nodes);
-                }
-                Content::Branch { .. } | Content::Keyed { .. } => unreachable!(),
-            }
-        }
+        let tree = Fragment::activate(
+            &mut self.vm,
+            &mut next_id,
+            &[],
+            0..0,
+            None,
+            &mut budget,
+            template,
+            &self.targets,
+            &mut self.deps.staged,
+            0,
+        )?;
+        tree.mount(&mut scene.nodes);
         scene.bytes = budget.bytes();
-        root.offsets.push(scene.nodes.len());
-        scene.scopes.resize_with(self.layout.len(), || None);
-        scene.scopes[0] = Some(root);
         scene.reindex();
-        if !scene.derived.is_empty() || scene.scopes.iter().flatten().any(|s| !s.params.is_empty())
-        {
+        if !self.deps.derived_slots.is_empty() || self.layout.len() > 1 {
             self.deps.check_retained(&scene)?;
         }
         let work = match mode {
@@ -933,6 +912,7 @@ impl App {
             Mount::Replay => None,
         };
 
+        self.deps.install(&mut scene);
         self.publish_mount(model, scene, next_id, work);
         Ok(())
     }
@@ -1004,6 +984,7 @@ impl App {
             self.deps.dirty_mask.fill(false);
             self.deps.candidates.fill(None);
             self.deps.dirty.clear();
+            self.deps.staged.reset();
             if let Some(before) = before {
                 self.painter.profile().count(|counts| *counts = before);
             }
@@ -1052,56 +1033,12 @@ impl App {
             .schedule(&mut self.vm, &self.model, next, observer)?;
         let mut profile = self.painter.profile().clone();
         let before = observer.turn().map(|_| profile.snapshot_or_enable());
-        // Verified edges point forward. A single source-order pass therefore
-        // sees all causes of a slot before executing it, including direct reads.
-        let mut derived_changed = false;
-        let deps = &mut self.deps;
-        while let Some(slot) = deps.next_dirty(&self.plan.blocks[0]) {
-            let derived = matches!(self.targets[slot], Target::Derived);
-            if let Some(turn) = observer.turn() {
-                turn.scheduled_slots.push(slot);
-                if derived {
-                    turn.scheduled_derived.push(slot);
-                }
-                turn.executed_slots.push(slot);
+        if !self.deps.pending_slots.is_empty() {
+            self.evaluate_block(0, false, next, &profile, observer)?;
+            if !self.deps.dirty_mask.is_empty() {
+                // Includes dirty slots skipped in inactive and outgoing arms.
+                self.deps.dirty_mask[self.deps.pending_slots.clone()].fill(false);
             }
-            let value = {
-                let _eval = profile.enter(Stage::SlotEval);
-                self.vm
-                    .call_slot(slot, next, |input| {
-                        deps.derived(&self.scene, root_input(input))
-                    })
-                    .with_context(|| format!("refreshing slot {slot}"))?
-            };
-            if self.vm.slot_used_random() {
-                deps.observe_random(slot);
-            }
-            if !derived {
-                self.evaluated.push((slot, value));
-                continue;
-            }
-            let old = self.scene.derived[slot].as_ref().unwrap();
-            match self.vm.same_bounded(old, &value, REUSE_WORK) {
-                Some(true) => {
-                    if let Some(turn) = observer.turn() {
-                        turn.derived_equal_cutoffs += 1;
-                    }
-                    continue;
-                }
-                None => {
-                    if let Some(turn) = observer.turn() {
-                        turn.derived_comparison_unknown += 1;
-                    }
-                }
-                Some(false) => (),
-            }
-            deps.candidates[slot] = Some(value);
-            derived_changed = true;
-            Dependencies::enqueue(
-                &mut deps.dirty_mask,
-                &mut deps.pending_slots,
-                &deps.consumers[slot],
-            );
         }
         let subscriptions = if live {
             self.evaluate_subscriptions(next)?
@@ -1109,7 +1046,7 @@ impl App {
             None
         };
         let plan = self.materialize(&profile)?;
-        if derived_changed {
+        if self.deps.staged.retained_changed {
             self.deps.check_retained(&self.scene)?;
         }
         if let Some(before) = before {
@@ -1139,8 +1076,13 @@ impl App {
             let site = targets[group[0].0].site();
             if let Some(cache) = self.scene.modifiers.get(&site) {
                 let old = &self.scene.nodes[self.scene.start(site)];
-                let content =
-                    compose::element(&self.template, site, Some(old), &mut budget, |slot| {
+                let content = compose::element(
+                    &self.template,
+                    site,
+                    old.parent.is_some(),
+                    Some(old),
+                    &mut budget,
+                    |slot| {
                         if let Ok(i) = group.binary_search_by_key(&slot, |v| v.0) {
                             return Ok(Some(&group[i].1));
                         }
@@ -1149,14 +1091,17 @@ impl App {
                             Target::Input(_) => old.input.as_ref(),
                             Target::Click(_) => old.click.as_ref(),
                             Target::Modifier { index, .. } => Some(&cache[index]),
-                            Target::Fragment(..) | Target::Derived => unreachable!(),
+                            Target::Fragment(..) | Target::Select(_) | Target::Derived => {
+                                unreachable!()
+                            }
                         })
-                    })?;
+                    },
+                )?;
                 ensure!(
                     old.attrs.id == content.attrs.id,
                     "dynamic element id requires a fragment"
                 );
-                let node = content.node(old.id, Identity::Root, old.parent);
+                let node = content.node(old.id, old.identity.clone(), old.parent);
                 self.pending.push(Change::Element(site, Box::new(node)));
                 continue;
             }
@@ -1176,11 +1121,44 @@ impl App {
                         compose::validate_input(Some(value))?;
                         Change::Input(site, value.clone())
                     }
+                    Target::Select(site) => {
+                        let _fragment = budget.profile.enter(Stage::Fragment);
+                        let old = self.scene.structural_span(&self.layout, site);
+                        let parent = self.scene.nodes[old.start].parent;
+                        let Content::Branch { arms, .. } =
+                            &self.template.subs[site.sub].sites[site.site].content
+                        else {
+                            unreachable!()
+                        };
+                        let Value::Variant(result) = value else {
+                            unreachable!()
+                        };
+                        let arm = arms[usize::from(result.tag)];
+                        let tree = Fragment::activate(
+                            &mut self.vm,
+                            &mut next_id,
+                            &self.scene.nodes,
+                            old,
+                            parent,
+                            &mut budget,
+                            &self.template,
+                            targets,
+                            &mut self.deps.staged,
+                            arm,
+                        )?;
+                        Change::Branch(site, arm, tree)
+                    }
                     Target::Fragment(site, shape) => {
                         let _fragment = budget.profile.enter(Stage::Fragment);
-                        let parent = self.template.subs[site.sub].sites[site.site]
-                            .parent
-                            .map(|p| self.scene.scope(site.sub).offsets[p]);
+                        let parent = match shape {
+                            FragmentShape::Node => self.scene.nodes[self.scene.start(site)].parent,
+                            FragmentShape::Children => {
+                                let p = self.template.subs[site.sub].sites[site.site]
+                                    .parent
+                                    .unwrap();
+                                Some(self.scene.scope(site.sub).offsets[p])
+                            }
+                        };
                         let fragment = Fragment::plan(
                             &mut self.vm,
                             &mut next_id,
@@ -1208,13 +1186,7 @@ impl App {
         self.model = next;
         self.next_id = plan.next_id;
         self.scene.bytes = plan.bytes;
-        if !self.scene.derived.is_empty() {
-            for &slot in &self.deps.dirty {
-                if let Some(value) = self.deps.candidates[slot].take() {
-                    self.scene.derived[slot] = Some(value);
-                }
-            }
-        }
+        self.deps.install(&mut self.scene);
         for (slot, value) in self.evaluated.drain(..) {
             if let Target::Modifier { site, index } = self.targets[slot] {
                 self.scene.modifiers.get_mut(&site).unwrap()[index] = value;
@@ -1258,6 +1230,15 @@ impl App {
                         self.painter.mark_changed(node.id, content);
                     }
                     *node = *candidate;
+                }
+                Change::Branch(site, arm, tree) => {
+                    self.scene.scopes[site.sub]
+                        .as_mut()
+                        .unwrap()
+                        .selected
+                        .insert(site.site, arm);
+                    tree.commit(site, &self.layout, &mut self.scene, &mut self.painter);
+                    structural = true;
                 }
                 Change::Fragment(site, tree) => {
                     structural |=

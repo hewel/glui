@@ -16,6 +16,8 @@ pub(super) struct Turn {
     pub scheduled_slots: Vec<usize>,
     pub executed_slots: Vec<usize>,
     pub scheduled_derived: Vec<usize>,
+    pub selectors_evaluated: Vec<usize>,
+    pub branch_switches: usize,
     pub derived_equal_cutoffs: usize,
     pub derived_comparison_unknown: usize,
     changed_targets: Vec<String>,
@@ -96,6 +98,7 @@ impl Turn {
                         .any(|(a, b)| binding_changed(vm, Some(&a.callback), Some(&b.callback)));
                 ("Element", i, changed)
             }
+            Change::Branch(i, ..) => ("Branch", i, true),
             Change::Fragment(i, tree) => {
                 self.fragment_nodes += tree.placed.len();
                 ("Fragment", i, tree.changed(*i, scene, vm))

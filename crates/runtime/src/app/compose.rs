@@ -95,6 +95,7 @@ pub(super) fn element_slots(
 pub(super) fn element<'a>(
     template: &Template,
     site: SiteRef,
+    has_parent: bool,
     old: Option<&Node>,
     budget: &mut Budget,
     mut bind: impl FnMut(usize) -> Result<Option<&'a Value>>,
@@ -175,7 +176,7 @@ pub(super) fn element<'a>(
     }
     composer.finish(
         *kind,
-        spec.parent.is_some(),
+        has_parent,
         Body::Element {
             text,
             placeholder,

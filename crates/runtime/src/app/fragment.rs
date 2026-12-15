@@ -1,6 +1,6 @@
 use std::{collections::HashSet, ops::Range};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{
     FragmentShape, Kind,
     abi::{UI_DEPTH_LIMIT, ViewTag},
@@ -8,7 +8,8 @@ use glui_bytecode::{
 use glui_vm::{Value, Vm};
 
 use super::{
-    CompiledScope, Identity, Node, NodeId, Scene, SiteRef,
+    CompiledScope, Identity, Node, NodeId, Scene, SiteRef, Target, Template,
+    branch::Staged,
     budget::{Budget, retained_bytes},
     compose,
     matcher::Matcher,
@@ -81,6 +82,38 @@ struct Reconciler<'a> {
 }
 
 impl Fragment {
+    pub(super) fn activate(
+        vm: &mut Vm,
+        next_id: &mut NodeId,
+        nodes: &[Node],
+        old: Range<usize>,
+        parent: Option<usize>,
+        budget: &mut Budget,
+        template: &Template,
+        targets: &[Target],
+        staged: &mut Staged,
+        sub: usize,
+    ) -> Result<Self> {
+        let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
+        let mut builder = Reconciler {
+            vm,
+            next_id,
+            budget,
+            nodes,
+            start: old.start,
+            matcher: Matcher::new(nodes, old, FragmentShape::Node),
+            plan: Fragment::default(),
+        };
+        let mut root = Children {
+            parent,
+            previous: None,
+            depth,
+            position: None,
+        };
+        builder.scope(template, targets, staged, sub, &mut root)?;
+        builder.finish()
+    }
+
     pub(super) fn plan(
         vm: &mut Vm,
         next_id: &mut NodeId,
@@ -111,24 +144,16 @@ impl Fragment {
                 builder.visit_children(value.list()?.iter(), index, parent, depth)?;
             }
         }
-        // Matched keys were consumed. Unmatched rows are disjoint because
-        // index_children skips their descendants, including nested lists.
-        builder.budget.profile.count(|counts| {
-            for i in builder.matcher.unmatched() {
-                if let Some(row) = &nodes[i].render {
-                    counts.rows_removed += nodes[i..i + row.len]
-                        .iter()
-                        .filter(|node| node.render.is_some())
-                        .count() as u64;
-                }
-            }
-        });
-        Ok(builder.plan)
+        builder.finish()
     }
 
     pub(super) fn mount(self, nodes: &mut Vec<Node>) {
         debug_assert!(self.retained.is_empty());
-        nodes.extend(self.placed);
+        if nodes.is_empty() {
+            *nodes = self.placed;
+        } else {
+            nodes.extend(self.placed);
+        }
     }
 
     pub(super) fn changed(&self, site: SiteRef, scene: &Scene, vm: &mut Vm) -> bool {
@@ -242,7 +267,168 @@ impl Fragment {
     }
 }
 
+struct Children {
+    parent: Option<usize>,
+    previous: Option<usize>,
+    depth: usize,
+    position: Option<usize>,
+}
+
+impl Children {
+    fn identity(&mut self) -> Identity {
+        let Some(position) = &mut self.position else {
+            return Identity::Root;
+        };
+        let identity = Identity::Position(*position);
+        *position += 1;
+        identity
+    }
+}
+
 impl Reconciler<'_> {
+    fn finish(mut self) -> Result<Fragment> {
+        // Replacement roots match in isolation but keep their enclosing identity.
+        if let Some(root) = self.plan.placed.first_mut()
+            && root.identity == Identity::Root
+            && let Some(old) = self.nodes.get(self.start)
+        {
+            root.identity = old.identity.clone();
+        }
+        self.budget.profile.count(|counts| {
+            for i in self.matcher.unmatched() {
+                if let Some(row) = &self.nodes[i].render {
+                    counts.rows_removed += self.nodes[i..i + row.len]
+                        .iter()
+                        .filter(|node| node.render.is_some())
+                        .count() as u64;
+                }
+            }
+        });
+        Ok(self.plan)
+    }
+
+    fn scope(
+        &mut self,
+        template: &Template,
+        targets: &[Target],
+        staged: &mut Staged,
+        sub: usize,
+        root: &mut Children,
+    ) -> Result<()> {
+        use glui_bytecode::Content;
+        let sites = &template.subs[sub].sites;
+        let mut offsets = Vec::with_capacity(sites.len() + 1);
+        let mut stack: Vec<(usize, Children)> = Vec::new();
+        for (i, spec) in sites.iter().enumerate() {
+            let index = self.start + self.plan.len;
+            offsets.push(index);
+            let siblings = if let Some(parent) = spec.parent {
+                while stack.last().unwrap().0 != parent {
+                    stack.pop();
+                }
+                &mut stack.last_mut().unwrap().1
+            } else {
+                &mut *root
+            };
+            let site = SiteRef { sub, site: i };
+            match &spec.content {
+                Content::Branch { .. } => {
+                    let arm = staged.scopes[sub].as_ref().unwrap().selected[&i];
+                    self.scope(template, targets, staged, arm, siblings)?;
+                }
+                Content::Element { kind, .. } => {
+                    let previous = self.element(template, targets, staged, site, siblings)?;
+                    if matches!(kind, Kind::Column | Kind::Row) {
+                        let depth = siblings.depth + 1;
+                        stack.push((
+                            i,
+                            Children {
+                                parent: Some(index),
+                                previous,
+                                depth,
+                                position: Some(0),
+                            },
+                        ));
+                    }
+                }
+                Content::Fragment { slot, shape } => {
+                    let value = staged.bindings[*slot]
+                        .take()
+                        .context("missing fragment binding")?;
+                    match shape {
+                        FragmentShape::Node => self.visit(
+                            &value,
+                            siblings.identity(),
+                            siblings.parent,
+                            siblings.previous,
+                            siblings.depth,
+                        )?,
+                        FragmentShape::Children => {
+                            for item in value.list()?.iter() {
+                                self.visit(
+                                    item,
+                                    siblings.identity(),
+                                    siblings.parent,
+                                    siblings.previous,
+                                    siblings.depth,
+                                )?;
+                            }
+                        }
+                    }
+                }
+                Content::Keyed { .. } => unreachable!(),
+            }
+        }
+        offsets.push(self.start + self.plan.len);
+        staged.scopes[sub].as_mut().unwrap().offsets = offsets;
+        Ok(())
+    }
+
+    fn element(
+        &mut self,
+        template: &Template,
+        targets: &[Target],
+        staged: &mut Staged,
+        site: SiteRef,
+        siblings: &mut Children,
+    ) -> Result<Option<usize>> {
+        ensure!(siblings.depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
+        let mut cache = Vec::new();
+        let content = compose::element(
+            template,
+            site,
+            siblings.parent.is_some(),
+            None,
+            self.budget,
+            |slot| {
+                let value = staged.bindings[slot]
+                    .as_ref()
+                    .context("missing UI binding")?;
+                if matches!(targets[slot], Target::Modifier { .. }) {
+                    cache.push(value.clone());
+                }
+                Ok(Some(value))
+            },
+        )?;
+        if !cache.is_empty() {
+            staged.modifiers.insert(site, cache);
+        }
+        let identity = siblings.identity();
+        let (id, previous) = self.matcher.resolve(
+            &identity,
+            siblings.previous,
+            content.kind,
+            &content.attrs.id,
+            self.next_id,
+        );
+        self.plan.moved |= previous != Some(self.start + self.plan.len);
+        self.plan.len += 1;
+        self.plan
+            .placed
+            .push(content.node(id, identity, siblings.parent));
+        Ok(previous)
+    }
+
     fn visit_children<'a>(
         &mut self,
         items: impl Iterator<Item = &'a Value>,

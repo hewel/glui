@@ -138,6 +138,29 @@ fn derived_cutoff_update_allocates_nothing() -> Result<()> {
     Ok(())
 }
 
+fn unchanged_branch(depth: usize) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (package, model) = crate::app::branch::tests::nested(depth);
+    let mut app = stage(package, model.clone(), &dir)?;
+    app.update(model.clone())?;
+    ALLOCS.set(Some(0));
+    let result = app.update(model);
+    let count = ALLOCS.replace(None);
+    result?;
+    assert_eq!(count, Some(0));
+    Ok(())
+}
+
+#[test]
+fn unchanged_branch_update_allocates_nothing() -> Result<()> {
+    unchanged_branch(1)
+}
+
+#[test]
+fn unchanged_nested_branch_update_allocates_nothing() -> Result<()> {
+    unchanged_branch(3)
+}
+
 fn labels() -> Package {
     let mut package = package();
     for (slot, (reads, field)) in [(Some(vec![0, 1]), 0), (Some(vec![1]), 1), (None, 1)]

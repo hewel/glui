@@ -8,6 +8,7 @@ pub(super) struct SiteRef {
 }
 
 impl SiteRef {
+    #[cfg(test)]
     pub(super) fn root(site: usize) -> Self {
         Self { sub: 0, site }
     }

@@ -335,10 +335,33 @@ fn v6_diagnostics_verify_scopes_but_staging_rejects_them_before_init() {
         owner: 1,
         ..binding
     });
+    package.template.subs[0].sites[0]
+        .modifiers
+        .push(Modifier::Style(StyleSource::Static(0)));
     check(
         &package,
         &["Branch", "arms: [1]", "sub 1: params=0", "owner=1"],
     );
+    let mut children = package.clone();
+    let sites = &mut children.template.subs[0].sites;
+    sites[0].modifiers.clear();
+    sites[0].parent = Some(0);
+    if let Content::Branch { shape, .. } = &mut sites[0].content {
+        *shape = glui_bytecode::FragmentShape::Children;
+    }
+    sites.insert(
+        0,
+        site(Content::Element {
+            kind: glui_bytecode::Kind::Column,
+            style: 0,
+            text: String::new(),
+            placeholder: String::new(),
+            binding: None,
+            click: None,
+            input: None,
+        }),
+    );
+    check(&children, &["Branch", "Children"]);
     package.template.subs[0].sites[0] = site(Content::Keyed { list: 0, row: 1 });
     package.template.subs[1].params = 1;
     check(&package, &["Keyed", "sub 1: params=1"]);

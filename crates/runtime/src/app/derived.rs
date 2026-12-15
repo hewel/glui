@@ -10,7 +10,8 @@ fn retained_roots_skip_inactive_slots_and_share_param_allocations() -> Result<()
     let limit = shared.retained_bytes(usize::MAX, 10).unwrap();
     let deps = Dependencies {
         candidates: vec![None, None, Some(shared.clone())],
-        derived_slots: vec![0, 1, 2],
+        derived_slots: vec![(0, 0), (1, 1), (2, 2)],
+        staged: branch::Staged::new(3),
         derived_limit: Some(limit),
         ..Default::default()
     };

@@ -46,10 +46,26 @@ impl<'a> Matcher<'a> {
     // Row interiors enter the index only when the renderer changes.
     pub(super) fn index_children(&mut self, range: Range<usize>) {
         let mut i = range.start;
+        // A children fragment numbers its own list locally. When an enclosing
+        // branch replaces several such sites, match their flattened positions.
+        let mut positions: Vec<(usize, usize)> = Vec::new();
         while i < range.end {
             let node = &self.nodes[i];
             let parent = node.parent.expect("descendant");
-            if matches!(node.identity, Identity::Position(_)) && !node.attrs.id.is_empty() {
+            let identity = if matches!(node.identity, Identity::Position(_)) {
+                while positions.last().is_some_and(|&(p, _)| p > parent) {
+                    positions.pop();
+                }
+                if positions.last().is_none_or(|&(p, _)| p != parent) {
+                    positions.push((parent, 0));
+                }
+                let (_, position) = positions.last_mut().unwrap();
+                *position += 1;
+                Identity::Position(*position - 1)
+            } else {
+                node.identity.clone()
+            };
+            if matches!(identity, Identity::Position(_)) && !node.attrs.id.is_empty() {
                 self.named
                     .entry(parent)
                     .or_default()
@@ -60,7 +76,7 @@ impl<'a> Matcher<'a> {
                         rest: VecDeque::new(),
                     });
             } else {
-                self.children.insert((parent, node.identity.clone()), i);
+                self.children.insert((parent, identity), i);
             }
             i += node.render.as_ref().map_or(1, |row| row.len);
         }

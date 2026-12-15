@@ -211,6 +211,7 @@ impl App {
             for slot in &self.deps.dirty {
                 let (Target::Label(site)
                 | Target::Fragment(site, _)
+                | Target::Select(site)
                 | Target::Modifier { site, .. }) = self.targets[*slot]
                 else {
                     continue;
@@ -401,6 +402,7 @@ impl App {
                 | Target::Input(i)
                 | Target::Label(i)
                 | Target::Modifier { site: i, .. }
+                | Target::Select(i)
                 | Target::Fragment(i, _) => *i == site,
             })
             .and_then(|slot| {
