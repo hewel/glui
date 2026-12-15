@@ -2,11 +2,12 @@ use anyrender::{BoxShadowGeometry, BoxShadowKind, PaintScene};
 use kurbo::{Affine, BezPath, Join, Rect, RoundedRect, RoundedRectRadii, Shape, Stroke, Vec2};
 use peniko::{Color, Fill, Gradient};
 
+use super::list::Target;
 use super::{AA, NodeId, PaintedNode, Painter, Resolved, contrast, contrast_ink, positive};
-use crate::app::style::Overflow;
+use crate::app::style::{Overflow, ShadowLayer};
 
 pub(super) fn background(
-    target: &mut impl PaintScene,
+    target: &mut impl Target,
     shape: RoundedRect,
     style: &Resolved,
     transform: Affine,
@@ -17,62 +18,67 @@ pub(super) fn background(
         || style.bg.is_some_and(opaque),
         |(a, b, _)| opaque(a) && opaque(b),
     );
-    let shadows = |target: &mut _, inset| {
-        let kind = if inset {
-            BoxShadowKind::Inset
-        } else {
-            BoxShadowKind::Outset
-        };
+    for inset in [false, true] {
         for layer in style.shadows.iter().filter(|s| s.inset == inset) {
-            if layer.blur == 0. {
-                let kind = if covered && !inset {
-                    BoxShadowKind::OutsetUnclipped
-                } else {
-                    kind
-                };
-                crisp_shadow(target, transform, shape, layer, scale, kind);
-                continue;
-            }
-            // Cut out the interior even on opaque panels: otherwise the CPU
-            // evaluates the Gaussian across the entire hidden surface.
-            PaintScene::draw_box_shadow(
-                target,
-                transform,
-                &shape.into(),
-                layer.offset * scale,
-                layer.spread * scale,
-                layer.blur * scale / 2.,
-                layer.color,
-                kind,
-            );
+            let kind = if inset {
+                BoxShadowKind::Inset
+            } else if covered && layer.blur == 0. {
+                BoxShadowKind::OutsetUnclipped
+            } else {
+                BoxShadowKind::Outset
+            };
+            target.shadow(transform, shape, layer, scale, kind);
         }
-    };
-    shadows(target, false);
-    if let Some((from, to, degrees)) = style.gradient {
-        let (x, y) = f64::from(degrees).to_radians().sin_cos();
-        let half = Vec2::new(x, y) * ((shape.width() * x.abs() + shape.height() * y.abs()) / 2.);
-        let fill = Gradient::new_linear(shape.center() - half, shape.center() + half)
-            .with_stops([from, to]);
-        target.fill(Fill::NonZero, transform, &fill, None, &shape, AA);
-    } else if let Some(bg) = style.bg {
-        if shape.radii().as_single_radius() == Some(0.) {
-            target.fill(Fill::NonZero, transform, bg, None, &shape.rect(), AA);
-        } else {
-            target.fill(Fill::NonZero, transform, bg, None, &shape, AA);
+        if !inset {
+            if let Some(gradient) = style.gradient {
+                target.gradient(transform, shape, gradient);
+            } else if let Some(bg) = style.bg {
+                if shape.radii().as_single_radius() == Some(0.) {
+                    target.rect(transform, shape.rect(), bg);
+                } else {
+                    target.rounded(transform, shape, bg);
+                }
+            }
         }
     }
-    shadows(target, true);
 }
 
-fn crisp_shadow(
+pub(super) fn draw_gradient(
     target: &mut impl PaintScene,
     transform: Affine,
     shape: RoundedRect,
-    layer: &crate::app::style::ShadowLayer,
+    (from, to, degrees): (Color, Color, i32),
+) {
+    let (x, y) = f64::from(degrees).to_radians().sin_cos();
+    let half = Vec2::new(x, y) * ((shape.width() * x.abs() + shape.height() * y.abs()) / 2.);
+    let fill =
+        Gradient::new_linear(shape.center() - half, shape.center() + half).with_stops([from, to]);
+    target.fill(Fill::NonZero, transform, &fill, None, &shape, AA);
+}
+
+pub(super) fn draw_shadow(
+    target: &mut impl PaintScene,
+    transform: Affine,
+    shape: RoundedRect,
+    layer: &ShadowLayer,
     scale: f64,
     kind: BoxShadowKind,
 ) {
     let offset = layer.offset * scale;
+    if layer.blur != 0. {
+        // Cut out the interior even on opaque panels: otherwise the CPU
+        // evaluates the Gaussian across the entire hidden surface.
+        target.draw_box_shadow(
+            transform,
+            &shape.into(),
+            offset,
+            layer.spread * scale,
+            layer.blur * scale / 2.,
+            layer.color,
+            kind,
+        );
+        return;
+    }
     if offset.x == 0. && offset.y > 0. && layer.spread == 0. {
         let r = shape.radii();
         let mut edge = shape.rect();
@@ -125,7 +131,7 @@ fn crisp_shadow(
     );
 }
 
-fn stroke_inset(
+pub(super) fn stroke_inset(
     target: &mut impl PaintScene,
     shape: RoundedRect,
     transform: Affine,
@@ -162,7 +168,7 @@ fn stroke_inset(
 }
 
 pub(super) fn border(
-    target: &mut impl PaintScene,
+    target: &mut impl Target,
     shape: RoundedRect,
     style: &Resolved,
     transform: Affine,
@@ -177,6 +183,16 @@ pub(super) fn border(
             c
         }
     });
+    target.border(transform, shape, widths, colors);
+}
+
+pub(super) fn draw_border(
+    target: &mut impl PaintScene,
+    transform: Affine,
+    shape: RoundedRect,
+    widths: [f64; 4],
+    colors: [Color; 4],
+) {
     let [t, r, b, l] = widths;
     if shape.radii().as_single_radius() == Some(0.) {
         let outer = shape.rect();
@@ -309,7 +325,7 @@ impl Painter {
 
     // Scrollbars belong inside the child clip, rings outside it. Both are
     // composited with the node, before popping its opacity layer.
-    pub(super) fn finish_node(&self, id: NodeId, target: &mut impl PaintScene, scale: f64) {
+    pub(super) fn finish_node(&self, id: NodeId, target: &mut impl Target, scale: f64) {
         let item = &self.nodes[&id];
         self.finish_layer(
             id,
@@ -323,11 +339,12 @@ impl Painter {
     pub(super) fn finish_layer(
         &self,
         id: NodeId,
-        target: &mut impl PaintScene,
+        target: &mut impl Target,
         scale: f64,
         transform: Affine,
         clipped: bool,
     ) {
+        target.node(Some(id));
         let item = &self.nodes[&id];
         let style = &item.style;
         if item.has_scrollbars() {
@@ -350,18 +367,15 @@ impl Painter {
                     0.23
                 };
                 let rect = bar.thumb_rect;
-                target.fill(
-                    Fill::NonZero,
+                target.rounded(
                     transform,
+                    rect.to_rounded_rect(rect.width().min(rect.height()) / 2.),
                     ink.with_alpha(alpha),
-                    None,
-                    &rect.to_rounded_rect(rect.width().min(rect.height()) / 2.),
-                    AA,
                 );
             }
         }
         if clipped {
-            target.pop_layer();
+            target.pop_clip();
         }
         let shape = item.rect.to_rounded_rect(style.radii(scale));
         if let Some(ring) = style.ring {
@@ -370,14 +384,7 @@ impl Painter {
             } else {
                 -(ring.width + ring.offset) * scale
             };
-            stroke_inset(
-                target,
-                shape,
-                transform,
-                ring.width * scale,
-                ring.color,
-                inset,
-            );
+            target.ring(transform, shape, ring.width * scale, ring.color, inset);
         }
         if self.interaction.focus_visible
             && self.interaction.focused == Some(id)
@@ -392,10 +399,10 @@ impl Painter {
                 contrast_ink(style.surface())
             };
             let width = if style.high_contrast { 3. } else { 2. };
-            stroke_inset(target, shape, transform, width * scale, color, scale);
+            target.ring(transform, shape, width * scale, color, scale);
         }
         if style.opacity.is_some() {
-            target.pop_layer();
+            target.pop_opacity();
         }
     }
 }

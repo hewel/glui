@@ -1,10 +1,12 @@
 use anyrender::PaintScene;
-use peniko::{BlendMode, Fill};
+use peniko::Fill;
+
+use super::list::{ClipShape, PaintList, Target};
 
 use super::text::{draw_label, draw_selection};
 use super::{
-    AA, Affine, Asset, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode, Painter,
-    Rect, Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
+    Affine, Asset, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode, Painter, Rect,
+    Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
 };
 use crate::app::style::{TextAlign, TextStyle, TextWrap};
 
@@ -39,13 +41,41 @@ impl Painter {
             Affine::translate(rect.origin().to_vec2()),
             ink,
         );
-        target.pop_layer();
+        target.pop_clip();
     }
 
     pub(crate) fn paint(
         &mut self,
         scene: &Scene,
         target: &mut impl PaintScene,
+        size: (u32, u32),
+        scale: f64,
+        hovered: Option<NodeId>,
+        focused: Option<NodeId>,
+        pressed: Option<NodeId>,
+    ) {
+        self.emit(scene, target, size, scale, hovered, focused, pressed);
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "opt-in typed backend"))]
+    pub(in crate::app) fn paint_list(
+        &mut self,
+        scene: &Scene,
+        list: &mut PaintList,
+        size: (u32, u32),
+        scale: f64,
+        hovered: Option<NodeId>,
+        focused: Option<NodeId>,
+        pressed: Option<NodeId>,
+    ) {
+        list.clear();
+        self.emit(scene, list, size, scale, hovered, focused, pressed);
+    }
+
+    fn emit(
+        &mut self,
+        scene: &Scene,
+        target: &mut impl Target,
         size: (u32, u32),
         scale: f64,
         hovered: Option<NodeId>,
@@ -64,16 +94,10 @@ impl Painter {
             .nodes
             .first()
             .is_some_and(|root| root.attrs.transparent);
-        if let Some(canvas) = canvas.or((!transparent).then_some(Color::WHITE)) {
-            target.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                canvas,
-                None,
-                &self.bounds,
-                AA,
-            );
-        }
+        target.background(
+            self.bounds,
+            canvas.or((!transparent).then_some(Color::WHITE)),
+        );
         let mut layers = std::mem::take(&mut self.layers);
         // The render target already clips to the viewport, including damage
         // patches, which only cover a subrectangle of it.
@@ -89,16 +113,9 @@ impl Painter {
             }) {
                 self.finish_node(layers.pop().unwrap().1, target, scale);
             }
+            target.node(Some(node.id));
             if let Some(opacity) = item.style.opacity {
-                target.push_layer(
-                    Fill::NonZero,
-                    BlendMode::default(),
-                    opacity,
-                    Affine::IDENTITY,
-                    &item.clip,
-                    None,
-                    None,
-                );
+                target.opacity(opacity, item.clip);
             }
             let ink = if item.paint_bounds.get() == item.rect {
                 item.visual_rect
@@ -119,9 +136,9 @@ impl Painter {
                     && item.transform.as_coeffs()[1] == 0.
                     && item.transform.as_coeffs()[2] == 0.
                 {
-                    target.push_clip_layer(Fill::NonZero, item.transform, &item.rect);
+                    target.clip(item.transform, ClipShape::Rect(item.rect));
                 } else {
-                    target.push_clip_layer(Fill::NonZero, item.transform, &shape);
+                    target.clip(item.transform, ClipShape::RoundedRect(shape));
                 }
             }
             if clip
@@ -141,15 +158,8 @@ impl Painter {
             && self.nodes.contains_key(&ghost.source)
         {
             let origin = (ghost.position - ghost.origin * scale).round();
-            target.push_layer(
-                Fill::NonZero,
-                BlendMode::default(),
-                0.85,
-                Affine::IDENTITY,
-                &self.bounds,
-                None,
-                None,
-            );
+            target.node(Some(ghost.source));
+            target.opacity(0.85, self.bounds);
             self.paint_preview(
                 scene,
                 ghost.source,
@@ -157,8 +167,9 @@ impl Painter {
                 scale,
                 Affine::translate(origin.to_vec2()),
             );
-            target.pop_layer();
+            target.pop_opacity();
         }
+        target.node(None);
         self.paint_diagnostic(target, scale);
     }
 
@@ -168,7 +179,7 @@ impl Painter {
         &mut self,
         scene: &Scene,
         id: NodeId,
-        target: &mut impl PaintScene,
+        target: &mut impl Target,
         scale: f64,
         transform: Affine,
     ) {
@@ -176,22 +187,15 @@ impl Painter {
         item.fit_label(&mut self.shaper, scale);
         let item = &self.nodes[&id];
         let node = &scene.nodes[item.index];
+        target.node(Some(id));
         if let Some(opacity) = item.style.opacity {
-            target.push_layer(
-                Fill::NonZero,
-                BlendMode::default(),
-                opacity,
-                Affine::IDENTITY,
-                &self.bounds,
-                None,
-                None,
-            );
+            target.opacity(opacity, self.bounds);
         }
         self.paint_layer(node, item, target, scale, transform);
         let clipped = item.clips && item.child_len != 0;
         if clipped {
             let shape = item.rect.to_rounded_rect(item.style.radii(scale));
-            target.push_clip_layer(Fill::NonZero, transform, &shape);
+            target.clip(transform, ClipShape::RoundedRect(shape));
         }
         let base = transform * Affine::translate(-item.scroll);
         let mut index = item.index + 1;
@@ -224,7 +228,7 @@ impl Painter {
         &self,
         node: &Node,
         item: &PaintedNode,
-        target: &mut impl PaintScene,
+        target: &mut impl Target,
         scale: f64,
         transform: Affine,
     ) {
@@ -242,6 +246,17 @@ impl Painter {
             self.paint_node(node, item, target, scale, transform);
             return;
         }
+        target.cached_node(self, node, item, scale, transform);
+    }
+
+    pub(super) fn paint_cached(
+        &self,
+        node: &Node,
+        item: &PaintedNode,
+        target: &mut impl PaintScene,
+        scale: f64,
+        transform: Affine,
+    ) {
         let active = self.interaction.active == Some(node.id);
         let mut layer = item.fragment.borrow_mut();
         // A higher-resolution SVG replaces its pixels, not its layout.
@@ -257,11 +272,11 @@ impl Painter {
         fragment.replay(target, transform);
     }
 
-    fn paint_node(
+    pub(super) fn paint_node(
         &self,
         node: &Node,
         item: &PaintedNode,
-        target: &mut impl PaintScene,
+        target: &mut impl Target,
         scale: f64,
         transform: Affine,
     ) {
@@ -275,13 +290,10 @@ impl Painter {
             && !style.active_rule
             && node.press_overlay()
         {
-            target.fill(
-                Fill::NonZero,
+            target.rounded(
                 transform,
+                shape,
                 contrast_ink(style.surface()).with_alpha(0.12),
-                None,
-                &shape,
-                AA,
             );
         }
         if style.border != [0.0; 4] {
@@ -290,28 +302,28 @@ impl Painter {
         let content = content_rect(item, scale);
         if positive(content) {
             if !node.attrs.canvas.is_empty() {
-                target.push_clip_layer(Fill::NonZero, transform, &shape);
-                crate::app::canvas::draw(target, &node.attrs.canvas, content, transform, scale);
-                target.pop_layer();
+                target.clip(transform, ClipShape::RoundedRect(shape));
+                target.canvas(&node.attrs.canvas, content, transform, scale);
+                target.pop_clip();
             }
             if let Some(slot) = item.asset.as_ref() {
-                target.push_clip_layer(Fill::NonZero, transform, &shape);
+                target.clip(transform, ClipShape::RoundedRect(shape));
                 if let Some(asset) = slot.ready() {
-                    asset.draw(target, content, transform, ink, scale);
+                    target.asset(&asset, content, transform, ink, scale);
                 } else if item.label.is_none() {
                     let icon = if slot.completed() { "warning" } else { "image" };
                     let size = (24.0 * scale).min(content.width()).min(content.height());
                     let center = content.center();
                     let icon_rect = Rect::from_center_size(center, (size, size));
-                    Asset::Icon(icon).draw(
-                        target,
+                    target.asset(
+                        &Asset::Icon(icon),
                         icon_rect,
                         transform,
                         placeholder_ink(style),
                         scale,
                     );
                 }
-                target.pop_layer();
+                target.pop_clip();
             }
             if let Some(label) = item.label.realized() {
                 let focused = self.interaction.focused == Some(node.id);
@@ -319,7 +331,7 @@ impl Painter {
                 let (layout, offset) =
                     preedit.map_or((label.visible(), label.offset), |p| (&p.label, p.offset));
                 let origin = transform * Affine::translate(offset);
-                target.push_clip_layer(Fill::NonZero, transform, &content);
+                target.clip(transform, ClipShape::Rect(content));
                 if let Some((_, anchor, caret)) = self
                     .selection
                     .filter(|s| focused && s.0 == node.id && s.1 != s.2)
@@ -341,7 +353,7 @@ impl Painter {
                     ink
                 };
                 if preedit.is_none() {
-                    label.draw(target, origin, ink);
+                    target.label(label, origin, ink);
                 } else {
                     draw_label(target, layout, origin, ink);
                 }
@@ -355,14 +367,14 @@ impl Painter {
                     None
                 };
                 if let Some(caret) = caret {
-                    target.fill(Fill::NonZero, transform, ink, None, &caret, AA);
+                    target.rect(transform, caret, ink);
                 }
-                target.pop_layer();
+                target.pop_clip();
             }
         }
     }
 
-    fn paint_diagnostic(&mut self, target: &mut impl PaintScene, scale: f64) {
+    fn paint_diagnostic(&mut self, target: &mut impl Target, scale: f64) {
         let Some(diagnostic) = &mut self.diagnostic else {
             return;
         };
@@ -400,23 +412,20 @@ impl Painter {
         );
         let bg = Color::from_rgb8(42, 25, 27);
         let ink = Color::from_rgb8(255, 228, 222);
-        target.fill(Fill::NonZero, Affine::IDENTITY, bg, None, &panel, AA);
-        target.fill(
-            Fill::NonZero,
+        target.rect(Affine::IDENTITY, panel, bg);
+        target.rect(
             Affine::IDENTITY,
+            Rect::new(panel.x0, panel.y0, panel.x1, panel.y0 + 2.0 * scale),
             Color::from_rgb8(228, 116, 111),
-            None,
-            &Rect::new(panel.x0, panel.y0, panel.x1, panel.y0 + 2.0 * scale),
-            AA,
         );
-        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &panel);
+        target.clip(Affine::IDENTITY, ClipShape::Rect(panel));
         draw_label(
             target,
             &diagnostic.layout,
             Affine::translate((panel.x0 + pad, panel.y0 + pad)),
             ink,
         );
-        target.pop_layer();
+        target.pop_clip();
     }
 }
 

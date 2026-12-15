@@ -364,21 +364,27 @@ impl Asset {
         scale: f64,
     ) {
         match self {
-            Asset::Raster(image, _) => {
-                let width = f64::from(image.image.width);
-                let height = f64::from(image.image.height);
-                let fit = (rect.width() / width).min(rect.height() / height);
-                let origin =
-                    rect.center().to_vec2() - kurbo::Vec2::new(width * fit, height * fit) / 2.0;
-                target.draw_image(
-                    image.as_ref(),
-                    transform * Affine::translate(origin) * Affine::scale(fit),
-                );
-            }
+            Asset::Raster(image, _) => draw_image(target, image, rect, transform),
             Asset::Icon(name) => draw_icon(target, name, rect, transform, ink, scale),
             Asset::Missing => (),
         }
     }
+}
+
+pub(super) fn draw_image(
+    target: &mut impl PaintScene,
+    image: &ImageBrush,
+    rect: Rect,
+    transform: Affine,
+) {
+    let width = f64::from(image.image.width);
+    let height = f64::from(image.image.height);
+    let fit = (rect.width() / width).min(rect.height() / height);
+    let origin = rect.center().to_vec2() - kurbo::Vec2::new(width * fit, height * fit) / 2.0;
+    target.draw_image(
+        image.as_ref(),
+        transform * Affine::translate(origin) * Affine::scale(fit),
+    );
 }
 
 type SvgContext = (Arc<[Arc<Vec<u8>>]>, resvg::usvg::Options<'static>);
@@ -802,22 +808,34 @@ mod tests {
         const VARIANTS: [(&str, &[u8], bool); 4] = [
             (
                 "png",
-                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/tidal-chart.png")),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../examples/priv/assets/tidal-chart.png"
+                )),
                 true,
             ),
             (
                 "jpg",
-                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/tidal-chart.jpg")),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../examples/priv/assets/tidal-chart.jpg"
+                )),
                 false,
             ),
             (
                 "webp",
-                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/tidal-chart.webp")),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../examples/priv/assets/tidal-chart.webp"
+                )),
                 true,
             ),
             (
                 "svg",
-                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/priv/assets/tidal-chart.svg")),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../examples/priv/assets/tidal-chart.svg"
+                )),
                 true,
             ),
         ];

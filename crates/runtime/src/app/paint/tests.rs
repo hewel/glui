@@ -7,6 +7,487 @@ use crate::app::Identity;
 
 mod popper;
 
+use super::list::{ClipShape, PaintItem, PaintList, VectorSource};
+
+fn parity(
+    painter: &mut Painter,
+    scene: &Scene,
+    size: (u32, u32),
+    scale: f64,
+    focus: Option<NodeId>,
+    pressed: Option<NodeId>,
+) -> PaintList {
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+    let mut renderer = VelloCpuImageRenderer::new(size.0, size.1);
+    let mut direct = Vec::new();
+    let mut lowered = Vec::new();
+    let mut list = PaintList::default();
+    painter.paint_list(scene, &mut list, size, scale, None, focus, pressed);
+    renderer.render_to_vec(
+        |target| painter.paint(scene, target, size, scale, None, focus, pressed),
+        &mut direct,
+    );
+    renderer.reset();
+    renderer.render_to_vec(|target| list.lower_to(target), &mut lowered);
+    assert_eq!(direct.len(), size.0 as usize * size.1 as usize * 4);
+    assert_eq!(direct.len(), lowered.len());
+    if direct != lowered {
+        let differences = direct
+            .chunks_exact(4)
+            .zip(lowered.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        let max = direct
+            .iter()
+            .zip(&lowered)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        panic!(
+            "{differences} different pixels, maximum channel difference {max}: {:?}",
+            list.census()
+        );
+    }
+    list
+}
+
+#[test]
+fn typed_decorations_clips_and_overlapping_opacity_match_cached_paint() {
+    use glui_bytecode::Utility::*;
+    for blurred_inset in [false, true] {
+        let mut style = glui_bytecode::Style::default();
+        let base = StyleRule::default();
+        for (name, args) in [
+            ("width", [110, 0, 0, 0]),
+            ("height", [100, 0, 0, 0]),
+            ("corners", [17, 3, 10, 6]),
+            ("gradient_rgba", [0xff7799ff, 0x2299ffff, 41, 0]),
+            ("border_top", [-1, 0x777777, 0, 0]),
+            ("border_right", [3, 0x336699, 0, 0]),
+            ("border_bottom", [4, 0xaabbcc, 0, 0]),
+            ("border_left", [2, 0x337700, 0, 0]),
+            ("opacity", [61, 0, 0, 0]),
+            ("rotate", [11, 0, 0, 0]),
+            ("overflow", [1, 0, 0, 0]),
+            ("ring", [2, 1, 0x112233ff, 0]),
+        ] {
+            style.property(base, name, args).unwrap();
+        }
+        style
+            .shadow_layer(base, Outset, [-2, 4, 7, 2], 0x30304477)
+            .unwrap();
+        style
+            .shadow_layer(base, Contact, [0, 2, 0, 0], 0x33333344)
+            .unwrap();
+        style
+            .shadow_layer(
+                base,
+                InsetShadow,
+                if blurred_inset {
+                    [2, -3, 6, 2]
+                } else {
+                    [0, 2, 0, 0]
+                },
+                0x22443388,
+            )
+            .unwrap();
+        let mut panel = node(2, Kind::Column, Some(0), &[]);
+        panel.style = style.into();
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Column, None, &[]),
+                panel,
+                node(
+                    3,
+                    Kind::Column,
+                    Some(1),
+                    &[
+                        ("overflow", 1),
+                        ("width", 85),
+                        ("height", 70),
+                        ("background", 0x445588),
+                    ],
+                ),
+                node(
+                    4,
+                    Kind::Button,
+                    Some(2),
+                    &[
+                        ("width", 96),
+                        ("height", 62),
+                        ("radius", 8),
+                        ("background", 0x7799cc),
+                    ],
+                ),
+                node(
+                    5,
+                    Kind::Column,
+                    Some(2),
+                    &[
+                        ("position", 1),
+                        ("left", 35),
+                        ("top", 19),
+                        ("width", 60),
+                        ("height", 56),
+                        ("background", 0x225588),
+                    ],
+                ),
+            ],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.set_focus_visible(true);
+        painter.set_system_high_contrast(blurred_inset);
+        let list = parity(&mut painter, &scene, (200, 200), 1.25, Some(4), Some(4));
+        let c = list.census();
+        assert_eq!(
+            (c.gradients, c.shadows, c.opacity, c.icons, c.canvases),
+            (1, 3, 1, 0, 0)
+        );
+        assert!(
+            c.rects >= 2 && c.rounded >= 1 && c.rounded_clips >= 2 && c.rings >= 2,
+            "{c:?}"
+        );
+        assert_eq!(list.borders[0].widths, [1., 3.75, 5., 2.5]);
+        assert!(
+            list.batches
+                .iter()
+                .any(|b| b.node_id == Some(2) && b.transform.as_coeffs()[1] != 0.)
+        );
+        assert!(list.items.iter().any(|i|matches!(i,PaintItem::PushClip(ClipShape::RoundedRect(r)) if r.radii().top_left!=r.radii().bottom_left)));
+    }
+}
+
+#[test]
+fn transparent_nested_clips_keep_rect_fast_path_and_rounded_isolation() {
+    let mut root = node(1, Kind::Column, None, &[]);
+    root.attrs.extra_mut().transparent = true;
+    let mut scene = Scene {
+        nodes: vec![
+            root,
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("width", 112), ("height", 100), ("overflow", 1)],
+            ),
+            node(
+                3,
+                Kind::Column,
+                Some(1),
+                &[
+                    ("width", 128),
+                    ("height", 72),
+                    ("overflow", 1),
+                    ("rotate", 12),
+                    ("radius", 14),
+                    ("opacity", 75),
+                ],
+            ),
+            node(
+                4,
+                Kind::Row,
+                Some(2),
+                &[("width", 144), ("height", 92), ("background", 0x5588cc)],
+            ),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let mut list = PaintList::default();
+    painter.paint_list(&scene, &mut list, (160, 160), 1., None, None, None);
+    assert!(painter.nodes[&3].fragment.borrow().is_none());
+    assert!(list.clear.is_none());
+    let clips: Vec<_> = list
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::PushClip(shape) => Some(shape),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        clips.as_slice(),
+        [ClipShape::Rect(_), ClipShape::RoundedRect(_)]
+    ));
+    parity(&mut painter, &scene, (160, 160), 1., None, None);
+    assert!(painter.nodes[&3].fragment.borrow().is_some());
+}
+
+#[test]
+fn typed_editor_selection_caret_preedit_and_rich_text() {
+    for mode in ["multiline", "password"] {
+        let mut input = node(2, Kind::Input, Some(0), &[("width", 132), ("height", 80)]);
+        input.attrs.extra_mut().mode = mode.into();
+        input.text = if mode == "multiline" {
+            "first\nsecond"
+        } else {
+            "password"
+        }
+        .into();
+        let mut rich = node(3, Kind::Text, Some(0), &[("width", 140), ("height", 36)]);
+        rich.text = "Bold italic".into();
+        rich.attrs.extra_mut().spans = "v1;5,b,u,@accent;6,i,s,@danger".into();
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[]), input, rich],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.set_focus(Some(2));
+        painter.set_selection(2, 1, 8);
+        let selected = parity(&mut painter, &scene, (180, 160), 1., Some(2), None);
+        let c = selected.census();
+        assert!(
+            c.lines >= 2 && c.runs >= 3 && c.rect_clips >= 2 && c.rects >= 1,
+            "{c:?}"
+        );
+        assert!(
+            selected
+                .runs
+                .iter()
+                .any(|run| run.color != selected.runs[0].color)
+        );
+        painter.set_selection(2, 1, 1);
+        let caret = parity(&mut painter, &scene, (180, 160), 1., Some(2), None);
+        assert!(painter.caret_rect(2).is_some());
+        assert!(caret.census().rects < c.rects);
+        painter.set_preedit(2, "事".into(), Some(3));
+        parity(&mut painter, &scene, (180, 160), 1., Some(2), None);
+        if mode == "password" {
+            assert_eq!(painter.preedit.as_ref().unwrap().combined, "•••••••••");
+        }
+    }
+}
+
+#[test]
+fn typed_canvas_icons_and_storage_reuse() {
+    let mut canvas = node(
+        2,
+        Kind::Column,
+        Some(0),
+        &[("width", 70), ("height", 70), ("radius", 6), ("rotate", 7)],
+    );
+    let source = "v1 logical\nclip evenodd M 0 0 L 60 0 L 55 60 Z\nfill nonzero linear 0 0 50 0 2 0 4278190335 1 65535 M 0 0 L 60 0 Q 50 55 4 32 Z\nstroke 5 round round radial 20 20 30 2 0 65535 1 4278190335 M 5 5 C 12 20 44 10 60 50\nend";
+    crate::app::canvas::validate(source).unwrap();
+    canvas.attrs.extra_mut().canvas = source.into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Row, None, &[]), canvas],
+        ..Default::default()
+    };
+    for (i, name) in ["check", "circle", "chevron_down", "more_horizontal"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut icon = node(
+            3 + i as u64,
+            Kind::Column,
+            Some(0),
+            &[("width", 30), ("height", 32)],
+        );
+        icon.attrs.extra_mut().image = format!("icon:{name}");
+        scene.nodes.push(icon);
+    }
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.set_diagnostic(Some("Diagnostic overlay".into()));
+    let mut list = parity(&mut painter, &scene, (240, 160), 1., None, None);
+    let c = list.census();
+    assert_eq!((c.canvases, c.icons), (1, 4));
+    assert!(c.runs > 0);
+    let hash = |l: &PaintList| match l.vectors[0].source {
+        VectorSource::Canvas { hash, .. } => hash,
+        _ => panic!("not a canvas"),
+    };
+    let first = hash(&list);
+    let capacities = |l: &PaintList| {
+        [
+            l.items.capacity(),
+            l.batches.capacity(),
+            l.gradients.capacity(),
+            l.borders.capacity(),
+            l.rings.capacity(),
+            l.shadows.capacity(),
+            l.runs.capacity(),
+            l.glyphs.capacity(),
+            l.coords.capacity(),
+            l.images.capacity(),
+            l.vectors.capacity(),
+            l.sources.capacity(),
+        ]
+    };
+    let before = capacities(&list);
+    list.clear();
+    assert!(
+        list.items.is_empty()
+            && list.glyphs.is_empty()
+            && list.batches.is_empty()
+            && list.sources.is_empty()
+    );
+    assert_eq!(capacities(&list), before);
+    painter.paint_list(&scene, &mut list, (240, 160), 1., None, None, None);
+    assert_eq!(capacities(&list), before);
+    assert_eq!(list.census(), c);
+    assert_eq!(hash(&list), first);
+    scene.nodes[1].attrs.extra_mut().canvas = source.replace("stroke 5", "stroke 7");
+    painter.invalidate(2);
+    painter.paint_list(&scene, &mut list, (240, 160), 1., None, None, None);
+    assert_ne!(hash(&list), first);
+}
+
+#[test]
+fn typed_scrollbars_ellipsis_preview_and_modal_popup() {
+    let scene = scroll_captions();
+    let mut painter = Painter::default();
+    painter.drag_ghost = Some(DragGhost {
+        source: 4,
+        position: Point::new(0., 50.),
+        origin: Vec2::ZERO,
+    });
+    let list = parity(&mut painter, &scene, (160, 160), 1., None, None);
+    assert!(list.census().rounded > 0 && list.census().opacity == 1);
+    assert!(list.batches.iter().any(|b| {
+        b.node_id == Some(5)
+            && list.items[b.items.clone()]
+                .iter()
+                .any(|i| matches!(i, PaintItem::GlyphRun(_)))
+    }));
+    let mut trigger = node(2, Kind::Button, Some(0), &[("width", 80), ("height", 30)]);
+    trigger.attrs.id = "open".into();
+    let mut popup = node(
+        3,
+        Kind::Button,
+        Some(0),
+        &[("width", 84), ("height", 32), ("background", 0x22aaaa)],
+    );
+    let mut budget =
+        crate::app::budget::Budget::new(1, crate::app::budget::retained_bytes(&popup)).unwrap();
+    popup
+        .attrs
+        .set("anchor", "bottom,start,4,8,true,true,id:open", &mut budget)
+        .unwrap();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), trigger, popup],
+        ..Default::default()
+    };
+    scene.reindex();
+    let list = parity(&mut Painter::default(), &scene, (180, 180), 1., None, None);
+    assert!(list.batches.iter().any(|b| b.node_id == Some(3)));
+    let mut backdrop = node(
+        4,
+        Kind::Column,
+        Some(0),
+        &[
+            ("position", 1),
+            ("width", 180),
+            ("height", 180),
+            ("background", 0x111111),
+            ("opacity", 38),
+        ],
+    );
+    backdrop.attrs.modal = true;
+    scene.nodes.push(backdrop);
+    scene.reindex();
+    let list = parity(&mut Painter::default(), &scene, (180, 180), 1., None, None);
+    assert!(list.census().opacity > 0);
+}
+
+#[test]
+#[ignore = "requires compiled examples and GLUI_BENCH_NATIVE pointing to frozen benchmark packages"]
+fn typed_paint_workloads() -> anyhow::Result<()> {
+    use super::list::*;
+    use crate::app::{
+        App, Effects, smoke,
+        window::input::{Input, activate},
+    };
+    use std::path::PathBuf;
+    println!(
+        "bytes list={} item={} batch={} clip={} border={} ring={} shadow={} run={} glyph={} vector={} image={} gradient={}",
+        size_of::<PaintList>(),
+        size_of::<PaintItem>(),
+        size_of::<Batch>(),
+        size_of::<ClipShape>(),
+        size_of::<Border>(),
+        size_of::<Ring>(),
+        size_of::<BoxShadow>(),
+        size_of::<GlyphRun>(),
+        size_of::<anyrender::Glyph>(),
+        size_of::<Vector>(),
+        size_of::<(Rect, peniko::ImageBrush)>(),
+        size_of::<(kurbo::RoundedRect, (Color, Color, i32))>()
+    );
+    let native = PathBuf::from(std::env::var_os("GLUI_BENCH_NATIVE").unwrap());
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build");
+    for name in ["app_1000", "list_10000", "gallery", "notepad", "design"] {
+        let root = if name.ends_with('0') {
+            &native
+        } else {
+            &examples
+        };
+        let bytes = std::fs::read(root.join(format!("{name}.glui")))?;
+        let package = glui_bytecode::Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+        let dir = tempfile::tempdir()?;
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        let mut app = App::new(package, None, 1, effects, "main", None)?;
+        let mut input = Input::headless();
+        let mut check = |app: &mut App, label: &str| -> anyhow::Result<()> {
+            smoke::settled(app, &mut input, false)?;
+            let list = parity(&mut app.painter, &app.scene, app.size, 1., None, None);
+            let c = list.census();
+            println!(
+                "{label} {:?}: {c:?} items={} diff=0 max=0",
+                app.size,
+                list.items.len()
+            );
+            assert!(c.runs > 0 && c.rect_clips > 0 && c.rects + c.rounded > 0);
+            for batch in &list.batches {
+                for item in &list.items[batch.items.clone()] {
+                    if let PaintItem::Vector(i) = item {
+                        let node = app.scene.node(batch.node_id.unwrap()).unwrap();
+                        match list.vectors[*i].source {
+                            VectorSource::Canvas { .. } => assert!(!node.attrs.canvas.is_empty()),
+                            VectorSource::Icon(..) => assert!(!node.attrs.image.is_empty()),
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        if name == "app_1000" {
+            check(&mut app, "Overview")?;
+            for (button, label) in [("Messages", "Messages"), ("Export", "Export Menu")] {
+                let id = app
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|n| n.text == button)
+                    .unwrap()
+                    .id;
+                activate(&mut app, id, "click", "")?;
+                if button == "Messages" {
+                    assert!(
+                        app.scene
+                            .nodes
+                            .iter()
+                            .filter(|n| n.text == "Messages")
+                            .count()
+                            >= 2
+                    );
+                } else {
+                    assert!(app.scene.nodes.iter().any(|n| n.text == "Export CSV"));
+                }
+                check(&mut app, label)?;
+            }
+        } else {
+            check(&mut app, name)?;
+        }
+    }
+    Ok(())
+}
+
 impl Painter {
     fn visible_ids(&self) -> Vec<NodeId> {
         self.visible.iter().map(|entry| entry.id).collect()
@@ -2086,6 +2567,8 @@ fn dpi_resize_upgrades_visible_svg_pixels_without_changing_logical_size() {
             None,
             None,
         );
+        let list = parity(&mut painter, &scene, (200, 200), scale, None, None);
+        assert_eq!(list.census().images, 1);
         let item = &painter.nodes[&2];
         let slot = item.asset.as_ref().unwrap();
         let asset = slot.ready().unwrap();

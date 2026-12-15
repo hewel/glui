@@ -6,19 +6,19 @@ use std::{
     rc::Rc,
 };
 
-use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
-use kurbo::{Affine, Line, Point, Rect, Stroke, Vec2};
+use anyrender::{Glyph, PaintScene, Scene};
+use kurbo::{Affine, Line, Point, Rect, Vec2};
 use parley::{
     Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontFamilyName,
     FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem,
     Selection, StyleProperty,
     fontique::{Attributes, QueryFamily, QueryStatus},
 };
-use peniko::{Blob, Color, Fill};
+use peniko::{Blob, Color};
 use taffy::prelude::{AvailableSpace, Size};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{AA, Label, Resolved, ValueForText, contrast};
+use super::{Label, Resolved, ValueForText, contrast, list::Target};
 use crate::app::style::{Dimension, TextAlign, TextStyle, TextWrap};
 use anyhow::{Result, bail, ensure};
 
@@ -1093,7 +1093,7 @@ pub(super) fn caret_rect(
 }
 
 pub(super) fn draw_selection(
-    target: &mut impl PaintScene,
+    target: &mut impl Target,
     label: &Layout<Option<Color>>,
     transform: Affine,
     (anchor, caret): (usize, usize),
@@ -1102,19 +1102,12 @@ pub(super) fn draw_selection(
     let anchor = Cursor::from_byte_index(label, anchor, Affinity::Downstream);
     let caret = Cursor::from_byte_index(label, caret, Affinity::Upstream);
     Selection::new(anchor, caret).geometry_with(label, |r, _| {
-        target.fill(
-            Fill::NonZero,
-            transform,
-            color,
-            None,
-            &Rect::new(r.x0, r.y0, r.x1, r.y1),
-            AA,
-        );
+        target.rect(transform, Rect::new(r.x0, r.y0, r.x1, r.y1), color);
     });
 }
 
 pub(super) fn draw_label(
-    target: &mut impl PaintScene,
+    target: &mut impl Target,
     label: &Layout<Option<Color>>,
     origin: Affine,
     ink: Color,
@@ -1124,15 +1117,11 @@ pub(super) fn draw_label(
             if let PositionedLayoutItem::GlyphRun(glyphs) = entry {
                 let run = glyphs.run();
                 let ink = glyphs.style().brush.unwrap_or(ink);
-                target.draw_glyphs(
+                target.glyph_run(
                     run.font(),
                     run.font_size(),
-                    GlyphPixelSnap::Hinted,
                     bytemuck::cast_slice(run.normalized_coords()),
-                    Vec2::ZERO,
-                    Fill::NonZero,
                     ink,
-                    1.0,
                     origin,
                     run.synthesis()
                         .skew()
@@ -1142,7 +1131,6 @@ pub(super) fn draw_label(
                         x: glyph.x,
                         y: glyph.y,
                     }),
-                    AA,
                 );
                 for (enabled, offset) in [
                     (glyphs.style().underline.is_some(), 0.1),
@@ -1154,13 +1142,11 @@ pub(super) fn draw_label(
                     let x0 = f64::from(glyphs.offset());
                     let y = f64::from(glyphs.baseline() + run.font_size() * offset);
                     let underline = Line::new((x0, y), (x0 + f64::from(glyphs.advance()), y));
-                    target.stroke(
-                        &Stroke::new(f64::from(run.font_size() * 0.06).max(1.0)),
+                    target.line(
                         origin,
+                        underline,
+                        f64::from(run.font_size() * 0.06).max(1.0),
                         ink,
-                        None,
-                        &underline,
-                        AA,
                     );
                 }
             }

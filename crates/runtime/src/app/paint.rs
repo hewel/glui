@@ -17,6 +17,7 @@ mod assets;
 mod decorations;
 mod hit;
 mod layout;
+pub(super) mod list;
 #[cfg(test)]
 pub(super) use layout::{AnchorDiagnostic, AnchorFailure};
 mod render;
