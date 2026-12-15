@@ -517,7 +517,7 @@ pub fn view(m: String) {{
 
 #[test]
 fn dashboard_keeps_search_and_page_branch_with_anonymous_spreads() {
-    use glui_bytecode::{AttrSource, Content, FragmentShape, Kind, Modifier};
+    use glui_bytecode::{AttrSource, Content, FragmentShape, Kind, Modifier, StyleSource};
     let ui = format!(
         r#"{UI}
 pub fn row(nodes) {{ Row(nodes) }}
@@ -540,10 +540,12 @@ fn toolbar(m: Model) {
   glui.row([glui.input(m.search, "", fn(_) { 1 }, 2) |> glui.id("search"), ..spinner])
 }
 fn content(m: Model) {
-  case m.page {
+  let body = case m.page {
     0 -> glui.text("home")
+    6 -> glui.input("", m.search, fn(_) { 1 }, 2)
     _ -> glui.text("details")
-  } |> glui.id("content-" <> int.to_string(m.page))
+  }
+  body |> glui.id("content-" <> int.to_string(m.page)) |> glui.Styled([])
 }
 pub fn view(m: Model) {
   let sidebar = glui.text("sidebar")
@@ -593,8 +595,72 @@ pub fn view(m: Model) {
             .count(),
         2
     );
-    assert!(sites.iter().any(|s| matches!(&s.content, Content::Branch { arms, .. } if arms.len() == 2)
-        && matches!(&s.modifiers[..], [Modifier::Attr(AttrSource::Fixed { key, .. })] if key == "id")));
+    assert!(sites.iter().any(|s| matches!(&s.content, Content::Branch { arms, .. } if arms.len() == 3)
+        && matches!(&s.modifiers[..], [Modifier::Attr(AttrSource::Fixed { key, .. }), Modifier::Style(StyleSource::Static(_))] if key == "id")));
+    assert!(matches!(
+        template.subs[2].sites[0].content,
+        Content::Fragment {
+            shape: FragmentShape::Node,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn strict_nodes_finish_in_definition_order_before_use_site_work() {
+    for (children, branches) in [
+        ("a, b", 2),
+        ("b, a", 0),
+        ("glui.Text(fail()), a, b", 0),
+        ("a, glui.Text(fail()), b", 0),
+        ("glui.Styled(a, [number()]), b", 0),
+    ] {
+        let result = report(
+            &format!(
+                r#"import glui
+fn fail() -> String {{ panic }}
+fn number() -> Int {{ panic }}
+pub fn view(m: Bool) {{
+  let first = case m {{ True -> glui.Text(fail()) False -> glui.Text("") }}
+  let a = glui.Styled(first, [number()])
+  let b = case m {{ True -> glui.Text("") False -> glui.Text(fail()) }}
+  glui.Row([{children}])
+}}"#
+            ),
+            false,
+        );
+        assert_eq!(result["summary"]["branches"], branches, "{children}");
+        assert_eq!(
+            result["summary"]["root_fragment"],
+            branches == 0,
+            "{children}"
+        );
+    }
+}
+
+#[test]
+fn rolled_back_strict_child_replays_once_without_leaking_arm_tasks() {
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let sdk = module("glui", &ui, vec![]);
+    let entry = module(
+        "example",
+        r#"import glui
+fn fail() -> String { panic }
+pub fn view(m: String) {
+  let body = case m { "" -> glui.Text(fail()) _ -> glui.Text(m) }
+  glui.Column([
+    glui.Row([body |> glui.id(m), glui.Text("") |> glui.id("fixed")]),
+    case m { "" -> glui.Text("empty") _ -> glui.Text(m) },
+  ])
+}"#,
+        vec![("glui", "glui", &ui)],
+    );
+    let result = lower_modules(&[&entry, &sdk], false).1;
+    assert_eq!(result["summary"]["root_fragment"], false);
+    assert_eq!(result["fallbacks"][0]["reason"], "dynamic_child_id");
+    assert_eq!(result["branches"][0]["selector"], 1);
+    assert_eq!(result["branches"][0]["arms"], json!([1, 2]));
+    assert_eq!(result["summary"]["slots"], 3);
 }
 
 #[test]
@@ -1956,7 +2022,7 @@ pub fn view(m: Model) {
 fn scoped_slot_keeps_first_escape_through_an_alias() {
     let result = report(
         r#"import glui
-fn render(s) { glui.Text(s) }
+fn render(s) { glui.Decorated(glui.Text(s), 1) }
 pub fn view(model: String) {
   let alias = model
   let first = render(alias)

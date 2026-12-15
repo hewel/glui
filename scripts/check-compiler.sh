@@ -155,6 +155,12 @@ jq -e '.summary.derived_slots == 0' "$work/random-template/report.json" >/dev/nu
 pair continuation scripts/differential/continuation.gleam
 jq -e '.summary.branches >= 2 and .summary.fragment_sites >= 1
     and any(.slots[]; .kind == "handler")' "$work/continuation-template/report.json" >/dev/null
+pair structural scripts/differential/structural.gleam
+jq -e '.summary.branches == 1 and .branches[0].shape == "Node"
+    and .branches[0].arms == [1,2,3] and .summary.whole_model_slots == 0
+    and [.slots[:4][] | [.owner,.kind,.reads]] ==
+        [[0,"selector",[0]],[1,"label",[1]],[2,"fragment",[1]],[0,"attr",[0]]]' \
+    "$work/structural-template/report.json" >/dev/null
 pair branches scripts/differential/branches.gleam
 jq -e '.summary.branches == 2 and .summary.subtemplates == 6
     and .summary.fragment_sites == 1 and .fallbacks[0].reason == "dynamic_hint"
@@ -187,6 +193,13 @@ fn reverse(x, y) { glui.column([glui.text(y), glui.text(x)]) }
 fn twice(x) { glui.column([glui.text(x), glui.text(x)]) }
 fn drop(x) { glui.column([]) }
 fn action(msg) { glui.button("Select") |> glui.on_click(msg) }
+fn wrapped(x: String) {
+  let body = case fail("selector") {
+    "" -> glui.column([glui.text(x)])
+    _ -> glui.column([glui.text(fail("arm"))])
+  }
+  body |> glui.id(fail("id"))
+}
 pub fn view(model: Model) -> glui.Node(Nil) {
   $3
 }
@@ -196,6 +209,11 @@ EOF
         if [ "$mode" = fragment ]; then reason=forced_fragment; fi
         if [ "$reason" = ordered ]; then
             jq -e '[.slots[].kind] == ["label","derived","label","label"]' "$dir/report.json" >/dev/null
+        elif [ "$reason" = branch ]; then
+            jq -e '.summary.branches == 1 and .slots[-1].kind == "attr"' "$dir/report.json" >/dev/null
+        elif [ "$reason" = local ]; then
+            jq -e '(.summary.root_fragment | not) and .summary.branches == 0
+                and .summary.fragments == 1' "$dir/report.json" >/dev/null
         elif [ "$reason" = derived ]; then
             jq -e '.slots[0].slot_kind == "derived"' "$dir/report.json" >/dev/null
         else
@@ -220,6 +238,37 @@ trap_pair assertion 'let assert pattern did not match' 'let assert True = model.
 trap_pair reordered 'first failure' 'let a = glui.text(fail("first failure"))
   let b = glui.text(fail("second failure"))
   glui.column([b, a])'
+trap_pair middle arm 'let body = case model.a > 0 {
+    True -> glui.column([glui.text(fail("arm"))])
+    False -> glui.column([])
+  }
+  let _ = fail("mid")
+  body |> glui.style([])'
+for flag in True False; do
+    expected=arm
+    if [ "$flag" = False ]; then expected=id_failure; fi
+    trap_pair "outer_$flag" "$expected" "let body = case $flag {
+      True -> glui.column([glui.text(fail(\"arm\"))])
+      False -> glui.column([])
+    }
+    body |> glui.id(fail(\"id_failure\"))" branch
+done
+trap_pair wrapped 'argument first' 'wrapped(fail("argument first"))' derived
+trap_pair multi 'panel first' 'glui.column([{
+    let panel = glui.text(fail("panel first"))
+    case fail("selector") {
+      "" -> glui.row([glui.text(fail("sibling")), panel])
+      _ -> panel
+    }
+  }])' local
+trap_pair rollback 'arm first' 'let body = case model.a > 0 {
+    True -> glui.text(fail("arm first"))
+    False -> glui.text("ok")
+  }
+  glui.column([glui.row([
+    body |> glui.id(int.to_string(model.a)),
+    glui.text(fail("sibling")) |> glui.id("other"),
+  ])])' local
 trap_pair reverse 'first failure' 'let x = "second failure"
   reverse(fail("first failure"), fail(x))' non_primitive_call
 trap_pair twice 'once' 'twice(fail("once"))' derived
@@ -378,7 +427,7 @@ EOF
 
     for cases in '"" -> glui.text("empty") x -> glui.text(x)' \
         '"a" <> rest -> glui.text(rest) "b" -> glui.text("b") _ -> glui.row([])'; do
-        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/case m.name { $cases }/" \
+        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/{ let body = case m.name { $cases }\\n body |> glui.id(m.name) |> glui.style([]) }/" \
             "$work/spread/src/main.gleam" > edited
         mv edited src/main.gleam
         printf '\n' >&3

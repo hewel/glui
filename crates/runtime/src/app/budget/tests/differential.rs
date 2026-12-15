@@ -377,6 +377,28 @@ fn compiled_view_continuation() -> Result<()> {
 
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_structural() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("structural", &dir)?;
+    let trace = apps[0].attach_trace()?;
+    for action in ["tick", "messages", "tick", "home", "one"] {
+        click(&mut apps, action)?;
+    }
+    let old = apps[0].scene.nodes[1].id;
+    click(&mut apps, "two")?;
+    assert_ne!(apps[0].scene.nodes[1].id, old);
+    let turns = std::fs::read_to_string(trace.path())?
+        .lines()
+        .map(serde_json::from_str::<Json>)
+        .collect::<Result<Vec<_>, _>>()?;
+    for i in [0, 2] {
+        assert_eq!(turns[i]["executed_slots"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_branches() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("branches", &dir)?;

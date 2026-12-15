@@ -430,8 +430,9 @@ pub(super) struct View<'m, 'a> {
     tasks: Vec<Task<'a>>,
     // Ordered strict argument uses; None marks possibly trapping body work.
     order: Vec<(usize, Option<usize>)>,
-    // A strict node let may be replayed only once, in the next task's prefix.
-    deferred: Vec<(TaskId, Binding<'a>)>,
+    deferred: Vec<Deferred<'a>>,
+    // Undo log: a speculative child can finish a let in an older caller frame.
+    completed: Vec<usize>,
     fuel: usize,
 }
 
@@ -489,6 +490,13 @@ impl<'a> Node<'a> {
             }),
         ))
     }
+}
+
+struct Deferred<'a> {
+    binding: Binding<'a>,
+    mark: TaskId,
+    previous: Option<usize>,
+    end: Option<TaskId>,
 }
 
 struct Parameter<'a> {
@@ -857,6 +865,8 @@ struct Layers<'a> {
 }
 
 enum Layer<'a> {
+    // The RHS ends before any modifiers at the use site.
+    Finish(usize),
     Style(usize, &'a Expr),
     Click(usize, &'a Expr),
     Attribute(String, String),
@@ -968,6 +978,7 @@ impl<'m, 'a> View<'m, 'a> {
             tasks: Vec::new(),
             order: Vec::new(),
             deferred: Vec::new(),
+            completed: Vec::new(),
             fuel: EXPANSION_FUEL,
         };
         if !forced && view.extend(0, body) {
@@ -1022,7 +1033,13 @@ impl<'m, 'a> Evaluator<'m, 'a> {
 
 impl<'m, 'a> View<'m, 'a> {
     fn valid_deferred(&self, start: usize) -> bool {
-        self.deferred[start..].iter().all(|&(mark, binding)| {
+        self.deferred[start..].iter().all(|pending| {
+            if pending.end.is_some() {
+                return true;
+            }
+            // Otherwise the original let must run once in the next task's prefix.
+            let mark = pending.mark;
+            let binding = pending.binding;
             let mut consumers = self
                 .tasks
                 .iter()
@@ -1044,6 +1061,7 @@ impl<'m, 'a> View<'m, 'a> {
             self.extensions
                 .push((scope, self.scopes[scope].bindings.len()));
         }
+        let mut previous = None;
         for statement in prefix {
             let TypedStatement::Assignment(assignment) = statement else {
                 return false;
@@ -1069,15 +1087,22 @@ impl<'m, 'a> View<'m, 'a> {
                 single = Some(name);
             });
             if value_or_list(expr, "glui", "Node") {
-                if !total {
-                    // Multiple references in one task (e.g. alternative case arms)
-                    // still evaluate this let once. Check actual consumers afterwards.
-                    self.deferred.push((self.tasks.len(), binding));
-                } else if references == 1
-                    && !matches!(expr, Expr::Case { .. })
+                let strict = (!total).then(|| {
+                    let index = self.deferred.len();
+                    self.deferred.push(Deferred {
+                        binding,
+                        mark: self.tasks.len(),
+                        previous,
+                        end: None,
+                    });
+                    previous = Some(index);
+                    index
+                });
+                if references == 1
                     && let Pattern::Variable { location, .. } = pattern
+                    && (node_type(expr.type_()) || (total && !matches!(expr, Expr::Case { .. })))
                 {
-                    let _ = frame.nodes.insert(*location, expr);
+                    let _ = frame.nodes.insert(*location, (expr, strict));
                 }
             } else if let Some(value) = frame.evaluate(expr) {
                 if let Pattern::Variable { location, .. } = pattern {
@@ -1202,6 +1227,7 @@ impl<'m, 'a> View<'m, 'a> {
     ) {
         let frame = &self.scopes[scope];
         let mut bindings = Vec::new();
+        let mut strict_prefix = false;
         for &local in frame.bindings.iter().rev() {
             match local {
                 Local::Let(binding) if uses.needs(&binding.assignment.pattern) => {
@@ -1209,6 +1235,7 @@ impl<'m, 'a> View<'m, 'a> {
                         inputs.push(SlotInput::Derived(input.slot));
                     } else {
                         uses.visit_typed_expr(&binding.assignment.value);
+                        strict_prefix |= scope != 0 && !frame.total(&binding.assignment.value);
                     }
                 }
                 Local::Param {
@@ -1249,6 +1276,14 @@ impl<'m, 'a> View<'m, 'a> {
                         .push((scope, Some(if p.structural { usize::MAX } else { i })));
                     self.barrier(caller, value);
                 }
+            }
+        }
+        // A fragment reading a local variable can still replay a trapping RHS.
+        if strict_prefix {
+            let mut caller = scope;
+            while caller != 0 {
+                self.order.push((caller, None));
+                caller = self.scopes[caller].caller;
             }
         }
         frames.push(SlotFrame {
@@ -1364,6 +1399,7 @@ impl<'m, 'a> View<'m, 'a> {
         let tasks_mark = self.tasks.len();
         let order_mark = self.order.len();
         let deferred_mark = self.deferred.len();
+        let completed = self.completed.len();
         let subs = self.subs.len();
         let extensions = self.extensions.len();
         let result = self.element(scope, Node::new(expr), parent, depth, Layers::default());
@@ -1380,16 +1416,37 @@ impl<'m, 'a> View<'m, 'a> {
         self.subs[self.owner].sites.truncate(start);
         self.tasks.truncate(tasks_mark);
         self.order.truncate(order_mark);
+        for index in self.completed.drain(completed..) {
+            self.deferred[index].end = None;
+        }
         self.deferred.truncate(deferred_mark);
         self.fragment(scope, expr, parent, reason, trigger)
     }
 
     // Only follow structural arguments back into the caller. Scalar arguments
     // are evaluated by the emitter in a fresh group before entering the body.
-    fn argument(&mut self, scope: usize, expr: &Expr) -> Option<(usize, Node<'a>)> {
+    fn argument(
+        &mut self,
+        scope: usize,
+        expr: &Expr,
+        layers: Option<&mut Layers<'a>>,
+    ) -> Option<(usize, Node<'a>)> {
         let id = local(expr)?;
         let frame = &self.scopes[scope];
-        if let Some(value) = frame.nodes.get(&id) {
+        if let Some(&(value, strict)) = frame.nodes.get(&id) {
+            if let Some(index) = strict {
+                // Leave strict children intact until visit owns their checkpoint.
+                let layers = layers?;
+                let pending = &self.deferred[index];
+                let expected = pending
+                    .previous
+                    .and_then(|i| self.deferred[i].end)
+                    .unwrap_or(pending.mark);
+                if pending.end.is_some() || self.tasks.len() != expected {
+                    return None;
+                }
+                layers.modifiers.push(Layer::Finish(index));
+            }
             return Some((scope, Node::new(value)));
         }
         let (index, p) = frame
@@ -1405,7 +1462,7 @@ impl<'m, 'a> View<'m, 'a> {
     // when it supplies only the spread. A partial pipeline has no standalone
     // expression we could compile as a children slot.
     fn child_list(&mut self, mut scope: usize, mut expr: &'a Expr) -> Option<(usize, &'a Expr)> {
-        while let Some((caller, node)) = self.argument(scope, expr) {
+        while let Some((caller, node)) = self.argument(scope, expr, None) {
             if node.steps.is_some() {
                 return None;
             }
@@ -1711,7 +1768,7 @@ impl<'m, 'a> View<'m, 'a> {
                 }
                 return Ok(Err(("expression", expr)));
             }
-            if let Some((caller, value)) = self.argument(scope, expr) {
+            if let Some((caller, value)) = self.argument(scope, expr, Some(&mut layers)) {
                 scope = caller;
                 node = value;
                 continue;
@@ -1854,7 +1911,7 @@ impl<'m, 'a> View<'m, 'a> {
             }
             let mut owner = child_scope;
             let mut child = child;
-            while let Some((caller, actual)) = self.argument(owner, child) {
+            while let Some((caller, actual)) = self.argument(owner, child, None) {
                 if actual.steps.is_some() {
                     // A pipe prefix has no standalone expression for a fragment.
                     let _ = self.order.pop();
@@ -1912,6 +1969,17 @@ impl<'m, 'a> View<'m, 'a> {
         );
         for layer in layers.modifiers.into_iter().rev() {
             match layer {
+                Layer::Finish(i) => {
+                    // Peeling a chain encounters the last let first. Commit in
+                    // reverse (evaluation) order, never past a pending predecessor.
+                    if self.deferred[i]
+                        .previous
+                        .is_none_or(|p| self.deferred[p].end.is_some())
+                    {
+                        self.deferred[i].end = Some(self.tasks.len());
+                        self.completed.push(i);
+                    }
+                }
                 Layer::Style(frame, expr) => {
                     // Evaluation can give up partway through a list. Only merge
                     // a complete layer, never its partially evaluated prefix.
@@ -2081,7 +2149,7 @@ struct Evaluator<'m, 'a> {
     params: Vec<Parameter<'a>>,
     bindings: Vec<Local<'a>>,
     locals: HashMap<SrcSpan, Static>,
-    nodes: HashMap<SrcSpan, &'a Expr>,
+    nodes: HashMap<SrcSpan, (&'a Expr, Option<usize>)>,
     uses: Option<Uses>,
     functions: Rc<Functions<'a>>,
 }
