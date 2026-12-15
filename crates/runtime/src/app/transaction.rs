@@ -1,6 +1,6 @@
 use super::*;
 use glui_bytecode::{
-    AttrSource, Function, HandlerSource, Op, Site, Slot, ViewTag,
+    AttrSource, Function, HandlerSource, Modifier, Op, Site, Slot, ViewTag,
     abi::{Attribute, Subscription, TUPLE},
 };
 
@@ -78,6 +78,59 @@ fn modifier_app(dir: &tempfile::TempDir, sites: Vec<Site>, fields: Vec<Value>) -
     }
     let effects = Effects::at(&package.namespace, dir.path())?;
     App::new(package, Some(variant(0, fields)), 1, effects, "main", None)
+}
+
+#[test]
+fn dynamic_styles_publish_only_effective_changes_and_rollback_invalid_layers() -> Result<()> {
+    use glui_bytecode::{StyleSource, Utility};
+    let dir = tempfile::tempdir()?;
+    let layer = |color| {
+        Value::sequence(vec![variant(
+            Utility::Token as u16,
+            vec![Value::string("accent"), Value::Int(color)],
+        )])
+    };
+    let site = element(
+        0,
+        Kind::Text,
+        vec![
+            Modifier::Style(StyleSource::Dynamic(0)),
+            Modifier::Style(StyleSource::Dynamic(1)),
+        ],
+    );
+    let empty = Value::sequence(vec![])?;
+    let mut app = modifier_app(&dir, vec![site], vec![layer(1)?, layer(2)?])?;
+    let id = app.scene.nodes[1].id;
+    let prepare = |app: &mut App| app.painter.prepare(&app.scene, app.size, 1.);
+    prepare(&mut app);
+    let runs = app.painter.layout_runs;
+    let profile = FrameProfile::enabled();
+    app.painter.set_profile(profile.clone());
+    app.update(variant(0, vec![layer(3)?, layer(2)?]))?;
+    prepare(&mut app);
+    assert_eq!(profile.take().nodes_styled, 0);
+    assert!(
+        app.update(variant(0, vec![layer(4)?, Value::Int(0)]))
+            .is_err()
+    );
+    app.update(variant(0, vec![layer(3)?, empty.clone()]))?;
+    prepare(&mut app);
+    assert_eq!(profile.take().nodes_styled, 1);
+    let resolved = app
+        .scene
+        .node(id)
+        .unwrap()
+        .style
+        .resolve(None, 0, 640., false);
+    assert_eq!(
+        resolved.palette.color("accent"),
+        Some(style::rgba(0x000003ff))
+    );
+    app.update(variant(0, vec![empty.clone(), empty]))?;
+    prepare(&mut app);
+    assert_eq!(app.painter.layout_runs, runs);
+    assert_eq!(app.scene.bytes, fragment::retained_size(&app.scene.nodes));
+    Ok(())
 }
 
 #[test]

@@ -142,6 +142,8 @@ for fixture in modifiers strict children workload; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
 done
 jq -e '.summary.handler_slots == 9 and .summary.dynamic_attr_slots == 4
+    and .summary.dynamic_style_slots >= 1
+    and any(.slots[]; .site == 4 and .kind == "style" and .reads == [0])
     and any(.slots[]; .site == 3 and .kind == "attr" and .reads == [0])' \
     "$work/modifiers-template/report.json" >/dev/null
 GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_ -- --ignored --nocapture
@@ -217,6 +219,7 @@ modifier_trap anchor 'glui.text("x") |> glui.attr("anchor", "bad")' 'invalid anc
 modifier_trap spans 'glui.text("x") |> glui.attr("spans", "v1;2")' 'invalid span boundary'
 modifier_trap factory 'glui.button("x") |> glui.on("click", factory())' 'callback factory'
 modifier_trap child_first 'glui.column([glui.text(panic as "child first")]) |> glui.on("click", factory())' 'child first'
+modifier_trap style_order 'glui.column([glui.text(panic as "child first")]) |> glui.style(panic as "style second")' 'child first'
 modifier_trap key_first 'glui.text("x") |> glui.attr(panic as "key first", panic as "value second") |> glui.id("stable")' 'key first'
 modifier_trap event_first 'glui.text("x") |> glui.listen(panic as "event first", panic as "capture second", fn(_) { #(Nil, False) })' 'event first'
 cat > "$work/layout.gleam" <<'EOF'
@@ -348,6 +351,10 @@ cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$wo
 # Both projects use the same path dependency and locked manifest. Carry only
 # its config fingerprint so Gleam doesn't re-resolve locked versions via Hex.
 cp "$work/clean/build/packages/glui.config_fingerprint" "$work/examples/build/packages/"
+(cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
+jq -e '.summary.root_fragment == false and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])' \
+    "$work/notepad.json" >/dev/null
+GLUI_NOTEPAD_FIXTURE="$work/examples/application.glui" cargo test --locked -q -p glui --lib compiled_notepad -- --ignored
 for module in standard language; do
     (cd "$work/examples" && gleam run --target erlang -m "$module") > "$work/reference"
     "$vm" "build/$module.glui" --smoke > "$work/native"

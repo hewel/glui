@@ -101,11 +101,11 @@ impl Painter {
         let mut parent = self
             .nodes
             .get(&id)
-            .filter(|item| !item.anchored)
+            .filter(|item| item.anchor_attr.is_none())
             .and_then(|item| item.parent);
         while let Some(ancestor) = parent {
             let item = &self.nodes[&ancestor];
-            parent = item.parent.filter(|_| !item.anchored);
+            parent = item.parent.filter(|_| item.anchor_attr.is_none());
             if !item.scroll_enabled {
                 continue;
             }

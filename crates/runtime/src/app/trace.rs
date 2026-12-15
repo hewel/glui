@@ -79,6 +79,7 @@ impl Turn {
             Change::Element(i, next) => {
                 let old = node(*i);
                 let changed = old.text != next.text
+                    || old.style != next.style
                     || old.attrs != next.attrs
                     || binding_changed(vm, old.click.as_ref(), next.click.as_ref())
                     || binding_changed(vm, old.input.as_ref(), next.input.as_ref())

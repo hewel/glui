@@ -32,6 +32,37 @@ fn scene(x: i64, y: i64, spec: &str) -> Scene {
 }
 
 #[test]
+fn anchored_repaint_keeps_constraints_until_placement_changes() {
+    let mut scene = scene(40, 20, "bottom,start,4,8,true,true,id:trigger");
+    let mut painter = Painter::default();
+    let before = pixels(&mut painter, &scene);
+    let runs = painter.layout_runs;
+    let rect = painter.rect(2);
+    scene.nodes[2].style = node(
+        2,
+        Kind::Button,
+        Some(0),
+        &[("width", 20), ("height", 10), ("background", 0xff0000)],
+    )
+    .style;
+    painter.mark_changed(2, false);
+    let after = pixels(&mut painter, &scene);
+    assert!(before != after);
+    assert_eq!(painter.layout_runs, runs);
+    assert_eq!(painter.rect(2), rect);
+    attach(&mut scene.nodes[2], "right,start,4,8,true,true,id:trigger");
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (160, 160), 1.);
+    assert_eq!(painter.layout_runs, runs + 1);
+    assert_ne!(painter.rect(2), rect);
+    scene.nodes[2].attrs.anchor_backdrop = true;
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (160, 160), 1.);
+    assert_eq!(painter.layout_runs, runs + 2);
+    assert_eq!(painter.nodes[&2].rect, painter.bounds);
+}
+
+#[test]
 fn validation_and_replacement_budget() {
     let mut attrs = Attributes::default();
     let mut budget = Budget::new(0, 0).unwrap();

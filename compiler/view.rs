@@ -18,7 +18,7 @@ use crate::{
 use ecow::EcoString;
 use glui_bytecode::{
     AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, Style, StyleRule,
-    Template, Utility, abi::UI_DEPTH_LIMIT,
+    StyleSource, Template, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
@@ -89,6 +89,7 @@ pub(super) enum TaskKind<'a> {
     Label,
     Input,
     Click,
+    Style,
     Attr,
     Handler,
     Fragment(Fallback<'a>),
@@ -282,6 +283,7 @@ enum Part {
     Element {
         kind: Kind,
         style: Style,
+        outer_styles: Vec<Style>,
         text: String,
         label: Option<TaskId>,
         placeholder: String,
@@ -334,13 +336,13 @@ fn list(expr: &Expr) -> Option<&[Expr]> {
 
 #[derive(Default)]
 struct Layers<'a> {
-    styles: Vec<(usize, &'a Expr)>,
     modifiers: Vec<Layer<'a>>,
     has_click: bool,
     static_id: bool,
 }
 
 enum Layer<'a> {
+    Style(usize, &'a Expr),
     Click(usize, &'a Expr),
     Attribute(String, String),
     Fixed(usize, String, &'a Expr, Output<'a>),
@@ -383,10 +385,7 @@ impl<'a> Layers<'a> {
             }
         };
         let layer = match (name, args) {
-            ("style" | "Styled", [styles]) => {
-                self.styles.push((scope, &styles.value));
-                return Some(());
-            }
+            ("style" | "Styled", [styles]) => Layer::Style(scope, &styles.value),
             ("on_click" | "OnClick", [message]) if !self.has_click => {
                 self.has_click = true;
                 Layer::Click(scope, &message.value)
@@ -931,17 +930,6 @@ impl<'m, 'a> View<'m, 'a> {
             }
             break expr;
         };
-        let mut style = Style::default();
-        for (frame, layer) in layers.styles.into_iter().rev() {
-            let Some(value) = self.scopes[frame].evaluate(layer) else {
-                return Ok(Err(("dynamic_style", layer)));
-            };
-            if !apply_styles(&mut style, StyleRule::default(), &value, &mut 4096)
-                .map_err(|e| (layer.location(), e))?
-            {
-                return Ok(Err(("dynamic_style", layer)));
-            }
-        }
         let mut submit = None;
         let mut label = None;
         let mut children = &[][..];
@@ -1012,7 +1000,8 @@ impl<'m, 'a> View<'m, 'a> {
             parent,
             Part::Element {
                 kind,
-                style,
+                style: Style::default(),
+                outer_styles: Vec::new(),
                 text,
                 label,
                 placeholder,
@@ -1040,9 +1029,45 @@ impl<'m, 'a> View<'m, 'a> {
         }
         // Modifiers consume the completed base node, including all its children.
         let mut modifiers = Vec::new();
+        let mut base_style = Style::default();
+        let mut outer_styles = Vec::new();
+        let mut dynamic_style = false;
         let mut click = click;
         for layer in layers.modifiers.into_iter().rev() {
             match layer {
+                Layer::Style(frame, expr) => {
+                    // Evaluation can give up partway through a list. Only merge
+                    // a complete layer, never its partially evaluated prefix.
+                    let mut layer = Style::default();
+                    if let Some(value) = self.scopes[frame].evaluate(expr)
+                        && apply_styles(&mut layer, StyleRule::default(), &value, &mut 4096)
+                            .map_err(|e| (expr.location(), e))?
+                    {
+                        let target = if !dynamic_style {
+                            &mut base_style
+                        } else if let Some(Modifier::Style(StyleSource::Static(i))) =
+                            modifiers.last()
+                        {
+                            &mut outer_styles[*i]
+                        } else {
+                            modifiers
+                                .push(Modifier::Style(StyleSource::Static(outer_styles.len())));
+                            outer_styles.push(layer);
+                            continue;
+                        };
+                        if target.declarations.is_empty() {
+                            *target = layer;
+                        } else {
+                            for d in layer.declarations {
+                                target.push(d.rule, d.value);
+                            }
+                        }
+                    } else {
+                        let id = self.bind(index, frame, expr, TaskKind::Style);
+                        modifiers.push(Modifier::Style(StyleSource::Dynamic(id)));
+                        dynamic_style = true;
+                    }
+                }
                 Layer::Click(frame, message) => {
                     click = Some(self.bind(index, frame, message, TaskKind::Click));
                 }
@@ -1076,6 +1101,8 @@ impl<'m, 'a> View<'m, 'a> {
         }
         let Part::Element {
             click: target,
+            style,
+            outer_styles: outer,
             modifiers: layers,
             ..
         } = &mut self.sites[index].1
@@ -1083,6 +1110,8 @@ impl<'m, 'a> View<'m, 'a> {
             unreachable!("the base element was reserved before visiting children")
         };
         *target = click;
+        *style = base_style;
+        *outer = outer_styles;
         *layers = modifiers;
         Ok(Ok(()))
     }
@@ -1096,6 +1125,10 @@ impl<'m, 'a> View<'m, 'a> {
             styles: Vec::new(),
         };
         let mut styles = HashMap::new();
+        let mut intern = |style| {
+            let next = styles.len();
+            *styles.entry(style).or_insert(next)
+        };
         for (parent, part) in self.sites {
             let content = match part {
                 Part::Fragment(slot) => Content::Fragment {
@@ -1105,15 +1138,23 @@ impl<'m, 'a> View<'m, 'a> {
                 Part::Element {
                     kind,
                     style,
+                    outer_styles,
                     text,
                     label,
                     placeholder,
                     click,
                     input,
-                    modifiers,
+                    mut modifiers,
                 } => {
-                    let next = styles.len();
-                    let style = *styles.entry(style).or_insert(next);
+                    let style = intern(style);
+                    if !outer_styles.is_empty() {
+                        let mut outer = outer_styles.into_iter();
+                        for modifier in &mut modifiers {
+                            if let Modifier::Style(StyleSource::Static(index)) = modifier {
+                                *index = intern(outer.next().unwrap());
+                            }
+                        }
+                    }
                     Content::Element {
                         kind,
                         style,

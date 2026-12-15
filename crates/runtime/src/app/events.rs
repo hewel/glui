@@ -43,7 +43,7 @@ pub(super) struct Placement {
     pub shift: bool,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Anchor {
     Parent,
     Id(String),
@@ -218,13 +218,11 @@ impl Default for Attributes {
 
 impl Attributes {
     pub(super) fn content_changed(&self, other: &Self) -> bool {
-        self.spans != other.spans
-            || self.image != other.image
+        self.image != other.image
             || self.canvas != other.canvas
             || self.font != other.font
             || self.direction != other.direction
             || self.locale != other.locale
-            || self.contrast != other.contrast
             || self.mode != other.mode
             || self.a11y_private != other.a11y_private
     }

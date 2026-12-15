@@ -184,7 +184,7 @@ fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
             modifiers: vec![Modifier::Style(StyleSource::Static(0))],
         },
     });
-    reject(&package, "modifiers");
+    assert!(run(&package, "--smoke").status.success());
     package.program.functions.push(Function {
         name: "trap".into(),
         arity: 1,
@@ -246,7 +246,8 @@ fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
         unreachable!()
     };
     modifiers.push(Modifier::Style(StyleSource::Dynamic(0)));
-    reject(&package, "modifiers");
+    let result = run(&package, "--smoke");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unexpected evaluation"));
 }
 
 #[test]

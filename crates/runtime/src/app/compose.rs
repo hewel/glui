@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{
-    AttrSource, HandlerSource, Kind, Modifier, Template,
+    AttrSource, HandlerSource, Kind, Modifier, StyleSource, Template,
     abi::{Attribute, ViewTag},
 };
 use glui_vm::Value;
@@ -92,12 +92,12 @@ pub(super) fn element_slots(
 }
 
 /// A clean label is already retained as text; all other bindings are VM values.
-pub(super) fn element(
+pub(super) fn element<'a>(
     template: &Template,
     site: usize,
     old: Option<&Node>,
     budget: &mut Budget,
-    mut bind: impl FnMut(usize, Target) -> Result<Option<Value>>,
+    mut bind: impl FnMut(usize, Target) -> Result<Option<&'a Value>>,
 ) -> Result<Content> {
     let spec = &template.sites[site];
     let glui_bytecode::Content::Element {
@@ -124,18 +124,19 @@ pub(super) fn element(
         None
     };
     let text = label
-        .as_ref()
         .map(Value::text)
         .transpose()?
         .unwrap_or_else(|| old.map_or(text.as_str(), |node| &node.text));
     let input = input
         .map(|s| bind(s, Target::Input(site)))
         .transpose()?
-        .flatten();
+        .flatten()
+        .cloned();
     let mut submit = click
         .map(|s| bind(s, Target::Click(site)))
         .transpose()?
-        .flatten();
+        .flatten()
+        .cloned();
     if *kind != Kind::Input
         && let Some(message) = submit.take()
     {
@@ -158,14 +159,14 @@ pub(super) fn element(
                 composer.attribute(key, dynamic(*value)?.text()?, budget)?
             }
             Modifier::Attr(AttrSource::Dynamic(slot)) => {
-                composer.decorated(&dynamic(*slot)?, budget)?
+                composer.decorated(dynamic(*slot)?, budget)?
             }
             Modifier::Handler(HandlerSource::Fixed {
                 name,
                 capture,
                 callback,
             }) => {
-                composer.handle(Ok(name), *capture, &dynamic(*callback)?, budget)?;
+                composer.handle(Ok(name), *capture, dynamic(*callback)?, budget)?;
             }
             Modifier::Handler(HandlerSource::Dynamic(slot)) => {
                 let Value::Variant(tuple) = dynamic(*slot)? else {
@@ -177,7 +178,13 @@ pub(super) fn element(
                 );
                 composer.decoded_handle(&tuple.fields, budget)?;
             }
-            Modifier::Style(_) => unreachable!("unsupported modifiers rejected before evaluation"),
+            Modifier::Style(StyleSource::Static(index)) => {
+                let style = template.styles.get(*index).context("invalid style index")?;
+                composer.style(StyleLayer::Static(style));
+            }
+            Modifier::Style(StyleSource::Dynamic(slot)) => {
+                composer.style(StyleLayer::Dynamic(dynamic(*slot)?));
+            }
         }
     }
     composer.finish(

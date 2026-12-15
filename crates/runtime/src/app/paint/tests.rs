@@ -41,6 +41,177 @@ pub(in crate::app) fn node(
     }
 }
 
+fn pixels(painter: &mut Painter, scene: &Scene) -> Vec<u8> {
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+    let mut renderer = VelloCpuImageRenderer::new(160, 160);
+    let mut pixels = Vec::new();
+    renderer.render_to_vec(
+        |target| painter.paint(scene, target, (160, 160), 1., None, None, None),
+        &mut pixels,
+    );
+    pixels
+}
+
+#[test]
+fn visual_changes_repaint_cached_text_without_layout() {
+    let mut label = node(2, Kind::Text, Some(0), &[]);
+    label.text = "MMMM".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), label],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let mut raw = glui_bytecode::Style::default();
+    raw.property(Default::default(), "border", [4, 0, 0, 0])
+        .unwrap();
+    scene.nodes[1].style = (&raw).into();
+    let mut before = pixels(&mut painter, &scene);
+    let runs = painter.layout_runs;
+    for (field, args) in [
+        ("background", [0xffeeee, 0, 0, 0]),
+        ("border", [-2, 0x00ff00, 0, 0]),
+        ("text_color", [0x0000ff, 0, 0, 0]),
+        ("opacity", [50, 0, 0, 0]),
+    ] {
+        raw.property(Default::default(), field, args).unwrap();
+        scene.nodes[1].style = (&raw).into();
+        painter.mark_changed(2, false);
+        let after = pixels(&mut painter, &scene);
+        assert_eq!(painter.layout_runs, runs, "{field}");
+        assert!(before != after, "{field}");
+        assert!(after == pixels(&mut Painter::default(), &scene), "{field}");
+        before = after;
+    }
+}
+
+#[test]
+fn inherited_ink_and_wrapping_span_brush_changes_repaint_without_layout() {
+    for rich in [false, true] {
+        let mut label = node(2, Kind::Text, Some(0), &[("width", 92), ("text_size", 24)]);
+        label.text = "MMM MMM MMM".into();
+        if rich {
+            label.attrs.spans = "v1;11,b,@accent".into();
+        }
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[]), label],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        let mut root = glui_bytecode::Style::default();
+        if !rich {
+            root.color_token(Default::default(), "text_color", "accent")
+                .unwrap();
+        }
+        for (theme, rgb) in [(1, [0x23, 0x5f, 0x50]), (2, [0x83, 0xd5, 0xc2])] {
+            root.property(Default::default(), "theme", [theme, 0, 0, 0])
+                .unwrap();
+            scene.nodes[0].style = (&root).into();
+            painter.mark_changed(1, false);
+            let rendered = pixels(&mut painter, &scene);
+            assert_eq!(painter.layout_runs, 1);
+            assert!(painter.nodes[&2].label.as_ref().unwrap().visible().len() > 1);
+            assert!(rendered.chunks_exact(4).any(|p| p[..3] == rgb));
+            assert!(rendered == pixels(&mut Painter::default(), &scene));
+        }
+        if rich {
+            for (spans, runs) in [("v1;11,b,@danger", 1), ("v1;11,i,@danger", 2)] {
+                scene.nodes[1].attrs.spans = spans.into();
+                painter.mark_changed(2, false);
+                let rendered = pixels(&mut painter, &scene);
+                assert_eq!(painter.layout_runs, runs);
+                assert!(rendered == pixels(&mut Painter::default(), &scene));
+            }
+        }
+    }
+}
+
+#[test]
+fn transform_changes_move_hits_without_layout() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(2, Kind::Button, Some(0), &[("width", 40), ("height", 20)]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (160, 160), 1.);
+    let center = painter.rect(2).unwrap().center();
+    for (name, value, dx, width, height) in [
+        ("translate", 36, 36., 40., 20.),
+        ("rotate", 90, 0., 20., 40.),
+        ("scale", 150, 0., 60., 30.),
+    ] {
+        scene.nodes[1].style = node(
+            2,
+            Kind::Button,
+            Some(0),
+            &[("width", 40), ("height", 20), (name, value)],
+        )
+        .style;
+        painter.mark_changed(2, false);
+        painter.prepare(&scene, (160, 160), 1.);
+        assert_eq!(painter.layout_runs, 1, "{name}");
+        let rect = painter.rect(2).unwrap();
+        assert!((rect.width() - width).abs() < 0.001);
+        assert!((rect.height() - height).abs() < 0.001);
+        assert_eq!(rect.center().x, center.x + dx);
+        assert_eq!(painter.hit(rect.x1 - 1., center.y), Some(2));
+        assert_ne!(painter.hit(rect.x1 + 1., center.y), Some(2));
+    }
+}
+
+#[test]
+fn layout_properties_each_reflow_once() {
+    let mut label = node(3, Kind::Text, Some(1), &[("width", 90)]);
+    label.text = "long wrapping caption".into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(2, Kind::Column, Some(0), &[("start", 0)]),
+            label,
+            node(4, Kind::Column, Some(1), &[("height", 10)]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let size = (400, 400);
+    painter.prepare(&scene, size, 1.);
+    let mut container = glui_bytecode::Style::default();
+    container
+        .property(Default::default(), "start", [0; 4])
+        .unwrap();
+    let mut text = glui_bytecode::Style::default();
+    text.property(Default::default(), "width", [90, 0, 0, 0])
+        .unwrap();
+    for (id, name, value) in [
+        (2, "width", 160),
+        (2, "height", 300),
+        (2, "padding", 6),
+        (2, "gap", 8),
+        (2, "border", 3),
+        (3, "text_size", 24),
+        (3, "text_wrap", 0),
+    ] {
+        let runs = painter.layout_runs;
+        let before = [2, 3, 4].map(|id| painter.rect(id));
+        let raw = if id == 2 { &mut container } else { &mut text };
+        raw.property(Default::default(), name, [value, 0, 0, 0])
+            .unwrap();
+        scene.nodes[id as usize - 1].style = (&*raw).into();
+        painter.mark_changed(id, false);
+        painter.prepare(&scene, size, 1.);
+        assert_eq!(painter.layout_runs, runs + 1, "{name}");
+        assert_ne!(before, [2, 3, 4].map(|id| painter.rect(id)), "{name}");
+        painter.assert_fresh(&scene, size, 1.);
+    }
+}
+
 #[test]
 fn press_feedback_only_tints_controls_without_an_active_style() {
     use anyrender::ImageRenderer;
@@ -273,6 +444,7 @@ fn shadows_and_rings_cull_by_ink_not_pointer_geometry() {
     painter.set_pressed(&scene, Some(2));
     painter.prepare(&scene, (100, 60), 1.);
     assert_eq!(painter.nodes[&2].paint_bounds.x0, -27.);
+    assert_eq!(painter.layout_runs, 1);
     assert!(painter.visible.contains(&2));
 }
 

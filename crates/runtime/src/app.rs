@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use glui_bytecode::{Content, FragmentShape, Kind, Modifier, Package, Program, SlotKind, Template};
+use glui_bytecode::{Content, FragmentShape, Kind, Package, Program, SlotKind, Template};
 use glui_vm::{Value, Vm};
 
 mod access;
@@ -574,19 +574,8 @@ impl App {
         for (index, site) in template.sites.iter().enumerate() {
             match &site.content {
                 Content::Element {
-                    kind,
-                    click,
-                    input,
-                    modifiers,
-                    ..
+                    kind, click, input, ..
                 } => {
-                    ensure!(
-                        modifiers.iter().all(|modifier| matches!(
-                            modifier,
-                            Modifier::Attr(_) | Modifier::Handler(_)
-                        )),
-                        "unsupported GLUI v5 feature: element modifiers"
-                    );
                     compose::element_slots(
                         *kind,
                         site.parent.is_some(),
@@ -641,11 +630,10 @@ impl App {
                 "UI nesting limit exceeded"
             );
             scene.offsets.push(start);
-            let mut bind = |slot: usize, target| -> Result<Value> {
-                *targets.get_mut(slot).context("invalid UI binding")? = Some(target);
-                values[slot]
-                    .take()
-                    .with_context(|| format!("duplicate binding {slot}"))
+            let mut bind = |slot: usize, target| -> Result<&Value> {
+                let entry = targets.get_mut(slot).context("invalid UI binding")?;
+                ensure!(entry.replace(target).is_none(), "duplicate binding {slot}");
+                values[slot].as_ref().context("missing UI binding")
             };
             match &spec.content {
                 Content::Element { kind, .. } => {
@@ -677,9 +665,10 @@ impl App {
                         &scene.nodes,
                         start..start,
                         parent,
-                        &value,
+                        value,
                         &mut budget,
                     )?;
+                    values[*slot] = None;
                     tree.mount(&mut scene.nodes);
                 }
             }
@@ -894,13 +883,13 @@ impl App {
                     &mut budget,
                     |slot, target| {
                         if let Ok(i) = group.binary_search_by_key(&slot, |v| v.0) {
-                            return Ok(Some(group[i].1.clone()));
+                            return Ok(Some(&group[i].1));
                         }
                         Ok(match target {
                             Target::Label(_) => None,
-                            Target::Input(_) => old.input.clone(),
-                            Target::Click(_) => old.click.clone(),
-                            Target::Modifier { index, .. } => Some(cache[index].clone()),
+                            Target::Input(_) => old.input.as_ref(),
+                            Target::Click(_) => old.click.as_ref(),
+                            Target::Modifier { index, .. } => Some(&cache[index]),
                             Target::Fragment(_) => unreachable!(),
                         })
                     },
@@ -1002,7 +991,7 @@ impl App {
                         old.modal != new.modal || old.anchor.is_some() != new.anchor.is_some();
                     interaction |= old.disabled != new.disabled || old.anchor != new.anchor;
                     let content = node.text != candidate.text || old.content_changed(new);
-                    if content || old != new {
+                    if content || old != new || node.style != candidate.style {
                         self.painter.mark_changed(node.id, content);
                     }
                     *node = *candidate;

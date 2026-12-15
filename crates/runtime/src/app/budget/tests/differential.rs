@@ -173,18 +173,44 @@ fn compiled_view_modifiers() -> Result<()> {
             .unwrap()
             .id
     });
+    let containers = apps.each_ref().map(|app| {
+        let editor = app
+            .scene
+            .nodes
+            .iter()
+            .find(|n| n.kind == Kind::Input)
+            .unwrap();
+        app.scene.nodes[editor.parent.unwrap()].id
+    });
     for ((app, input), id) in apps.iter_mut().zip(&mut inputs).zip(editors) {
         input.focus_headless(app, Some(id))?;
         input.fill(app, id, "edited")?;
         input.press(app, "Shift+ArrowLeft")?;
+        input.settle_headless(app)?;
+        app.painter.set_preedit(id, "ime".into(), None);
+        app.size = (320, 80);
+        app.painter.prepare(&app.scene, app.size, 1.);
+        assert!(app.painter.scroll_to(app.scene.nodes[0].id, 0, 10));
     }
     parity(&mut apps)?;
     for dark in [false, true, false] {
-        for ((app, input), id) in apps.iter_mut().zip(&mut inputs).zip(editors) {
+        for (((app, input), id), parent) in apps
+            .iter_mut()
+            .zip(&mut inputs)
+            .zip(editors)
+            .zip(containers)
+        {
             input.settle_headless(app)?;
+            app.painter.prepare(&app.scene, app.size, 1.);
+            assert!(app.painter.is_composing());
+            assert_eq!(
+                app.painter.scroll_range(app.scene.nodes[0].id).unwrap().0.y,
+                10.
+            );
             assert_eq!(app.focused, Some(id));
             assert_eq!(input.selection(app, id), Some((6, 5)));
             let editor = app.scene.node(id).unwrap();
+            assert_eq!(app.scene.nodes[editor.parent.unwrap()].id, parent);
             assert_eq!(editor.text, "edited");
             let styles = resolved(&app.scene);
             let container = &styles[editor.parent.unwrap()];
@@ -235,6 +261,12 @@ fn compiled_view_modifiers() -> Result<()> {
         click(&mut apps, "toggle")?;
     }
     reject(&mut apps, "short", "invalid span boundary")?;
+    for ((app, input), id) in apps.iter_mut().zip(&mut inputs).zip(editors) {
+        app.painter.clear_preedit();
+        input.press(app, "Ctrl+Z")?;
+        assert_eq!(app.scene.node(id).unwrap().text, "initial");
+    }
+    parity(&mut apps)?;
     // Capture toggles dark and resets the log. Bubble sees the pre-toggle
     // callback for this dispatch, and the replacement on the next dispatch.
     for expected in ["selected", "disabled"] {

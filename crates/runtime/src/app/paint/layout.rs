@@ -273,7 +273,7 @@ impl Painter {
             item.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
             // A dismissal shield follows its anchor's visibility, not its
             // dimensions. Keep it out of the trigger's scrollable overflow.
-            let rect = if item.anchored && node.attrs.anchor_backdrop {
+            let rect = if item.anchor_backdrop {
                 self.bounds
             } else {
                 Rect::new(
@@ -501,10 +501,17 @@ impl Painter {
         item.states = states;
         item.state_mask = state_mask;
         let anchored = node.attrs.anchor.is_some();
-        if item.anchored != anchored || (anchored && item.dirty) {
-            pass.layout_changed = true;
+        if pass.refresh_sources {
+            let backdrop = anchored && node.attrs.anchor_backdrop;
+            if item.anchor_attr.as_deref() != node.attrs.anchor.as_ref() {
+                item.anchor_attr = node.attrs.anchor.clone().map(Box::new);
+                pass.layout_changed = true;
+            }
+            if item.anchor_backdrop != backdrop {
+                item.anchor_backdrop = backdrop;
+                pass.layout_changed = true;
+            }
         }
-        item.anchored = anchored;
         let popup = !anchored
             && style.absolute
             && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
@@ -544,19 +551,30 @@ impl Painter {
                 asset_changed = true;
             }
         }
-        item.dirty = false;
-        let needs_rebuild = std::mem::take(&mut item.content_dirty)
+        let dirty = std::mem::take(&mut item.dirty);
+        let metrics_changed = std::mem::take(&mut item.content_dirty)
             || asset_changed
             || pass.scroll_scale.is_some()
             || item.style.text != style.text
-            || (!node.attrs.spans.is_empty() && !item.style.inherits_like(style))
             || item.kind != Some(node.kind);
+        let mut brushes_changed = false;
+        let mut span_metrics_changed = false;
+        if !metrics_changed
+            && (dirty || style_changed)
+            && let Some(label) = &mut item.label
+        {
+            (span_metrics_changed, brushes_changed) =
+                label.set_spans(&node.attrs.spans, style, &node.text);
+        }
+        let needs_rebuild = metrics_changed || span_metrics_changed || brushes_changed;
         if needs_rebuild {
             let _measure = self.shaper.profile.enter(Stage::Taffy);
             let wrap = wraps(node, style);
             // Without wrapping the measured size is independent of the parent
             // constraints. Equal metrics leave all of Taffy's cached answers valid.
-            let old_size = if !pass.layout_changed
+            let brush_only = !metrics_changed && !span_metrics_changed;
+            let old_size = if !brush_only
+                && !pass.layout_changed
                 && !wrap
                 && !item.wrap
                 && !asset_changed
@@ -585,7 +603,9 @@ impl Painter {
                 .is_some_and(|slot| slot.ready().is_some());
             if let Some(value) = ValueForText::new(node, is_asset) {
                 let label = item.label.get_or_insert_with(Box::default);
-                label.set_spans(&node.attrs.spans, style, value.value);
+                if metrics_changed {
+                    label.set_spans(&node.attrs.spans, style, value.value);
+                }
                 label.rebuild(
                     &mut self.shaper,
                     value,
@@ -596,7 +616,11 @@ impl Painter {
             } else {
                 item.label = None;
             }
-            if let (Some(old), Some(label)) = (old_size, &mut item.label)
+            // Refit new brushes at the existing content rect below. Even for
+            // wrapping labels, all cached Taffy measurements are still valid.
+            if brush_only {
+                self.editor_dirty |= node.kind == Kind::Input;
+            } else if let (Some(old), Some(label)) = (old_size, &mut item.label)
                 && old
                     == label.measure(
                         None,

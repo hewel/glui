@@ -82,7 +82,7 @@ impl Painter {
             let node = &scene.nodes[item.index];
             // A raised popup may follow a deeper sibling's open paint layers.
             while layers.last().is_some_and(|(depth, ancestor)| {
-                item.anchored
+                item.anchor_attr.is_some()
                     || Some(item.index) == self.modal
                     || *depth >= item.depth
                     || (item.popup && self.nodes[ancestor].index > item.index)
@@ -194,7 +194,7 @@ impl Painter {
         let mut index = item.index + 1;
         while index < item.subtree_end {
             let child = &self.nodes[&self.order[index]];
-            if !child.anchored
+            if child.anchor_attr.is_none()
                 && Some(index) != self.modal
                 && positive(
                     base.transform_rect_bbox(child.subtree_bounds)

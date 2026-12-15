@@ -55,7 +55,7 @@ fn snapshot(app: &App, pixels: &[u8], path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn settled(app: &mut App, input: &mut Input, idle: bool) -> Result<()> {
+pub(super) fn settled(app: &mut App, input: &mut Input, idle: bool) -> Result<()> {
     if app.effects.has_scrolls() {
         input.settle_headless(app)?;
     }

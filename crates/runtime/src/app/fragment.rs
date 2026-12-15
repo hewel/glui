@@ -176,8 +176,8 @@ impl Fragment {
                     || old.attrs.anchor.is_some() != node.attrs.anchor.is_some();
                 let content_changed = old.text != node.text
                     || old.placeholder != node.placeholder
-                    || old.attrs != node.attrs;
-                if content_changed || old.style != node.style {
+                    || old.attrs.content_changed(&node.attrs);
+                if content_changed || old.attrs != node.attrs || old.style != node.style {
                     painter.mark_changed(node.id, content_changed);
                 }
             }

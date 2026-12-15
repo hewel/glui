@@ -445,12 +445,31 @@ pub(super) struct TextBlock {
 }
 
 impl TextBlock {
-    pub fn set_spans(&mut self, encoded: &str, style: &Resolved, text: &str) {
-        self.spans.clear();
+    /// Update in place, reporting changes to metrics and brushes separately.
+    pub fn set_spans(&mut self, encoded: &str, style: &Resolved, text: &str) -> (bool, bool) {
+        let mut count = 0;
+        let mut metrics = false;
+        let mut brushes = false;
         if !encoded.is_empty() {
-            decode_spans(text, encoded, Some(style), |span| self.spans.push(span))
-                .expect("validated rich text");
+            decode_spans(text, encoded, Some(style), |span| {
+                if let Some(old) = self.spans.get_mut(count) {
+                    brushes |= old.color != span.color;
+                    old.color = span.color;
+                    if *old != span {
+                        *old = span;
+                        metrics = true;
+                    }
+                } else {
+                    self.spans.push(span);
+                    metrics = true;
+                }
+                count += 1;
+            })
+            .expect("validated rich text");
         }
+        metrics |= count != self.spans.len();
+        self.spans.truncate(count);
+        (metrics, brushes)
     }
 
     fn max_scroll(&self, content: Rect) -> f64 {

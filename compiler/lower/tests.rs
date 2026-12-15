@@ -316,6 +316,101 @@ pub fn style(node, styles) { Styled(node, styles) }"#,
 }
 
 #[test]
+fn style_slots_follow_children_and_keep_static_runs_in_place() {
+    use glui_bytecode::{AttrSource, Content, Modifier, Style, StyleSource, Utility};
+    let style = "pub type Style { Padding(Int) Gap(Int) }";
+    let ui = r#"import glui/style
+pub type Node { Column(List(Node)) Text(String) Styled(Node, List(style.Style)) Decorated(Node, Attribute) }
+pub type Attribute { Attribute(String, String) }
+pub fn style(node, styles) { Styled(node, styles) }
+pub fn attr(node, key, value) { Decorated(node, Attribute(key, value)) }"#;
+    let entry = module(
+        "example",
+        r#"import glui
+import glui/style as s
+pub type Model { Model(a: List(s.Style), b: List(s.Style), text: String) }
+pub fn view(m: Model) {
+  glui.Column([glui.Text(m.text) |> glui.style(m.b)])
+  |> glui.style([s.Gap(1)])
+  |> glui.style(m.a)
+  |> glui.style([s.Gap(2)])
+  |> glui.style([s.Padding(3)])
+  |> glui.attr("label", m.text)
+  |> glui.style(m.b)
+}"#,
+        vec![("glui", "glui/style", style), ("glui", "glui", ui)],
+    );
+    let sdk = module("glui/style", style, vec![]);
+    let modules = [&entry, &sdk];
+    let view = find_function(&entry, "view").unwrap();
+    let mut report = Report::default();
+    let (template, tasks) = View::analyze(&entry, view, false, &modules)
+        .unwrap()
+        .emit(Some(&mut report));
+    let (_, slots) = emit_jobs(
+        Worklist::new(&modules),
+        view,
+        &tasks,
+        Projection::Total,
+        &mut &entry,
+        Some(&mut report),
+    )
+    .unwrap();
+    let Content::Element {
+        style, modifiers, ..
+    } = &template.sites[0].content
+    else {
+        panic!("expected a static column")
+    };
+    let mut expected = Style::default();
+    expected
+        .legacy(Utility::Gap, 1, Default::default())
+        .unwrap();
+    assert_eq!(template.styles[*style], expected);
+    let dynamic = |slot| Modifier::Style(StyleSource::Dynamic(slot));
+    assert_eq!(
+        modifiers,
+        &[
+            dynamic(2),
+            Modifier::Style(StyleSource::Static(1)),
+            Modifier::Attr(AttrSource::Fixed {
+                key: "label".into(),
+                value: 3
+            }),
+            dynamic(4),
+        ]
+    );
+    expected
+        .legacy(Utility::Gap, 2, Default::default())
+        .unwrap();
+    expected
+        .legacy(Utility::Padding, 3, Default::default())
+        .unwrap();
+    assert_eq!(template.styles[1], expected);
+    assert!(matches!(&template.sites[1].content,
+        Content::Element { binding: Some(0), modifiers, .. } if modifiers == &[dynamic(1)]));
+    let result = report.json(&entry, &template, &slots);
+    assert_eq!(result["summary"]["dynamic_style_slots"], 3);
+    for (i, field) in [2, 1, 0, 2, 1].into_iter().enumerate() {
+        assert_eq!(result["slots"][i]["reads"], json!([field]));
+    }
+}
+
+#[test]
+fn child_trap_precedes_parent_style_trap() {
+    let result = report(
+        r#"import glui
+pub fn view(_) {
+  glui.Column([glui.Text(panic as "child first")])
+  |> glui.Styled(panic as "style second")
+}"#,
+        true,
+    );
+    assert_eq!(result["slots"][0]["kind"], "label");
+    assert_eq!(result["slots"][1]["kind"], "style");
+}
+
+#[test]
 fn imported_style_layers_follow_the_inner_to_outer_order() {
     let style = r#"pub type Style { Padding(Int) Gap(Int) }
 pub fn gap(n) { Gap(n * 4) }"#;
@@ -946,7 +1041,6 @@ pub fn view(m: Model) {
         [
             "non_primitive_call",
             "dynamic_children",
-            "dynamic_style",
             "dynamic_hint",
             "modifier_unsupported",
             "modifier_unsupported",
@@ -955,15 +1049,15 @@ pub fn view(m: Model) {
             "expression",
         ]
     );
-    assert_eq!(fallbacks[7]["callee"], "example.wrap");
+    assert_eq!(fallbacks[6]["callee"], "example.wrap");
     assert_eq!(result["slots"][0]["reads"], json!([0]));
     assert_eq!(result["slots"][1]["kind"], "input");
     assert_eq!(result["slots"][2]["kind"], "click");
     assert_eq!(
         result["summary"],
-        json!({"sites":13, "static_elements":4, "fragments":9, "slots":12,
+        json!({"sites":13, "static_elements":5, "fragments":8, "slots":12,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
-        "dynamic_attr_slots":0, "handler_slots":0})
+        "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0})
     );
 }
 

@@ -55,7 +55,7 @@ impl Painter {
             let mut child = item.index + 1;
             while child < item.subtree_end {
                 let next = &self.nodes[&self.order[child]];
-                if !next.anchored {
+                if next.anchor_attr.is_none() {
                     bounds = bounds.union(next.subtree_bounds);
                 }
                 child = next.subtree_end;
@@ -105,7 +105,7 @@ impl Painter {
         // modal after all base content, including legacy absolute popups.
         if let Some(start) = self.modal.filter(|&i| i != 0) {
             let modal = &self.nodes[&self.order[start]];
-            if !modal.anchored {
+            if modal.anchor_attr.is_none() {
                 let parent = &self.nodes[&modal.parent.unwrap()];
                 let base = self.world_transform(parent) * Affine::translate(-parent.scroll);
                 self.collect_visible(start..modal.subtree_end, base, scale);
@@ -128,7 +128,7 @@ impl Painter {
         while index < range.end {
             let id = self.order[index];
             let current = &self.nodes[&id];
-            if (current.anchored && (index != range.start || index == 0))
+            if (current.anchor_attr.is_some() && (index != range.start || index == 0))
                 || (Some(index) == self.modal && index != range.start)
             {
                 index = current.subtree_end;
@@ -167,7 +167,7 @@ impl Painter {
                 continue;
             }
             index += 1;
-            if current.popup && !current.anchored {
+            if current.popup && current.anchor_attr.is_none() {
                 popups.push(self.visible.len());
             }
             self.visible.push(id);
@@ -190,7 +190,10 @@ impl Painter {
             let mut scope = popup;
             while let Some(parent) = scope.parent {
                 scope = &self.nodes[&parent];
-                if scope.anchored || scope.clips || scope.style.opacity.is_some() || scope.stacking
+                if scope.anchor_attr.is_some()
+                    || scope.clips
+                    || scope.style.opacity.is_some()
+                    || scope.stacking
                 {
                     break;
                 }

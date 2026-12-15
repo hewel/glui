@@ -336,6 +336,52 @@ fn stopped_keys_skip_defaults_but_release_still_bubbles() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires the notepad package built by scripts/check-compiler.sh"]
+fn compiled_notepad_theme_preserves_editor() -> Result<()> {
+    let bytes = std::fs::read(std::env::var_os("GLUI_NOTEPAD_FIXTURE").unwrap())?;
+    let package = glui_bytecode::Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+    let dir = tempfile::tempdir()?;
+    let effects = crate::app::Effects::at(&package.namespace, dir.path())?;
+    let mut app = App::new(package, None, 1, effects, "test", None)?;
+    let mut input = Input::headless();
+    crate::app::smoke::settled(&mut app, &mut input, true)?;
+    let named = |name| {
+        app.scene
+            .nodes
+            .iter()
+            .find(|n| n.attrs.id == name)
+            .unwrap()
+            .id
+    };
+    let (note, toggle) = (named("note"), named("dark"));
+    input.focus_headless(&mut app, Some(note))?;
+    input.fill(&mut app, note, "edited")?;
+    input.press(&mut app, "Shift+ArrowLeft")?;
+    input.ime.field = Some(note);
+    app.painter.set_preedit(note, "文".into(), Some(3));
+    let root = &app.scene.nodes[0];
+    let (id, light) = (root.id, root.style.clone());
+    let editor = std::ptr::from_ref(&input.editors[&note]);
+    for dark in [true, false] {
+        activate(&mut app, toggle, "click", "")?;
+        input.settle_headless(&mut app)?;
+        app.painter.prepare(&app.scene, app.size, 1.);
+        assert_eq!(app.scene.nodes[0].id, id);
+        assert_eq!(app.scene.nodes[0].style != light, dark);
+        assert_eq!(app.focused, Some(note));
+        assert_eq!(input.selection(&app, note), Some((6, 5)));
+        assert_eq!(std::ptr::from_ref(&input.editors[&note]), editor);
+        assert_eq!(input.ime.field, Some(note));
+        assert!(app.painter.is_composing());
+    }
+    app.painter.clear_preedit();
+    input.ime.field = None;
+    input.press(&mut app, "Ctrl+Z")?;
+    assert_eq!(app.scene.node(note).unwrap().text, "");
+    Ok(())
+}
+
+#[test]
 fn normalized_revision_clears_preedit_and_clamps_the_caret() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = editor_app(dir.path())?;
