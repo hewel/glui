@@ -4,19 +4,18 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use glui_bytecode::{
     Kind,
-    abi::{Attribute, UI_DEPTH_LIMIT, ViewTag},
+    abi::{UI_DEPTH_LIMIT, ViewTag},
 };
 use glui_vm::{Value, Vm};
 
 use super::{
     Node, NodeId, Scene,
     budget::{Budget, retained_bytes},
-    events::Attributes,
+    compose,
     paint::Painter,
-    style::apply_styles,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -284,99 +283,9 @@ impl Reconciler<'_> {
         depth: usize,
     ) -> Result<()> {
         ensure!(depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
-        self.budget.charge_nodes(1)?;
-        let mut node = value;
-        let mut click = None;
-        // Most nodes have exactly one style layer. Only stack outer overrides.
-        let mut base = None;
-        let mut layers = Vec::new();
-        let mut decorations = Vec::new();
-        let (tag, args) = loop {
-            let Value::Variant(v) = node else {
-                bail!("expected a glui.Node")
-            };
-            let tag = ViewTag::decode(v.tag, v.fields.len())
-                .context("invalid UI constructor or arity")?;
-            match tag {
-                ViewTag::Styled => {
-                    self.budget.charge_style_work(1)?;
-                    if let Some(outer) = base.replace(&v.fields[1]) {
-                        layers.push(outer);
-                    }
-                }
-                ViewTag::Handle | ViewTag::Decorated => decorations.push((tag, &v.fields)),
-                ViewTag::OnClick => ensure!(
-                    click.replace(v.fields[1].clone()).is_none(),
-                    "duplicate on_click"
-                ),
-                _ => break (tag, &v.fields),
-            }
-            node = &v.fields[0];
-        };
-        let kind = match tag {
-            ViewTag::Column | ViewTag::Keyed => Kind::Column,
-            ViewTag::Row => Kind::Row,
-            ViewTag::Text => Kind::Text,
-            ViewTag::Button => Kind::Button,
-            ViewTag::Input => Kind::Input,
-            _ => unreachable!(),
-        };
-        ensure!(
-            parent.is_some() || matches!(kind, Kind::Column | Kind::Row),
-            "window root must be a row or column"
-        );
-        let mut attrs = Attributes::default();
-        for (tag, fields) in decorations.into_iter().rev() {
-            if tag == ViewTag::Handle {
-                attrs.listen(fields, self.budget)?;
-            } else {
-                let Value::Variant(attr) = &fields[1] else {
-                    bail!("expected glui.Attribute")
-                };
-                ensure!(
-                    Attribute::decode(attr.tag, attr.fields.len()) == Some(Attribute::Attribute),
-                    "invalid glui.Attribute"
-                );
-                attrs.set(attr.fields[0].text()?, attr.fields[1].text()?, self.budget)?;
-            }
-        }
-        ensure!(
-            click.is_none() || kind == Kind::Button,
-            "on_click requires a button"
-        );
-        ensure!(
-            kind != Kind::Button
-                || click.is_some()
-                || attrs.handlers.iter().any(|h| h.name == "click")
-                || attrs.disabled,
-            "button requires a click handler"
-        );
-        let style = apply_styles(
-            base.into_iter().chain(layers.into_iter().rev()),
-            self.budget,
-        )?;
-        let text = match kind {
-            Kind::Text | Kind::Button | Kind::Input => args[0].text()?,
-            _ => "",
-        };
-        if !attrs.spans.is_empty() {
-            ensure!(
-                kind == Kind::Text && attrs.image.is_empty(),
-                "spans require a text node"
-            );
-            super::paint::validate_spans(text, &attrs.spans)?;
-        }
-        let (input, placeholder) = if kind == Kind::Input {
-            ensure!(
-                matches!(args[2], Value::Closure(_)),
-                "input requires a change handler"
-            );
-            click = Some(args[3].clone());
-            (Some(args[2].clone()), args[1].text()?)
-        } else {
-            (None, "")
-        };
-        self.budget.charge_bytes(text.len() + placeholder.len())?;
+        let (content, tag, args) = compose::fragment(value, parent.is_some(), self.budget)?;
+        let kind = content.kind;
+        let attrs = &content.attrs;
         // For ordinary children `previous` is the old parent. Resolve the
         // sibling only after unwrapping decorations, consuming each match once.
         let previous = match identity {
@@ -408,19 +317,7 @@ impl Reconciler<'_> {
         let index = self.old.start + self.plan.len;
         self.plan.moved |= previous != Some(index);
         self.plan.len += 1;
-        self.plan.placed.push(Node {
-            id,
-            identity,
-            parent,
-            kind,
-            style,
-            text: text.to_owned(),
-            placeholder: placeholder.to_owned(),
-            click,
-            input,
-            render: None,
-            attrs,
-        });
+        self.plan.placed.push(content.node(id, identity, parent));
         if !matches!(kind, Kind::Column | Kind::Row) {
             return Ok(());
         }

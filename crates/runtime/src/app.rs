@@ -13,6 +13,7 @@ use glui_vm::{Value, Vm};
 mod access;
 mod budget;
 mod canvas;
+mod compose;
 pub(crate) mod effects;
 mod events;
 mod fragment;
@@ -574,49 +575,51 @@ impl App {
                     input,
                 } => {
                     let kind = *kind;
-                    budget.charge_nodes(1)?;
-                    budget.charge_bytes(placeholder.len())?;
+                    let mut composer = compose::Composer::new(&mut budget)?;
                     let container = matches!(kind, Kind::Column | Kind::Row);
-                    ensure!(
-                        container || parent.is_some(),
-                        "root must be a row or column"
-                    );
-                    ensure!(
-                        click.is_some() == matches!(kind, Kind::Button | Kind::Input)
-                            && input.is_some() == (kind == Kind::Input),
-                        "invalid event binding at site {site}"
-                    );
+                    compose::element_slots(
+                        kind,
+                        parent.is_some(),
+                        click.is_some(),
+                        input.is_some(),
+                        site,
+                    )?;
                     if container {
                         open.push(site);
                     }
-                    let text = if let Some(slot) = *binding {
+                    let label = if let Some(slot) = *binding {
                         ensure!(!container, "container with text binding");
-                        let value = bind(slot, Target::Label(site))?;
-                        let value = value.text()?;
-                        budget.charge_bytes(value.len())?;
-                        value.to_owned()
+                        Some(bind(slot, Target::Label(site))?)
                     } else {
-                        budget.charge_bytes(text.len())?;
-                        text.clone()
+                        None
                     };
+                    let text = label.as_ref().map(Value::text).transpose()?.unwrap_or(text);
                     let input = input.map(|s| bind(s, Target::Input(site))).transpose()?;
-                    let click = click.map(|s| bind(s, Target::Click(site))).transpose()?;
+                    let mut submit = None;
+                    if let Some(slot) = *click {
+                        let value = bind(slot, Target::Click(site))?;
+                        if kind == Kind::Input {
+                            submit = Some(value);
+                        } else {
+                            composer.on_click(value)?;
+                        }
+                    }
                     let style = template.styles.get(*style).context("invalid style index")?;
-                    budget.charge_style_work(style.declarations.len())?;
-                    budget.charge_bytes(style::retained_text_bytes(style))?;
-                    self.scene.nodes.push(Node {
-                        id: self.next_id,
-                        identity: Identity::Root,
-                        parent,
+                    composer.style(style::StyleLayer::Static(style));
+                    let content = composer.finish(
                         kind,
-                        text,
-                        placeholder: placeholder.clone(),
-                        style: style.into(),
-                        click,
-                        input,
-                        render: None,
-                        attrs: Attributes::default(),
-                    });
+                        parent.is_some(),
+                        compose::Body::Element {
+                            text,
+                            placeholder,
+                            input,
+                            submit,
+                        },
+                        &mut budget,
+                    )?;
+                    self.scene
+                        .nodes
+                        .push(content.node(self.next_id, Identity::Root, parent));
                     self.next_id += 1;
                 }
                 Content::Fragment(slot) => {
@@ -744,11 +747,17 @@ impl App {
             drop(eval);
             self.pending.push(match self.targets[slot] {
                 Target::Label(site) => {
-                    budget.charge_bytes(value.text()?.len())?;
+                    let node = &self.scene.nodes[self.scene.offsets[site]];
+                    let text = value.text()?;
+                    compose::validate_text(node.kind, text, &node.attrs)?;
+                    budget.charge_bytes(text.len())?;
                     Change::Label(site, value)
                 }
                 Target::Click(site) => Change::Click(site, value),
-                Target::Input(site) => Change::Input(site, value),
+                Target::Input(site) => {
+                    compose::validate_input(Some(&value))?;
+                    Change::Input(site, value)
+                }
                 Target::Fragment(site) => {
                     let _fragment = budget.profile.enter(Stage::Fragment);
                     let range = self.scene.range(site);

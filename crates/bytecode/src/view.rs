@@ -228,7 +228,8 @@ fn sides(role: &str) -> Option<&'static [(StyleField, StyleField)]> {
 }
 
 impl Style {
-    fn push(&mut self, rule: StyleRule, value: StyleValue) {
+    /// Merge a declaration using the same precedence as a style utility.
+    pub fn push(&mut self, rule: StyleRule, value: StyleValue) {
         // Independent fields commute. Within one field the last matching rule
         // wins, with conditional rules layered on top of the base declaration.
         let declarations = &mut self.declarations;

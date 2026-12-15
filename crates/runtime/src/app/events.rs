@@ -298,15 +298,18 @@ impl Attributes {
         Ok(())
     }
 
-    pub(super) fn listen(&mut self, fields: &[Value], budget: &mut Budget) -> Result<()> {
-        let Value::Bool(capture) = fields[2] else {
-            bail!("expected capture flag")
-        };
+    pub(super) fn listen(
+        &mut self,
+        name: Result<&str>,
+        capture: bool,
+        callback: &Value,
+        budget: &mut Budget,
+    ) -> Result<()> {
         ensure!(
-            matches!(fields[3], Value::Closure(_)),
+            matches!(callback, Value::Closure(_)),
             "expected event callback"
         );
-        let name = fields[1].text()?;
+        let name = name?;
         let capacity = self.handlers.capacity();
         let extra = if self.handlers.len() == capacity {
             capacity.max(1)
@@ -318,7 +321,7 @@ impl Attributes {
         self.handlers.push(Handler {
             name: name.to_owned(),
             capture,
-            callback: fields[3].clone(),
+            callback: callback.clone(),
         });
         Ok(())
     }

@@ -2,8 +2,8 @@ use anyhow::{Result, ensure};
 
 use super::{MAX_NODES, Node, events::Attributes};
 
-const MAX_BYTES: usize = 32 << 20;
-const MAX_STYLE_WORK: usize = 1_000_000;
+pub(super) const MAX_BYTES: usize = 32 << 20;
+pub(super) const MAX_STYLE_WORK: usize = 1_000_000;
 
 /// Shared by every binding that contributes to a candidate scene.
 pub(super) struct Budget {
@@ -113,7 +113,10 @@ mod tests {
     use glui_vm::{Value, Vm};
 
     use super::*;
-    use crate::app::{fragment::Fragment, style::apply_styles};
+    use crate::app::{
+        fragment::Fragment,
+        style::{StyleLayer, apply_styles},
+    };
 
     fn variant(tag: u16, fields: Vec<Value>) -> Value {
         Value::variant(tag, fields).unwrap()
@@ -414,10 +417,10 @@ mod tests {
         let mut budget = Budget::new(0, 0).unwrap();
         budget.style_work = 40;
 
-        let style = apply_styles([&rules], &mut budget).unwrap();
+        let style = apply_styles([StyleLayer::Dynamic(&rules)], &mut budget).unwrap();
         let resolved = style.resolve(None, glui_bytecode::StyleRule::HOVER, 300.0, false);
         assert_eq!((resolved.gap_x, resolved.gap_y), (2.0, 2.0));
-        let err = apply_styles([&rules], &mut budget)
+        let err = apply_styles([StyleLayer::Dynamic(&rules)], &mut budget)
             .err()
             .expect("shared rule visits exhaust the turn-wide budget");
         assert_eq!(err.to_string(), "scene style work limit exceeded");

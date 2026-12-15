@@ -100,21 +100,44 @@ pub(super) fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
         .sum()
 }
 
+pub(super) enum StyleLayer<'a> {
+    Static(&'a glui_bytecode::Style),
+    Dynamic(&'a Value),
+}
+
 pub(super) fn apply_styles<'a>(
-    layers: impl IntoIterator<Item = &'a Value>,
+    layers: impl IntoIterator<Item = StyleLayer<'a>>,
     budget: &mut Budget,
 ) -> Result<Style> {
-    let mut layers = layers.into_iter();
-    let Some(first) = layers.next() else {
+    let mut style: Option<Cow<'_, glui_bytecode::Style>> = None;
+    let previous = budget.bytes();
+    for layer in layers {
+        match layer {
+            StyleLayer::Static(raw) => {
+                budget.charge_style_work(raw.declarations.len())?;
+                budget.charge_bytes(retained_text_bytes(raw))?;
+                // Keep a lone template style borrowed all the way to the intern pool.
+                if let Some(current) = &mut style {
+                    for declaration in &raw.declarations {
+                        budget.charge_style_work(current.declarations.len())?;
+                        current
+                            .to_mut()
+                            .push(declaration.rule, declaration.value.clone());
+                    }
+                } else {
+                    style = Some(Cow::Borrowed(raw));
+                }
+            }
+            StyleLayer::Dynamic(value) => {
+                let current = style.get_or_insert_with(|| Cow::Owned(Default::default()));
+                apply(current.to_mut(), value, StyleRule::default(), 0, budget)?;
+            }
+        }
+    }
+    let Some(raw) = style else {
         return Ok(EMPTY.with(Clone::clone));
     };
-    let mut style = glui_bytecode::Style::default();
-    let previous = budget.bytes();
-    apply(&mut style, first, StyleRule::default(), 0, budget)?;
-    for layer in layers {
-        apply(&mut style, layer, StyleRule::default(), 0, budget)?;
-    }
-    let style = Style::from(style);
+    let style = intern(raw);
     // Repeated declarations were charged before copying; only the final ones
     // remain part of the scene.
     budget.replace_bytes(budget.bytes() - previous, style.text_bytes())?;
