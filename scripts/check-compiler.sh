@@ -167,8 +167,21 @@ jq -e '.summary.branches == 2 and .summary.subtemplates == 6
     and .branches[0].params == [2,0,0] and .branches[0].arms == [1,4,5]
     and .slots[0].reads == [0,1,4] and .slots[1].reads == [2]
     and .slots[4].reads == [3]' "$work/branches-template/report.json" >/dev/null
-for fixture in modifiers strict children workload derived; do
+for fixture in modifiers strict children workload derived lifecycle; do
     compile_pair "$fixture" "scripts/differential/$fixture.gleam"
+done
+# Move the selector and its arm-local derived slot, keeping the model schema.
+project "$work/reload-template"
+sed 's/"old:"/"new:"/; /glui.column(\[$/a\
+    glui.text(m.name),
+' scripts/differential/lifecycle.gleam > "$work/reload-template/src/main.gleam"
+compile "$work/reload-template" template
+for version in lifecycle reload; do
+    jq -e '.summary.root_fragment == false and .summary.derived_slots >= 1
+        and any(.branches[]; .shape == "Node")
+        and any(.branches[]; .shape == "Children" and .owner != 0)
+        and any(.slots[]; .kind == "attr" and .reads == [0])' \
+        "$work/$version-template/report.json" >/dev/null
 done
 jq -e '.summary.handler_slots == 9 and .summary.dynamic_attr_slots == 4
     and .summary.dynamic_style_slots >= 1
@@ -363,9 +376,9 @@ smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/applica
 project "$work/incremental"
 project "$work/clean"
 project "$work/spread"
-project "$work/case-edit"
-project "$work/empty-arm"
-project "$work/multi-arm"
+for edit in two-arm three-arm reordered empty-arm multi-arm nested; do
+    project "$work/$edit"
+done
 (
     cd "$work/incremental"
     cat > src/main.gleam <<'EOF'
@@ -440,34 +453,34 @@ EOF
     cmp "$work/spread/application.glui" application.glui
     cmp "$work/spread/report.json" report.json
 
-    for cases in '"" -> glui.text("empty") x -> glui.text(x)' \
-        '"a" <> rest -> glui.text(rest) "b" -> glui.text("b") _ -> glui.row([])'; do
-        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/{ let body = case m.name { $cases }\\n body |> glui.id(m.name) |> glui.style([]) }/" \
+    compare_edit() {
+        clean="$work/$1"
+        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/$2/" \
             "$work/spread/src/main.gleam" > edited
         mv edited src/main.gleam
         printf '\n' >&3
         ready
-    done
-    jq -e '.branches[0].params == [1,0,0]' report.json >/dev/null
-    cp src/*.gleam "$work/case-edit/src/"
-    compile "$work/case-edit" template
-    cmp "$work/case-edit/application.glui" application.glui
-    cmp "$work/case-edit/report.json" report.json
-    for shape in empty multi; do
-        roots='[]'
-        if [ "$shape" = multi ]; then roots='[glui.text(x), glui.text("extra")]'; fi
-        sed "s/glui.row(\\[glui.text(\"a\"), ..tail(m)\\])/glui.row(case m.name { \"\" -> [] x -> $roots })/" \
-            "$work/spread/src/main.gleam" > edited
-        mv edited src/main.gleam
-        printf '\n' >&3
-        ready
-        jq -e '.summary.children_branches == 1' report.json >/dev/null
-        clean="$work/$shape-arm"
         cp src/*.gleam "$clean/src/"
         compile "$clean" template
         cmp "$clean/application.glui" application.glui
         cmp "$clean/report.json" report.json
+    }
+    compare_edit two-arm 'case m.name { "" -> glui.text("empty") x -> glui.text(x) }'
+    jq -e '.branches[0].params == [0,1]' report.json >/dev/null
+    cases='"a" <> rest -> glui.text(rest) "b" -> glui.text("b") _ -> glui.row([])'
+    compare_edit three-arm "{ let body = case m.name { $cases }\\n body |> glui.id(m.name) |> glui.style([]) }"
+    jq -e '.branches[0].params == [1,0,0]' report.json >/dev/null
+    cases='"b" -> glui.text("b") "a" <> rest -> glui.text(rest) _ -> glui.row([])'
+    compare_edit reordered "{ let body = case m.name { $cases }\\n body |> glui.id(m.email) |> glui.style([]) }"
+    jq -e '.branches[0].params == [0,1,0] and any(.slots[]; .kind == "attr" and .reads == [1])' report.json >/dev/null
+    for shape in empty multi; do
+        roots='[]'
+        if [ "$shape" = multi ]; then roots='[glui.text(x), glui.text("extra")]'; fi
+        compare_edit "$shape-arm" "glui.row(case m.name { \"\" -> [] x -> $roots })"
+        jq -e '.summary.children_branches == 1' report.json >/dev/null
     done
+    compare_edit nested '{ let body = case m.name { "" -> glui.row([]) x -> glui.row(case m.email { "" -> [] y -> [glui.text(x), glui.text(y)] }) }\n body |> glui.id(m.name) }'
+    jq -e '[.branches[].shape] == ["Node","Children"] and .branches[1].owner != 0' report.json >/dev/null
     exec 3>&-
     wait "$pid"
 )

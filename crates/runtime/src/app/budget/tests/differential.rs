@@ -14,9 +14,13 @@ fn fixture(name: &str, mode: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("GLUI_DIFFERENTIAL").unwrap()).join(format!("{name}-{mode}"))
 }
 
-fn mount(name: &str, mode: &str, dir: &tempfile::TempDir, model: Option<Value>) -> Result<App> {
+fn compiled(name: &str, mode: &str) -> Result<Package> {
     let bytes = std::fs::read(fixture(name, mode).join("application.glui"))?;
-    let package = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+    Package::decode(&bytes).map_err(anyhow::Error::msg)
+}
+
+fn mount(name: &str, mode: &str, dir: &tempfile::TempDir, model: Option<Value>) -> Result<App> {
+    let package = compiled(name, mode)?;
     let effects = Effects::at(&package.namespace, dir.path())?;
     App::new(package, model, 1, effects, "test", None)
 }
@@ -652,6 +656,111 @@ fn compiled_view_children() -> Result<()> {
         }
         previous = next;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_branch_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("lifecycle", &dir)?;
+    for app in &mut apps {
+        app.enable_tools();
+    }
+    for action in ["extra", "rename", "toggle", "toggle", "extra"] {
+        click(&mut apps, action)?;
+    }
+    let live = apps[0].scene.scopes.as_ptr();
+    for (key, name, label, extra) in [
+        ("F10", "second", "old:second", true),
+        ("F10", "second", "closed", false),
+        ("F10", "second", "old:second", true),
+        ("F10", "first", "old:first", true),
+        ("F9", "second", "old:second", true),
+        ("F9", "second", "closed", false),
+        ("F8", "second", "old:second", false),
+    ] {
+        for app in &mut apps {
+            assert!(app.debug_key(key)?);
+        }
+        parity(&mut apps)?;
+        let nodes = &apps[0].scene.nodes;
+        assert_eq!(nodes[1].attrs.id, name);
+        assert!(nodes.iter().any(|n| n.text == label));
+        assert_eq!(nodes.iter().any(|n| n.text == "extra row"), extra);
+    }
+    assert_eq!(apps[0].scene.scopes.as_ptr(), live);
+    click(&mut apps, "extra")?;
+    assert!(apps[0].scene.nodes.iter().any(|n| n.text == "extra row"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_branch_reload_and_secondary() -> Result<()> {
+    use glui_bytecode::{Op, SlotKind};
+
+    let dir = tempfile::tempdir()?;
+    let mut app = mount("lifecycle", "template", &dir, None)?;
+    app.activate(button(&app, "rename"))?;
+    app.activate(button(&app, "extra"))?;
+    let model = app.model.clone();
+    let focus = button(&app, "rename");
+    app.focused = Some(focus);
+    let state = |a: &App| {
+        (
+            a.scene.nodes.as_ptr(),
+            a.scene.scopes.as_ptr(),
+            a.scene.derived.as_ptr(),
+            a.scene_revision,
+            a.next_id,
+            a.focused,
+        )
+    };
+    let before = state(&app);
+    let mut bad = compiled("reload", "template")?;
+    let derived = bad
+        .program
+        .slots
+        .iter()
+        .find(|s| s.kind == SlotKind::Derived && s.owner != 0)
+        .unwrap();
+    let function = &mut bad.program.functions[derived.function as usize];
+    function.locations.truncate(1);
+    function.code = vec![Op::Panic("reload trap".into())];
+    let err = app.reload(bad).unwrap_err();
+    assert!(format!("{err:#}").contains("reload trap"), "{err:#}");
+    assert_eq!(state(&app), before);
+    assert!(app.vm.same(&model, &app.model)?);
+    assert!(app.scene.nodes.iter().any(|n| n.text == "old:second"));
+
+    app.reload(compiled("reload", "template")?)?;
+    assert!(app.vm.same(&model, &app.model)?);
+    assert_ne!(button(&app, "rename"), focus);
+    assert_eq!(app.focused, Some(button(&app, "rename")));
+    fn labels(a: &App) -> [&str; 2] {
+        [&a.scene.nodes[3].text, &a.scene.nodes[4].text]
+    }
+    assert_eq!(labels(&app), ["new:second"; 2]);
+    assert!(app.scene.nodes.iter().any(|n| n.text == "extra row"));
+
+    let before = state(&app);
+    let failed = app.secondary::<()>("child", |child| {
+        assert_eq!(labels(child), ["new:first"; 2]);
+        anyhow::bail!("window creation failed")
+    });
+    assert!(matches!(failed, Err(e) if e.to_string() == "window creation failed"));
+    assert_eq!(state(&app), before);
+    let (mut child, ()) = app.secondary("child", |_| Ok(()))?;
+    assert_eq!(labels(&child), ["new:first"; 2]);
+    assert!(!child.scene.nodes.iter().any(|n| n.text == "extra row"));
+    child.activate(button(&child, "toggle"))?;
+    assert!(child.scene.nodes.iter().any(|n| n.text == "closed"));
+    assert_eq!(labels(&app), ["new:second"; 2]);
+    app.activate(button(&app, "extra"))?;
+    assert!(!app.scene.nodes.iter().any(|n| n.text == "extra row"));
+    child.activate(button(&child, "toggle"))?;
+    assert_eq!(labels(&child), ["new:first"; 2]);
     Ok(())
 }
 
