@@ -156,9 +156,6 @@ impl<'a> Contract<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Projection {
     Unproven,
-    // Existing direct-call summaries can still track reads of an opaque model
-    // with a known layout, but never lift its fields across a closure boundary.
-    Opaque,
     Total,
 }
 
@@ -166,13 +163,7 @@ pub(super) fn projection(work: &Worklist<'_>, ty: &Arc<Type>) -> Projection {
     match collapse_links(ty.clone()).as_ref() {
         Type::Tuple { .. } => Projection::Total,
         Type::Named { module, name, .. } => match definition(work, module, name) {
-            Some(ty) if ty.constructors.len() == 1 => {
-                if ty.opaque {
-                    Projection::Opaque
-                } else {
-                    Projection::Total
-                }
-            }
+            Some(ty) if ty.constructors.len() == 1 => Projection::Total,
             _ => Projection::Unproven,
         },
         _ => Projection::Unproven,

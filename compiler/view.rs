@@ -1295,6 +1295,8 @@ impl<'m, 'a> View<'m, 'a> {
                 modifiers: Vec::new(),
             },
         ));
+        let mut id_sites = usize::from(tail.is_some());
+        let mut dynamic_id = false;
         for child in children {
             if self.scopes.len() > 1 && self.fuel == 0 {
                 return Ok(Err(("expression", base)));
@@ -1312,18 +1314,31 @@ impl<'m, 'a> View<'m, 'a> {
             }
             let site = self.sites.len();
             self.visit(owner, child, Some(index), depth + 1)?;
-            // Named nodes can move between siblings only inside one reconciler.
-            // Roll back this container, not its parent, when an id can migrate.
-            if (children.len() > 1 || tail.is_some())
-                && let Part::Fragment(slot, _) = self.sites[site].1
-                && matches!(
-                    self.tasks[slot].kind,
-                    TaskKind::Fragment(Fallback {
-                        reason: "dynamic_id",
-                        ..
+            // Only direct siblings can exchange ids. Count the spread as one
+            // possible owner, and ignore ids nested inside static children.
+            let can_own_id = match &self.sites[site].1 {
+                Part::Fragment(slot, _) => {
+                    dynamic_id |= matches!(
+                        self.tasks[*slot].kind,
+                        TaskKind::Fragment(Fallback {
+                            reason: "dynamic_id",
+                            ..
+                        })
+                    );
+                    true
+                }
+                Part::Element { modifiers, .. } => {
+                    modifiers.iter().any(|modifier| match modifier {
+                        Modifier::Attr(
+                            AttrSource::Static { key, .. } | AttrSource::Fixed { key, .. },
+                        ) => key == "id",
+                        Modifier::Attr(AttrSource::Dynamic(_)) => true,
+                        _ => false,
                     })
-                )
-            {
+                }
+            };
+            id_sites += usize::from(can_own_id);
+            if dynamic_id && id_sites > 1 {
                 return Ok(Err(("dynamic_child_id", base)));
             }
         }
@@ -1627,6 +1642,11 @@ impl<'m, 'a> Evaluator<'m, 'a> {
     // view argument or earlier proven lets. Keep anonymous functions intact
     // in the body: even an alias could fan out and duplicate their identity.
     fn total(&self, expr: &Expr) -> bool {
+        self.total_at(expr, 0)
+    }
+
+    fn total_at(&self, expr: &Expr, helper_depth: usize) -> bool {
+        let total = |e: &Expr| self.total_at(e, helper_depth);
         match expr {
             Expr::Int { int_value, .. } => int_value.to_i64().is_some(),
             Expr::Float { .. } | Expr::String { .. } => true,
@@ -1648,9 +1668,9 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             Expr::RecordAccess { record, .. }
             | Expr::PositionalAccess { record, .. }
             | Expr::TupleIndex { tuple: record, .. } => {
-                self.projectable(record.type_()) && self.total(record)
+                self.projectable(record.type_()) && total(record)
             }
-            Expr::NegateBool { value, .. } => self.total(value),
+            Expr::NegateBool { value, .. } => total(value),
             Expr::BinOp {
                 operator,
                 left,
@@ -1672,8 +1692,8 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                         | BinOp::GtEqFloat
                         | BinOp::And
                         | BinOp::Or
-                ) && self.total(left)
-                    && self.total(right)
+                ) && total(left)
+                    && total(right)
             }
             Expr::Pipeline {
                 first_value,
@@ -1681,34 +1701,48 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 finally,
                 ..
             } => {
-                self.total(&first_value.value)
-                    && assignments.iter().all(|(a, _)| self.total(&a.value))
-                    && self.total(finally)
+                total(&first_value.value)
+                    && assignments.iter().all(|(a, _)| total(&a.value))
+                    && total(finally)
             }
             Expr::Case {
                 subjects, clauses, ..
             } => {
-                subjects.iter().all(|s| self.total(s))
+                subjects.iter().all(total)
                     && clauses.iter().all(|c| {
                         c.guard.is_none()
                             && c.patterns().flatten().all(total_pattern)
-                            && self.total(&c.then)
+                            && total(&c.then)
                     })
             }
-            Expr::Tuple { elements, .. } => elements.iter().all(|e| self.total(e)),
+            Expr::Tuple { elements, .. } => elements.iter().all(total),
             Expr::List { elements, tail, .. } => {
-                elements.iter().all(|e| self.total(e))
-                    && tail.as_deref().is_none_or(|e| self.total(e))
+                elements.iter().all(total) && tail.as_deref().is_none_or(total)
             }
             Expr::Call { fun, arguments, .. } => {
                 let Some((module, name)) = callee(fun) else {
                     return false;
                 };
-                arguments.iter().all(|a| self.total(&a.value))
-                    && (fun.module_function_name().is_none()
-                        || total_function(module, name)
-                        || (matches!(module, "glui/style" | "glui/theme")
-                            && self.evaluate(expr).is_some()))
+                if !arguments.iter().all(|a| total(&a.value)) {
+                    return false;
+                }
+                if fun.module_function_name().is_none() || total_function(module, name) {
+                    return true;
+                }
+                if !matches!(module, "glui/style" | "glui/theme") || helper_depth >= 4 {
+                    return false;
+                }
+                // Helper parameters are total locals, not constants from the
+                // caller's frame. Only fold concrete calls in that frame.
+                if helper_depth == 0 && self.evaluate(expr).is_some() {
+                    return true;
+                }
+                let Some((_, f)) = self.functions.get(&(module, name)) else {
+                    return false;
+                };
+                f.body_start.is_some()
+                    && matches!(f.body.as_slice(), [TypedStatement::Expression(body)]
+                         if self.total_at(body, helper_depth + 1))
             }
             _ => false,
         }

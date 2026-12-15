@@ -580,10 +580,8 @@ impl<'w, 'a> Emitter<'w, 'a> {
                 let span = arg.value.location();
                 // Inside a lambda, passing the model captures it even if the
                 // callee only projects fields. Never narrow that capture.
-                if let (
-                    Operand::Param(Parameter::Model(Projection::Total | Projection::Opaque)),
-                    Some(id),
-                ) = (operand, direct)
+                if let (Operand::Param(Parameter::Model(Projection::Total)), Some(id)) =
+                    (operand, direct)
                     && !self.frame.is_closure()
                     && self.reads.whole.is_none()
                 {

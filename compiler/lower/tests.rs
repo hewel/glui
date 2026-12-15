@@ -78,14 +78,19 @@ fn report(source: &str, project_model: bool) -> Value {
 }
 
 fn lower(entry: &Module, project_model: bool) -> (Vec<Function>, Value) {
+    lower_modules(&[entry], project_model)
+}
+
+fn lower_modules(modules: &[&Module], project_model: bool) -> (Vec<Function>, Value) {
+    let entry = modules[0];
     let view = find_function(entry, "view").unwrap();
     let mut source = entry;
     let mut report = Report::default();
-    let (template, tasks) = View::analyze(entry, view, false, &[entry])
+    let (template, tasks) = View::analyze(entry, view, false, modules)
         .unwrap()
         .emit(Some(&mut report));
     let (functions, slots) = emit_jobs(
-        Worklist::new(&[entry]),
+        Worklist::new(modules),
         view,
         &tasks,
         model_projection(project_model),
@@ -475,6 +480,46 @@ pub fn view(m: Model) {
     for (i, field) in [2, 1, 0, 2, 1].into_iter().enumerate() {
         assert_eq!(result["slots"][i]["reads"], json!([field]));
     }
+}
+
+#[test]
+fn only_total_style_helpers_can_move_past_toolbar_tasks() {
+    let style = r#"pub type Style { Property(String, Int) Padding(Int) }
+ fn value(key, n) { Property(key, n) }
+ pub fn rotate(n) { value("rotate", n) }
+ pub fn p(units) { Padding(units * 4) }"#;
+    let ui = r#"import glui/style
+ pub type Node { Column(List(Node)) Row(List(Node)) Text(String) Styled(Node, List(style.Style)) }
+ pub fn row(nodes) { Row(nodes) }
+ pub fn style(node, styles) { Styled(node, styles) }"#;
+    let sdk = module("glui/style", style, vec![]);
+    let widgets = module("glui", ui, vec![("glui", "glui/style", style)]);
+    let compile = |binding: &str| {
+        let entry = module(
+            "example",
+            &format!(
+                r#"import glui
+ import glui/style as s
+ pub type Model {{ Model(live: Bool, angle: Int, label: String, units: Int) }}
+ pub fn view(m: Model) {{
+   let spinner = {binding}
+   glui.Column([glui.Text(m.label), ..spinner])
+ }}"#
+            ),
+            vec![("glui", "glui/style", style), ("glui", "glui", ui)],
+        );
+        lower_modules(&[&entry, &widgets, &sdk], true).1
+    };
+    let result = compile(
+        "case m.live { True -> [glui.row([]) |> glui.style([s.rotate(m.angle)])] False -> [] }",
+    );
+    assert_eq!(result["summary"]["root_fragment"], false);
+    assert_eq!(result["slots"][1]["kind"], "children");
+    assert_eq!(result["slots"][1]["reads"], json!([0, 1]));
+
+    let bad = compile("[glui.row([]) |> glui.style([s.p(m.units)])]");
+    assert_eq!(bad["summary"]["root_fragment"], true);
+    assert_eq!(bad["fallbacks"][0]["reason"], "scoped_view");
 }
 
 #[test]
@@ -1095,6 +1140,8 @@ pub fn view(m: Model) {
     glui.Column(m.nodes),
     glui.Row([editor(m.name), ..m.nodes]),
     glui.Row([editor(m.name), editor("other" <> m.name)]),
+     glui.Row([glui.Text("fixed") |> glui.id("x"), editor(m.name)]),
+     glui.Column([glui.Row([glui.Text("toolbar")]), editor(m.name)]),
   ])
 }"#,
         vec![("glui", "glui", &ui)],
@@ -1104,7 +1151,7 @@ pub fn view(m: Model) {
         .unwrap()
         .emit(None);
     let sites = template.sites;
-    assert_eq!(sites.len(), 8);
+    assert_eq!(sites.len(), 13);
     assert!(
         matches!(&sites[2].content, Content::Element { kind: Kind::Text, text, .. } if text == "fixed")
     );
@@ -1118,8 +1165,12 @@ pub fn view(m: Model) {
             }
         ));
     }
-    for site in &sites[6..] {
-        assert_eq!(site.parent, Some(0));
+    for (index, kind) in [(9, Kind::Column), (10, Kind::Row), (11, Kind::Text)] {
+        assert!(matches!(sites[index].content, Content::Element { kind: k, .. } if k == kind));
+    }
+    for (index, parent) in [(6, 0), (7, 0), (8, 0), (12, 9)] {
+        let site = &sites[index];
+        assert_eq!(site.parent, Some(parent));
         assert!(matches!(
             site.content,
             Content::Fragment {
@@ -1340,14 +1391,24 @@ pub fn view(m: Choice) { glui.Column([glui.Text(choose(m)())]) }"#,
 }
 
 #[test]
-fn opaque_parameters_are_not_projected_into_closures() {
-    let entry = example(
+fn opaque_closure_projection_requires_a_single_constructor() {
+    let result = report(
         r#"import glui
-pub opaque type Model { Model(name: String) }
-fn render(m: Model) { fn() { m.name } }
-pub fn view(m: Model) { glui.Column([glui.Text(render(m)())]) }"#,
+ pub opaque type Model { Model(name: String, other: Int) }
+ fn render(m: Model) { fn() { m.name } }
+ pub fn view(m: Model) { glui.Column([glui.Text(render(m)())]) }"#,
+        true,
     );
-    let (_, result) = lower(&entry, true);
+    assert_eq!(result["slots"][0]["reads"], json!([0]));
+
+    let result = report(
+        r#"import glui
+ pub opaque type Choice { A(name: String) B(name: String) }
+ fn render(m: Choice) { fn() { m.name } }
+ pub fn view(m: Choice) { glui.Column([glui.Text(render(m)())]) }"#,
+        true,
+    );
+    assert!(result["slots"][0]["reads"].is_null());
     assert_eq!(
         result["slots"][0]["whole_model_detail"]["reason"],
         "closure_capture"
