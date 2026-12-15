@@ -248,11 +248,7 @@ fn failures_leave_live_roots_offsets_caches_and_trace_intact() -> Result<()> {
             "expected 2 fields",
         ),
         (invalid(valid.field(0)?.clone()), 0, "slot 10"),
-        (
-            model(0, "changed", "new-id", "stable"),
-            0,
-            "dynamic element id",
-        ),
+        (model(0, "changed", "new-id", "stable"), 999, "effect"),
         (valid.clone(), 999, "effect"),
     ] {
         a.vm.begin();
@@ -382,6 +378,160 @@ fn verified_depth_and_inherited_root_position() -> Result<()> {
 }
 
 #[test]
+fn derived_and_param_updates_replay_opaque_bodies_in_slot_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = package();
+    let d = slot(
+        &mut p,
+        0,
+        Derived,
+        vec![0],
+        vec![],
+        vec![Op::Field(0, 0, 0), Op::Return(0)],
+    );
+    let body = field(&mut p, 0, 1);
+    let attr = pass(&mut p, 0, Binding, SlotInput::Derived(d));
+    let mut direct = site(
+        Some(0),
+        Content::Fragment {
+            slot: body,
+            shape: FragmentShape::Node,
+        },
+    );
+    direct.modifiers.push(Modifier::Attr(AttrSource::Fixed {
+        key: "id".into(),
+        value: attr,
+    }));
+    let selector = field(&mut p, 0, 2);
+    p.template.subs[0]
+        .sites
+        .extend([direct, branch(Some(0), selector, vec![1])]);
+    let nested = field(&mut p, 1, 1);
+    let label = pass(&mut p, 1, Binding, SlotInput::Param { owner: 1, index: 0 });
+    let mut arm = site(
+        None,
+        Content::Fragment {
+            slot: nested,
+            shape: FragmentShape::Node,
+        },
+    );
+    arm.modifiers.push(Modifier::Attr(AttrSource::Fixed {
+        key: "label".into(),
+        value: label,
+    }));
+    p.template.subs.push(SubTemplate {
+        params: 1,
+        sites: vec![arm],
+    });
+    let model = |s: &str| {
+        variant(
+            0,
+            vec![
+                Value::string(s),
+                text("base"),
+                variant(0, vec![Value::string(s)]),
+            ],
+        )
+    };
+    let mut a = mount(p, model("a"), &dir)?;
+    let id = a.scene.nodes[1].id;
+    let other = a.scene.nodes[2].id;
+    let t = turn(&mut a, model("b"))?;
+    assert_eq!(t.executed_slots, [d, body, attr, selector, nested, label]);
+    assert_ne!(a.scene.nodes[1].id, id);
+    assert_eq!(a.scene.nodes[1].attrs.id, "b");
+    assert_eq!(a.scene.nodes[2].id, other);
+    assert_eq!(a.scene.nodes[2].attrs.label, "b");
+    Ok(())
+}
+
+#[test]
+fn outer_id_overrides_inner_and_validates_before_publication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut p = pair();
+    p.template.subs[0].sites[1]
+        .modifiers
+        .push(Modifier::Attr(AttrSource::Static {
+            key: "id".into(),
+            value: "fixed".into(),
+        }));
+    let mut a = mount(p, model(0, "a", "inner", "one"), &dir)?;
+    let original = a.scene.index.clone();
+    for tag in [0, 1] {
+        turn(&mut a, model(tag, "b", "new", "two"))?;
+        assert_eq!(a.scene.index, original);
+        assert_eq!(a.scene.nodes[1].attrs.id, "fixed");
+    }
+    let bad = variant(
+        0,
+        vec![
+            variant(0, vec![variant(1, vec![Value::string("b"), Value::Int(0)])]),
+            Value::Int(0),
+            variant(0, vec![Value::string("two")]),
+        ],
+    );
+    assert!(turn(&mut a, bad).is_err());
+    assert_eq!(a.scene.index, original);
+    assert_eq!(
+        a.scene.modifiers[&SiteRef { sub: 2, site: 0 }][0].text()?,
+        "new"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_outer_slots_replay_only_the_exposed_opaque_root() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut p, _) = nested(2);
+    let label = field(&mut p, 0, 2);
+    p.template.subs[0].sites[1].modifiers.extend([
+        Modifier::Attr(AttrSource::Fixed {
+            key: "label".into(),
+            value: label,
+        }),
+        Modifier::Attr(AttrSource::Static {
+            key: "disabled".into(),
+            value: "true".into(),
+        }),
+    ]);
+    p.template.subs[1].sites[0]
+        .modifiers
+        .push(Modifier::Attr(AttrSource::Static {
+            key: "label".into(),
+            value: "middle".into(),
+        }));
+    let model = |arm, outer: &str| {
+        variant(
+            0,
+            vec![
+                variant(0, vec![Value::string("compiled")]),
+                variant(
+                    arm,
+                    vec![variant(
+                        ViewTag::Button as u16,
+                        vec![Value::string("opaque")],
+                    )],
+                ),
+                Value::string(outer),
+            ],
+        )
+    };
+    let mut a = mount(p, model(0, "a"), &dir)?;
+    assert_eq!(turn(&mut a, model(0, "b"))?.executed_slots, [label]);
+    assert_eq!(a.scene.nodes[1].attrs.label, "b");
+    turn(&mut a, model(1, "c"))?;
+    let id = a.scene.nodes[1].id;
+    assert_eq!(a.scene.nodes[1].attrs.label, "c");
+    assert!(a.scene.nodes[1].attrs.disabled);
+    assert_eq!(turn(&mut a, model(1, "d"))?.executed_slots, [4, label]);
+    assert_eq!(a.scene.nodes[1].id, id);
+    assert_eq!(a.scene.nodes[1].text, "opaque");
+    assert_eq!(a.scene.nodes[1].attrs.label, "d");
+    assert!(a.deps.staged.bindings.iter().all(Option::is_none));
+    Ok(())
+}
+
+#[test]
 fn local_children_and_keyed_rows_match_across_arms() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut p = package();
@@ -415,6 +565,13 @@ fn local_children_and_keyed_rows_match_across_arms() -> Result<()> {
             ],
         });
     }
+    let id = field(&mut p, 0, 3);
+    p.template.subs[0].sites[1]
+        .modifiers
+        .push(Modifier::Attr(AttrSource::Fixed {
+            key: "id".into(),
+            value: id,
+        }));
     let model = |tag, items, rows| {
         variant(
             0,
@@ -422,6 +579,7 @@ fn local_children_and_keyed_rows_match_across_arms() -> Result<()> {
                 variant(tag, vec![]),
                 Value::sequence(items).unwrap(),
                 variant(ViewTag::Keyed as u16, vec![Value::sequence(rows).unwrap()]),
+                Value::string("a"),
             ],
         )
     };
@@ -442,6 +600,33 @@ fn local_children_and_keyed_rows_match_across_arms() -> Result<()> {
         assert_eq!(a.scene.nodes[i].id, ids[old]);
     }
     assert_eq!(a.scene.nodes[6].parent, Some(5));
+    for (name, items, rows) in [
+        ("b", vec![text("A"), text("B")], vec![row(2), row(1)]),
+        ("c", vec![text("changed")], vec![row(1), row(2), row(3)]),
+    ] {
+        let old = a.scene.index.clone();
+        let mut fields = match model(1, items, rows) {
+            Value::Variant(v) => v.fields.clone(),
+            _ => unreachable!(),
+        };
+        fields[3] = Value::string(name);
+        let t = turn(&mut a, variant(0, fields))?;
+        assert!(
+            a.scene.nodes[1..]
+                .iter()
+                .all(|node| !old.contains_key(&node.id))
+        );
+        if name == "b" {
+            assert_eq!(t.executed_slots, [id]);
+        } else {
+            assert_eq!(a.scene.nodes[3].text, "changed");
+            assert_eq!(a.scene.scope(2).offsets, [1, 2, 3, 4, 8]);
+        }
+        for node in &a.scene.nodes[a.scene.scope(2).offsets[3] + 1..] {
+            assert!(node.render.is_some());
+            assert_eq!(node.text, "row");
+        }
+    }
     Ok(())
 }
 

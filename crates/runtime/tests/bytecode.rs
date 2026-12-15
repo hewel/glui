@@ -252,8 +252,7 @@ fn v6_children_evaluate_derived_and_binding_slots() {
 #[test]
 fn v6_diagnostics_verify_scopes_but_staging_rejects_them_before_init() {
     use glui_bytecode::{
-        Content, FragmentShape::Node, Modifier, Site, Slot, SlotInput, SlotKind, StyleSource,
-        SubTemplate,
+        Content, FragmentShape::Node, Site, Slot, SlotInput, SlotKind, SubTemplate,
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scopes.glui");
@@ -310,20 +309,11 @@ fn v6_diagnostics_verify_scopes_but_staging_rejects_them_before_init() {
             "{error}"
         );
     };
-    let mut fragment = site(Content::Fragment {
-        slot: 0,
-        shape: Node,
-    });
-    fragment
-        .modifiers
-        .push(Modifier::Style(StyleSource::Static(0)));
-    package.template.subs[0].sites.push(fragment);
-    check(&package, &["Fragment(0)", "modifiers: [Style(Static(0))]"]);
-    package.template.subs[0].sites[0] = site(Content::Branch {
+    package.template.subs[0].sites.push(site(Content::Branch {
         selector: 0,
         shape: Node,
         arms: vec![1],
-    });
+    }));
     package.template.subs.push(SubTemplate {
         params: 0,
         sites: vec![site(Content::Fragment {
@@ -335,16 +325,8 @@ fn v6_diagnostics_verify_scopes_but_staging_rejects_them_before_init() {
         owner: 1,
         ..binding
     });
-    package.template.subs[0].sites[0]
-        .modifiers
-        .push(Modifier::Style(StyleSource::Static(0)));
-    check(
-        &package,
-        &["Branch", "arms: [1]", "sub 1: params=0", "owner=1"],
-    );
     let mut children = package.clone();
     let sites = &mut children.template.subs[0].sites;
-    sites[0].modifiers.clear();
     sites[0].parent = Some(0);
     if let Content::Branch { shape, .. } = &mut sites[0].content {
         *shape = glui_bytecode::FragmentShape::Children;

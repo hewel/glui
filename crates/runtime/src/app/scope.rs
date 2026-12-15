@@ -8,6 +8,25 @@ pub(super) struct SiteRef {
 }
 
 impl SiteRef {
+    pub(super) fn chain(self, layout: &[CompiledScope]) -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(self), |site| {
+            if site.site == 0 {
+                layout[site.sub].owner
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(super) fn end(self, layout: &[CompiledScope]) -> usize {
+        let scope = &layout[self.sub];
+        scope.order[scope.subtree_end[self.site]]
+    }
+
+    pub(super) fn order(self, layout: &[CompiledScope]) -> usize {
+        layout[self.sub].order[self.site]
+    }
+
     #[cfg(test)]
     pub(super) fn root(site: usize) -> Self {
         Self { sub: 0, site }
@@ -91,6 +110,13 @@ impl Scene {
         offsets[site.site]..offsets[layout[site.sub].subtree_end[site.site]]
     }
 
+    pub(super) fn active_root(&self, mut site: SiteRef) -> SiteRef {
+        while let Some(&sub) = self.scope(site.sub).selected.get(&site.site) {
+            site = SiteRef { sub, site: 0 };
+        }
+        site
+    }
+
     pub(super) fn producer(&self, index: usize) -> SiteRef {
         let mut sub = 0;
         loop {
@@ -149,6 +175,29 @@ impl Scene {
     }
 }
 
+// A branch and its selected root occupy one position. The first structural
+// binding replaces that position; otherwise patch its active element once.
+pub(super) fn groups<'a>(
+    scene: &'a Scene,
+    layout: &'a [CompiledScope],
+    targets: &'a [Target],
+    values: &'a [(usize, Value)],
+) -> impl Iterator<Item = (SiteRef, &'a [(usize, Value)])> {
+    let root = |slot: usize| targets[slot].site().chain(layout).last().unwrap();
+    values
+        .chunk_by(move |a, b| root(a.0) == root(b.0))
+        .map(move |group| {
+            let site = group
+                .iter()
+                .find_map(|&(slot, _)| {
+                    let target = targets[slot];
+                    target.structural().then(|| target.site())
+                })
+                .unwrap_or_else(|| scene.active_root(targets[group[0].0].site()));
+            (site, group)
+        })
+}
+
 // Normalize before either debiting the old scene or publishing modifier caches.
 // Keep all bindings at the frontier site, but none below a structural change.
 pub(super) fn normalize(
@@ -156,19 +205,17 @@ pub(super) fn normalize(
     targets: &[Target],
     layout: &[CompiledScope],
 ) {
-    let order = |site: SiteRef| layout[site.sub].order[site.site];
-    evaluated.sort_unstable_by_key(|&(slot, _)| (order(targets[slot].site()), slot));
+    evaluated.sort_unstable_by_key(|&(slot, _)| (targets[slot].site().order(layout), slot));
     let mut covered = 0..0;
     evaluated.retain(|&(slot, _)| {
         let target = targets[slot];
         let site = target.site();
-        let start = order(site);
+        let start = site.order(layout);
         if covered.contains(&start) {
             return false;
         }
         if target.structural() {
-            let scope = &layout[site.sub];
-            covered = start + 1..scope.order[scope.subtree_end[site.site]];
+            covered = start + 1..site.end(layout);
         }
         true
     });

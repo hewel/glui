@@ -34,6 +34,10 @@ fn pair(name: &str, dir: &tempfile::TempDir) -> Result<[App; 2]> {
 // Handler equality covers name/phase; exercise callback captures via dispatch.
 fn parity([a, b]: &mut [App; 2]) -> Result<()> {
     assert!(a.vm.same(&a.model, &b.model)?);
+    assert_eq!(a.scene.nodes.len(), b.scene.nodes.len());
+    for app in [&*a, &*b] {
+        assert_eq!(app.scene.bytes, retained_size(&app.scene.nodes));
+    }
     let focused = |app: &App| app.focused.map(|id| app.scene.index[&id]);
     assert_eq!(focused(a), focused(b));
     assert_eq!(resolved(&a.scene), resolved(&b.scene));
@@ -281,6 +285,98 @@ fn compiled_view_modifiers() -> Result<()> {
 
 #[test]
 #[ignore = "requires packages built by scripts/check-compiler.sh"]
+fn compiled_view_continuation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut apps = pair("continuation", &dir)?;
+    let mut inputs = [Input::headless(), Input::headless()];
+    let roots = apps
+        .each_ref()
+        .map(|app| (app.scene.nodes[1].id, app.scene.nodes[2].id));
+    for ((app, input), (root, editor)) in apps.iter_mut().zip(&mut inputs).zip(roots) {
+        app.size = (360, 400);
+        input.focus_headless(app, Some(editor))?;
+        input.fill(app, editor, "edited")?;
+        input.press(app, "Shift+ArrowLeft")?;
+        input.settle_headless(app)?;
+        app.painter.set_preedit(editor, "ime".into(), None);
+        app.painter.prepare(&app.scene, app.size, 1.);
+        assert!(app.painter.scroll_to(root, 0, 10));
+    }
+    for action in ["compiled", "opaque"] {
+        click(&mut apps, action)?;
+        for ((app, input), (root, editor)) in apps.iter_mut().zip(&mut inputs).zip(roots) {
+            input.settle_headless(app)?;
+            app.painter.prepare(&app.scene, app.size, 1.);
+            assert_eq!(app.scene.nodes[1].id, root);
+            assert_eq!(app.focused, Some(editor));
+            assert_eq!(input.selection(app, editor), Some((6, 5)));
+            assert!(app.painter.is_composing());
+            assert_eq!(app.painter.scroll_range(root).unwrap().0.y, 10.);
+            let target = button(app, "target");
+            assert!(!app.dispatch(target, "click", "")?);
+            let node = app.scene.node(target).unwrap();
+            assert_eq!(
+                node.attrs.label,
+                if action == "compiled" {
+                    "first!"
+                } else {
+                    "first!!"
+                }
+            );
+            assert_eq!(resolved(&app.scene)[app.scene.index[&target]].gap_x, 4.);
+        }
+        parity(&mut apps)?;
+    }
+    reject(&mut apps, "both", "arm first")?;
+    reject(&mut apps, "outer", "outer last")?;
+    for ((app, input), (_, editor)) in apps.iter_mut().zip(&mut inputs).zip(roots) {
+        app.painter.clear_preedit();
+        input.press(app, "Ctrl+Z")?;
+        assert_eq!(app.scene.node(editor).unwrap().text, "initial");
+        input.fill(app, editor, "edited")?;
+    }
+    click(&mut apps, "compiled")?;
+    for action in ["rename", "other"] {
+        let before = apps
+            .each_ref()
+            .map(|app| (app.scene.nodes[1].id, app.scene.nodes[2].id));
+        for ((app, input), (root, editor)) in apps.iter_mut().zip(&mut inputs).zip(before) {
+            input.focus_headless(app, Some(editor))?;
+            input.press(app, "Shift+ArrowLeft")?;
+            input.settle_headless(app)?;
+            app.painter.set_preedit(editor, "ime".into(), None);
+            app.painter.prepare(&app.scene, app.size, 1.);
+            assert!(app.painter.scroll_to(root, 0, 20));
+        }
+        click(&mut apps, action)?;
+        for ((app, input), (root, editor)) in apps.iter_mut().zip(&mut inputs).zip(before) {
+            // Publication clears stale focus before normal autofocus runs.
+            assert_eq!(app.focused, None);
+            assert!(!app.painter.is_composing());
+            input.settle_headless(app)?;
+            app.painter.prepare(&app.scene, app.size, 1.);
+            assert!(app.scene.node(root).is_none());
+            assert!(app.scene.node(editor).is_none());
+            assert_eq!(input.selection(app, editor), None);
+            let new = &app.scene.nodes[1];
+            assert_eq!(new.attrs.id, "b");
+            if action == "rename" {
+                assert_eq!(app.painter.scroll_range(new.id).unwrap().0.y, 0.);
+                let fresh = app.scene.nodes[2].id;
+                assert_eq!(input.selection(app, fresh), Some((6, 6)));
+                input.focus_headless(app, Some(fresh))?;
+                input.press(app, "Ctrl+Z")?;
+                assert_eq!(app.scene.node(fresh).unwrap().text, "edited");
+            } else {
+                assert_eq!(new.kind, Kind::Row);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packages built by scripts/check-compiler.sh"]
 fn compiled_view_branches() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("branches", &dir)?;
@@ -472,7 +568,7 @@ fn compiled_view_children() -> Result<()> {
         .filter(|slot| slot["kind"] == "children")
         .map(|slot| &slot["reads"])
         .collect::<Vec<_>>();
-    assert_eq!(ranges, [&serde_json::json!([0]); 4]);
+    assert_eq!(ranges, [&serde_json::json!([0]); 5]);
     let anonymous = |app: &App| {
         app.scene
             .nodes
@@ -519,6 +615,19 @@ fn compiled_view_children() -> Result<()> {
             }
             previous[i] = next;
         }
+    }
+    for action in ["duplicate", "one", "swap", "duplicate"] {
+        click(&mut apps, action)?;
+        let next = apps.each_ref().map(editors);
+        for old in 0..3 {
+            for new in 0..3 {
+                assert_eq!(
+                    previous[0][old] == next[0][new],
+                    previous[1][old] == next[1][new]
+                );
+            }
+        }
+        previous = next;
     }
     Ok(())
 }
@@ -792,6 +901,7 @@ fn run_dashboard(parity: bool) {
             FragmentShape::Node,
             &view,
             &mut budget,
+            None,
         )
         .unwrap();
         drop(fragment);
@@ -1013,6 +1123,7 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
             FragmentShape::Node,
             &value,
             &mut budget,
+            None,
         )
         .unwrap();
         if step == 0 {
@@ -1035,6 +1146,7 @@ fn fuzz_incremental_fragments_against_fresh_mounts() {
             FragmentShape::Node,
             &value,
             &mut rebuilt,
+            None,
         )
         .unwrap()
         .mount(&mut fresh.nodes);

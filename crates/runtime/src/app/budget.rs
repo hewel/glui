@@ -24,23 +24,22 @@ impl Budget {
         use super::Target;
         let mut count = scene.nodes.len();
         let mut bytes = scene.bytes;
-        let mut previous = None;
-        for &(slot, _) in frontier {
-            let target = targets[slot];
-            let site = target.site();
-            if target.structural() {
+        for (site, group) in super::scope::groups(scene, layout, targets, frontier) {
+            let has = |predicate: fn(Target) -> bool| {
+                group.iter().any(|&(slot, _)| predicate(targets[slot]))
+            };
+            if has(Target::structural) {
                 let nodes = &scene.nodes[scene.structural_span(layout, site)];
                 count -= nodes.len();
                 bytes -= super::fragment::retained_size(nodes);
-            } else if scene.modifiers.contains_key(&site) {
-                if previous != Some(site) {
-                    count -= 1;
-                    bytes -= retained_bytes(&scene.nodes[scene.start(site)]);
-                }
-            } else if matches!(target, Target::Label(_)) {
+            } else if scene.modifiers.contains_key(&site)
+                || has(|t| matches!(t, Target::Modifier { .. }))
+            {
+                count -= 1;
+                bytes -= retained_bytes(&scene.nodes[scene.start(site)]);
+            } else if has(|t| matches!(t, Target::Label(_))) {
                 bytes -= scene.nodes[scene.start(site)].text.len();
             }
-            previous = Some(site);
         }
         Self::new(count, bytes)
     }
@@ -265,6 +264,7 @@ mod tests {
             FragmentShape::Node,
             &view,
             &mut budget,
+            None,
         )
         .unwrap();
         let err = Fragment::plan(
@@ -276,6 +276,7 @@ mod tests {
             FragmentShape::Node,
             &view,
             &mut budget,
+            None,
         )
         .err()
         .expect("two copies exceed the scene budget");
@@ -303,7 +304,15 @@ mod tests {
             fields: [(0, vec![1]), (1, vec![2])].into(),
             ..Default::default()
         };
-        deps.schedule(&mut vm, &old, &new, &mut ()).unwrap();
+        deps.schedule(
+            &mut vm,
+            &old,
+            &new,
+            &Default::default(),
+            &Default::default(),
+            &mut (),
+        )
+        .unwrap();
         assert_eq!(deps.dirty, [0, 1]);
 
         let layout = fragment_layout();
@@ -325,6 +334,7 @@ mod tests {
                 FragmentShape::Node,
                 &view,
                 &mut Budget::new(0, 0).unwrap(),
+                None,
             )
             .unwrap();
             if scene.nodes.is_empty() {
@@ -360,6 +370,7 @@ mod tests {
             FragmentShape::Node,
             &view,
             &mut budget,
+            None,
         )
         .unwrap()
         .mount(&mut nodes);
@@ -382,6 +393,7 @@ mod tests {
                 FragmentShape::Node,
                 &view,
                 &mut budget,
+                None,
             )
             .err()
             .expect("retention must still fit the candidate scene");
@@ -416,6 +428,7 @@ mod tests {
                 FragmentShape::Node,
                 &keyed(keys),
                 &mut budget,
+                None,
             )
             .unwrap();
             if scene.nodes.is_empty() {
@@ -479,6 +492,7 @@ mod tests {
             FragmentShape::Node,
             &view,
             &mut Budget::new(0, 0).unwrap(),
+            None,
         )
         .unwrap()
         .mount(&mut nodes);
@@ -493,6 +507,7 @@ mod tests {
             FragmentShape::Node,
             &view,
             &mut Budget::new(1, 0).unwrap(),
+            None,
         )
         .err()
         .expect("an extra static parent exceeds the path limit");

@@ -8,8 +8,7 @@ use glui_bytecode::{
 use glui_vm::{Value, Vm};
 
 use super::{
-    CompiledScope, Identity, Node, NodeId, Scene, SiteRef, Target, Template,
-    branch::Staged,
+    CompiledScope, Identity, Node, NodeId, Scene, SiteRef,
     budget::{Budget, retained_bytes},
     compose,
     matcher::Matcher,
@@ -89,9 +88,7 @@ impl Fragment {
         old: Range<usize>,
         parent: Option<usize>,
         budget: &mut Budget,
-        template: &Template,
-        targets: &[Target],
-        staged: &mut Staged,
+        bindings: &mut compose::Bindings<'_>,
         sub: usize,
     ) -> Result<Self> {
         let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
@@ -110,7 +107,7 @@ impl Fragment {
             depth,
             position: None,
         };
-        builder.scope(template, targets, staged, sub, &mut root)?;
+        builder.scope(bindings, sub, &mut root)?;
         builder.finish()
     }
 
@@ -123,6 +120,7 @@ impl Fragment {
         shape: FragmentShape,
         value: &Value,
         budget: &mut Budget,
+        outer: Option<(&compose::Bindings<'_>, SiteRef)>,
     ) -> Result<Self> {
         let mut builder = Reconciler {
             vm,
@@ -136,7 +134,7 @@ impl Fragment {
         let depth = std::iter::successors(parent, |&i| nodes[i].parent).count();
         match shape {
             FragmentShape::Node => {
-                builder.visit(value, Identity::Root, parent, None, depth)?;
+                builder.visit(value, Identity::Root, parent, None, depth, outer)?;
             }
             FragmentShape::Children => {
                 // Each site's index is private, so positions are local to this list.
@@ -309,14 +307,12 @@ impl Reconciler<'_> {
 
     fn scope(
         &mut self,
-        template: &Template,
-        targets: &[Target],
-        staged: &mut Staged,
+        bindings: &mut compose::Bindings<'_>,
         sub: usize,
         root: &mut Children,
     ) -> Result<()> {
         use glui_bytecode::Content;
-        let sites = &template.subs[sub].sites;
+        let sites = &bindings.template.subs[sub].sites;
         let mut offsets = Vec::with_capacity(sites.len() + 1);
         let mut stack: Vec<(usize, Children)> = Vec::new();
         for (i, spec) in sites.iter().enumerate() {
@@ -333,11 +329,11 @@ impl Reconciler<'_> {
             let site = SiteRef { sub, site: i };
             match &spec.content {
                 Content::Branch { .. } => {
-                    let arm = staged.scopes[sub].as_ref().unwrap().selected[&i];
-                    self.scope(template, targets, staged, arm, siblings)?;
+                    let arm = bindings.staged.scopes[sub].as_ref().unwrap().selected[&i];
+                    self.scope(bindings, arm, siblings)?;
                 }
                 Content::Element { kind, .. } => {
-                    let previous = self.element(template, targets, staged, site, siblings)?;
+                    let previous = self.element(bindings, site, siblings)?;
                     if matches!(kind, Kind::Column | Kind::Row) {
                         let depth = siblings.depth + 1;
                         stack.push((
@@ -352,7 +348,7 @@ impl Reconciler<'_> {
                     }
                 }
                 Content::Fragment { slot, shape } => {
-                    let value = staged.bindings[*slot]
+                    let value = bindings.staged.bindings[*slot]
                         .take()
                         .context("missing fragment binding")?;
                     match shape {
@@ -362,6 +358,7 @@ impl Reconciler<'_> {
                             siblings.parent,
                             siblings.previous,
                             siblings.depth,
+                            Some((bindings, site)),
                         )?,
                         FragmentShape::Children => {
                             for item in value.list()?.iter() {
@@ -371,6 +368,7 @@ impl Reconciler<'_> {
                                     siblings.parent,
                                     siblings.previous,
                                     siblings.depth,
+                                    None,
                                 )?;
                             }
                         }
@@ -378,41 +376,33 @@ impl Reconciler<'_> {
                 }
                 Content::Keyed { .. } => unreachable!(),
             }
+            // A branch's continuation has been consumed by its selected root.
+            // Move only modifier values into the persistent cache, never bodies.
+            let mut cache = Vec::new();
+            for slot in spec.modifiers.iter().filter_map(compose::dynamic_slot) {
+                cache.push(
+                    bindings.staged.bindings[slot]
+                        .take()
+                        .context("missing modifier")?,
+                );
+            }
+            if !cache.is_empty() {
+                bindings.staged.modifiers.insert(site, cache);
+            }
         }
         offsets.push(self.start + self.plan.len);
-        staged.scopes[sub].as_mut().unwrap().offsets = offsets;
+        bindings.staged.scopes[sub].as_mut().unwrap().offsets = offsets;
         Ok(())
     }
 
     fn element(
         &mut self,
-        template: &Template,
-        targets: &[Target],
-        staged: &mut Staged,
+        bindings: &mut compose::Bindings<'_>,
         site: SiteRef,
         siblings: &mut Children,
     ) -> Result<Option<usize>> {
         ensure!(siblings.depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
-        let mut cache = Vec::new();
-        let content = compose::element(
-            template,
-            site,
-            siblings.parent.is_some(),
-            None,
-            self.budget,
-            |slot| {
-                let value = staged.bindings[slot]
-                    .as_ref()
-                    .context("missing UI binding")?;
-                if matches!(targets[slot], Target::Modifier { .. }) {
-                    cache.push(value.clone());
-                }
-                Ok(Some(value))
-            },
-        )?;
-        if !cache.is_empty() {
-            staged.modifiers.insert(site, cache);
-        }
+        let content = bindings.element(site, siblings.parent.is_some(), None, self.budget)?;
         let identity = siblings.identity();
         let (id, previous) = self.matcher.resolve(
             &identity,
@@ -443,6 +433,7 @@ impl Reconciler<'_> {
                 Some(parent),
                 previous,
                 depth,
+                None,
             )?;
         }
         Ok(())
@@ -455,9 +446,10 @@ impl Reconciler<'_> {
         parent: Option<usize>,
         previous: Option<usize>,
         depth: usize,
+        outer: Option<(&compose::Bindings<'_>, SiteRef)>,
     ) -> Result<()> {
         ensure!(depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
-        let (content, tag, args) = compose::fragment(value, parent.is_some(), self.budget)?;
+        let (content, tag, args) = compose::fragment(value, parent.is_some(), self.budget, outer)?;
         let kind = content.kind;
         let (id, previous) =
             self.matcher
@@ -516,7 +508,7 @@ impl Reconciler<'_> {
             let start = self.plan.len;
             let bytes = self.budget.bytes();
             self.budget.charge_bytes(key_bytes)?;
-            self.visit(&row, key, Some(index), before, depth + 1)?;
+            self.visit(&row, key, Some(index), before, depth + 1, None)?;
             self.plan.placed[root].render = Some(Row {
                 renderer: renderer.clone(),
                 len: self.plan.len - start,

@@ -363,7 +363,7 @@ pub fn view(m: Model) {
 }
 
 #[test]
-fn failed_branch_rollback_keeps_siblings_and_rejects_outer_layers() {
+fn failed_branch_rollback_keeps_siblings_and_accepts_outer_layers() {
     let result = report(
         r#"import glui
 fn strict(s: String) {
@@ -372,18 +372,19 @@ fn strict(s: String) {
 fn fail() -> String { panic }
 pub fn view(m: Bool) {
   glui.Column([
-    strict(fail()),
+    glui.Row([strict(fail())]),
     glui.Styled(case m { True -> glui.Text("") False -> glui.Text("b") }, []),
     case m { True -> glui.Text("ok") False -> glui.Decorated(glui.Text("fallback"), 1) },
   ])
 }"#,
         false,
     );
-    assert_eq!(result["summary"]["subtemplates"], 3);
+    assert_eq!(result["summary"]["subtemplates"], 5);
     assert_eq!(result["branches"][0]["arms"], json!([1, 2]));
-    assert_eq!(result["branches"][0]["selector"], 2);
-    assert_eq!(result["slots"][3]["owner"], 2);
-    assert_eq!(result["summary"]["fragment_sites"], 3);
+    assert_eq!(result["branches"][0]["selector"], 1);
+    assert_eq!(result["branches"][1]["selector"], 2);
+    assert_eq!(result["slots"][3]["owner"], 4);
+    assert_eq!(result["summary"]["fragment_sites"], 2);
     assert_eq!(result["summary"]["root_fragment"], false);
 }
 
@@ -447,6 +448,253 @@ pub fn view(m: String) {{
         } else {
             assert_eq!(result["fallbacks"][0]["reason"], "dynamic_child_id");
         }
+    }
+}
+
+#[test]
+fn direct_root_identity_and_outer_slot_order() {
+    use glui_bytecode::{AttrSource, Content, Modifier};
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let sdk = module("glui", &ui, vec![]);
+    let entry = module(
+        "example",
+        r#"import glui
+pub type Model { Model(page: String, hint: String) }
+pub fn view(m: Model) {
+  glui.Column([
+    glui.Row([glui.Input("", "", fn(_) { 1 }, 2) |> glui.id("search")]),
+    case m.page {
+      "" -> glui.Text(m.hint)
+      _ -> glui.Input("", m.hint, fn(_) { 1 }, 2) |> glui.id(m.hint)
+    } |> glui.id("content-" <> m.page),
+  ])
+}"#,
+        vec![("glui", "glui", &ui)],
+    );
+    let modules = [&entry, &sdk];
+    let (template, tasks) = View::analyze(
+        &entry,
+        find_function(&entry, "view").unwrap(),
+        false,
+        &modules,
+    )
+    .unwrap()
+    .emit(None);
+    let branch = &template.subs[0].sites[3];
+    assert!(matches!(
+        branch.content,
+        Content::Branch { selector: 2, .. }
+    ));
+    let opaque = &template.subs[2].sites[0];
+    assert!(matches!(opaque.content, Content::Fragment { slot: 4, .. }));
+    for (site, slot) in [(opaque, 5), (branch, 6)] {
+        assert!(
+            matches!(&site.modifiers[..], [Modifier::Attr(AttrSource::Fixed { key, value })] if key == "id" && *value == slot)
+        );
+    }
+    assert_eq!(tasks.len(), 7);
+    for (left, right, collision) in [
+        ("m", "glui.id(m)", true),
+        ("\"fixed\"", "glui.id(m)", true),
+        ("m", "glui.id(m) |> glui.id(\"fixed\")", true),
+        ("\"one\"", "glui.id(m) |> glui.id(\"fixed\")", false),
+    ] {
+        let source = format!(
+            r#"import glui
+pub fn view(m: String) {{
+  glui.Column([glui.Text("left") |> glui.id({left}), glui.Text("right") |> {right}])
+}}"#
+        );
+        let entry = module("example", &source, vec![("glui", "glui", &ui)]);
+        let (_, result) = lower_modules(&[&entry, &sdk], false);
+        if collision {
+            assert_eq!(result["fallbacks"][0]["reason"], "dynamic_child_id");
+        } else {
+            assert_eq!(result["summary"]["fragments"], 0);
+        }
+    }
+}
+
+#[test]
+fn dashboard_keeps_search_and_page_branch_with_anonymous_spreads() {
+    use glui_bytecode::{AttrSource, Content, FragmentShape, Kind, Modifier};
+    let ui = format!(
+        r#"{UI}
+pub fn row(nodes) {{ Row(nodes) }}
+pub fn column(nodes) {{ Column(nodes) }}
+pub fn text(s) {{ Text(s) }}
+pub fn input(s, hint, change, submit) {{ Input(s, hint, change, submit) }}
+pub fn id(n: Node, _: String) {{ n }}"#
+    );
+    let sdk = module("glui", &ui, vec![]);
+    let entry = module(
+        "example",
+        r#"import gleam/int
+import glui
+pub type Model { Model(loading: Bool, page: Int, search: String) }
+fn toolbar(m: Model) {
+  let spinner = case m.loading {
+    True -> [glui.text("...")]
+    False -> []
+  }
+  glui.row([glui.input(m.search, "", fn(_) { 1 }, 2) |> glui.id("search"), ..spinner])
+}
+fn content(m: Model) {
+  case m.page {
+    0 -> glui.text("home")
+    _ -> glui.text("details")
+  } |> glui.id("content-" <> int.to_string(m.page))
+}
+pub fn view(m: Model) {
+  let sidebar = glui.text("sidebar")
+  let overlay = case m.loading {
+    True -> [glui.row([])]
+    False -> []
+  }
+  glui.row([sidebar, glui.column([toolbar(m), content(m)]), ..overlay])
+}"#,
+        vec![
+            ("glui", "glui", &ui),
+            (
+                "gleam_stdlib",
+                "gleam/int",
+                "pub fn to_string(_: Int) { \"\" }",
+            ),
+        ],
+    );
+    let (template, _) = View::analyze(
+        &entry,
+        find_function(&entry, "view").unwrap(),
+        false,
+        &[&entry, &sdk],
+    )
+    .unwrap()
+    .emit(None);
+    let sites = &template.subs[0].sites;
+    assert!(matches!(
+        sites[0].content,
+        Content::Element {
+            kind: Kind::Row,
+            ..
+        }
+    ));
+    assert!(sites.iter().any(|s| matches!(s.content, Content::Element { kind: Kind::Input, .. })
+        && matches!(&s.modifiers[..], [Modifier::Attr(AttrSource::Static { key, value })] if key == "id" && value == "search")));
+    assert_eq!(
+        sites
+            .iter()
+            .filter(|s| matches!(
+                s.content,
+                Content::Fragment {
+                    shape: FragmentShape::Children,
+                    ..
+                }
+            ))
+            .count(),
+        2
+    );
+    assert!(sites.iter().any(|s| matches!(&s.content, Content::Branch { arms, .. } if arms.len() == 2)
+        && matches!(&s.modifiers[..], [Modifier::Attr(AttrSource::Fixed { key, .. })] if key == "id")));
+}
+
+#[test]
+fn spreads_and_opaque_siblings_only_group_possible_id_collisions() {
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let sdk = module("glui", &ui, vec![]);
+    for (left, rest, collision) in [
+        ("\"x\"", "..[glui.Text(m.r) |> glui.id(m.r)]", true),
+        ("\"x\"", "..[glui.Text(m.r) |> glui.id(\"x\")]", false),
+        ("m.l", "..[glui.Text(m.r) |> glui.id(\"x\")]", true),
+        ("m.l", "m.render(m.r)", true),
+        ("m.l", "..recur(m.r)", true),
+        ("m.l", "..wrap([glui.Text(m.r)])", false),
+        ("m.l", "..wrap([glui.Text(m.r) |> glui.id(m.r)])", true),
+    ] {
+        let source = format!(
+            r#"import glui
+pub type Model {{ Model(l: String, r: String, render: fn(String) -> glui.Node) }}
+fn wrap(xs: List(glui.Node)) {{ let ys = xs
+  ys }}
+fn recur(s: String) -> List(glui.Node) {{
+  case s {{ "" -> [] _ -> recur("") }}
+}}
+pub fn view(m: Model) {{
+  glui.Column([glui.Text(m.l) |> glui.id({left}), {rest}])
+}}"#
+        );
+        let entry = module("example", &source, vec![("glui", "glui", &ui)]);
+        let (_, result) = lower_modules(&[&entry, &sdk], false);
+        assert_eq!(result["summary"]["root_fragment"], collision, "{source}");
+        if collision {
+            assert_eq!(result["fallbacks"][0]["reason"], "dynamic_child_id");
+        }
+    }
+}
+
+#[test]
+fn mapped_tail_tracks_callback_results_and_effective_attributes() {
+    let ui = format!(
+        r#"{UI}
+pub fn id(n: Node, _: String) {{ n }}
+pub fn attr(n: Node, _: String, _: String) {{ n }}"#
+    );
+    let list = r#"
+pub fn map(_: List(a), _: fn(a) -> b) -> List(b) { [] }
+pub fn filter_map(_: List(a), _: fn(a) -> Result(b, e)) -> List(b) { [] }
+"#;
+    for (operation, collision) in [
+        ("list.map(render)", false),
+        (
+            r#"list.map(fn(s) { glui.Text(s) |> glui.attr("label", s) })"#,
+            false,
+        ),
+        (
+            r#"list.map(fn(s) { glui.Text(s) |> glui.attr("id", s) })"#,
+            true,
+        ),
+        (
+            r#"list.map(fn(s) { glui.Text(s) |> glui.attr(s, s) })"#,
+            true,
+        ),
+        (
+            r#"list.filter_map(fn(s) { case s { "" -> Error(Nil) _ -> Ok(render(s)) } })"#,
+            false,
+        ),
+        (
+            r#"list.filter_map(fn(s) { Ok(glui.Text(s) |> glui.id(s)) })"#,
+            true,
+        ),
+    ] {
+        let source = format!(
+            r#"import gleam/list
+import glui
+fn render(s) {{ glui.Text(s) }}
+pub fn view(m: String) {{
+  let tail = [m] |> {operation}
+  glui.Column([glui.Text("fixed") |> glui.id("x"), ..tail])
+}}"#
+        );
+        let entry = module(
+            "example",
+            &source,
+            vec![("glui", "glui", &ui), ("gleam_stdlib", "gleam/list", list)],
+        );
+        let (template, _) = View::analyze(
+            &entry,
+            find_function(&entry, "view").unwrap(),
+            false,
+            &[&entry],
+        )
+        .unwrap()
+        .emit(None);
+        assert_eq!(
+            matches!(
+                template.subs[0].sites[0].content,
+                glui_bytecode::Content::Fragment { .. }
+            ),
+            collision,
+            "{source}"
+        );
     }
 }
 
@@ -1020,8 +1268,8 @@ pub fn view(m: Model) {
     glui.Text("d") |> glui.on(m.event, fn(_) { 1 }),
     glui.Column([glui.Text("e") |> glui.id(m.doc_id)]),
     glui.Column([glui.Text("f") |> glui.attr(m.arbitrary_key, "x")]),
-    glui.Text("g") |> glui.Decorated(glui.Attribute(m.arbitrary_key, m.title))
-      |> glui.id(m.doc_id) |> glui.id("stable"),
+    glui.Column([glui.Text("g") |> glui.Decorated(glui.Attribute(m.arbitrary_key, m.title))
+      |> glui.id(m.doc_id) |> glui.id("stable")]),
     glui.Column([glui.Text("h") |> glui.id("inner") |> glui.attr(case m.busy { True -> "id" False -> "label" }, m.title)]),
   ])
 }"#,
@@ -1070,14 +1318,14 @@ pub fn view(m: Model) {
     }
     assert_eq!(result["slots"][6]["reads"], json!([4, 5]));
     assert_eq!(result["slots"][7]["reads"], json!([4]));
-    for site in [6, 8, 11] {
+    for site in [6, 8, 12] {
         assert!(matches!(
             template.subs[0].sites[site].content,
-            Content::Fragment { .. }
+            Content::Element { .. }
         ));
     }
     assert!(matches!(
-        modifiers(9),
+        modifiers(10),
         [
             Modifier::Attr(AttrSource::Dynamic(_)),
             Modifier::Attr(AttrSource::Fixed { .. }),
@@ -1085,7 +1333,7 @@ pub fn view(m: Model) {
         ]
     ));
     assert_eq!(result["slots"][10]["reads"], json!([1, 7]));
-    assert_eq!(result["summary"]["dynamic_attr_slots"], 7);
+    assert_eq!(result["summary"]["dynamic_attr_slots"], 10);
     assert_eq!(result["summary"]["handler_slots"], 2);
 }
 
@@ -1335,14 +1583,15 @@ fn child_ranges_keep_fixed_sites_and_group_movable_ids() {
         r#"import glui
 pub type Model { Model(nodes: List(glui.Node), name: String) }
 fn editor(name) { glui.Text("editor") |> glui.id(name) }
-fn prefixed(tail) { glui.Row([glui.Text("fixed") |> glui.id("stable"), ..tail]) }
+fn prefixed(tail) { glui.Row([glui.Text("fixed"), ..tail]) }
 pub fn view(m: Model) {
   glui.Column([
     prefixed(m.nodes),
     glui.Column(m.nodes),
-    glui.Row([editor(m.name), ..m.nodes]),
-    glui.Row([editor(m.name), editor("other" <> m.name)]),
-     glui.Row([glui.Text("fixed") |> glui.id("x"), editor(m.name)]),
+    glui.Column([glui.Row([editor(m.name), ..m.nodes])]),
+    glui.Column([glui.Row([editor(m.name), editor("other" <> m.name)])]),
+    glui.Column([glui.Row([glui.Text("fixed") |> glui.id("x"), editor(m.name)])]),
+    glui.Column([glui.Row([editor("fixed"), ..m.nodes])]),
      glui.Column([glui.Row([glui.Text("toolbar")]), editor(m.name)]),
   ])
 }"#,
@@ -1353,7 +1602,7 @@ pub fn view(m: Model) {
         .unwrap()
         .emit(None);
     let sites = &template.subs[0].sites;
-    assert_eq!(sites.len(), 13);
+    assert_eq!(sites.len(), 18);
     assert!(
         matches!(&sites[2].content, Content::Element { kind: Kind::Text, text, .. } if text == "fixed")
     );
@@ -1367,10 +1616,15 @@ pub fn view(m: Model) {
             }
         ));
     }
-    for (index, kind) in [(9, Kind::Column), (10, Kind::Row), (11, Kind::Text)] {
+    for (index, kind) in [
+        (14, Kind::Column),
+        (15, Kind::Row),
+        (16, Kind::Text),
+        (17, Kind::Text),
+    ] {
         assert!(matches!(sites[index].content, Content::Element { kind: k, .. } if k == kind));
     }
-    for (index, parent) in [(6, 0), (7, 0), (8, 0), (12, 9)] {
+    for (index, parent) in [(7, 6), (9, 8), (11, 10), (13, 12)] {
         let site = &sites[index];
         assert_eq!(site.parent, Some(parent));
         assert!(matches!(
@@ -1398,11 +1652,11 @@ pub fn view(m: Model) {
       glui.Styled(helper(m.text), []),
       glui.Column([glui.Text("head"), ..m.children]),
       glui.Styled(glui.Text("x"), m.styles),
-      glui.Input("", m.text, fn(_) { 1 }, 2),
-      glui.Decorated(glui.Text("x"), 1),
-      glui.Handle(glui.Text("x"), 1),
-      glui.OnClick(glui.OnClick(glui.Text("x"), 1), 2),
-      glui.Text("x") |> wrap,
+      glui.Row([glui.Input("", m.text, fn(_) { 1 }, 2)]),
+      glui.Row([glui.Decorated(glui.Text("x"), 1)]),
+      glui.Row([glui.Handle(glui.Text("x"), 1)]),
+      glui.Row([glui.OnClick(glui.OnClick(glui.Text("x"), 1), 2)]),
+      glui.Row([glui.Text("x") |> wrap]),
       case m.text { s -> glui.Text(s) },
     ]),
   ])
@@ -1436,7 +1690,7 @@ pub fn view(m: Model) {
     assert_eq!(result["slots"][2]["kind"], "click");
     assert_eq!(
         result["summary"],
-        json!({"sites":16, "static_elements":8, "fragments":7, "slots":13,
+        json!({"sites":21, "static_elements":13, "fragments":7, "slots":13,
         "fragment_sites":7, "subtemplates":2, "branches":1,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
         "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0, "derived_slots":0})

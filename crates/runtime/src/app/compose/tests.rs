@@ -75,7 +75,7 @@ fn fragment_charges_wrappers_utilities_and_overwritten_tokens() -> Result<()> {
     }
     let mut budget = Budget::new(0, 5)?;
     budget.charge_style_work(MAX_STYLE_WORK - 7)?;
-    let (content, ..) = fragment(&view, true, &mut budget)?;
+    let (content, ..) = fragment(&view, true, &mut budget, None)?;
     let mut expected = Raw::default();
     expected.token(Default::default(), "ink", 2).unwrap();
     assert!(content.style == Style::from(expected));

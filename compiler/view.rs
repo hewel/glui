@@ -457,6 +457,38 @@ impl<'a> Node<'a> {
     fn new(expr: &'a Expr) -> Self {
         Self { expr, steps: None }
     }
+
+    fn step(self) -> Result<(&'a Expr, Option<Self>), (&'static str, &'a Expr)> {
+        let Expr::Pipeline {
+            first_value,
+            assignments,
+            finally,
+            ..
+        } = self.expr
+        else {
+            return Ok((self.expr, None));
+        };
+        let n = self.steps.unwrap_or(assignments.len() + 1);
+        if n == 0 {
+            return Ok((&first_value.value, None));
+        }
+        let step = if n > assignments.len() {
+            finally.as_ref()
+        } else {
+            &assignments[n - 1].0.value
+        };
+        if !matches!(call(step), Some((_, _, [first, ..])) if first.implicit == Some(ImplicitCallArgOrigin::Pipe))
+        {
+            return Err(("modifier_unsupported", step));
+        }
+        Ok((
+            step,
+            Some(Self {
+                expr: self.expr,
+                steps: Some(n - 1),
+            }),
+        ))
+    }
 }
 
 struct Parameter<'a> {
@@ -493,22 +525,69 @@ fn value_or_list(expr: &Expr, module_name: &str, type_name: &str) -> bool {
 #[derive(Default)]
 struct PendingSub {
     params: u16,
-    sites: Vec<(Option<usize>, Part)>,
+    sites: Vec<PendingSite>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RootId {
+    Anonymous,
+    Static,
+    Dynamic,
+}
+
+struct PendingSite {
+    parent: Option<usize>,
+    part: Part,
+    modifiers: Vec<Modifier>,
+    outer_styles: Vec<Style>,
+}
+
+impl PendingSite {
+    fn new(parent: Option<usize>, part: Part) -> Self {
+        Self {
+            parent,
+            part,
+            modifiers: Vec::new(),
+            outer_styles: Vec::new(),
+        }
+    }
+
+    fn root_id(&self, subs: &[PendingSub]) -> RootId {
+        for modifier in self.modifiers.iter().rev() {
+            match modifier {
+                Modifier::Attr(AttrSource::Static { key, .. }) if key == "id" => {
+                    return RootId::Static;
+                }
+                Modifier::Attr(AttrSource::Fixed { key, .. }) if key == "id" => {
+                    return RootId::Dynamic;
+                }
+                Modifier::Attr(AttrSource::Dynamic(_)) => return RootId::Dynamic,
+                _ => (),
+            }
+        }
+        match &self.part {
+            Part::Element { .. } => RootId::Anonymous,
+            Part::Fragment(_, _, id) => *id,
+            Part::Branch { arms, .. } => arms
+                .iter()
+                .map(|&arm| subs[arm].sites[0].root_id(subs))
+                .max()
+                .unwrap(),
+        }
+    }
 }
 
 enum Part {
     Element {
         kind: Kind,
         style: Style,
-        outer_styles: Vec<Style>,
         text: String,
         label: Option<TaskId>,
         placeholder: String,
         click: Option<TaskId>,
         input: Option<TaskId>,
-        modifiers: Vec<Modifier>,
     },
-    Fragment(TaskId, FragmentShape),
+    Fragment(TaskId, FragmentShape, RootId),
     Branch {
         selector: TaskId,
         arms: Vec<usize>,
@@ -544,11 +623,237 @@ pub(super) fn callee(fun: &Expr) -> Option<(&str, &str)> {
     }
 }
 
+// Node and List(Node) share the same lattice: a list summarizes only its
+// immediate elements. Never descend into a container's children for its own ID.
+struct RootIds<'v, 'm, 'a> {
+    scopes: &'v [Evaluator<'m, 'a>],
+    active: Vec<&'a TypedFunction>,
+    remaining: usize,
+}
+
+#[derive(Default)]
+struct IdEnv {
+    // Only an expression in an existing expansion can see that frame's locals.
+    scope: Option<usize>,
+    bindings: Vec<(SrcSpan, RootId)>,
+}
+
+impl<'a> RootIds<'_, '_, 'a> {
+    fn body(&mut self, body: &'a [TypedStatement], env: &mut IdEnv, depth: Depth) -> RootId {
+        let [prefix @ .., TypedStatement::Expression(last)] = body else {
+            return RootId::Dynamic;
+        };
+        let mark = env.bindings.len();
+        for statement in prefix {
+            if let TypedStatement::Assignment(a) = statement
+                && let Pattern::Variable { location, .. } = &a.pattern
+                && value_or_list(&a.value, "glui", "Node")
+            {
+                let id = self.expr_root_id(Node::new(&a.value), env, depth);
+                env.bindings.push((*location, id));
+            }
+        }
+        let id = self.expr_root_id(Node::new(last), env, depth);
+        env.bindings.truncate(mark);
+        id
+    }
+
+    fn variable(&mut self, span: SrcSpan, env: &mut IdEnv, depth: Depth) -> RootId {
+        if let Some((_, id)) = env.bindings.iter().rev().find(|(loc, _)| *loc == span) {
+            return *id;
+        }
+        let Some(scope) = env.scope else {
+            return RootId::Dynamic;
+        };
+        let frame = &self.scopes[scope];
+        for binding in frame.bindings.iter().rev() {
+            if let Local::Let(binding) = binding
+                && let Pattern::Variable { location, .. } = &binding.assignment.pattern
+                && *location == span
+            {
+                return self.expr_root_id(Node::new(&binding.assignment.value), env, depth);
+            }
+        }
+        if let Some(p) = frame.params.iter().find(|p| p.location == span) {
+            let mut caller = IdEnv {
+                scope: Some(frame.caller),
+                ..IdEnv::default()
+            };
+            return self.expr_root_id(p.value, &mut caller, depth);
+        }
+        RootId::Dynamic
+    }
+
+    fn list_root_id(
+        &mut self,
+        elements: &'a [Expr],
+        tail: Option<&'a Expr>,
+        env: &mut IdEnv,
+        depth: Depth,
+    ) -> RootId {
+        let mut id = RootId::Anonymous;
+        for item in elements.iter().chain(tail) {
+            id = id.max(self.expr_root_id(Node::new(item), env, depth));
+            if id == RootId::Dynamic {
+                break;
+            }
+        }
+        id
+    }
+
+    fn expr_root_id(&mut self, node: Node<'a>, env: &mut IdEnv, depth: Depth) -> RootId {
+        let Some(depth) = depth.descend(&mut self.remaining) else {
+            return RootId::Dynamic;
+        };
+        let Ok((expr, pipe)) = node.step() else {
+            return RootId::Dynamic;
+        };
+        match expr {
+            Expr::Block { statements, .. } => self.body(statements.as_slice(), env, depth),
+            Expr::List { elements, tail, .. } => {
+                self.list_root_id(elements, tail.as_deref(), env, depth)
+            }
+            Expr::Case { clauses, .. } => clauses
+                .iter()
+                .map(|c| self.expr_root_id(Node::new(&c.then), env, depth))
+                .max()
+                .unwrap_or(RootId::Dynamic),
+            Expr::Var { .. } => {
+                local(expr).map_or(RootId::Dynamic, |span| self.variable(span, env, depth))
+            }
+            Expr::Pipeline { .. } => self.expr_root_id(Node::new(expr), env, depth),
+            Expr::Call { .. } => {
+                let Some((module, name, args)) = call(expr) else {
+                    return RootId::Dynamic;
+                };
+                let input = |arg: &'a CallArg<Expr>| pipe.unwrap_or_else(|| Node::new(&arg.value));
+                match (module, name, args) {
+                    (
+                        "glui",
+                        "column" | "row" | "text" | "button" | "input" | "keyed_list"
+                        | "keyed_list_by" | "Column" | "Row" | "Text" | "Button" | "Input"
+                        | "Keyed",
+                        _,
+                    ) => RootId::Anonymous,
+                    ("glui", "id", [_, value]) => Self::id_value(&value.value),
+                    ("glui", "attr", [n, key, value]) => {
+                        self.attribute(input(n), key, value, env, depth)
+                    }
+                    ("glui", "Decorated", [n, attr]) => match call(&attr.value) {
+                        Some(("glui", "Attribute", [key, value])) => {
+                            self.attribute(input(n), key, value, env, depth)
+                        }
+                        _ => RootId::Dynamic,
+                    },
+                    (
+                        "glui",
+                        "style" | "Styled" | "on_click" | "OnClick" | "listen" | "Handle" | "on"
+                        | "map" | "prevent_close" | "disabled" | "role" | "label" | "mode"
+                        | "scope" | "tab_index" | "modal" | "focus" | "selectable" | "checked"
+                        | "selected" | "invalid" | "a11y_live" | "a11y_atomic",
+                        [n, ..],
+                    ) => self.expr_root_id(input(n), env, depth),
+                    ("gleam/list", "append", [a, b]) => self
+                        .expr_root_id(input(a), env, depth)
+                        .max(self.expr_root_id(Node::new(&b.value), env, depth)),
+                    ("gleam/list", "reverse" | "filter" | "take" | "drop", [xs, ..]) => {
+                        self.expr_root_id(input(xs), env, depth)
+                    }
+                    ("gleam/list", "map" | "filter_map", [_, callback]) => match &callback.value {
+                        Expr::Fn { body, .. } => self.body(body.as_slice(), env, depth),
+                        fun => match callee(fun) {
+                            Some((module, name)) => {
+                                self.function(module, name, &[], None, env, depth)
+                            }
+                            None => RootId::Dynamic,
+                        },
+                    },
+                    // filter_map emits only the successful callback results.
+                    ("gleam", "Ok", [n]) => self.expr_root_id(input(n), env, depth),
+                    ("gleam", "Error", _) => RootId::Anonymous,
+                    _ => self.function(module, name, args, pipe, env, depth),
+                }
+            }
+            _ => RootId::Dynamic,
+        }
+    }
+
+    fn id_value(value: &Expr) -> RootId {
+        if matches!(value, Expr::String { .. }) {
+            RootId::Static
+        } else {
+            RootId::Dynamic
+        }
+    }
+
+    fn attribute(
+        &mut self,
+        node: Node<'a>,
+        key: &CallArg<Expr>,
+        value: &CallArg<Expr>,
+        env: &mut IdEnv,
+        depth: Depth,
+    ) -> RootId {
+        let Expr::String { value: key, .. } = &key.value else {
+            return RootId::Dynamic;
+        };
+        if convert_string_escape_chars(key) == "id" {
+            Self::id_value(&value.value)
+        } else {
+            self.expr_root_id(node, env, depth)
+        }
+    }
+
+    fn function(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &'a [CallArg<Expr>],
+        pipe: Option<Node<'a>>,
+        caller: &mut IdEnv,
+        depth: Depth,
+    ) -> RootId {
+        let Some(&(_, f)) = self.scopes[0].functions.get(&(module, name)) else {
+            return RootId::Dynamic;
+        };
+        if f.body_start.is_none()
+            || f.external_erlang.is_some()
+            || f.external_javascript.is_some()
+            || self.active.iter().any(|active| std::ptr::eq(*active, f))
+        {
+            return RootId::Dynamic;
+        }
+        // A named map callback has no actual argument here: references to its
+        // item stay unknown. Never resolve callee spans in the caller's frame.
+        let mut env = IdEnv::default();
+        for (i, (param, arg)) in f.arguments.iter().zip(args).enumerate() {
+            let location = match &param.names {
+                ArgNames::Named { location, .. }
+                | ArgNames::NamedLabelled {
+                    name_location: location,
+                    ..
+                } => *location,
+                _ => continue,
+            };
+            if value_or_list(&arg.value, "glui", "Node") {
+                let node = pipe
+                    .filter(|_| i == 0)
+                    .unwrap_or_else(|| Node::new(&arg.value));
+                let id = self.expr_root_id(node, caller, depth);
+                env.bindings.push((location, id));
+            }
+        }
+        self.active.push(f);
+        let id = self.body(f.body.as_slice(), &mut env, depth);
+        let _ = self.active.pop();
+        id
+    }
+}
+
 #[derive(Default)]
 struct Layers<'a> {
     modifiers: Vec<Layer<'a>>,
     has_click: bool,
-    static_id: bool,
 }
 
 enum Layer<'a> {
@@ -574,24 +879,18 @@ impl<'a> Layers<'a> {
             Static::Bool(value) => Some(value),
             _ => None,
         };
-        // Peeling proceeds outside-in: an already seen literal id dominates
-        // every inner write, but no other dynamic key may change identity.
         let fixed = |key: String, value: &'a CallArg<Expr>, output| {
             if let Some(value) = text(value) {
-                Ok(Layer::Attribute(key, value))
-            } else if key != "id" || self.static_id {
-                Ok(Layer::Fixed(scope, key, &value.value, output))
+                Layer::Attribute(key, value)
             } else {
-                Err("dynamic_id")
+                Layer::Fixed(scope, key, &value.value, output)
             }
         };
         let attribute = |key: &'a CallArg<Expr>, value: &'a CallArg<Expr>| {
             if let Some(key) = text(key) {
                 fixed(key, value, Output::Value)
-            } else if self.static_id || frame.non_id(&key.value) {
-                Ok(Layer::Dynamic(scope, &key.value, &value.value))
             } else {
-                Err("dynamic_id")
+                Layer::Dynamic(scope, &key.value, &value.value)
             }
         };
         let layer = match (name, args) {
@@ -612,7 +911,7 @@ impl<'a> Layers<'a> {
             }
             ("Decorated", [attr]) => {
                 if let Some(("glui", "Attribute", [key, value])) = call(&attr.value) {
-                    attribute(key, value)?
+                    attribute(key, value)
                 } else {
                     let Some(Static::Attribute(key, value)) = frame.evaluate(&attr.value) else {
                         return Err("modifier_unsupported");
@@ -620,9 +919,9 @@ impl<'a> Layers<'a> {
                     Layer::Attribute(key.to_string(), value.to_string())
                 }
             }
-            ("attr", [key, value]) => attribute(key, value)?,
+            ("attr", [key, value]) => attribute(key, value),
             ("id" | "role" | "label" | "mode" | "scope" | "a11y_live", [value]) => {
-                fixed(name.to_owned(), value, Output::Value)?
+                fixed(name.to_owned(), value, Output::Value)
             }
             ("tab_index", [value]) => Layer::Attribute(
                 name.to_owned(),
@@ -642,7 +941,6 @@ impl<'a> Layers<'a> {
             },
             _ => return Err("modifier_unsupported"),
         };
-        self.static_id |= matches!(&layer, Layer::Attribute(key, _) if key == "id");
         self.modifiers.push(layer);
         Ok(())
     }
@@ -689,6 +987,7 @@ impl<'m, 'a> View<'m, 'a> {
         view.push_fragment(
             None,
             FragmentShape::Node,
+            RootId::Dynamic,
             ScopedSlot {
                 module,
                 expr: root,
@@ -975,10 +1274,24 @@ impl<'m, 'a> View<'m, 'a> {
         self.schedule(site, slot, kind)
     }
 
+    fn root_id(&self, scope: usize, expr: &'a Expr) -> RootId {
+        let mut ids = RootIds {
+            scopes: &self.scopes,
+            active: Vec::new(),
+            remaining: 4096,
+        };
+        let mut env = IdEnv {
+            scope: Some(scope),
+            ..IdEnv::default()
+        };
+        ids.expr_root_id(Node::new(expr), &mut env, Depth(64))
+    }
+
     fn push_fragment(
         &mut self,
         parent: Option<usize>,
         shape: FragmentShape,
+        root_id: RootId,
         slot: ScopedSlot<'a>,
         fallback: Fallback<'a>,
     ) {
@@ -989,7 +1302,7 @@ impl<'m, 'a> View<'m, 'a> {
         );
         self.subs[self.owner]
             .sites
-            .push((parent, Part::Fragment(id, shape)));
+            .push(PendingSite::new(parent, Part::Fragment(id, shape, root_id)));
     }
 
     fn fragment(
@@ -999,14 +1312,41 @@ impl<'m, 'a> View<'m, 'a> {
         parent: Option<usize>,
         reason: &'static str,
         trigger: &'a Expr,
-    ) {
-        let slot = self.slot(scope, expr);
+    ) -> Result<()> {
+        // A failed expansion may still have a standalone opaque base. A
+        // partial pipeline or on_click must stay in the original VM task.
+        let mut layers = Layers::default();
+        let mut node = Node::new(expr);
+        while let Ok((step, pipe)) = node.step() {
+            let Some(("glui", name, [input, args @ ..])) = call(step) else {
+                break;
+            };
+            if !node_type(input.value.type_())
+                || layers.peel(&self.scopes[scope], scope, name, args).is_err()
+            {
+                break;
+            }
+            node = pipe.unwrap_or_else(|| Node::new(&input.value));
+        }
+        let base = match node.steps {
+            None => node.expr,
+            Some(0) => node.step().unwrap().0,
+            _ => expr,
+        };
+        let split = !layers.has_click && !std::ptr::eq(base, expr);
+        let index = self.subs[self.owner].sites.len();
+        let slot = self.slot(scope, if split { base } else { expr });
         self.push_fragment(
             parent,
             FragmentShape::Node,
+            self.root_id(scope, slot.expr),
             slot,
             Fallback { reason, trigger },
         );
+        if split {
+            self.apply_layers(index, layers)?;
+        }
+        Ok(())
     }
 
     fn visit(
@@ -1041,8 +1381,7 @@ impl<'m, 'a> View<'m, 'a> {
         self.tasks.truncate(tasks_mark);
         self.order.truncate(order_mark);
         self.deferred.truncate(deferred_mark);
-        self.fragment(scope, expr, parent, reason, trigger);
-        Ok(())
+        self.fragment(scope, expr, parent, reason, trigger)
     }
 
     // Only follow structural arguments back into the caller. Scalar arguments
@@ -1212,8 +1551,8 @@ impl<'m, 'a> View<'m, 'a> {
         };
         self.restore_extensions(extensions);
         let frame = self.scopes.pop().unwrap();
-        if let Ok(Err(("dynamic_id", _))) = result {
-            return Err("dynamic_id");
+        if let Ok(Err(("dynamic_child_id", _))) = result {
+            return Err("dynamic_child_id");
         }
         if !matches!(result, Ok(Ok(()))) || frame.recursive || self.fuel == 0 {
             return Err(reason);
@@ -1327,17 +1666,6 @@ impl<'m, 'a> View<'m, 'a> {
             self.owner = owner;
             self.scopes[scope].bindings.truncate(mark);
             result.map_err(|_| "branch_limit")?;
-            if let Part::Fragment(slot, _) = self.subs[arm].sites[0].1
-                && matches!(
-                    self.tasks[slot].kind,
-                    TaskKind::Fragment(Fallback {
-                        reason: "dynamic_id",
-                        ..
-                    })
-                )
-            {
-                return Err("dynamic_id");
-            }
             arms.push(arm);
         }
         if self.tasks[selector..]
@@ -1348,7 +1676,7 @@ impl<'m, 'a> View<'m, 'a> {
         }
         self.subs[owner]
             .sites
-            .push((parent, Part::Branch { selector, arms }));
+            .push(PendingSite::new(parent, Part::Branch { selector, arms }));
         Ok(())
     }
 
@@ -1388,36 +1716,13 @@ impl<'m, 'a> View<'m, 'a> {
                 node = value;
                 continue;
             }
-            let (step, pipe) = if let Expr::Pipeline {
-                first_value,
-                assignments,
-                finally,
-                ..
-            } = expr
-            {
-                let n = node.steps.unwrap_or(assignments.len() + 1);
-                if n == 0 {
-                    node = Node::new(&first_value.value);
+            let (step, pipe) = match node.step() {
+                Ok((base, None)) if !std::ptr::eq(base, expr) => {
+                    node = Node::new(base);
                     continue;
                 }
-                let step = if n > assignments.len() {
-                    finally.as_ref()
-                } else {
-                    &assignments[n - 1].0.value
-                };
-                if !matches!(call(step), Some((_, _, [first, ..])) if first.implicit == Some(ImplicitCallArgOrigin::Pipe))
-                {
-                    return Ok(Err(("modifier_unsupported", step)));
-                }
-                (
-                    step,
-                    Some(Node {
-                        expr,
-                        steps: Some(n - 1),
-                    }),
-                )
-            } else {
-                (expr, None)
+                Ok(step) => step,
+                Err(fallback) => return Ok(Err(fallback)),
             };
             if let Some(("glui", name, [input, args @ ..])) = call(step)
                 && node_type(input.value.type_())
@@ -1442,11 +1747,14 @@ impl<'m, 'a> View<'m, 'a> {
         };
         if let Expr::Case { clauses, .. } = base
             && !clauses.is_empty()
-            && layers.modifiers.is_empty()
+            && !layers.has_click
         {
-            return Ok(self
-                .branch(scope, base, clauses, parent, depth)
-                .map_err(|reason| (reason, base)));
+            let index = self.subs[self.owner].sites.len();
+            if let Err(reason) = self.branch(scope, base, clauses, parent, depth) {
+                return Ok(Err((reason, base)));
+            }
+            self.apply_layers(index, layers)?;
+            return Ok(Ok(()));
         }
         let mut submit = None;
         let mut label = None;
@@ -1525,22 +1833,21 @@ impl<'m, 'a> View<'m, 'a> {
         let label = label.map(|e| self.bind(index, scope, e, TaskKind::Label));
         let input = input.map(|e| self.bind(index, scope, e, TaskKind::Input));
         let click = submit.map(|e| self.bind(index, scope, e, TaskKind::Click));
-        self.subs[self.owner].sites.push((
+        self.subs[self.owner].sites.push(PendingSite::new(
             parent,
             Part::Element {
                 kind,
                 style: Style::default(),
-                outer_styles: Vec::new(),
                 text,
                 label,
                 placeholder,
                 click,
                 input,
-                modifiers: Vec::new(),
             },
         ));
-        let mut id_sites = usize::from(tail.is_some());
-        let mut dynamic_id = false;
+        let tail_id = tail.map_or(RootId::Anonymous, |expr| self.root_id(child_scope, expr));
+        let mut id_sites = usize::from(tail_id != RootId::Anonymous);
+        let mut dynamic_id = tail_id == RootId::Dynamic;
         for child in children {
             if self.scopes.len() > 1 && self.fuel == 0 {
                 return Ok(Err(("expression", base)));
@@ -1560,31 +1867,18 @@ impl<'m, 'a> View<'m, 'a> {
             self.visit(owner, child, Some(index), depth + 1)?;
             // Only direct siblings can exchange ids. Count the spread as one
             // possible owner, and ignore ids nested inside static children.
-            let can_own_id = match &self.subs[self.owner].sites[site].1 {
-                Part::Branch { .. } => true,
-                Part::Fragment(slot, _) => {
-                    dynamic_id |= matches!(
-                        self.tasks[*slot].kind,
-                        TaskKind::Fragment(Fallback {
-                            reason: "dynamic_id",
-                            ..
-                        })
-                    );
-                    true
-                }
-                Part::Element { modifiers, .. } => {
-                    modifiers.iter().any(|modifier| match modifier {
-                        Modifier::Attr(
-                            AttrSource::Static { key, .. } | AttrSource::Fixed { key, .. },
-                        ) => key == "id",
-                        Modifier::Attr(AttrSource::Dynamic(_)) => true,
-                        _ => false,
-                    })
-                }
-            };
-            id_sites += usize::from(can_own_id);
+            let id = self.subs[self.owner].sites[site].root_id(&self.subs);
+            dynamic_id |= id == RootId::Dynamic;
+            id_sites += usize::from(id != RootId::Anonymous);
             if dynamic_id && id_sites > 1 {
-                return Ok(Err(("dynamic_child_id", base)));
+                // Preserve the earlier strict-order diagnostic: coalescing
+                // siblings can otherwise hide reordered structural lets.
+                let reason = if self.valid_deferred(0) {
+                    "dynamic_child_id"
+                } else {
+                    "scoped_view"
+                };
+                return Ok(Err((reason, base)));
             }
         }
         if let Some(expr) = tail {
@@ -1595,6 +1889,7 @@ impl<'m, 'a> View<'m, 'a> {
             self.push_fragment(
                 Some(index),
                 FragmentShape::Children,
+                tail_id,
                 slot,
                 Fallback {
                     reason: "dynamic_children",
@@ -1602,12 +1897,19 @@ impl<'m, 'a> View<'m, 'a> {
                 },
             );
         }
+        self.apply_layers(index, layers)?;
+        Ok(Ok(()))
+    }
+
+    fn apply_layers(&mut self, index: usize, layers: Layers<'a>) -> Result<()> {
         // Modifiers consume the completed base node, including all its children.
         let mut modifiers = Vec::new();
         let mut base_style = Style::default();
         let mut outer_styles = Vec::new();
-        let mut dynamic_style = false;
-        let mut click = click;
+        let mut dynamic_style = !matches!(
+            self.subs[self.owner].sites[index].part,
+            Part::Element { .. }
+        );
         for layer in layers.modifiers.into_iter().rev() {
             match layer {
                 Layer::Style(frame, expr) => {
@@ -1644,7 +1946,12 @@ impl<'m, 'a> View<'m, 'a> {
                     }
                 }
                 Layer::Click(frame, message) => {
-                    click = Some(self.bind(index, frame, message, TaskKind::Click));
+                    let slot = self.bind(index, frame, message, TaskKind::Click);
+                    let Part::Element { click, .. } = &mut self.subs[self.owner].sites[index].part
+                    else {
+                        unreachable!()
+                    };
+                    *click = Some(slot);
                 }
                 Layer::Attribute(key, value) => {
                     modifiers.push(Modifier::Attr(AttrSource::Static { key, value }));
@@ -1674,21 +1981,13 @@ impl<'m, 'a> View<'m, 'a> {
                 }
             }
         }
-        let Part::Element {
-            click: target,
-            style,
-            outer_styles: outer,
-            modifiers: layers,
-            ..
-        } = &mut self.subs[self.owner].sites[index].1
-        else {
-            unreachable!("the base element was reserved before visiting children")
-        };
-        *target = click;
-        *style = base_style;
-        *outer = outer_styles;
-        *layers = modifiers;
-        Ok(Ok(()))
+        let site = &mut self.subs[self.owner].sites[index];
+        if let Part::Element { style, .. } = &mut site.part {
+            *style = base_style;
+        }
+        site.outer_styles = outer_styles;
+        site.modifiers = modifiers;
+        Ok(())
     }
 
     pub(super) fn emit(self, report: Option<&mut Report<'a>>) -> (Template, Vec<Task<'a>>) {
@@ -1719,51 +2018,44 @@ impl<'m, 'a> View<'m, 'a> {
 impl PendingSub {
     fn emit(self, intern: &mut impl FnMut(Style) -> usize) -> SubTemplate {
         let mut sites = Vec::with_capacity(self.sites.len());
-        for (parent, part) in self.sites {
-            let (content, modifiers) = match part {
-                Part::Fragment(slot, shape) => (Content::Fragment { slot, shape }, Vec::new()),
-                Part::Branch { selector, arms } => (
-                    Content::Branch {
-                        selector,
-                        arms,
-                        shape: FragmentShape::Node,
-                    },
-                    Vec::new(),
-                ),
+        for PendingSite {
+            parent,
+            part,
+            mut modifiers,
+            outer_styles,
+        } in self.sites
+        {
+            let content = match part {
+                Part::Fragment(slot, shape, _) => Content::Fragment { slot, shape },
+                Part::Branch { selector, arms } => Content::Branch {
+                    selector,
+                    arms,
+                    shape: FragmentShape::Node,
+                },
                 Part::Element {
                     kind,
                     style,
-                    outer_styles,
                     text,
                     label,
                     placeholder,
                     click,
                     input,
-                    mut modifiers,
-                } => {
-                    let style = intern(style);
-                    if !outer_styles.is_empty() {
-                        let mut outer = outer_styles.into_iter();
-                        for modifier in &mut modifiers {
-                            if let Modifier::Style(StyleSource::Static(index)) = modifier {
-                                *index = intern(outer.next().unwrap());
-                            }
-                        }
-                    }
-                    (
-                        Content::Element {
-                            kind,
-                            style,
-                            text,
-                            placeholder,
-                            binding: label,
-                            input,
-                            click,
-                        },
-                        modifiers,
-                    )
-                }
+                } => Content::Element {
+                    kind,
+                    style: intern(style),
+                    text,
+                    placeholder,
+                    binding: label,
+                    input,
+                    click,
+                },
             };
+            let mut outer = outer_styles.into_iter();
+            for modifier in &mut modifiers {
+                if let Modifier::Style(StyleSource::Static(index)) = modifier {
+                    *index = intern(outer.next().unwrap());
+                }
+            }
             sites.push(Site {
                 parent,
                 content,
@@ -1881,34 +2173,6 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             }
             _ => false,
         }
-    }
-
-    fn non_id(&self, expr: &Expr) -> bool {
-        fn literals(expr: &Expr) -> bool {
-            match expr {
-                Expr::String { value, .. } => convert_string_escape_chars(value) != "id",
-                Expr::Case { clauses, .. } => {
-                    !clauses.is_empty() && clauses.iter().all(|c| literals(&c.then))
-                }
-                _ => false,
-            }
-        }
-        let expr = if let Some(id) = local(expr) {
-            let Some(Local::Let(binding)) = self.bindings.iter().find(|b| {
-                matches!(b, Local::Let(b) if matches!(&b.assignment.pattern, Pattern::Variable { location, .. } if *location == id))
-            }) else { return false };
-            &binding.assignment.value
-        } else {
-            expr
-        };
-        if let Some((module, name, _)) = call(expr)
-            && let Some((_, f)) = self.functions.get(&(module, name))
-            && f.body_start.is_some()
-            && let [TypedStatement::Expression(body)] = f.body.as_slice()
-        {
-            return literals(body);
-        }
-        literals(expr)
     }
 
     // Only called on the straight-line prefix: all visible locals are the

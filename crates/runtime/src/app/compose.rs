@@ -6,7 +6,8 @@ use glui_bytecode::{
 use glui_vm::Value;
 
 use super::{
-    Attributes, Identity, Node, NodeId, SiteRef, Style,
+    Attributes, CompiledScope, Identity, Node, NodeId, Scene, SiteRef, Style, Target,
+    branch::Staged,
     budget::Budget,
     paint,
     style::{StyleLayer, apply_styles},
@@ -60,7 +61,6 @@ pub(super) enum Body<'a> {
     },
     Fragment {
         args: &'a [Value],
-        decorations: Vec<(ViewTag, &'a [Value])>,
     },
 }
 
@@ -91,69 +91,154 @@ pub(super) fn element_slots(
     Ok(())
 }
 
-/// A clean label is already retained as text; all other bindings are VM values.
-pub(super) fn element<'a>(
-    template: &Template,
-    site: SiteRef,
-    has_parent: bool,
-    old: Option<&Node>,
-    budget: &mut Budget,
-    mut bind: impl FnMut(usize) -> Result<Option<&'a Value>>,
-) -> Result<Content> {
-    let spec = &template.subs[site.sub].sites[site.site];
-    let glui_bytecode::Content::Element {
-        kind,
-        style,
-        text,
-        placeholder,
-        binding,
-        click,
-        input,
-    } = &spec.content
-    else {
-        unreachable!()
-    };
-    let mut composer = Composer::new(budget)?;
-    let label = if let Some(slot) = *binding {
-        ensure!(
-            !matches!(kind, Kind::Column | Kind::Row),
-            "container with text binding"
-        );
-        bind(slot)?
-    } else {
-        None
-    };
-    let text = label
-        .map(Value::text)
-        .transpose()?
-        .unwrap_or_else(|| old.map_or(text.as_str(), |node| &node.text));
-    let input = input.map(&mut bind).transpose()?.flatten().cloned();
-    let mut submit = click.map(&mut bind).transpose()?.flatten().cloned();
-    if *kind != Kind::Input
-        && let Some(message) = submit.take()
-    {
-        composer.on_click(message)?;
+pub(super) fn dynamic_slot(modifier: &Modifier) -> Option<usize> {
+    match *modifier {
+        Modifier::Attr(AttrSource::Static { .. }) | Modifier::Style(StyleSource::Static(_)) => None,
+        Modifier::Attr(AttrSource::Fixed { value, .. } | AttrSource::Dynamic(value))
+        | Modifier::Handler(
+            HandlerSource::Fixed {
+                callback: value, ..
+            }
+            | HandlerSource::Dynamic(value),
+        )
+        | Modifier::Style(StyleSource::Dynamic(value)) => Some(value),
     }
-    let style = template.styles.get(*style).context("invalid style index")?;
-    composer.style(StyleLayer::Static(style));
-    let mut dynamic = |slot| bind(slot)?.context("missing modifier value");
-    for modifier in &spec.modifiers {
+}
+
+pub(super) struct Bindings<'a> {
+    pub template: &'a Template,
+    pub layout: &'a [CompiledScope],
+    pub targets: &'a [Target],
+    pub scene: &'a Scene,
+    pub staged: &'a mut Staged,
+    pub updates: &'a [(usize, Value)],
+}
+
+impl<'b> Bindings<'b> {
+    fn update(&self, slot: usize) -> Option<&'b Value> {
+        let key = |slot: usize| (self.targets[slot].site().order(self.layout), slot);
+        let i = self
+            .updates
+            .binary_search_by_key(&key(slot), |v| key(v.0))
+            .ok()?;
+        Some(&self.updates[i].1)
+    }
+
+    fn bind(&self, slot: usize) -> Option<&Value> {
+        self.staged.bindings[slot]
+            .as_ref()
+            .or_else(|| self.update(slot))
+    }
+
+    fn modifiers<'a>(
+        &'a self,
+        site: SiteRef,
+        composer: &mut Composer<'a>,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        let template = self.template;
+        for site in site.chain(self.layout) {
+            for modifier in &template.subs[site.sub].sites[site.site].modifiers {
+                composer.apply(template, modifier, budget, |slot| {
+                    let Target::Modifier { index, .. } = self.targets[slot] else {
+                        unreachable!()
+                    };
+                    Ok(self
+                        .bind(slot)
+                        .unwrap_or_else(|| &self.scene.modifiers[&site][index]))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A clean label is already retained as text; all other bindings are VM values.
+    pub fn element(
+        &self,
+        site: SiteRef,
+        has_parent: bool,
+        old: Option<&Node>,
+        budget: &mut Budget,
+    ) -> Result<Content> {
+        let template = self.template;
+        let spec = &template.subs[site.sub].sites[site.site];
+        let glui_bytecode::Content::Element {
+            kind,
+            style,
+            text,
+            placeholder,
+            binding,
+            click,
+            input,
+        } = &spec.content
+        else {
+            unreachable!()
+        };
+        let mut composer = Composer::new(budget)?;
+        let bind = |slot| self.bind(slot);
+        let label = if let Some(slot) = *binding {
+            ensure!(
+                !matches!(kind, Kind::Column | Kind::Row),
+                "container with text binding"
+            );
+            bind(slot)
+        } else {
+            None
+        };
+        let text = label
+            .map(Value::text)
+            .transpose()?
+            .unwrap_or_else(|| old.map_or(text.as_str(), |node| &node.text));
+        let input = input
+            .and_then(|slot| bind(slot).or_else(|| old?.input.as_ref()))
+            .cloned();
+        let mut submit = click
+            .and_then(|slot| bind(slot).or_else(|| old?.click.as_ref()))
+            .cloned();
+        if *kind != Kind::Input
+            && let Some(message) = submit.take()
+        {
+            composer.on_click(message)?;
+        }
+        let style = template.styles.get(*style).context("invalid style index")?;
+        composer.style(StyleLayer::Static(style));
+        self.modifiers(site, &mut composer, budget)?;
+        composer.finish(
+            *kind,
+            has_parent,
+            Body::Element {
+                text,
+                placeholder,
+                input,
+                submit,
+            },
+            budget,
+        )
+    }
+}
+
+impl<'a> Composer<'a> {
+    fn apply(
+        &mut self,
+        template: &'a Template,
+        modifier: &Modifier,
+        budget: &mut Budget,
+        mut dynamic: impl FnMut(usize) -> Result<&'a Value>,
+    ) -> Result<()> {
         match modifier {
             Modifier::Attr(AttrSource::Static { key, value }) => {
-                composer.attribute(key, value, budget)?
+                self.attribute(key, value, budget)?
             }
             Modifier::Attr(AttrSource::Fixed { key, value }) => {
-                composer.attribute(key, dynamic(*value)?.text()?, budget)?
+                self.attribute(key, dynamic(*value)?.text()?, budget)?
             }
-            Modifier::Attr(AttrSource::Dynamic(slot)) => {
-                composer.decorated(dynamic(*slot)?, budget)?
-            }
+            Modifier::Attr(AttrSource::Dynamic(slot)) => self.decorated(dynamic(*slot)?, budget)?,
             Modifier::Handler(HandlerSource::Fixed {
                 name,
                 capture,
                 callback,
             }) => {
-                composer.handle(Ok(name), *capture, dynamic(*callback)?, budget)?;
+                self.handle(Ok(name), *capture, dynamic(*callback)?, budget)?;
             }
             Modifier::Handler(HandlerSource::Dynamic(slot)) => {
                 let Value::Variant(tuple) = dynamic(*slot)? else {
@@ -163,31 +248,19 @@ pub(super) fn element<'a>(
                     tuple.tag == glui_bytecode::abi::TUPLE && tuple.fields.len() == 3,
                     "invalid handler tuple"
                 );
-                composer.decoded_handle(&tuple.fields, budget)?;
+                self.decoded_handle(&tuple.fields, budget)?;
             }
             Modifier::Style(StyleSource::Static(index)) => {
                 let style = template.styles.get(*index).context("invalid style index")?;
-                composer.style(StyleLayer::Static(style));
+                self.style(StyleLayer::Static(style));
             }
             Modifier::Style(StyleSource::Dynamic(slot)) => {
-                composer.style(StyleLayer::Dynamic(dynamic(*slot)?));
+                self.style(StyleLayer::Dynamic(dynamic(*slot)?));
             }
         }
+        Ok(())
     }
-    composer.finish(
-        *kind,
-        has_parent,
-        Body::Element {
-            text,
-            placeholder,
-            input,
-            submit,
-        },
-        budget,
-    )
-}
 
-impl<'a> Composer<'a> {
     pub fn new(budget: &mut Budget) -> Result<Self> {
         budget.charge_nodes(1)?;
         Ok(Self::default())
@@ -240,7 +313,7 @@ impl<'a> Composer<'a> {
     }
 
     pub fn finish(
-        mut self,
+        self,
         kind: Kind,
         has_parent: bool,
         body: Body<'_>,
@@ -248,18 +321,6 @@ impl<'a> Composer<'a> {
     ) -> Result<Content> {
         let fragment = matches!(body, Body::Fragment { .. });
         validate_root(kind, has_parent, fragment)?;
-        if let Body::Fragment {
-            ref decorations, ..
-        } = body
-        {
-            for &(tag, fields) in decorations.iter().rev() {
-                if tag == ViewTag::Handle {
-                    self.decoded_handle(&fields[1..], budget)?;
-                } else {
-                    self.decorated(&fields[1], budget)?;
-                }
-            }
-        }
         ensure!(
             self.click.is_none() || kind == Kind::Button,
             "on_click requires a button"
@@ -271,14 +332,7 @@ impl<'a> Composer<'a> {
                 || self.attrs.disabled,
             "button requires a click handler"
         );
-        let style = if fragment {
-            apply_styles(
-                self.base.into_iter().chain(self.layers.into_iter().rev()),
-                budget,
-            )?
-        } else {
-            apply_styles(self.base.into_iter().chain(self.layers), budget)?
-        };
+        let style = apply_styles(self.base.into_iter().chain(self.layers), budget)?;
         let (text, placeholder, input, submit) = match body {
             Body::Element {
                 text,
@@ -327,6 +381,7 @@ pub(super) fn fragment<'a>(
     mut node: &'a Value,
     has_parent: bool,
     budget: &mut Budget,
+    outer: Option<(&Bindings<'_>, SiteRef)>,
 ) -> Result<(Content, ViewTag, &'a [Value])> {
     let mut composer = Composer::new(budget)?;
     let mut decorations = Vec::new();
@@ -358,12 +413,18 @@ pub(super) fn fragment<'a>(
         ViewTag::Input => Kind::Input,
         _ => unreachable!(),
     };
-    let content = composer.finish(
-        kind,
-        has_parent,
-        Body::Fragment { args, decorations },
-        budget,
-    )?;
+    composer.layers.reverse();
+    for (tag, fields) in decorations.into_iter().rev() {
+        if tag == ViewTag::Handle {
+            composer.decoded_handle(&fields[1..], budget)?;
+        } else {
+            composer.decorated(&fields[1], budget)?;
+        }
+    }
+    if let Some((bindings, site)) = outer {
+        bindings.modifiers(site, &mut composer, budget)?;
+    }
+    let content = composer.finish(kind, has_parent, Body::Fragment { args }, budget)?;
     Ok((content, tag, args))
 }
 

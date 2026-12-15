@@ -2,22 +2,24 @@ import gleam/list
 import glui
 
 pub type Model {
-  Model(count: Int, swapped: Bool)
+  Model(count: Int, swapped: Bool, duplicate: Bool)
 }
 
 pub type Msg {
   Resize(Int)
   Swap
+  Duplicate
 }
 
 pub fn init() {
-  Model(0, False)
+  Model(0, False, False)
 }
 
 pub fn update(m: Model, msg: Msg) {
   case msg {
     Resize(count) -> Model(..m, count: count)
     Swap -> Model(..m, swapped: !m.swapped)
+    Duplicate -> Model(..m, duplicate: !m.duplicate)
   }
 }
 
@@ -47,11 +49,19 @@ pub fn view(m: Model) {
     glui.row(list.append(tail, tail)),
     glui.text("anonymous"),
     glui.text("anonymous"),
-    glui.row([editor(first), editor(second), ..tail]),
+    glui.row([
+      editor(first),
+      editor(case m.duplicate {
+        True -> first
+        False -> second
+      }),
+      ..tail
+    ]),
     glui.column([editor("single-" <> first), ..tail]),
     glui.button("empty") |> glui.on_click(Resize(0)),
     glui.button("one") |> glui.on_click(Resize(1)),
     glui.button("two") |> glui.on_click(Resize(2)),
     glui.button("swap") |> glui.on_click(Swap),
+    glui.button("duplicate") |> glui.on_click(Duplicate),
   ])
 }

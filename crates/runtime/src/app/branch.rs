@@ -189,6 +189,9 @@ impl App {
                                 &mut deps.dirty_mask,
                                 &mut deps.pending_slots,
                                 &deps.param_consumers[arm][i],
+                                &deps.exposed,
+                                &self.scene,
+                                &self.template,
                             );
                         }
                     }
@@ -236,6 +239,9 @@ impl App {
                         &mut deps.dirty_mask,
                         &mut deps.pending_slots,
                         &deps.consumers[slot],
+                        &deps.exposed,
+                        &self.scene,
+                        &self.template,
                     );
                 }
                 deps.candidates[slot] = Some(value);

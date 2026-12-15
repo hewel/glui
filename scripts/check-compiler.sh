@@ -152,6 +152,9 @@ pub fn view(_) {
 EOF
 compile_pair random "$work/random.gleam"
 jq -e '.summary.derived_slots == 0' "$work/random-template/report.json" >/dev/null
+pair continuation scripts/differential/continuation.gleam
+jq -e '.summary.branches >= 2 and .summary.fragment_sites >= 1
+    and any(.slots[]; .kind == "handler")' "$work/continuation-template/report.json" >/dev/null
 pair branches scripts/differential/branches.gleam
 jq -e '.summary.branches == 2 and .summary.subtemplates == 6
     and .summary.fragment_sites == 1 and .fallbacks[0].reason == "dynamic_hint"
@@ -423,14 +426,19 @@ for entry in counter todos grid gallery; do
         scripts/build.sh --check --project "$work/examples" --entry "$entry"
 done
 jq -e '.summary.root_fragment == false and .summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
-jq -e '.summary.root_fragment == false and any(.branches[]; .shape == "Node" and (.arms | length) == 4)' "$work/todos.json" >/dev/null
-jq -e 'any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
+# Results, actions and status, plus the nested clear-completed case in actions.
+jq -e '.summary.root_fragment == false and .summary.branches == 4
+    and [.branches[] | select(.owner == 0 and .shape == "Node") | .arms | length] == [4,2,4]' \
+    "$work/todos.json" >/dev/null
+jq -e '.summary.root_fragment == false and .summary.branches == 1
+    and any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
 jq -e '.summary.root_fragment == false and any(.slots[]; .kind == "children")' "$work/gallery.json" >/dev/null
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
     and (.slots[0].source | startswith("grid.gleam:262:"))
     and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null
 (cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
-jq -e '.summary.root_fragment == false and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])
+jq -e '.summary.root_fragment == false and .summary.branches == 1
+    and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])
     and any(.slots[]; .kind == "selector" and (.source | startswith("notepad.gleam:137:")))' \
     "$work/notepad.json" >/dev/null
 GLUI_NOTEPAD_FIXTURE="$work/examples/application.glui" cargo test --locked -q -p glui --lib compiled_notepad -- --ignored
