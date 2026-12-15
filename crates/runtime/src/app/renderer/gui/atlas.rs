@@ -1,0 +1,312 @@
+use super::{
+    textures::{CopyRect, Gpu, Surface},
+    wgpu::{BindGroup, TextureFormat, TextureUsages},
+};
+use anyrender::{Glyph, GlyphPixelSnap, ImageRenderer, PaintScene, recording::GlyphRunCommand};
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use kurbo::{Affine, Point, Rect, Vec2};
+use peniko::{Color, Fill};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    font: u64,
+    index: u32,
+    id: u32,
+    size: u32,
+    snap: GlyphPixelSnap,
+    coords: u64,
+    matrix: [u32; 4],
+    glyph_matrix: [u32; 6],
+    phase: [u8; 2],
+    tile: [i32; 2],
+}
+#[derive(Clone, Copy)]
+struct Entry {
+    page: usize,
+    rect: [u32; 4],
+    offset: Vec2,
+}
+struct Page {
+    surface: Surface,
+    mask: bool,
+    x: u32,
+    y: u32,
+    height: u32,
+    used: u64,
+    ordered: bool,
+}
+impl Page {
+    fn place(&mut self, w: u32, h: u32) -> Option<[u32; 4]> {
+        let edge = self.surface.texture.width();
+        if self.x + w > edge {
+            self.y += self.height;
+            self.x = 0;
+            self.height = 0;
+        }
+        if self.y + h > edge {
+            return None;
+        }
+        let pos = [self.x, self.y, w, h];
+        self.x += w;
+        self.height = self.height.max(h);
+        Some(pos)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Atlas {
+    pages: Vec<Page>,
+    entries: HashMap<Key, Option<Entry>>,
+    renderer: Option<VelloCpuImageRenderer>,
+    rgba: Vec<u8>,
+    packed: Vec<u8>,
+    #[cfg(test)]
+    pub resets: usize,
+}
+
+impl Atlas {
+    #[cfg(test)]
+    pub fn bytes(&self, mask: bool) -> usize {
+        self.pages.iter().filter(|p| p.mask == mask).count() << 20
+    }
+    pub fn begin(&mut self) {
+        for p in &mut self.pages {
+            p.ordered = false;
+        }
+    }
+    fn allocate(&mut self, gpu: &Gpu, mask: bool, w: u32, h: u32) -> (usize, [u32; 4]) {
+        let mut count = 0;
+        let mut oldest = None;
+        for (i, page) in self
+            .pages
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, p)| p.mask == mask)
+        {
+            if let Some(r) = page.place(w, h) {
+                return (i, r);
+            }
+            count += 1;
+            if oldest.is_none_or(|(_, frame)| page.used < frame) {
+                oldest = Some((i, page.used));
+            }
+        }
+        let index = if count < if mask { 4 } else { 2 } {
+            let (edge, format) = if mask {
+                (1024, TextureFormat::R8Unorm)
+            } else {
+                (512, TextureFormat::Rgba8Unorm)
+            };
+            self.pages.push(Page {
+                surface: gpu.surface(edge, edge, format, TextureUsages::COPY_DST),
+                mask,
+                x: 0,
+                y: 0,
+                height: 0,
+                used: 0,
+                ordered: false,
+            });
+            self.pages.len() - 1
+        } else {
+            let (i, stamp) = oldest.unwrap();
+            self.entries
+                .retain(|_, entry| entry.is_none_or(|e| e.page != i));
+            let p = &mut self.pages[i];
+            p.x = 0;
+            p.y = 0;
+            p.height = 0;
+            p.ordered = stamp == gpu.frame;
+            #[cfg(test)]
+            {
+                self.resets += 1;
+            }
+            i
+        };
+        (index, self.pages[index].place(w, h).unwrap())
+    }
+
+    pub fn run(
+        &mut self,
+        gpu: &Gpu,
+        run: &GlyphRunCommand,
+        scissor: Rect,
+        copies: &mut Vec<CopyRect>,
+        mut draw: impl FnMut(&BindGroup, Rect, Vec2, bool, usize),
+    ) {
+        let mut hash = DefaultHasher::new();
+        run.normalized_coords.hash(&mut hash);
+        let [a, b, c, d, _, _] = run.transform.as_coeffs();
+        let linear = Affine::new([a, b, c, d, 0., 0.]);
+        let skew = run.glyph_transform.unwrap_or_default();
+        let mut key = Key {
+            font: run.font_data.data.id(),
+            index: run.font_data.index,
+            id: 0,
+            size: run.font_size.to_bits(),
+            snap: run.pixel_snap,
+            coords: hash.finish(),
+            matrix: [a, b, c, d].map(|v| (v as f32).to_bits()),
+            glyph_matrix: skew.as_coeffs().map(|v| (v as f32).to_bits()),
+            phase: [0; 2],
+            tile: [0; 2],
+        };
+        let em = f64::from(run.font_size);
+        let bounds = (linear * skew)
+            .transform_rect_bbox(Rect::new(-em, -1.6 * em, 2. * em, em))
+            .inflate(3., 3.)
+            .expand();
+        let aligned = b == 0. && c == 0. && a > 0.;
+        for g in &run.glyphs {
+            let p = run.transform * Point::new(g.x.into(), g.y.into());
+            // anyrender snaps x to quarter pixels independently of baseline hinting.
+            let (x, y) = if aligned && !cfg!(target_vendor = "apple") {
+                (
+                    ((p.x * 4. + 0.5).floor()) / 4.,
+                    if run.pixel_snap.snaps_baseline() {
+                        (p.y + 0.5).floor()
+                    } else {
+                        p.y
+                    },
+                )
+            } else {
+                (p.x, p.y)
+            };
+            let origin = Vec2::new(x.floor(), y.floor());
+            let phase = Vec2::new(x, y) - origin;
+            key.id = g.id;
+            key.phase = [phase.x, phase.y].map(|v| (v * 256.) as u8);
+            let visible = bounds.intersect(scissor - origin);
+            if visible.is_zero_area() {
+                continue;
+            }
+            // Large transforms are rasterized in visible tiles, never by growing
+            // the scratch renderer to the size of the viewport.
+            const STEP: i32 = 254;
+            let start = |lo: f64, v: f64| lo as i32 + ((v - lo) as i32 / STEP) * STEP;
+            for ty in
+                (start(bounds.y0, visible.y0)..visible.y1.ceil() as i32).step_by(STEP as usize)
+            {
+                for tx in
+                    (start(bounds.x0, visible.x0)..visible.x1.ceil() as i32).step_by(STEP as usize)
+                {
+                    key.tile = [tx, ty];
+                    let entry = if let Some(e) = self.entries.get(&key) {
+                        *e
+                    } else {
+                        let tile =
+                            Rect::new(tx.into(), ty.into(), (tx + STEP).into(), (ty + STEP).into())
+                                .intersect(bounds);
+                        let e = self.raster(gpu, run, g.id, linear, phase, tile, copies);
+                        if self.entries.len() >= 8192 {
+                            self.entries.clear();
+                        }
+                        self.entries.insert(key, e);
+                        e
+                    };
+                    if let Some(e) = entry {
+                        let page = &mut self.pages[e.page];
+                        page.used = gpu.frame;
+                        let [u, v, w, h] = e.rect;
+                        let rect = Rect::from_origin_size(
+                            (e.offset + origin).to_point(),
+                            (f64::from(w - 2), f64::from(h - 2)),
+                        );
+                        draw(
+                            &page.surface.binding,
+                            rect,
+                            Vec2::new((u + 1).into(), (v + 1).into()) - rect.origin().to_vec2(),
+                            page.mask,
+                            copies.len(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn raster(
+        &mut self,
+        gpu: &Gpu,
+        run: &GlyphRunCommand,
+        id: u32,
+        linear: Affine,
+        phase: Vec2,
+        tile: Rect,
+        copies: &mut Vec<CopyRect>,
+    ) -> Option<Entry> {
+        let (w, h) = (tile.width() as u32, tile.height() as u32);
+        let renderer = self.renderer.get_or_insert_with(|| {
+            let mut r = VelloCpuImageRenderer::new(w, h);
+            r.set_glyph_caching(false);
+            r
+        });
+        renderer.resize(w, h);
+        let transform = Affine::translate(phase - tile.origin().to_vec2()) * linear;
+        renderer.render_to_vec(
+            |target| {
+                target.draw_glyphs(
+                    &run.font_data,
+                    run.font_size,
+                    run.pixel_snap,
+                    &run.normalized_coords,
+                    run.embolden,
+                    Fill::NonZero,
+                    Color::WHITE,
+                    1.,
+                    transform,
+                    run.glyph_transform,
+                    std::iter::once(Glyph { id, x: 0., y: 0. }),
+                    run.anti_aliasing,
+                )
+            },
+            &mut self.rgba,
+        );
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        let mut mask = true;
+        for (i, p) in self.rgba.chunks_exact(4).enumerate() {
+            if p[3] == 0 {
+                continue;
+            }
+            mask &= p[..3] == [p[3]; 3];
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+        if right == 0 {
+            return None;
+        }
+        let width = right - left + 2;
+        let height = bottom - top + 2;
+        let (page, rect) = self.allocate(gpu, mask, width, height);
+        let channels = if mask { 1 } else { 4 };
+        let stride = width * channels;
+        self.packed.clear();
+        self.packed.resize((height * stride) as usize, 0);
+        for y in top..bottom {
+            let src = &self.rgba[((y * w + left) * 4) as usize..((y * w + right) * 4) as usize];
+            let offset = ((y - top + 1) * stride + channels) as usize;
+            let dst = &mut self.packed[offset..offset + ((width - 2) * channels) as usize];
+            if mask {
+                for (out, p) in dst.iter_mut().zip(src.chunks_exact(4)) {
+                    *out = p[3];
+                }
+            } else {
+                dst.copy_from_slice(src);
+            }
+        }
+        let p = &self.pages[page];
+        p.surface
+            .upload(gpu, rect, &self.packed, stride, p.ordered, copies);
+        Some(Entry {
+            page,
+            rect,
+            offset: tile.origin().to_vec2() + Vec2::new(left.into(), top.into()),
+        })
+    }
+}

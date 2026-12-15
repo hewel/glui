@@ -14,19 +14,23 @@ struct Instance {
     params: vec4f,
     colors: array<vec4f, 4>,
 }
-@group(0) @binding(0) var<uniform> viewport: vec2f;
+@group(0) @binding(0) var<storage, read> views: array<vec4f>;
+@group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var linear: sampler;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 @group(0) @binding(2) var<storage, read> clips: array<Shape>;
 
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) index: u32,
+    @location(1) @interpolate(flat) origin: vec2f,
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Vertex {
     let corners = array(vec2f(0,0), vec2f(1,0), vec2f(0,1), vec2f(0,1), vec2f(1,0), vec2f(1,1));
     let bounds = instances[i].bounds;
-    let p = mix(bounds.xy, bounds.zw, corners[v]) / viewport;
-    return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), i);
+    let view = views[v / 6u];
+    let p = (mix(bounds.xy, bounds.zw, corners[v % 6u]) - view.xy) / view.zw;
+    return Vertex(vec4f(p * vec2f(2,-2) + vec2f(-1,1), 0, 1), i, view.xy);
 }
 
 fn local(s: Shape, pixel: vec2f) -> vec2f {
@@ -109,7 +113,8 @@ fn blurred(p: vec2f, rect: vec4f, params: vec4f, extent: vec4f) -> f32 {
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
     let i = instances[v.index];
     let s = i.shape;
-    let p = local(s,v.position.xy);
+    let pixel = v.position.xy + v.origin;
+    let p = local(s,pixel);
     var alpha = box(p,s.rect,s.radii,s.inverse);
     var color = i.colors[0];
     switch s.kind {
@@ -135,12 +140,17 @@ fn blurred(p: vec2f, rect: vec4f, params: vec4f, extent: vec4f) -> f32 {
             }
             alpha *= select(shadow,1.-shadow,s.kind==5u);
         }
+        case 7u, 8u: {
+            let uv = (p + i.params.xy) / vec2f(textureDimensions(source));
+            let texel = textureSampleLevel(source, linear, uv, 0.);
+            color *= select(texel, vec4f(texel.r), s.kind == 7u);
+        }
         default: {}
     }
     var link = s.clip;
     while link != 0u {
         let c = clips[link-1u];
-        alpha *= box(local(c,v.position.xy),c.rect,c.radii,c.inverse);
+        alpha *= box(local(c,pixel),c.rect,c.radii,c.inverse);
         link = c.clip;
     }
     return color*alpha;

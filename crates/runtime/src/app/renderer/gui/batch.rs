@@ -1,4 +1,13 @@
-use std::ops::Range;
+use super::{
+    atlas::Atlas,
+    layers::Layers,
+    textures::{CopyRect, Gpu, Images},
+    wgpu::BindGroup,
+};
+use crate::app::paint::list::Batch;
+use anyrender::{Paint, recording::RenderCommand};
+use kurbo::Vec2;
+use std::{mem::swap, ops::Range};
 
 use anyrender::{BoxShadowKind, NonUniformRoundedRect};
 use bytemuck::{Pod, Zeroable};
@@ -67,6 +76,9 @@ impl Shape {
 }
 
 pub(super) struct Draw {
+    pub target: usize,
+    pub texture: Option<BindGroup>,
+    pub copies: usize,
     pub scissor: [u32; 4],
     pub range: Range<u32>,
 }
@@ -75,6 +87,9 @@ pub(super) struct Draw {
 struct State {
     scissor: Rect,
     clip: u32,
+    target: usize,
+    depth: usize,
+    bounds: Rect,
     alpha: f32,
 }
 
@@ -84,19 +99,90 @@ pub(super) struct Batches {
     pub clips: Vec<Shape>,
     pub draws: Vec<Draw>,
     stack: Vec<State>,
+    pub views: Vec<Float4>,
+    pub depths: Vec<usize>,
+    pub copies: Vec<CopyRect>,
+}
+
+#[derive(Default)]
+pub(super) struct Resources {
+    pub atlas: Atlas,
+    pub images: Images,
+    pub layers: Layers,
+    items: Vec<Item>,
+    batches: Vec<Batch>,
+    scene: anyrender::Scene,
+}
+
+impl Resources {
+    // Payloads are private to paint. Project just the textured commands through
+    // its public lowering API, including assets::draw_image's fit transform.
+    fn project(&mut self, list: &mut PaintList) {
+        self.scene.commands.clear();
+        swap(&mut self.items, &mut list.items);
+        swap(&mut self.batches, &mut list.batches);
+        for batch in &self.batches {
+            for &item in &self.items[batch.items.clone()] {
+                if matches!(item, Item::Image(_) | Item::GlyphRun(_)) {
+                    list.push(batch.transform, item);
+                }
+            }
+        }
+        let clear = list.clear.take();
+        list.lower_to(&mut self.scene);
+        list.clear = clear;
+        list.items.clear();
+        list.batches.clear();
+        swap(&mut self.items, &mut list.items);
+        swap(&mut self.batches, &mut list.batches);
+    }
 }
 
 impl Batches {
-    pub fn lower(&mut self, list: &PaintList, (w, h): (u32, u32)) {
+    pub fn lower(
+        &mut self,
+        gpu: &Gpu,
+        res: &mut Resources,
+        list: &mut PaintList,
+        (w, h): (u32, u32),
+    ) {
         self.instances.clear();
         self.clips.clear();
         self.draws.clear();
         self.stack.clear();
+        self.views.clear();
+        self.depths.clear();
+        self.copies.clear();
+        self.views.push([0., 0., w as f32, h as f32]);
+        self.depths.push(0);
+        res.atlas.begin();
+        res.images.begin(gpu.frame);
+        res.project(list);
+        let viewport = Rect::new(0., 0., w.into(), h.into());
+        let tile = res.layers.plan(gpu, list, viewport);
+        for y in (0..h).step_by(tile as usize) {
+            for x in (0..w).step_by(tile as usize) {
+                let rect = Rect::new(
+                    x.into(),
+                    y.into(),
+                    (x + tile).min(w).into(),
+                    (y + tile).min(h).into(),
+                );
+                self.tile(gpu, res, list, rect);
+            }
+        }
+    }
+
+    fn tile(&mut self, gpu: &Gpu, res: &mut Resources, list: &PaintList, rect: Rect) {
         let mut state = State {
-            scissor: Rect::new(0., 0., w.into(), h.into()),
+            scissor: rect,
             clip: 0,
             alpha: 1.,
+            target: 0,
+            depth: 0,
+            bounds: rect,
         };
+        let mut commands = res.scene.commands.iter();
         for batch in &list.batches {
             for &item in &list.items[batch.items.clone()] {
                 let mut t = batch.transform;
@@ -125,27 +211,149 @@ impl Batches {
                         }
                         continue;
                     }
-                    Item::PushOpacity { alpha, .. } => {
-                        // Until isolated layers land, apply inherited opacity per primitive.
+                    Item::PushOpacity { alpha, bounds } => {
                         self.stack.push(state);
-                        state.alpha *= alpha;
+                        state.bounds = bounds.intersect(state.scissor);
+                        state.scissor = if alpha > 0. {
+                            state.bounds.expand()
+                        } else {
+                            Rect::ZERO
+                        };
+                        state.alpha = alpha;
+                        state.clip = 0;
+                        state.depth += 1;
+                        if positive(state.scissor) {
+                            let surface = res.layers.get(state.depth);
+                            state.target = self.views.len();
+                            self.views.push([
+                                state.scissor.x0 as f32,
+                                state.scissor.y0 as f32,
+                                surface.texture.width() as f32,
+                                surface.texture.height() as f32,
+                            ]);
+                            self.depths.push(state.depth);
+                            // An empty range still clears a reused attachment.
+                            self.draws.push(Draw {
+                                target: state.target,
+                                texture: None,
+                                copies: self.copies.len(),
+                                scissor: [0; 4],
+                                range: 0..0,
+                            });
+                        }
                         continue;
                     }
-                    Item::PopOpacity | Item::PopClip => {
+                    Item::PopOpacity => {
+                        let child = state;
+                        state = self.stack.pop().unwrap();
+                        if positive(child.scissor) {
+                            self.quad(
+                                state,
+                                Affine::IDENTITY,
+                                child.bounds,
+                                -child.scissor.origin().to_vec2(),
+                                [child.alpha; 4],
+                                false,
+                                &res.layers.get(child.depth).binding,
+                                self.copies.len(),
+                            );
+                        }
+                        continue;
+                    }
+                    Item::PopClip => {
                         state = self.stack.pop().unwrap();
                         continue;
                     }
-                    Item::GlyphRun(_) | Item::Image(_) | Item::Vector(_) => continue,
-                    _ if !positive(state.scissor) || state.alpha == 0. || t.determinant() == 0. => {
+                    Item::GlyphRun(_) | Item::Image(_) => {
+                        let command = commands.next().unwrap();
+                        if !positive(state.scissor) || t.determinant() == 0. {
+                            continue;
+                        }
+                        let mut copies = std::mem::take(&mut self.copies);
+                        match command {
+                            RenderCommand::GlyphRun(run) => {
+                                let Paint::Solid(ink) = run.brush else {
+                                    unreachable!()
+                                };
+                                let tint = color(ink);
+                                res.atlas.run(
+                                    gpu,
+                                    run,
+                                    state.scissor,
+                                    &mut copies,
+                                    |texture, r, offset, mask, n| {
+                                        self.quad(
+                                            state,
+                                            Affine::IDENTITY,
+                                            r,
+                                            offset,
+                                            if mask { tint } else { [tint[3]; 4] },
+                                            mask,
+                                            texture,
+                                            n,
+                                        );
+                                    },
+                                );
+                            }
+                            RenderCommand::Fill(fill) => {
+                                let Paint::Image(brush) = &fill.brush else {
+                                    unreachable!()
+                                };
+                                let image = &brush.image;
+                                let r = Rect::new(0., 0., image.width.into(), image.height.into());
+                                if positive(
+                                    fill.transform
+                                        .transform_rect_bbox(r)
+                                        .intersect(state.scissor),
+                                ) {
+                                    if let Some(texture) = res.images.get(gpu, image, &mut copies) {
+                                        self.quad(
+                                            state,
+                                            fill.transform,
+                                            r,
+                                            Vec2::ZERO,
+                                            [1.; 4],
+                                            false,
+                                            texture,
+                                            copies.len(),
+                                        );
+                                    } else {
+                                        res.images.stream(
+                                            gpu,
+                                            image,
+                                            |texture, [x, y, w, h], [a, b], copies| {
+                                                self.quad(
+                                                    state,
+                                                    fill.transform,
+                                                    Rect::new(
+                                                        x.into(),
+                                                        y.into(),
+                                                        (x + w).into(),
+                                                        (y + h).into(),
+                                                    ),
+                                                    -Vec2::new(a.into(), b.into()),
+                                                    [1.; 4],
+                                                    false,
+                                                    texture,
+                                                    copies.len(),
+                                                );
+                                            },
+                                            &mut copies,
+                                        );
+                                    }
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                        self.copies = copies;
+                        continue;
+                    }
+                    Item::Vector(_) => continue,
+                    _ if !positive(state.scissor) || t.determinant() == 0. => {
                         continue;
                     }
                     _ => {}
                 }
-                let color = |c: Color| {
-                    let [r, g, b, a] = c.components;
-                    let a = a * state.alpha;
-                    [r * a, g * a, b * a, a]
-                };
                 let mut inst = Instance::zeroed();
                 let (shape, kind, ink) = match item {
                     Item::Rect(r, c) => (r.to_rounded_rect(0.), 0, c),
@@ -258,29 +466,72 @@ impl Batches {
                 inst.shape = Shape::new(shape, t, state.clip, kind);
                 inst.bounds = coords(visible.expand());
                 inst.colors[0] = color(ink);
-                let r = state.scissor;
-                let scissor = [
-                    r.x0 as u32,
-                    r.y0 as u32,
-                    r.width() as u32,
-                    r.height() as u32,
-                ];
-                let start = self.instances.len() as u32;
-                self.instances.push(inst);
-                if let Some(last) = self.draws.last_mut()
-                    && last.scissor == scissor
-                {
-                    last.range.end += 1;
-                } else {
-                    self.draws.push(Draw {
-                        scissor,
-                        range: start..start + 1,
-                    });
-                }
+                self.push(state, inst, None, self.copies.len());
             }
         }
         debug_assert!(self.stack.is_empty());
     }
+
+    fn quad(
+        &mut self,
+        state: State,
+        t: Affine,
+        r: Rect,
+        offset: Vec2,
+        tint: Float4,
+        mask: bool,
+        texture: &BindGroup,
+        copies: usize,
+    ) {
+        let visible = t.transform_rect_bbox(r).intersect(state.scissor);
+        if !positive(visible) {
+            return;
+        }
+        let mut inst = Instance::zeroed();
+        inst.shape = Shape::new(
+            r.to_rounded_rect(0.),
+            t,
+            state.clip,
+            if mask { 7 } else { 8 },
+        );
+        inst.bounds = coords(visible.expand());
+        inst.colors[0] = tint;
+        inst.params = [offset.x as f32, offset.y as f32, 0., 0.];
+        self.push(state, inst, Some(texture), copies);
+    }
+
+    fn push(&mut self, state: State, inst: Instance, texture: Option<&BindGroup>, copies: usize) {
+        let r = state.scissor;
+        let scissor = [
+            r.x0 as u32,
+            r.y0 as u32,
+            r.width() as u32,
+            r.height() as u32,
+        ];
+        let start = self.instances.len() as u32;
+        self.instances.push(inst);
+        if let Some(last) = self.draws.last_mut()
+            && last.scissor == scissor
+            && last.target == state.target
+            && last.texture.as_ref() == texture
+            && last.copies == copies
+        {
+            last.range.end += 1;
+        } else {
+            self.draws.push(Draw {
+                target: state.target,
+                texture: texture.cloned(),
+                copies,
+                scissor,
+                range: start..start + 1,
+            });
+        }
+    }
+}
+
+fn color(c: Color) -> Float4 {
+    let [r, g, b, a] = c.components;
+    [r * a, g * a, b * a, a]
 }
 
 impl Instance {

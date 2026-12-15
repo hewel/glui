@@ -42,7 +42,16 @@ fn scissors_merge_only_adjacent_draws_and_cull_empty_subtrees() {
     list.push(ID, Item::PopClip);
     list.push(ID, fill);
     let mut batches = Batches::default();
-    batches.lower(&list, (64, 64));
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    pipeline.prepare(
+        &handle.device,
+        &handle.queue,
+        &mut batches,
+        &mut list,
+        (64, 64),
+    );
     assert_eq!(batches.instances.len(), 4);
     assert!(batches.clips.is_empty());
     assert_eq!(
@@ -59,13 +68,25 @@ fn scissors_merge_only_adjacent_draws_and_cull_empty_subtrees() {
     );
 }
 
-fn offscreen(handle: &DeviceHandle, pipeline: &mut Pipeline, list: &PaintList) -> Vec<u8> {
+fn setup() -> Option<(DeviceHandle, Pipeline)> {
+    let handle = pollster::block_on(WGPUContext::new().create_device_handle(None)).ok()?;
+    let pipeline = Pipeline::new(&handle.device, Format::Rgba8Unorm);
+    Some((handle, pipeline))
+}
+
+fn offscreen(
+    handle: &DeviceHandle,
+    pipeline: &mut Pipeline,
+    list: &mut PaintList,
+    (width, height): (u32, u32),
+) -> Vec<u8> {
+    let stride = (width * 4).next_multiple_of(256);
     let device = &handle.device;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("GUI parity"),
         size: wgpu::Extent3d {
-            width: SIZE,
-            height: SIZE,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -77,17 +98,16 @@ fn offscreen(handle: &DeviceHandle, pipeline: &mut Pipeline, list: &PaintList) -
     });
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: (SIZE * SIZE * 4).into(),
+        size: (stride * height).into(),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut batches = Batches::default();
-    batches.lower(list, (SIZE, SIZE));
+    pipeline.prepare(device, &handle.queue, &mut batches, list, (width, height));
     let mut encoder = pipeline.encode(
         device,
         &handle.queue,
         &texture.create_view(&Default::default()),
-        (SIZE, SIZE),
         list.clear.unwrap_or(Color::TRANSPARENT),
         &batches,
     );
@@ -97,7 +117,7 @@ fn offscreen(handle: &DeviceHandle, pipeline: &mut Pipeline, list: &PaintList) -
             buffer: &readback,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(SIZE * 4),
+                bytes_per_row: Some(stride),
                 rows_per_image: None,
             },
         },
@@ -107,7 +127,12 @@ fn offscreen(handle: &DeviceHandle, pipeline: &mut Pipeline, list: &PaintList) -
     let slice = readback.slice(..);
     slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    slice.get_mapped_range().unwrap().to_vec()
+    let data = slice.get_mapped_range().unwrap();
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for row in data.chunks_exact(stride as usize) {
+        pixels.extend_from_slice(&row[..width as usize * 4]);
+    }
+    pixels
 }
 
 #[test]
@@ -125,7 +150,7 @@ fn geometry_matches_vello_cpu() {
         list.clear();
         list.viewport = CANVAS;
         build(&mut list);
-        let gpu = offscreen(&handle, &mut pipeline, &list);
+        let gpu = offscreen(&handle, &mut pipeline, &mut list, (SIZE, SIZE));
         let mut cpu = Vec::new();
         VelloCpuImageRenderer::new(SIZE, SIZE)
             .render_to_vec(|target| list.lower_to(target), &mut cpu);
@@ -309,4 +334,313 @@ fn geometry_matches_vello_cpu() {
         }
     });
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+use crate::app::{
+    Kind, Scene,
+    paint::{Painter, tests::node},
+};
+
+fn compare(
+    handle: &DeviceHandle,
+    pipeline: &mut Pipeline,
+    list: &mut PaintList,
+    size: (u32, u32),
+    name: &str,
+) -> Vec<u8> {
+    let gpu = offscreen(handle, pipeline, list, size);
+    let mut cpu = Vec::new();
+    let mut renderer = VelloCpuImageRenderer::new(size.0, size.1);
+    renderer.set_glyph_caching(false);
+    renderer.render_to_vec(|target| list.lower_to(target), &mut cpu);
+    assert_eq!(cpu.len(), gpu.len());
+    let mut channels = 0;
+    let mut sum = 0u64;
+    let mut worst = 0;
+    for (x, y) in gpu.iter().zip(&cpu) {
+        let d = x.abs_diff(*y);
+        sum += u64::from(d);
+        worst = worst.max(d);
+        channels += usize::from(d > 0);
+    }
+    let pixels = gpu
+        .chunks_exact(4)
+        .zip(cpu.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!("{name} {size:?} pixels={pixels} channels={channels} max={worst} sum={sum}");
+    assert!(sum < cpu.len() as u64, "{name} mean channel error >= 1");
+    gpu
+}
+
+#[test]
+fn isolated_groups_preserve_overlap_and_parent_clip() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    for nested in [false, true] {
+        let mut list = PaintList::default();
+        list.viewport = CANVAS;
+        list.push(
+            ID,
+            Item::PushClip(ClipShape::RoundedRect(PANEL.to_rounded_rect(8.))),
+        );
+        list.push(
+            ID,
+            Item::PushOpacity {
+                alpha: 0.5,
+                bounds: PANEL,
+            },
+        );
+        list.push(ID, Item::Rect(CANVAS, Color::from_rgb8(255, 0, 0)));
+        if nested {
+            list.push(
+                ID,
+                Item::PushOpacity {
+                    alpha: 0.5,
+                    bounds: Rect::new(18., 20., 49., 45.),
+                },
+            );
+        }
+        list.push(ID, Item::Rect(Rect::new(20., 22., 44., 42.), Color::BLACK));
+        list.push(
+            ID,
+            Item::Rect(Rect::new(24., 24., 48., 44.), Color::from_rgb8(0, 0, 255)),
+        );
+        if nested {
+            list.push(ID, Item::PopOpacity);
+        }
+        list.push(ID, Item::PopOpacity);
+        list.push(ID, Item::PopClip);
+        let gpu = compare(&handle, &mut pipeline, &mut list, (64, 64), "opacity");
+        let i = (32 * 64 + 32) * 4;
+        assert_eq!(
+            &gpu[i..i + 4],
+            if nested {
+                &[64, 0, 64, 128]
+            } else {
+                &[0, 0, 128, 128]
+            }
+        );
+        assert_eq!(gpu[(14 * 64 + 12) * 4 + 3], 0);
+    }
+}
+
+fn paint(
+    painter: &mut Painter,
+    scene: &Scene,
+    size: (u32, u32),
+    scale: f64,
+    focus: Option<u64>,
+) -> PaintList {
+    let mut list = PaintList::default();
+    painter.paint_list(scene, &mut list, size, scale, None, focus, None);
+    list
+}
+
+#[test]
+fn positioned_text_and_editor_at_fractional_scales() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut scene = Scene::default();
+    scene.nodes.push(node(1, Kind::Column, None, &[]));
+    for (i, weight) in [400, 600, 700].into_iter().enumerate() {
+        let mut label = node(
+            2 + i as u64,
+            Kind::Text,
+            Some(0),
+            &[
+                ("weight", weight),
+                ("text_size", 14 + i as i64 * 3),
+                ("italic", i as i64 % 2),
+                ("width", 175),
+                ("height", 32),
+                ("radius", 12),
+                ("overflow", 1),
+            ],
+        );
+        label.text = "Abg 中文 שלום".into();
+        label.attrs.extra_mut().font = "Adwaita Sans, sans-serif".into();
+        scene.nodes.push(label);
+    }
+    let mut rich = node(5, Kind::Text, Some(0), &[("width", 180), ("height", 32)]);
+    rich.text = "Bold italic".into();
+    rich.attrs.extra_mut().spans = "v1;5,b,u,@accent;6,i,s,@danger".into();
+    let mut input = node(6, Kind::Input, Some(0), &[("width", 180), ("height", 36)]);
+    input.text = "selection".into();
+    scene.nodes.extend([rich, input]);
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.set_focus(Some(6));
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        for caret in [1, 6] {
+            painter.set_selection(6, 1, caret);
+            let size = ((200. * scale) as u32, (180. * scale) as u32);
+            let mut list = paint(&mut painter, &scene, size, scale, Some(6));
+            assert!(list.items.iter().any(|i| matches!(i, Item::Line(..))));
+            compare(
+                &handle,
+                &mut pipeline,
+                &mut list,
+                size,
+                &format!("text {scale} caret={caret}"),
+            );
+        }
+    }
+    assert_eq!(pipeline.resources.atlas.bytes(true), 1 << 20);
+    assert_eq!(pipeline.resources.atlas.bytes(false), 0);
+}
+
+#[test]
+fn color_glyphs_keep_their_ink() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut label = node(2, Kind::Text, Some(0), &[("text_size", 36)]);
+    let family = "Noto Color Emoji";
+    if parley::FontContext::default()
+        .collection
+        .family_id(family)
+        .is_none()
+    {
+        eprintln!("no {family} font installed");
+        return;
+    }
+    label.attrs.extra_mut().font = family.into();
+    label.text = "\u{1f600}".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), label],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut list = paint(&mut Painter::default(), &scene, (64, 64), 1., None);
+    let gpu = compare(&handle, &mut pipeline, &mut list, (64, 64), "color glyph");
+    let color = gpu.chunks_exact(4).any(|p| p[0].abs_diff(p[2]) > 60);
+    assert!(color);
+    assert_eq!(pipeline.resources.atlas.bytes(false), 1 << 20);
+}
+
+#[test]
+fn rounded_raster_and_svg() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([220u8, 80, 20, 160]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle fill="red" cx="8" cy="8" r="8"/></svg>"#;
+    for (mime, data) in [
+        ("png", png.get_ref().as_slice()),
+        ("svg+xml", svg.as_slice()),
+    ] {
+        let mut image = node(
+            2,
+            Kind::Column,
+            Some(0),
+            &[
+                ("width", 48),
+                ("height", 48),
+                ("radius", 18),
+                ("overflow", 1),
+            ],
+        );
+        image.attrs.extra_mut().image =
+            format!("data:image/{mime};base64,{}", STANDARD.encode(data));
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[]), image],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        painter.prepare(&scene, (64, 64), 1.);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while painter.asset_deadline().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            painter.poll_assets();
+            std::thread::yield_now();
+        }
+        let mut list = paint(&mut painter, &scene, (64, 64), 1., None);
+        assert!(list.items.iter().any(|i| matches!(i, Item::Image(_))));
+        let gpu = compare(&handle, &mut pipeline, &mut list, (64, 64), mime);
+        assert_ne!(&gpu[(24 * 64 + 24) * 4..(24 * 64 + 25) * 4], &gpu[..4]);
+    }
+}
+
+#[test]
+fn eviction_keeps_previously_encoded_glyphs_intact() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut label = node(
+        2,
+        Kind::Text,
+        Some(0),
+        &[("text_size", 90), ("width", 1024), ("height", 150)],
+    );
+    label.text = "WMQBXAHKYZ".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), label],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut list = paint(&mut Painter::default(), &scene, (1024, 150), 1., None);
+    let run = list
+        .items
+        .iter()
+        .copied()
+        .find(|i| matches!(i, Item::GlyphRun(_)))
+        .unwrap();
+    for i in 1..=128 {
+        list.push(Affine::scale(1. + f64::from(i) / 1000.), run);
+    }
+    let first = compare(&handle, &mut pipeline, &mut list, (1024, 150), "eviction");
+    assert!(pipeline.resources.atlas.resets > 0);
+    assert_eq!(pipeline.resources.atlas.bytes(true), 4 << 20);
+    assert_eq!(
+        first,
+        offscreen(&handle, &mut pipeline, &mut list, (1024, 150))
+    );
+}
+
+#[test]
+#[ignore = "requires GLUI_BENCH_NATIVE pointing at frozen packages"]
+fn frozen_gui_parity() -> anyhow::Result<()> {
+    use crate::app::{
+        App, Effects, smoke,
+        window::input::{Input, activate},
+    };
+    let (handle, mut pipeline) = setup().unwrap();
+    let root = std::path::PathBuf::from(std::env::var_os("GLUI_BENCH_NATIVE").unwrap());
+    for name in ["app_1000", "list_10000"] {
+        let bytes = std::fs::read(root.join(format!("{name}.glui")))?;
+        let package = glui_bytecode::Package::decode(&bytes).map_err(anyhow::Error::msg)?;
+        let dir = tempfile::tempdir()?;
+        let effects = Effects::at(&package.namespace, dir.path())?;
+        let mut app = App::new(package, None, 1, effects, "main", None)?;
+        let mut input = Input::headless();
+        for page in if name == "app_1000" {
+            &["Overview", "Messages"][..]
+        } else {
+            std::slice::from_ref(&name)
+        } {
+            if *page == "Messages" {
+                let id = app
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|n| n.text == "Messages")
+                    .unwrap()
+                    .id;
+                activate(&mut app, id, "click", "")?;
+            }
+            smoke::settled(&mut app, &mut input, false)?;
+            let mut list = paint(&mut app.painter, &app.scene, app.size, 1., None);
+            assert!(list.items.iter().any(|i| matches!(i, Item::GlyphRun(_))));
+            compare(&handle, &mut pipeline, &mut list, app.size, page);
+        }
+    }
+    Ok(())
 }

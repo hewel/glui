@@ -16,10 +16,13 @@ use crate::app::paint::list::PaintList;
 use batch::Batches;
 use pipeline::Pipeline;
 
+mod atlas;
 mod batch;
+mod layers;
 mod pipeline;
 #[cfg(test)]
 mod tests;
+mod textures;
 
 pub(super) struct Gui {
     surface: wgpu::Surface<'static>,
@@ -187,7 +190,8 @@ impl Gui {
         {
             let _encode = profile.enter(Stage::SceneEncode);
             draw(&mut self.paint_list);
-            self.batches.lower(&self.paint_list, size);
+            self.pipeline
+                .prepare(device, queue, &mut self.batches, &mut self.paint_list, size);
         }
         {
             let _submit = profile.enter(Stage::RenderSubmit);
@@ -195,7 +199,6 @@ impl Gui {
                 device,
                 queue,
                 &target,
-                size,
                 self.paint_list.clear.unwrap_or(self.base),
                 &self.batches,
             );
@@ -208,9 +211,13 @@ impl Gui {
             self.surface.configure(device, &self.config);
         }
         let status = self.finish(PresentStatus::Presented);
-        if self.first_frame && status == PresentStatus::Presented {
+        if self.report && status == PresentStatus::Presented {
+            self.report_allocator(if self.first_frame {
+                "first_frame"
+            } else {
+                "frame"
+            });
             self.first_frame = false;
-            self.report_allocator("first_frame");
         }
         status
     }
