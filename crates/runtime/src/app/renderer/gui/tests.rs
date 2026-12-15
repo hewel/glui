@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{
-    paint::list::{Border, BoxShadow, ClipShape, PaintItem as Item, Ring},
+    paint::list::{Border, BoxShadow, ClipShape, PaintItem as Item, Ring, Vector, VectorSource},
     style::ShadowLayer,
 };
 use anyrender::{BoxShadowKind, ImageRenderer};
@@ -605,6 +605,179 @@ fn eviction_keeps_previously_encoded_glyphs_intact() {
     );
 }
 
+const CURVES: &str = "v1 stretch 32 32
+clip nonzero M 0 0 L 32 0 L 32 32 L 0 30 Z
+clip evenodd M 0 0 L 32 0 L 32 32 L 0 32 Z M 12 12 L 20 12 L 16 20 Z
+fill nonzero linear 0 0 32 0 3 0 4278190335 0.5 16711935 1 65535 M 0 0 L 32 0 L 32 32 L 0 32 Z
+fill evenodd radial 16 16 15 3 0 4294967295 0.5 255 1 0 M 2 2 L 30 2 L 30 30 L 2 30 Z M 8 8 L 16 8 L 8 16 Z
+stroke 2 round round solid 4294967295 M 0 30 Q 8 0 16 16 C 20 32 26 32 32 2
+end
+end";
+
+fn vector(list: &mut PaintList, source: VectorSource, bounds: Rect, t: Affine, scale: f64) {
+    list.push(t, Item::Vector(list.vectors.len()));
+    list.vectors.push(Vector {
+        bounds,
+        scale,
+        source,
+    });
+}
+
+fn canvas(list: &mut PaintList, source: &str, hash: u64, bounds: Rect, t: Affine) {
+    let start = list.sources.len();
+    list.sources.push_str(source);
+    vector(
+        list,
+        VectorSource::Canvas {
+            source: start..list.sources.len(),
+            hash,
+        },
+        bounds,
+        t,
+        1.,
+    );
+}
+
+#[test]
+fn vector_layers_and_translation_reuse() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    crate::app::canvas::validate(CURVES).unwrap();
+    for n in 0..4 {
+        let mut list = PaintList::default();
+        let offset = Vec2::new(5. * n as f64, 3. * n as f64);
+        let t = Affine::translate((0.25, 0.5));
+        let panel = Rect::new(4., 4., 83., 76.) + offset;
+        list.push(
+            ID,
+            Item::PushClip(ClipShape::RoundedRect(panel.to_rounded_rect(16.))),
+        );
+        list.push(
+            ID,
+            Item::PushOpacity {
+                alpha: 0.75,
+                bounds: panel,
+            },
+        );
+        canvas(
+            &mut list,
+            CURVES,
+            1,
+            Rect::new(2., 2., 66., 66.) + offset,
+            t,
+        );
+        list.push(
+            ID,
+            Item::Rect(Rect::new(40., 30., 78., 57.) + offset, Color::BLACK),
+        );
+        for (i, name) in ["check", "chevron_right", "warning", "image"]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 5. + (i % 2) as f64 * 42.;
+            let y = 4. + (i / 2) as f64 * 38.;
+            vector(
+                &mut list,
+                VectorSource::Icon(name, Color::from_rgba8(255, 160, 64, 210)),
+                Rect::new(x, y, x + 36., y + 36.),
+                Affine::translate(offset) * t,
+                1.,
+            );
+        }
+        list.push(ID, Item::PopOpacity);
+        list.push(ID, Item::PopClip);
+        let pixels = compare(
+            &handle,
+            &mut pipeline,
+            &mut list,
+            (104, 96),
+            "translated islands",
+        );
+        assert_eq!(pipeline.resources.vectors.rasterizations, 5);
+        assert_eq!(&pixels[..4], &[0; 4]);
+        assert!(pixels.chunks_exact(4).any(|p| p[3] > 100));
+    }
+}
+
+#[test]
+fn vector_invalidation_and_collision() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut list = PaintList::default();
+    for (color, scale, t, bounds) in [
+        (Color::WHITE, 1., ID, PANEL),
+        (Color::BLACK, 1., ID, PANEL),
+        (Color::BLACK, 2., ID, PANEL),
+        (Color::BLACK, 2., Affine::rotate(0.1), PANEL),
+        (Color::BLACK, 2., ID, CANVAS),
+        (Color::BLACK, 2., Affine::translate((0.5, 0.)), CANVAS),
+    ] {
+        vector(
+            &mut list,
+            VectorSource::Icon("check", color),
+            bounds,
+            t,
+            scale,
+        );
+        compare(&handle, &mut pipeline, &mut list, (64, 64), "icon mutation");
+        assert_eq!(
+            pipeline.resources.vectors.rasterizations,
+            list.vectors.len()
+        );
+    }
+    let mut list = PaintList::default();
+    canvas(&mut list, CURVES, 1, PANEL, ID);
+    let red = "v1 logical\nfill nonzero solid 4278190335 M 0 0 L 40 0 L 40 36 L 0 36 Z";
+    canvas(&mut list, red, 1, PANEL, ID);
+    let pixels = compare(
+        &handle,
+        &mut pipeline,
+        &mut list,
+        (64, 64),
+        "hash collision",
+    );
+    assert_eq!(&pixels[32 * 65 * 4..][..4], &[255, 0, 0, 255]);
+    assert_eq!(pipeline.resources.vectors.rasterizations, 8);
+}
+
+#[test]
+fn vector_budget_pinning_idle_and_visible_spill() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let bounds = Rect::new(0., 0., 2048., 2048.);
+    let red = "v1 logical\nfill nonzero solid 4278190335 M 0 0 L 200 0 L 200 64 L 0 64 Z";
+    let blue = "v1 logical\nfill nonzero solid 65535 M 200 0 L 320 0 L 320 64 L 200 64 Z";
+    let mut list = PaintList::default();
+    canvas(&mut list, red, 1, bounds, ID);
+    canvas(&mut list, blue, 2, bounds, ID);
+    canvas(&mut list, red, 1, bounds, ID);
+    compare(
+        &handle,
+        &mut pipeline,
+        &mut list,
+        (320, 64),
+        "pinned and spilled",
+    );
+    assert_eq!(pipeline.resources.vectors.rasterizations, 3);
+    for (index, source) in [blue, red].into_iter().enumerate() {
+        let mut list = PaintList::default();
+        canvas(&mut list, source, 2 - index as u64, bounds, ID);
+        compare(&handle, &mut pipeline, &mut list, (320, 64), "evicted");
+        assert_eq!(pipeline.resources.vectors.rasterizations, 4 + index);
+        assert!(pipeline.resources.vectors.bytes <= 32 << 20);
+    }
+    pipeline.resources.vectors.begin(124);
+    assert_eq!(pipeline.resources.vectors.bytes, 0);
+    let mut list = PaintList::default();
+    canvas(&mut list, red, 1, Rect::new(0., 0., 100000., 100000.), ID);
+    compare(&handle, &mut pipeline, &mut list, (320, 64), "oversized");
+    assert_eq!(pipeline.resources.vectors.rasterizations, 7);
+    assert_eq!(pipeline.resources.vectors.bytes, 0);
+}
+
 #[test]
 #[ignore = "requires GLUI_BENCH_NATIVE pointing at frozen packages"]
 fn frozen_gui_parity() -> anyhow::Result<()> {
@@ -614,24 +787,35 @@ fn frozen_gui_parity() -> anyhow::Result<()> {
     };
     let (handle, mut pipeline) = setup().unwrap();
     let root = std::path::PathBuf::from(std::env::var_os("GLUI_BENCH_NATIVE").unwrap());
-    for name in ["app_1000", "list_10000"] {
-        let bytes = std::fs::read(root.join(format!("{name}.glui")))?;
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build");
+    for name in ["app_1000", "list_10000", "gallery", "notepad", "design"] {
+        let dir = if name.ends_with('0') {
+            &root
+        } else {
+            &examples
+        };
+        let bytes = std::fs::read(dir.join(format!("{name}.glui")))?;
         let package = glui_bytecode::Package::decode(&bytes).map_err(anyhow::Error::msg)?;
         let dir = tempfile::tempdir()?;
         let effects = Effects::at(&package.namespace, dir.path())?;
         let mut app = App::new(package, None, 1, effects, "main", None)?;
         let mut input = Input::headless();
         for page in if name == "app_1000" {
-            &["Overview", "Messages"][..]
+            &["Overview", "Messages", "Export Menu"][..]
         } else {
             std::slice::from_ref(&name)
         } {
-            if *page == "Messages" {
+            if matches!(*page, "Messages" | "Export Menu") {
+                let button = if *page == "Messages" {
+                    "Messages"
+                } else {
+                    "Export"
+                };
                 let id = app
                     .scene
                     .nodes
                     .iter()
-                    .find(|n| n.text == "Messages")
+                    .find(|n| n.text == button)
                     .unwrap()
                     .id;
                 activate(&mut app, id, "click", "")?;
@@ -639,7 +823,37 @@ fn frozen_gui_parity() -> anyhow::Result<()> {
             smoke::settled(&mut app, &mut input, false)?;
             let mut list = paint(&mut app.painter, &app.scene, app.size, 1., None);
             assert!(list.items.iter().any(|i| matches!(i, Item::GlyphRun(_))));
+            let icons = list
+                .vectors
+                .iter()
+                .filter(|v| matches!(v.source, VectorSource::Icon(..)))
+                .count();
+            let canvases = list.vectors.len() - icons;
+            if *page == "Export Menu" {
+                assert!(app.scene.nodes.iter().any(|n| n.text == "Export CSV"));
+            }
+            let draws: usize = list
+                .vectors
+                .iter()
+                .map(|v| match &v.source {
+                    VectorSource::Icon(..) => 0,
+                    VectorSource::Canvas { source, .. } => list.sources[source.clone()]
+                        .lines()
+                        .filter(|line| {
+                            matches!(
+                                line.split_ascii_whitespace().next(),
+                                Some("fill" | "stroke")
+                            )
+                        })
+                        .count(),
+                })
+                .sum();
+            let before = pipeline.resources.vectors.rasterizations;
             compare(&handle, &mut pipeline, &mut list, app.size, page);
+            let misses = pipeline.resources.vectors.rasterizations - before;
+            eprintln!(
+                "{page} icons={icons} canvases={canvases} canvas_draws={draws} rasterizations={misses}"
+            );
         }
     }
     Ok(())

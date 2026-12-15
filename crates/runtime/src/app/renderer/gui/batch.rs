@@ -2,6 +2,7 @@ use super::{
     atlas::Atlas,
     layers::Layers,
     textures::{CopyRect, Gpu, Images},
+    vectors::Vectors,
     wgpu::BindGroup,
 };
 use crate::app::paint::list::Batch;
@@ -108,6 +109,7 @@ pub(super) struct Batches {
 pub(super) struct Resources {
     pub atlas: Atlas,
     pub images: Images,
+    pub vectors: Vectors,
     pub layers: Layers,
     items: Vec<Item>,
     batches: Vec<Batch>,
@@ -157,6 +159,7 @@ impl Batches {
         self.depths.push(0);
         res.atlas.begin();
         res.images.begin(gpu.frame);
+        res.vectors.begin(gpu.frame);
         res.project(list);
         let viewport = Rect::new(0., 0., w.into(), h.into());
         let tile = res.layers.plan(gpu, list, viewport);
@@ -348,8 +351,32 @@ impl Batches {
                         self.copies = copies;
                         continue;
                     }
-                    Item::Vector(_) => continue,
                     _ if !positive(state.scissor) || t.determinant() == 0. => {
+                        continue;
+                    }
+                    Item::Vector(i) => {
+                        let mut copies = std::mem::take(&mut self.copies);
+                        res.vectors.get(
+                            gpu,
+                            &list.vectors[i],
+                            &list.sources,
+                            t,
+                            state.scissor,
+                            &mut copies,
+                            |texture, rect, n| {
+                                self.quad(
+                                    state,
+                                    Affine::IDENTITY,
+                                    rect,
+                                    -rect.origin().to_vec2(),
+                                    [1.; 4],
+                                    false,
+                                    texture,
+                                    n,
+                                );
+                            },
+                        );
+                        self.copies = copies;
                         continue;
                     }
                     _ => {}

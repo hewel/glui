@@ -23,6 +23,7 @@ mod pipeline;
 #[cfg(test)]
 mod tests;
 mod textures;
+mod vectors;
 
 pub(super) struct Gui {
     surface: wgpu::Surface<'static>,

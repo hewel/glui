@@ -78,14 +78,33 @@ pub(super) struct GlyphRun {
     pub coords: Range<usize>,
     pub glyphs: Range<usize>,
 }
-pub(super) enum VectorSource {
+pub(in crate::app) enum VectorSource {
     Icon(&'static str, Color),
     Canvas { source: Range<usize>, hash: u64 },
 }
-pub(super) struct Vector {
+pub(in crate::app) struct Vector {
     pub bounds: Rect,
     pub scale: f64,
     pub source: VectorSource,
+}
+
+impl Vector {
+    pub(in crate::app) fn draw(
+        &self,
+        target: &mut impl PaintScene,
+        sources: &str,
+        bounds: Rect,
+        t: Affine,
+    ) {
+        match &self.source {
+            VectorSource::Icon(name, ink) => {
+                Asset::Icon(name).draw(target, bounds, t, *ink, self.scale)
+            }
+            VectorSource::Canvas { source, .. } => {
+                canvas::draw(target, &sources[source.clone()], bounds, t, self.scale)
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -102,8 +121,8 @@ pub(in crate::app) struct PaintList {
     pub(super) glyphs: Vec<Glyph>,
     pub(super) coords: Vec<i16>,
     pub(super) images: Vec<(Rect, ImageBrush)>,
-    pub(super) vectors: Vec<Vector>,
-    pub(super) sources: String,
+    pub(in crate::app) vectors: Vec<Vector>,
+    pub(in crate::app) sources: String,
     node: Option<NodeId>,
     local_fragment: bool,
 }
@@ -208,18 +227,7 @@ impl PaintList {
                 }
                 Vector(i) => {
                     let v = &self.vectors[i];
-                    match &v.source {
-                        VectorSource::Icon(name, ink) => {
-                            Asset::Icon(name).draw(target, v.bounds, t, *ink, v.scale)
-                        }
-                        VectorSource::Canvas { source, .. } => canvas::draw(
-                            target,
-                            &self.sources[source.clone()],
-                            v.bounds,
-                            t,
-                            v.scale,
-                        ),
-                    }
+                    v.draw(target, &self.sources, v.bounds, t);
                 }
                 PushClip(shape) => target.clip(t, shape),
                 PopClip => target.pop_clip(),
