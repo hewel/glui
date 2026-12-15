@@ -377,8 +377,12 @@ fn geometry_matches_vello_cpu() {
             Item::PushClip(ClipShape::RoundedRect(r)),
         );
         l.push(rotation, Item::PushClip(ClipShape::Rect(PANEL)));
+        l.push(
+            Affine::translate((-5., 2.)),
+            Item::PushClip(ClipShape::RoundedRect(r)),
+        );
         l.push(ID, Item::Rect(CANVAS, ink));
-        for _ in 0..3 {
+        for _ in 0..4 {
             l.push(ID, Item::PopClip);
         }
     });
@@ -539,6 +543,32 @@ fn positioned_text_and_editor_at_fractional_scales() {
     }
     assert_eq!(pipeline.resources.atlas.bytes(true), 1 << 20);
     assert_eq!(pipeline.resources.atlas.bytes(false), 0);
+}
+
+#[test]
+fn tiny_and_large_glyphs_match_vello_cpu() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    for font_size in [8, 96] {
+        let mut label = node(2, Kind::Text, Some(0), &[("text_size", font_size)]);
+        label.text = "Ag".into();
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[]), label],
+            ..Default::default()
+        };
+        scene.reindex();
+        let size = (font_size as u32 * 2, font_size as u32 * 2);
+        let mut list = paint(&mut Painter::default(), &scene, size, 1., None);
+        let pixels = compare(
+            &handle,
+            &mut pipeline,
+            &mut list,
+            size,
+            &format!("{font_size}px"),
+        );
+        assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]));
+    }
 }
 
 #[test]

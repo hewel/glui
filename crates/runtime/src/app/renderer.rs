@@ -51,9 +51,9 @@ impl PresentStatus {
     }
 }
 
-/// Native presentation uses Vello/wgpu when built with `gpu` and a hardware
-/// adapter is available, otherwise a Vello CPU rasterizer and softbuffer.
-/// Only the opt-in GUI pipeline records a typed paint list.
+/// Native presentation defaults to `wgpu-gui`, then tries the Vello GPU
+/// reference backend (`GLUI_RENDERER=vello`). CPU rendering (`GLUI_RENDERER=cpu`)
+/// is the fallback and the only backend in builds without `gpu`.
 pub(super) struct Renderer {
     #[cfg(feature = "gpu")]
     window: Option<Arc<dyn WindowHandle>>,
@@ -63,15 +63,35 @@ pub(super) struct Renderer {
     #[cfg(feature = "gpu")]
     transparent: bool,
     #[cfg(feature = "gpu")]
-    preference: Preference,
+    gpu_order: &'static [Preference],
 }
 
 #[cfg(feature = "gpu")]
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Preference {
     Cpu,
     Vello,
     Gui,
+}
+
+#[cfg(feature = "gpu")]
+fn preference_from(value: Option<&str>) -> Preference {
+    match value {
+        Some("cpu") => Preference::Cpu,
+        Some("vello" | "vello-gpu") => Preference::Vello,
+        _ => Preference::Gui,
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_order(value: Option<&str>) -> &'static [Preference] {
+    use Preference::*;
+    match preference_from(value) {
+        Cpu => &[],
+        Vello => &[Vello],
+        Gui if value == Some("wgpu-gui") => &[Gui],
+        Gui => &[Gui, Vello],
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -100,11 +120,7 @@ impl Renderer {
             #[cfg(feature = "gpu")]
             transparent,
             #[cfg(feature = "gpu")]
-            preference: match std::env::var("GLUI_RENDERER").as_deref() {
-                Ok("cpu") => Preference::Cpu,
-                Ok("wgpu-gui") => Preference::Gui,
-                _ => Preference::Vello, // vello, vello-gpu and the default
-            },
+            gpu_order: gpu_order(std::env::var("GLUI_RENDERER").ok().as_deref()),
         }
     }
 
@@ -121,18 +137,20 @@ impl Renderer {
         self.suspend();
         self.size = (width, height);
         #[cfg(feature = "gpu")]
-        if self.preference != Preference::Cpu {
+        if !self.gpu_order.is_empty() {
             let probe = || {
-                crate::diagnostics::probe_gpu(|| match self.preference {
-                    Preference::Gui => {
-                        gui::Gui::new(window.clone(), width, height, self.transparent)
-                            .map(Hardware::Gui)
-                    }
-                    Preference::Vello => {
-                        gpu::Gpu::new(window.clone(), width, height, self.transparent)
-                            .map(Hardware::Vello)
-                    }
-                    Preference::Cpu => unreachable!(),
+                self.gpu_order.iter().find_map(|preference| {
+                    crate::diagnostics::probe_gpu(|| match preference {
+                        Preference::Gui => {
+                            gui::Gui::new(window.clone(), width, height, self.transparent)
+                                .map(Hardware::Gui)
+                        }
+                        Preference::Vello => {
+                            gpu::Gpu::new(window.clone(), width, height, self.transparent)
+                                .map(Hardware::Vello)
+                        }
+                        Preference::Cpu => unreachable!(),
+                    })
                 })
             };
             // Linux exposes the surface handles directly. Other platforms can
@@ -154,19 +172,29 @@ impl Renderer {
             };
             if let Some(gpu) = backend {
                 self.window = Some(window);
-                self.backend = Some(Backend::Gpu(gpu));
+                self.activate(Backend::Gpu(gpu));
                 return Ok(());
             }
             eprintln!("Glui: hardware GPU unavailable, using CPU rendering");
             profile.cpu_fallback();
-            self.preference = Preference::Cpu;
+            self.gpu_order = &[];
         } else {
             prepare();
         }
         #[cfg(not(feature = "gpu"))]
         prepare();
-        self.backend = Some(Backend::Cpu(Cpu::new(window)?));
+        self.activate(Backend::Cpu(Cpu::new(window)?));
         Ok(())
+    }
+
+    fn activate(&mut self, backend: Backend) {
+        self.backend = Some(backend);
+        if std::env::var("GLUI_GPU_ALLOC_REPORT").as_deref() == Ok("1") {
+            eprintln!(
+                "{}",
+                serde_json::json!({"type": "renderer", "backend": self.backend_name()})
+            );
+        }
     }
 
     pub(super) fn backend_name(&self) -> &'static str {
@@ -240,10 +268,10 @@ impl Renderer {
             return status.or_cpu(&profile, || {
                 // Only repeat painting, never input processing or Gleam updates.
                 eprintln!("Glui: GPU rendering failed, switching to CPU rendering");
-                self.preference = Preference::Cpu;
+                self.gpu_order = &[];
                 self.backend = None;
                 if let Some(window) = self.window.take() {
-                    self.backend = Some(Backend::Cpu(Cpu::new(window)?));
+                    self.activate(Backend::Cpu(Cpu::new(window)?));
                 }
                 self.render_cpu(app, scale, active, notify)
             });
@@ -707,6 +735,23 @@ mod tests {
     use peniko::{Color, Fill};
 
     use super::*;
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn renderer_preference_and_startup_fallbacks() {
+        use Preference::*;
+        for (value, preferred, order) in [
+            (None, Gui, &[Gui, Vello][..]),
+            (Some("unknown"), Gui, &[Gui, Vello]),
+            (Some("wgpu-gui"), Gui, &[Gui]),
+            (Some("vello"), Vello, &[Vello]),
+            (Some("vello-gpu"), Vello, &[Vello]),
+            (Some("cpu"), Cpu, &[]),
+        ] {
+            assert_eq!(preference_from(value), preferred, "{value:?}");
+            assert_eq!(gpu_order(value), order, "{value:?}");
+        }
+    }
 
     #[test]
     fn cpu_glyph_cache_is_opt_out() {
