@@ -3,6 +3,7 @@ use std::{
     collections::{HashMap, VecDeque},
     hash::{BuildHasher, Hash, Hasher},
     ops::Range,
+    rc::Rc,
 };
 
 use anyrender::{Glyph, GlyphPixelSnap, PaintScene, Scene};
@@ -116,7 +117,7 @@ const LABEL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct LabelCache {
-    entries: HashMap<u64, ShapedLabel>,
+    entries: HashMap<u64, Rc<CachedLabel>>,
     fifo: VecDeque<u64>,
     bytes: usize,
 }
@@ -129,26 +130,28 @@ struct LabelStyle {
     scale_bits: u32,
 }
 
-struct ShapedLabel {
+struct CachedLabel {
     value: Box<str>,
     spans: Box<[Span]>,
     style: LabelStyle,
     layout: Layout<Option<Color>>,
+    min: f32,
+    max: f32,
+    single_line_size: Size<f32>,
     bytes: usize,
 }
 
 impl LabelCache {
     // Parley doesn't expose allocation sizes. Charge both text copies and
-    // reserve space for runs, clusters, glyphs and style records. Only clone
-    // unbroken layouts: measured widths and editor data stay in TextBlock.
+    // reserve space for runs, clusters, glyphs, lines and style records.
     fn charge(value: &str, spans: &[Span]) -> usize {
-        size_of::<ShapedLabel>()
+        size_of::<CachedLabel>()
             + 1024
             + value.len() * 514
             + spans.len() * (size_of::<Span>() + 512)
     }
 
-    fn insert(&mut self, key: u64, entry: ShapedLabel) {
+    fn insert(&mut self, key: u64, entry: Rc<CachedLabel>) {
         while self.entries.len() >= LABEL_LIMIT || self.bytes + entry.bytes > LABEL_BYTES {
             let oldest = self.fifo.pop_front().unwrap();
             self.bytes -= self.entries.remove(&oldest).unwrap().bytes;
@@ -209,12 +212,11 @@ impl Shaper {
 
     fn shape_label(
         &mut self,
-        layout: &mut Layout<Option<Color>>,
         value: &str,
         resolved: &Resolved,
         scale: f32,
         spans: &[Span],
-    ) {
+    ) -> Rc<CachedLabel> {
         let style = LabelStyle {
             text: resolved.text,
             ink: resolved.ink,
@@ -269,23 +271,27 @@ impl Shaper {
             && &*label.spans == spans
         {
             self.profile.count(|c| c.text_cache_hits += 1);
-            layout.clone_from(&label.layout);
-            return;
+            return Rc::clone(label);
         }
         let insert = hit.is_none();
-        self.shape(layout, value, text, scale, None, spans);
+        let mut layout = Layout::default();
+        self.shape(&mut layout, value, text, scale, None, spans);
+        let widths = layout.calculate_content_widths();
+        layout.break_all_lines(None);
+        let label = Rc::new(CachedLabel {
+            value: value.into(),
+            spans: spans.into(),
+            style,
+            min: widths.min,
+            max: widths.max,
+            single_line_size: measured_size(&layout),
+            layout,
+            bytes: LabelCache::charge(value, spans),
+        });
         if insert {
-            self.labels.insert(
-                key,
-                ShapedLabel {
-                    value: value.into(),
-                    spans: spans.into(),
-                    style,
-                    layout: layout.clone(),
-                    bytes: LabelCache::charge(value, spans),
-                },
-            );
+            self.labels.insert(key, Rc::clone(&label));
         }
+        label
     }
 
     pub fn shape(
@@ -423,9 +429,34 @@ impl Shaper {
     }
 }
 
+fn measured_size(layout: &Layout<Option<Color>>) -> Size<f32> {
+    Size {
+        width: layout.full_width().ceil(),
+        height: layout.height().ceil(),
+    }
+}
+
+enum TextLayout {
+    Shared(Rc<CachedLabel>),
+    Owned(Layout<Option<Color>>),
+}
+
+impl Default for TextLayout {
+    fn default() -> Self {
+        Self::Owned(Layout::default())
+    }
+}
+
+pub(super) enum LabelSource {
+    Cacheable,
+    Private,
+    Input,
+}
+
 #[derive(Default)]
 pub(super) struct TextBlock {
-    pub layout: Layout<Option<Color>>,
+    layout: TextLayout,
+    truncate_value: Option<Box<str>>,
     ellipsis: Option<Layout<Option<Color>>>,
     use_ellipsis: bool,
     prefix: usize,
@@ -436,8 +467,8 @@ pub(super) struct TextBlock {
     line_width: Option<f32>,
     broken: bool,
     measurements: [Option<(Option<f32>, Size<f32>)>; 2],
-    min: f32,
-    max: f32,
+    pub(super) min: f32,
+    pub(super) max: f32,
     pub offset: Vec2,
     pub caret: Option<Rect>,
     boundary_map: Vec<usize>,
@@ -447,6 +478,23 @@ pub(super) struct TextBlock {
 }
 
 impl TextBlock {
+    pub(super) fn layout(&self) -> &Layout<Option<Color>> {
+        match &self.layout {
+            TextLayout::Shared(label) => &label.layout,
+            TextLayout::Owned(layout) => layout,
+        }
+    }
+
+    fn layout_mut(&mut self) -> &mut Layout<Option<Color>> {
+        if let TextLayout::Shared(label) = &self.layout {
+            self.layout = TextLayout::Owned(label.layout.clone());
+        }
+        let TextLayout::Owned(layout) = &mut self.layout else {
+            unreachable!()
+        };
+        layout
+    }
+
     /// Update in place, reporting changes to metrics and brushes separately.
     pub fn set_spans(&mut self, encoded: &str, style: &Resolved, text: &str) -> (bool, bool) {
         let mut count = 0;
@@ -475,7 +523,7 @@ impl TextBlock {
     }
 
     fn max_scroll(&self, content: Rect) -> f64 {
-        (f64::from(self.layout.height()) - content.height()).max(0.0)
+        (f64::from(self.layout().height()) - content.height()).max(0.0)
     }
 
     pub fn restore_scroll(&mut self, content: Rect) {
@@ -512,7 +560,7 @@ impl TextBlock {
         text: ValueForText<'_>,
         resolved: &Resolved,
         scale: f32,
-        cacheable: bool,
+        source: LabelSource,
     ) {
         let ValueForText {
             value,
@@ -523,26 +571,44 @@ impl TextBlock {
         self.original_len = if placeholder { 0 } else { value.len() };
         self.placeholder = placeholder;
         self.boundary_map.clear();
-        if password && !placeholder {
-            let mut display = std::mem::take(&mut shaper.scratch);
-            display.clear();
-            self.boundary_map
-                .extend(value.grapheme_indices(true).map(|(idx, _)| idx));
-            for _ in &self.boundary_map {
-                display.push('•');
-            }
-            self.boundary_map.push(value.len());
-            shaper.shape(&mut self.layout, &display, style, scale, None, &[]);
-            shaper.scratch = display;
-        } else if cacheable && value.len() <= 512 {
-            shaper.shape_label(&mut self.layout, value, resolved, scale, &self.spans);
+        self.truncate_value = None;
+        self.line_width = None;
+        if matches!(source, LabelSource::Cacheable) && !password && value.len() <= 512 {
+            let cached = shaper.shape_label(value, resolved, scale, &self.spans);
+            self.min = cached.min;
+            self.max = cached.max;
+            self.layout = TextLayout::Shared(cached);
+            self.broken = true;
         } else {
-            shaper.shape(&mut self.layout, value, style, scale, None, &self.spans);
+            // Rebuilding replaces the glyphs; never detach by cloning stale data.
+            if matches!(self.layout, TextLayout::Shared(_)) {
+                self.layout = TextLayout::default();
+            }
+            let TextLayout::Owned(layout) = &mut self.layout else {
+                unreachable!()
+            };
+            if password && !placeholder {
+                let mut display = std::mem::take(&mut shaper.scratch);
+                display.clear();
+                self.boundary_map
+                    .extend(value.grapheme_indices(true).map(|(idx, _)| idx));
+                for _ in &self.boundary_map {
+                    display.push('•');
+                }
+                self.boundary_map.push(value.len());
+                shaper.shape(layout, &display, style, scale, None, &[]);
+                shaper.scratch = display;
+            } else {
+                shaper.shape(layout, value, style, scale, None, &self.spans);
+                if style.wrap == TextWrap::Truncate && !matches!(source, LabelSource::Input) {
+                    self.truncate_value = Some(value.into());
+                }
+            }
+            let widths = layout.calculate_content_widths();
+            self.min = widths.min;
+            self.max = widths.max;
+            self.broken = false;
         }
-        let widths = self.layout.calculate_content_widths();
-        self.min = widths.min;
-        self.max = widths.max;
-        self.broken = false;
         self.frame_at = None;
         self.measurements = [None; 2];
         self.use_ellipsis = false;
@@ -588,9 +654,9 @@ impl TextBlock {
 
     pub fn move_lines(&self, byte: usize, lines: i32) -> usize {
         let selection =
-            Selection::from_byte_index(&self.layout, self.to_shaped(byte), Affinity::Upstream);
+            Selection::from_byte_index(self.layout(), self.to_shaped(byte), Affinity::Upstream);
         let focus = selection
-            .move_lines(&self.layout, lines as isize, false)
+            .move_lines(self.layout(), lines as isize, false)
             .focus();
         self.from_shaped(focus.index())
     }
@@ -604,9 +670,9 @@ impl TextBlock {
         extend: bool,
     ) -> Option<usize> {
         let cursor =
-            |byte| Cursor::from_byte_index(&self.layout, self.to_shaped(byte), Affinity::Upstream);
+            |byte| Cursor::from_byte_index(self.layout(), self.to_shaped(byte), Affinity::Upstream);
         let selection = Selection::new(cursor(anchor), cursor(caret));
-        let layout = &self.layout;
+        let layout = self.layout();
         let result = match (direction, word) {
             (-1, true) => selection.previous_visual_word(layout, extend),
             (1, true) => selection.next_visual_word(layout, extend),
@@ -621,7 +687,7 @@ impl TextBlock {
 
     fn reflow(&mut self, width: Option<f32>) {
         if !self.broken || self.line_width != width {
-            self.layout.break_all_lines(width);
+            self.layout_mut().break_all_lines(width);
             self.line_width = width;
             self.broken = true;
         }
@@ -652,7 +718,11 @@ impl TextBlock {
         // Taffy snaps both edges to physical pixels. Don't hand back a
         // fractional intrinsic width that can wrap to another line on paint.
         let limit = limit.map(f32::floor);
-        let measured = if let Some((_, size)) = self
+        let measured = if let TextLayout::Shared(cached) = &self.layout
+            && limit.is_none_or(|w| w >= self.max)
+        {
+            cached.single_line_size
+        } else if let Some((_, size)) = self
             .measurements
             .iter()
             .flatten()
@@ -662,10 +732,7 @@ impl TextBlock {
         } else {
             profile.count(|c| c.text_measured += 1);
             self.reflow(limit);
-            let size = Size {
-                width: self.layout.full_width().ceil(),
-                height: self.layout.height().ceil(),
-            };
+            let size = measured_size(self.layout());
             self.measurements[1] = self.measurements[0];
             self.measurements[0] = Some((limit, size));
             size
@@ -680,13 +747,14 @@ impl TextBlock {
     }
 
     pub fn needs_fit(&self, content: Rect, wrap: bool) -> bool {
-        self.frame_at != Some(content) || self.line_width != wrap.then_some(content.width() as f32)
+        self.frame_at != Some(content)
+            || (matches!(self.layout, TextLayout::Owned(_))
+                && self.line_width != wrap.then_some(content.width() as f32))
     }
 
     pub fn fit(
         &mut self,
         shaper: &mut Shaper,
-        value: &str,
         style: TextStyle,
         scale: f32,
         content: Rect,
@@ -697,15 +765,24 @@ impl TextBlock {
         let changed = self
             .frame_at
             .is_none_or(|rect| rect.width() as f32 != width);
-        self.reflow(wrap.then_some(width));
+        // Wrapped center/right alignment uses Parley's finite line width.
+        let use_intrinsic = matches!(self.layout, TextLayout::Shared(_))
+            && (!wrap || (self.max <= width && style.align == TextAlign::Left));
+        if !use_intrinsic {
+            self.reflow(wrap.then_some(width));
+        }
         // Measuring an alternate width does not invalidate the painted glyphs
         // if the final line breaks are restored before drawing.
         if changed && (wrap || style.wrap == TextWrap::Truncate) {
             *self.fragment.get_mut() = None;
         }
         if changed && style.wrap == TextWrap::Truncate {
-            self.use_ellipsis = self.max > width || self.layout.len() > 1;
+            self.use_ellipsis = self.max > width || self.layout().len() > 1;
             if self.use_ellipsis {
+                let value = match &self.layout {
+                    TextLayout::Shared(label) => &*label.value,
+                    TextLayout::Owned(_) => self.truncate_value.as_deref().unwrap(),
+                };
                 self.prefix = shaper.ellipsize(
                     self.ellipsis.get_or_insert_with(Layout::default),
                     value,
@@ -741,7 +818,7 @@ impl TextBlock {
         if self.use_ellipsis {
             self.ellipsis.as_ref().unwrap()
         } else {
-            &self.layout
+            self.layout()
         }
     }
 }
@@ -931,6 +1008,99 @@ mod tests {
         }
     }
 
+    fn caption(shaper: &mut Shaper, style: &Resolved, source: LabelSource) -> TextBlock {
+        let mut label = TextBlock::default();
+        label.rebuild(
+            shaper,
+            ValueForText {
+                value: "one two three\nfour",
+                password: false,
+                placeholder: false,
+            },
+            style,
+            1.,
+            source,
+        );
+        label
+    }
+
+    #[test]
+    fn shared_intrinsic_probes_preserve_hard_breaks_and_detach_only_for_soft_wrap() {
+        let mut shaper = Shaper::default();
+        shaper.profile = crate::app::FrameProfile::enabled();
+        for wrap in [false, true] {
+            let mut style = Resolved::default();
+            style.text.wrap = if wrap {
+                TextWrap::Wrap
+            } else {
+                TextWrap::NoWrap
+            };
+            style.text.align = TextAlign::Left;
+            let sibling = caption(&mut shaper, &style, LabelSource::Cacheable);
+            let mut reference = caption(&mut shaper, &style, LabelSource::Private);
+            let width = sibling.max.ceil();
+            let room = AvailableSpace::Definite(width);
+            let expected = reference.measure(None, room, wrap, 1.25, true, &shaper.profile);
+            shaper.profile.take();
+            let mut label = caption(&mut shaper, &style, LabelSource::Cacheable);
+            for available in [AvailableSpace::MaxContent, room] {
+                assert_eq!(
+                    label.measure(None, available, wrap, 1.25, true, &shaper.profile),
+                    expected
+                );
+            }
+            let rect = Rect::new(0., 0., width.into(), 100.);
+            label.fit(&mut shaper, style.text, 1., rect, wrap);
+            assert!(!label.needs_fit(rect, wrap));
+            let (TextLayout::Shared(a), TextLayout::Shared(b)) = (&label.layout, &sibling.layout)
+            else {
+                panic!("intrinsic probes must retain the cached layout");
+            };
+            assert!(Rc::ptr_eq(a, b));
+            let counts = shaper.profile.take();
+            assert_eq!(
+                (
+                    counts.text_cache_hits,
+                    counts.text_shaped,
+                    counts.text_measured
+                ),
+                (1, 0, 0)
+            );
+            if wrap {
+                let narrow = label.measure(Some(24.), room, true, 1., false, &shaper.profile);
+                assert!(narrow.height > expected.height);
+                assert!(matches!(label.layout, TextLayout::Owned(_)));
+                assert_eq!(sibling.visible().len(), 2);
+                assert_eq!(measured_size(sibling.visible()).height, expected.height);
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_wide_wrapped_lines_aligns_each_hard_line_at_the_frame_width() {
+        let mut shaper = Shaper::default();
+        for align in [TextAlign::Center, TextAlign::Right] {
+            let mut style = Resolved::default();
+            style.text.wrap = TextWrap::Wrap;
+            style.text.align = align;
+            let mut cached = caption(&mut shaper, &style, LabelSource::Cacheable);
+            let mut owned = caption(&mut shaper, &style, LabelSource::Private);
+            let rect = Rect::new(0., 0., 400., 100.);
+            let positions = |label: &TextBlock| {
+                label
+                    .visible()
+                    .lines()
+                    .map(|line| line.metrics().offset)
+                    .collect::<Vec<_>>()
+            };
+            for label in [&mut cached, &mut owned] {
+                label.fit(&mut shaper, style.text, 1., rect, true);
+            }
+            assert!(positions(&owned)[0] > 0.);
+            assert_eq!(positions(&cached), positions(&owned));
+        }
+    }
+
     #[test]
     fn cached_shapes_isolate_styles_and_rebreak_at_the_current_width() {
         let mut shaper = Shaper::default();
@@ -950,11 +1120,10 @@ mod tests {
                 },
                 style,
                 scale,
-                true,
+                LabelSource::Cacheable,
             );
             label.fit(
                 shaper,
-                value,
                 style.text,
                 scale,
                 Rect::new(0., 0., width, 200.),
@@ -1000,7 +1169,7 @@ mod tests {
             for key in 0..=capacity as u64 {
                 cache.insert(
                     key,
-                    ShapedLabel {
+                    Rc::new(CachedLabel {
                         value: value.as_str().into(),
                         spans: Box::default(),
                         style: LabelStyle {
@@ -1010,8 +1179,11 @@ mod tests {
                             scale_bits: 1f32.to_bits(),
                         },
                         layout: Layout::default(),
+                        min: 0.,
+                        max: 0.,
+                        single_line_size: Size::ZERO,
                         bytes,
-                    },
+                    }),
                 );
             }
             assert!(!cache.entries.contains_key(&0));
@@ -1041,10 +1213,10 @@ mod tests {
             },
             &style,
             1.,
-            true,
+            LabelSource::Cacheable,
         );
         let box_rect = Rect::new(0., 0., 68., 200.);
-        label.fit(&mut shaper, value, style.text, 1., box_rect, true);
+        label.fit(&mut shaper, style.text, 1., box_rect, true);
         assert!(label.visible().len() > 1);
         let mut underline = false;
         let mut strike = false;
@@ -1065,9 +1237,19 @@ mod tests {
         let mut fragment = Scene::new();
         label.draw(&mut fragment, Affine::IDENTITY, Color::BLACK);
         style.text.wrap = TextWrap::Truncate;
+        label.rebuild(
+            &mut shaper,
+            ValueForText {
+                value,
+                password: false,
+                placeholder: false,
+            },
+            &style,
+            1.,
+            LabelSource::Cacheable,
+        );
         label.fit(
             &mut shaper,
-            value,
             style.text,
             1.,
             Rect::new(0., 0., 58., 30.),
@@ -1098,7 +1280,7 @@ mod tests {
             },
             &resolved,
             1.0,
-            false,
+            LabelSource::Private,
         );
         let narrow = label.measure(
             Some(32.0),
@@ -1109,7 +1291,7 @@ mod tests {
             &shaper.profile,
         );
         let wide = Rect::new(0.0, 0.0, 440.0, 100.0);
-        label.fit(&mut shaper, value, style, 1.0, wide, true);
+        label.fit(&mut shaper, style, 1.0, wide, true);
         assert!(narrow.height > label.visible().height());
         assert_eq!(
             label.measure(
@@ -1126,7 +1308,7 @@ mod tests {
 
         let narrow = Rect::new(0.0, 0.0, 32.0, 100.0);
         assert!(label.needs_fit(narrow, true));
-        label.fit(&mut shaper, value, style, 1.0, narrow, true);
+        label.fit(&mut shaper, style, 1.0, narrow, true);
         assert!(label.visible().len() > 1);
     }
 

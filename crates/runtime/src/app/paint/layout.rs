@@ -7,6 +7,7 @@ use taffy::{
     prelude::{AvailableSpace, Size, Style as FlexStyle, TraversePartialTree},
 };
 
+use super::text::LabelSource;
 use super::{Interaction, Node, NodeId, PaintedNode, Painter, Scene, ValueForText, focusable};
 use crate::app::Stage;
 use crate::app::style::{Overflow, Resolved, TextWrap};
@@ -309,7 +310,9 @@ impl Painter {
             item.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
             item.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
             item.clamp_scroll();
-            item.fit_label(node, &mut self.shaper, scale);
+            if item.eager_fit() {
+                item.fit_label(&mut self.shaper, scale);
+            }
         }
         self.update_geometry();
     }
@@ -622,7 +625,13 @@ impl Painter {
                     value,
                     style,
                     pass.zoom,
-                    node.kind != Kind::Input && !node.attrs.a11y_private,
+                    if node.kind == Kind::Input {
+                        LabelSource::Input
+                    } else if node.attrs.a11y_private {
+                        LabelSource::Private
+                    } else {
+                        LabelSource::Cacheable
+                    },
                 );
             } else {
                 item.label = None;
@@ -667,8 +676,8 @@ impl Painter {
         if let Some(scale) = pass.scroll_scale {
             item.scroll *= scale;
         }
-        if needs_rebuild && !pass.layout_changed {
-            item.fit_label(node, &mut self.shaper, self.viewport.unwrap().1);
+        if !pass.layout_changed && (item.eager_fit() || (needs_rebuild && positive(item.clip))) {
+            item.fit_label(&mut self.shaper, self.viewport.unwrap().1);
         }
         let propagate = item.inherited_changed || stack_changed;
         if geometry_changed && !pass.layout_changed {

@@ -70,7 +70,7 @@ fn profile_separates_cached_rebuild_and_refit_from_solver_and_teardown() {
     painter.prepare(&scene, (300, 160), 1.);
     let initial = profile.take();
     assert_eq!(initial.nodes_created, 2);
-    assert!(initial.text_measured > 0);
+    assert_eq!(initial.text_measured, 0);
 
     // A content invalidation with identical metrics needs no solver pass.
     painter.mark_changed(2, true);
@@ -603,6 +603,115 @@ fn nested_scroll_moves_only_its_pane_and_clamps_after_unmount() {
     assert!(!painter.scroll_at(20.0, 36.0, 100.0));
 }
 
+fn scroll_captions() -> Scene {
+    let mut scene = Scene::default();
+    scene.nodes.push(node(
+        1,
+        Kind::Column,
+        None,
+        &[("start", 0), ("overflow", 2)],
+    ));
+    for i in 0..4 {
+        let parent = scene.nodes.len();
+        scene.nodes.push(node(
+            2 + i * 2,
+            Kind::Row,
+            Some(0),
+            &[("height", 160), ("start", 0)],
+        ));
+        let mut label = node(
+            3 + i * 2,
+            Kind::Text,
+            Some(parent),
+            &[("width", 100), ("height", 40), ("text_wrap", 2)],
+        );
+        label.text = "A caption too long to fit".into();
+        label.attrs.a11y_private = i == 2;
+        if i == 3 {
+            label.text = label.text.repeat(32);
+        }
+        scene.nodes.push(label);
+    }
+    scene.reindex();
+    scene
+}
+
+#[test]
+fn scroll_fits_only_revealed_captions_and_preserves_truncated_pixels() {
+    let scene = scroll_captions();
+    let mut painter = Painter::default();
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    let first = pixels(&mut painter, &scene);
+    let counts = || {
+        let c = profile.take();
+        (c.text_fitted, c.text_ellipsized)
+    };
+    assert_eq!(counts(), (1, 1));
+    painter.mark_changed(5, true);
+    painter.prepare(&scene, (160, 160), 1.);
+    assert_eq!(counts(), (0, 0));
+    for _ in 0..3 {
+        assert!(painter.scroll_at(10., 10., 160.));
+        assert_eq!(counts(), (1, 1));
+        let next = pixels(&mut painter, &scene);
+        // Ignore the moving scrollbar at the right edge.
+        for (a, b) in first.chunks_exact(640).zip(next.chunks_exact(640)) {
+            assert!(a[..480] == b[..480]);
+        }
+        assert_eq!(counts(), (0, 0));
+    }
+}
+
+#[test]
+fn preview_fits_a_culled_descendant_before_painting() {
+    let scene = scroll_captions();
+    let mut painter = Painter::default();
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    let plain = pixels(&mut painter, &scene);
+    assert!(painter.visible_rect(5).is_none());
+    profile.take();
+    painter.drag_ghost = Some(DragGhost {
+        source: 4,
+        position: Point::new(0., 50.),
+        origin: Vec2::ZERO,
+    });
+    let preview = pixels(&mut painter, &scene);
+    assert_eq!(profile.take().text_ellipsized, 1);
+    assert!(preview != plain);
+    painter.drag_ghost.as_mut().unwrap().source = 2;
+    assert!(preview == pixels(&mut painter, &scene));
+}
+
+#[test]
+fn revealing_focused_input_preserves_caret_scroll() {
+    let mut scene = scroll_captions();
+    let mut input = node(
+        5,
+        Kind::Input,
+        Some(3),
+        &[("width", 80), ("height", 40), ("text_wrap", 2)],
+    );
+    input.text = "long editable text with caret at the end".into();
+    scene.nodes[4] = input;
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.set_focus(Some(5));
+    painter.prepare(&scene, (160, 160), 1.);
+    assert!(painter.visible_rect(5).is_none());
+    let state = |p: &Painter| {
+        let label = p.nodes[&5].label.as_ref().unwrap();
+        (label.offset, label.caret.unwrap())
+    };
+    let before = state(&painter);
+    assert!(before.0.x < 0.);
+    assert!(before.1.x1 <= 80.);
+    painter.reveal(5);
+    assert!(painter.visible_rect(5).is_some());
+    assert_eq!(state(&painter), before);
+}
+
 #[test]
 fn clipped_rows_can_be_revealed_and_hit_after_scrolling_both_ways() {
     let mut scene = Scene::default();
@@ -715,6 +824,8 @@ impl Painter {
         fresh.set_system_dark(painter.system_dark);
         fresh.set_system_high_contrast(painter.system_high_contrast);
         fresh.set_system_locale(&painter.system_locale);
+        fresh.interaction = painter.interaction;
+        fresh.selection = painter.selection;
         fresh.prepare(scene, size, scale);
         assert_eq!(painter.order, fresh.order);
         assert_eq!(painter.visible, fresh.visible);
@@ -746,7 +857,14 @@ impl Painter {
                     glyphs,
                 )
             };
-            assert_eq!(a.label.as_deref().map(text), b.label.as_deref().map(text));
+            let widths = |label: &TextBlock| (label.min, label.max);
+            assert_eq!(
+                a.label.as_deref().map(widths),
+                b.label.as_deref().map(widths)
+            );
+            if positive(a.clip) || a.eager_fit() || painter.interaction.focused == Some(id) {
+                assert_eq!(a.label.as_deref().map(text), b.label.as_deref().map(text));
+            }
             assert_eq!(a.blocked, b.blocked);
             assert_eq!(a.interactive, b.interactive);
         }
@@ -1233,7 +1351,7 @@ fn textarea_scroll_survives_focus_and_bubbles_remaining_delta() {
     prepare(&mut painter, &scene);
     let y = |p: &Painter| p.nodes[&2].label.as_ref().unwrap().offset.y;
     let top = y(&painter);
-    let max = f64::from(painter.nodes[&2].label.as_ref().unwrap().layout.height())
+    let max = f64::from(painter.nodes[&2].label.as_ref().unwrap().layout().height())
         - content_rect(&painter.nodes[&2], 1.).height();
     assert!(max > 20.);
     assert!(painter.scroll_at(10., 10., 20.));

@@ -1,6 +1,6 @@
 use kurbo::{Affine, Point, Rect, Vec2};
 
-use super::{Kind, Node, NodeId, PaintedNode, Painter, Resolved, TextWrap, ValueForText};
+use super::{Kind, NodeId, PaintedNode, Painter, Resolved, TextWrap};
 use crate::app::paint::{Shaper, text};
 
 pub(in crate::app::paint) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
@@ -112,6 +112,12 @@ impl Painter {
             }
         }
         self.position_overlays(scale);
+        for id in &self.visible {
+            self.nodes
+                .get_mut(id)
+                .unwrap()
+                .fit_label(&mut self.shaper, scale);
+        }
         self.assets.start_pending();
     }
 
@@ -214,24 +220,23 @@ impl Painter {
 }
 
 impl PaintedNode {
-    pub(super) fn fit_label(&mut self, node: &Node, shaper: &mut Shaper, scale: f64) {
+    pub(in crate::app::paint) fn eager_fit(&self) -> bool {
+        self.interactive || self.selectable || self.kind == Some(Kind::Input)
+    }
+
+    pub(in crate::app::paint) fn fit_label(&mut self, shaper: &mut Shaper, scale: f64) {
         let Some(label) = &mut self.label else { return };
-        let _fit = shaper.profile.enter(crate::app::Stage::TextFit);
         let content = content_rect_parts(self.rect, &self.style, scale);
         if !label.needs_fit(content, self.wrap) {
             return;
         }
-        let actual_asset = self
-            .asset
-            .as_ref()
-            .is_some_and(|slot| slot.ready().is_some());
-        let value = ValueForText::new(node, actual_asset).map_or("", |v| v.value);
+        let _fit = shaper.profile.enter(crate::app::Stage::TextFit);
         // Editable text keeps all its indices even when visually clipped.
         let mut style = self.style.text;
-        if node.kind == Kind::Input && style.wrap == TextWrap::Truncate {
+        if self.kind == Some(Kind::Input) && style.wrap == TextWrap::Truncate {
             style.wrap = TextWrap::NoWrap;
         }
-        label.fit(shaper, value, style, scale as f32, content, self.wrap);
+        label.fit(shaper, style, scale as f32, content, self.wrap);
         label.offset = text::frame(
             label.visible(),
             content,

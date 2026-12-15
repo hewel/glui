@@ -138,7 +138,7 @@ impl Painter {
         }
         self.layers = layers;
         if let Some(ghost) = self.drag_ghost
-            && let Some(source) = self.nodes.get(&ghost.source)
+            && self.nodes.contains_key(&ghost.source)
         {
             let origin = (ghost.position - ghost.origin * scale).round();
             target.push_layer(
@@ -152,7 +152,7 @@ impl Painter {
             );
             self.paint_preview(
                 scene,
-                source,
+                ghost.source,
                 target,
                 scale,
                 Affine::translate(origin.to_vec2()),
@@ -165,13 +165,16 @@ impl Painter {
     // Culled rows have no current world transform. Walk local geometry instead,
     // starting a fresh clip chain at the source and excluding detached popups.
     fn paint_preview(
-        &self,
+        &mut self,
         scene: &Scene,
-        item: &PaintedNode,
+        id: NodeId,
         target: &mut impl PaintScene,
         scale: f64,
         transform: Affine,
     ) {
+        let item = self.nodes.get_mut(&id).unwrap();
+        item.fit_label(&mut self.shaper, scale);
+        let item = &self.nodes[&id];
         let node = &scene.nodes[item.index];
         if let Some(opacity) = item.style.opacity {
             target.push_layer(
@@ -192,8 +195,11 @@ impl Painter {
         }
         let base = transform * Affine::translate(-item.scroll);
         let mut index = item.index + 1;
-        while index < item.subtree_end {
-            let child = &self.nodes[&self.order[index]];
+        let end = item.subtree_end;
+        while index < end {
+            let child_id = self.order[index];
+            let child = &self.nodes[&child_id];
+            let next = child.subtree_end;
             if child.anchor_attr.is_none()
                 && Some(index) != self.modal
                 && positive(
@@ -203,13 +209,13 @@ impl Painter {
             {
                 self.paint_preview(
                     scene,
-                    child,
+                    child_id,
                     target,
                     scale,
                     base * child.local_transform(scale),
                 );
             }
-            index = child.subtree_end;
+            index = next;
         }
         self.finish_layer(node.id, target, scale, transform, clipped);
     }

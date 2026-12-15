@@ -513,10 +513,12 @@ impl Painter {
         let Some(id) = self.interaction.focused else {
             return;
         };
-        let Some(node) = scene.node(id).filter(|node| node.kind == Kind::Input) else {
-            return;
-        };
+        let Some(node) = scene.node(id) else { return };
         let item = self.nodes.get_mut(&id).unwrap();
+        if node.kind != Kind::Input {
+            item.fit_label(&mut self.shaper, scale);
+            return;
+        }
         let content = content_rect(item, scale);
         let Some(label) = &mut item.label else {
             return;
@@ -529,14 +531,14 @@ impl Painter {
             .filter(|sel| sel.0 == id)
             .map_or((node.text.len(), node.text.len()), |(_, a, c)| (a, c));
         let caret_rect = caret_rect(
-            &label.layout,
+            label.layout(),
             label.to_shaped(caret),
             scale,
             size,
             label.placeholder,
         );
         label.offset = frame(
-            &label.layout,
+            label.layout(),
             content,
             style,
             item.wrap,
