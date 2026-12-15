@@ -239,7 +239,9 @@ impl PaintedNode {
     }
 
     pub(in crate::app::paint) fn fit_label(&mut self, shaper: &mut Shaper, scale: f64) {
-        let Some(label) = &mut self.label else { return };
+        let Some(label) = self.label.realize() else {
+            return;
+        };
         let content = content_rect_parts(self.rect, &self.style, scale);
         if !label.needs_fit(content, self.wrap) {
             return;

@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use super::Slot;
+use super::{Label, Slot};
 use glui_bytecode::{Kind, StyleRule};
 use kurbo::{Rect, Vec2};
 use taffy::prelude::{AvailableSpace, Size, Style as FlexStyle};
@@ -721,7 +721,7 @@ impl Painter {
         item.kind = Some(node.kind);
         // Empty text and inputs still have line metrics. Images can switch
         // between a measured asset and a fallback label as loading completes.
-        let measurable = item.label.is_some()
+        let measurable = !item.label.is_none()
             || matches!(node.kind, Kind::Text | Kind::Button | Kind::Input)
             || item.asset.is_some()
             || asset_changed;
@@ -730,13 +730,18 @@ impl Painter {
                 || asset_changed
                 || pass.scroll_scale.is_some()
                 || kind_changed
+                || (node.attrs.a11y_private && matches!(item.label, Label::Compact(_)))
                 || (style_changed && item.style.text != style.text));
+        let compact = !item.interactive && !node.attrs.selectable && node.attrs.spans.is_empty();
+        if !metrics_changed && !compact {
+            item.label.realize();
+        }
         let mut brushes_changed = false;
         let mut span_metrics_changed = false;
         if measurable
             && !metrics_changed
             && (dirty || style_changed)
-            && let Some(label) = &mut item.label
+            && let Label::Realized(label) = &mut item.label
         {
             let _build = self.shaper.profile.enter(Stage::TextBuild);
             (span_metrics_changed, brushes_changed) =
@@ -760,8 +765,8 @@ impl Painter {
                 && !asset_changed
                 && !kind_changed
             {
-                item.label.as_mut().map(|label| {
-                    label.measure(
+                (!item.label.is_none()).then(|| {
+                    item.label.measure(
                         None,
                         AvailableSpace::MaxContent,
                         false,
@@ -775,17 +780,13 @@ impl Painter {
             };
             item.wrap = wrap;
             item.multiline = node.attrs.mode == "multiline";
-            let had_intrinsic = item.label.is_some() || item.asset.is_some() || asset_changed;
+            let had_intrinsic = !item.label.is_none() || item.asset.is_some() || asset_changed;
             let is_asset = item
                 .asset
                 .as_ref()
                 .is_some_and(|slot| slot.ready().is_some());
             if let Some(value) = ValueForText::new(node, is_asset) {
-                let label = item.label.get_or_insert_with(Box::default);
-                if metrics_changed {
-                    label.set_spans(&node.attrs.spans, style, value.value);
-                }
-                label.rebuild(
+                item.label.rebuild(
                     &mut self.shaper,
                     value,
                     style,
@@ -797,17 +798,20 @@ impl Painter {
                     } else {
                         LabelSource::Cacheable
                     },
+                    metrics_changed.then_some(node.attrs.spans.as_str()),
+                    compact && !positive(item.clip),
                 );
             } else {
-                item.label = None;
+                item.label = Label::None;
             }
             // Refit new brushes at the existing content rect below. Even for
             // wrapping labels, all cached Taffy measurements are still valid.
             if brush_only {
                 self.editor_dirty |= node.kind == Kind::Input;
-            } else if let (Some(old), Some(label)) = (old_size, &mut item.label)
+            } else if let Some(old) = old_size
+                && !item.label.is_none()
                 && old
-                    == label.measure(
+                    == item.label.measure(
                         None,
                         AvailableSpace::MaxContent,
                         false,
@@ -817,7 +821,7 @@ impl Painter {
                     )
             {
                 self.editor_dirty = true;
-            } else if had_intrinsic || item.label.is_some() {
+            } else if had_intrinsic || !item.label.is_none() {
                 intrinsic_changed = true;
             }
         }

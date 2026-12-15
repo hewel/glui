@@ -313,7 +313,7 @@ impl Painter {
                 }
                 target.pop_layer();
             }
-            if let Some(label) = &item.label {
+            if let Some(label) = item.label.realized() {
                 let focused = self.interaction.focused == Some(node.id);
                 let preedit = self.preedit.as_ref().filter(|p| focused && p.id == node.id);
                 let (layout, offset) =

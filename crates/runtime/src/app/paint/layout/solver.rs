@@ -111,9 +111,9 @@ impl SolverView<'_> {
             item.flex.as_ref(),
             |_, _| 0.0,
             |known, available| {
-                if let Some(label) = &mut item.label {
+                if !item.label.is_none() {
                     let _measure = profile.enter(Stage::TextMeasure);
-                    return label.measure(
+                    return item.label.measure(
                         known.width,
                         available.width,
                         item.wrap,

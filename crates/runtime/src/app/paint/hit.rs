@@ -34,7 +34,7 @@ impl Painter {
             let item = self.nodes.get_mut(&id).unwrap();
             if item.kind == Some(Kind::Input) && item.multiline && delta.y != 0.0 {
                 let content = content_rect(item, self.viewport.unwrap().1);
-                if let Some(label) = &mut item.label {
+                if let Some(label) = item.label.realize() {
                     let consumed = label.scroll_by(content, delta.y);
                     moved |= consumed != 0.0;
                     delta.y -= consumed;
@@ -166,7 +166,7 @@ impl Painter {
 
     pub(in crate::app) fn caret_rect(&self, id: NodeId) -> Option<Rect> {
         let item = self.nodes.get(&id)?;
-        let label = item.label.as_ref()?;
+        let label = item.label.realized()?;
         let rect = self
             .preedit
             .as_ref()
@@ -195,7 +195,7 @@ impl Painter {
             .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
         Some(
             item.label
-                .as_ref()?
+                .realized()?
                 .at_point(self.world_transform(item).inverse() * Point::new(x, y)),
         )
     }
@@ -210,7 +210,7 @@ impl Painter {
             .nodes
             .get(&id)
             .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
-        Some(item.label.as_ref()?.move_lines(byte, lines))
+        Some(item.label.realized()?.move_lines(byte, lines))
     }
 
     pub(in crate::app) fn horizontal_text_position(
@@ -227,7 +227,7 @@ impl Painter {
             .get(&id)
             .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
         item.label
-            .as_ref()?
+            .realized()?
             .move_horizontal(anchor, caret, direction, word, extend)
     }
 

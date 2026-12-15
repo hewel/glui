@@ -134,13 +134,14 @@ fn m0_type_sizes() {
         (
             "PaintedNode",
             size_of::<PaintedNode>(),
-            608 + size_of::<layout::SolverState>(),
+            616 + size_of::<layout::SolverState>(),
         ),
         (
             "SolverState",
             size_of::<layout::SolverState>(),
             216 + size_of::<taffy::Cache>(),
         ),
+        ("Label", size_of::<Label>(), 16),
         ("TextBlock", size_of::<TextBlock>(), 328),
         ("TextLayout", text::TEXT_LAYOUT_BYTES, 16),
         ("Resolved", size_of::<Resolved>(), 584),
@@ -516,7 +517,7 @@ fn style_write_covers_intrinsic_invalidation_and_label_transitions() {
         let c = profile.take();
         assert_eq!((c.styles_written, c.explicit_dirty_marks), (writes, marks));
     }
-    assert!(painter.nodes[&2].label.as_ref().unwrap().placeholder);
+    assert!(painter.nodes[&2].label.realized().unwrap().placeholder);
 }
 
 #[test]
@@ -666,7 +667,7 @@ fn bulk_teardown_preserves_surviving_content_focus_and_scroll() {
     painter.prepare(&scene, size, 1.);
     assert!(painter.access_scroll_by(2, Vec2::new(0., 12.)));
     let scroll = painter.nodes[&2].scroll;
-    let label = |p: &Painter| std::ptr::from_ref(p.nodes[&4].label.as_deref().unwrap());
+    let label = |p: &Painter| std::ptr::from_ref(p.nodes[&4].label.realized().unwrap());
     let before = label(&painter);
     let rect = painter.rect(4);
     let style = painter.nodes[&4].style.clone();
@@ -849,7 +850,7 @@ fn inherited_ink_and_wrapping_span_brush_changes_repaint_without_layout() {
             painter.mark_changed(1, false);
             let rendered = pixels(&mut painter, &scene);
             assert_eq!(painter.layout_runs, 1);
-            assert!(painter.nodes[&2].label.as_ref().unwrap().visible().len() > 1);
+            assert!(painter.nodes[&2].label.realized().unwrap().visible().len() > 1);
             assert!(rendered.chunks_exact(4).any(|p| p[..3] == rgb));
             assert!(rendered == pixels(&mut Painter::default(), &scene));
         }
@@ -1212,7 +1213,7 @@ fn main_axis_start_does_not_collapse_stretched_cards_or_clip_natural_text() {
     scene.nodes[0].style = glui_bytecode::Style::default().into();
     painter.invalidate(1);
     painter.prepare(&scene, (800, 400), 1.0);
-    let text = painter.nodes[&5].label.as_ref().unwrap().visible();
+    let text = painter.nodes[&5].label.realized().unwrap().visible();
     assert_eq!(text.len(), 1);
     assert!(f64::from(text.height().floor()) <= painter.rect(5).unwrap().height());
 }
@@ -1338,6 +1339,140 @@ fn scroll_captions() -> Scene {
 }
 
 #[test]
+fn scrolling_plain_rows_realizes_only_revealed_labels_without_shaping() {
+    let mut scene = Scene::default();
+    scene.nodes.push(node(
+        1,
+        Kind::Column,
+        None,
+        &[("start", 0), ("overflow", 2)],
+    ));
+    for i in 0..1000 {
+        let parent = scene.nodes.len();
+        scene.nodes.push(node(
+            2 + i * 2,
+            Kind::Row,
+            Some(0),
+            &[("height", 52), ("start", 0)],
+        ));
+        let mut caption = node(3 + i * 2, Kind::Text, Some(parent), &[("text_wrap", 1)]);
+        caption.text = if i % 2 == 0 { "Paid" } else { "Order\nshipped" }.into();
+        scene.nodes.push(caption);
+    }
+    scene.reindex();
+    let mut lazy = Painter::default();
+    let profile = crate::app::FrameProfile::enabled();
+    lazy.set_profile(profile.clone());
+    let first = pixels(&mut lazy, &scene);
+    let mut visible = 0;
+    for (_, item) in lazy.nodes.iter() {
+        if item.kind == Some(Kind::Text) {
+            if positive(item.clip) {
+                visible += 1;
+                assert!(matches!(item.label, Label::Realized(_)));
+            } else {
+                assert!(matches!(item.label, Label::Compact(_)));
+            }
+        }
+    }
+    assert!((1..=5).contains(&visible));
+    profile.take();
+    assert!(lazy.scroll_at(10., 10., 520.));
+    let revealed = pixels(&mut lazy, &scene);
+    let counts = profile.take();
+    assert!(counts.text_fitted > 0);
+    assert_eq!(counts.text_shaped, 0);
+
+    // Selectability forces eager fitting without changing glyphs or constraints.
+    for caption in scene.nodes.iter_mut().skip(2).step_by(2) {
+        caption.attrs.selectable = true;
+    }
+    let mut eager = Painter::default();
+    assert!(first == pixels(&mut eager, &scene));
+    assert!(eager.scroll_at(10., 10., 520.));
+    assert!(revealed == pixels(&mut eager, &scene));
+    for (&id, item) in lazy.nodes.iter() {
+        assert_eq!(item.rect, eager.nodes[&id].rect);
+        assert_eq!(item.label.widths(), eager.nodes[&id].label.widths());
+    }
+}
+
+#[test]
+fn compact_and_eager_wrapping_and_ellipsis_render_identically() {
+    for wrap in [1, 2] {
+        let mut scene = scroll_captions();
+        let mut caption = node(
+            5,
+            Kind::Text,
+            Some(3),
+            &[("width", 74), ("text_wrap", wrap)],
+        );
+        caption.text = "first line\none two three four".into();
+        scene.nodes[4] = caption;
+        let mut lazy = Painter::default();
+        lazy.prepare(&scene, (160, 160), 1.);
+        lazy.assert_fresh(&scene, (160, 160), 1.);
+        if wrap == 2 {
+            assert!(matches!(lazy.nodes[&5].label, Label::Compact(_)));
+        }
+        assert!(lazy.scroll_at(10., 10., 160.));
+        let revealed = pixels(&mut lazy, &scene);
+        scene.nodes[4].attrs.selectable = true;
+        let mut eager = Painter::default();
+        eager.prepare(&scene, (160, 160), 1.);
+        assert!(eager.scroll_at(10., 10., 160.));
+        assert!(revealed == pixels(&mut eager, &scene));
+        let lines = |p: &Painter| p.nodes[&5].label.realized().unwrap().visible().len();
+        assert_eq!(lines(&lazy), lines(&eager));
+        if wrap == 1 {
+            assert!(lines(&lazy) > 2);
+        } else {
+            assert_eq!(lines(&lazy), 1);
+        }
+    }
+}
+
+#[test]
+fn offscreen_label_rechecks_eligibility_without_metric_changes() {
+    for change in ["selectable", "click", "spans", "input", "private"] {
+        let mut scene = scroll_captions();
+        let mut painter = Painter::default();
+        let profile = crate::app::FrameProfile::enabled();
+        painter.set_profile(profile.clone());
+        painter.prepare(&scene, (160, 160), 1.);
+        let caption = &mut scene.nodes[4];
+        caption.text = "changed".into();
+        painter.mark_changed(5, true);
+        painter.prepare(&scene, (160, 160), 1.);
+        assert!(matches!(painter.nodes[&5].label, Label::Compact(_)));
+        profile.take();
+        let caption = &mut scene.nodes[4];
+        match change {
+            "selectable" => caption.attrs.selectable = true,
+            "click" => caption.click = Some(Value::Int(0)),
+            "spans" => caption.attrs.extra_mut().spans = "v1;7,b".into(),
+            "input" => caption.kind = Kind::Input,
+            _ => caption.attrs.extra_mut().a11y_private = true,
+        }
+        painter.mark_changed(5, false);
+        painter.prepare(&scene, (160, 160), 1.);
+        assert!(
+            matches!(painter.nodes[&5].label, Label::Realized(_)),
+            "{change}"
+        );
+        if matches!(change, "selectable" | "click") {
+            assert_eq!(profile.take().text_shaped, 0);
+        }
+        if change == "selectable" {
+            painter.set_selection(5, 0, 7);
+            assert!(painter.access_selection(5).is_some());
+            assert!(painter.text_position(5, 0., 160.).is_some());
+        }
+        painter.assert_fresh(&scene, (160, 160), 1.);
+    }
+}
+
+#[test]
 fn scroll_fits_only_revealed_captions_and_preserves_truncated_pixels() {
     let scene = scroll_captions();
     let mut painter = Painter::default();
@@ -1349,6 +1484,10 @@ fn scroll_fits_only_revealed_captions_and_preserves_truncated_pixels() {
         (c.text_fitted, c.text_ellipsized)
     };
     assert_eq!(counts(), (1, 1));
+    assert!(matches!(painter.nodes[&5].label, Label::Compact(_)));
+    for id in [7, 9] {
+        assert!(matches!(painter.nodes[&id].label, Label::Realized(_)));
+    }
     painter.mark_changed(5, true);
     painter.prepare(&scene, (160, 160), 1.);
     assert_eq!(counts(), (0, 0));
@@ -1372,6 +1511,7 @@ fn preview_fits_a_culled_descendant_before_painting() {
     painter.set_profile(profile.clone());
     let plain = pixels(&mut painter, &scene);
     assert!(painter.visible_rect(5).is_none());
+    assert!(matches!(painter.nodes[&5].label, Label::Compact(_)));
     profile.take();
     painter.drag_ghost = Some(DragGhost {
         source: 4,
@@ -1380,6 +1520,7 @@ fn preview_fits_a_culled_descendant_before_painting() {
     });
     let preview = pixels(&mut painter, &scene);
     assert_eq!(profile.take().text_ellipsized, 1);
+    assert!(matches!(painter.nodes[&5].label, Label::Realized(_)));
     assert!(preview != plain);
     painter.drag_ghost.as_mut().unwrap().source = 2;
     assert!(preview == pixels(&mut painter, &scene));
@@ -1402,7 +1543,7 @@ fn revealing_focused_input_preserves_caret_scroll() {
     painter.prepare(&scene, (160, 160), 1.);
     assert!(painter.visible_rect(5).is_none());
     let state = |p: &Painter| {
-        let label = p.nodes[&5].label.as_ref().unwrap();
+        let label = p.nodes[&5].label.realized().unwrap();
         (label.offset, label.caret.unwrap())
     };
     let before = state(&painter);
@@ -1558,13 +1699,9 @@ impl Painter {
                     glyphs,
                 )
             };
-            let widths = |label: &TextBlock| (label.min, label.max);
-            assert_eq!(
-                a.label.as_deref().map(widths),
-                b.label.as_deref().map(widths)
-            );
+            assert_eq!(a.label.widths(), b.label.widths());
             if positive(a.clip) || a.eager_fit() || painter.interaction.focused == Some(id) {
-                assert_eq!(a.label.as_deref().map(text), b.label.as_deref().map(text));
+                assert_eq!(a.label.realized().map(text), b.label.realized().map(text));
             }
             assert_eq!(a.blocked, b.blocked);
             assert_eq!(a.interactive, b.interactive);
@@ -1648,8 +1785,8 @@ fn width_resize_refits_text_and_preserves_fixed_fragments() {
         None,
         None,
     );
-    let lines = |p: &Painter| p.nodes[&3].label.as_ref().unwrap().visible().len();
-    let width = |p: &Painter| p.nodes[&4].label.as_ref().unwrap().visible().full_width();
+    let lines = |p: &Painter| p.nodes[&3].label.realized().unwrap().visible().len();
+    let width = |p: &Painter| p.nodes[&4].label.realized().unwrap().visible().full_width();
     let original = (lines(&painter), width(&painter));
     assert!(painter.nodes[&2].fragment.borrow().is_some());
     check_resize(&mut painter, &scene, (160, 500), 1., 0);
@@ -2050,10 +2187,16 @@ fn textarea_scroll_survives_focus_and_bubbles_remaining_delta() {
     painter.set_selection(2, 0, 0);
     let prepare = |p: &mut Painter, scene: &Scene| p.prepare(scene, (110, 60), 1.);
     prepare(&mut painter, &scene);
-    let y = |p: &Painter| p.nodes[&2].label.as_ref().unwrap().offset.y;
+    let y = |p: &Painter| p.nodes[&2].label.realized().unwrap().offset.y;
     let top = y(&painter);
-    let max = f64::from(painter.nodes[&2].label.as_ref().unwrap().layout().height())
-        - content_rect(&painter.nodes[&2], 1.).height();
+    let max = f64::from(
+        painter.nodes[&2]
+            .label
+            .realized()
+            .unwrap()
+            .layout()
+            .height(),
+    ) - content_rect(&painter.nodes[&2], 1.).height();
     assert!(max > 20.);
     assert!(painter.scroll_at(10., 10., 20.));
     for focus in [None, Some(2)] {

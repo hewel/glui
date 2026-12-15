@@ -30,7 +30,15 @@ pub(super) use hit::ScrollbarHit;
 use layout::{content_rect, content_rect_parts, positive};
 use store::{PaintedNodes, Slot};
 pub(super) use text::validate_spans;
-use text::{Shaper, TextBlock, caret_rect, frame};
+use text::{CachedLabel, Shaper, TextBlock, caret_rect, frame};
+
+#[derive(Default)]
+pub(super) enum Label {
+    #[default]
+    None,
+    Compact(Rc<CachedLabel>),
+    Realized(Box<TextBlock>),
+}
 
 const AA: AntiAliasing = AntiAliasing::Enabled;
 
@@ -76,7 +84,7 @@ struct PaintedNode {
     blocked: bool,
     interactive: bool,
     selectable: bool,
-    label: Option<Box<TextBlock>>,
+    label: Label,
     wrap: bool,
     multiline: bool,
     asset: Option<Rc<AssetSlot>>,
@@ -133,7 +141,7 @@ impl PaintedNode {
             blocked: false,
             interactive: false,
             selectable: false,
-            label: None,
+            label: Label::None,
             wrap: false,
             multiline: false,
             asset: None,
@@ -386,7 +394,7 @@ impl Painter {
                 .interaction
                 .focused
                 .and_then(|id| self.nodes.get_mut(&id))
-                && let Some(label) = &mut item.label
+                && let Label::Realized(label) = &mut item.label
             {
                 let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
                 let content = content_rect_parts(item.rect, &item.style, scale);
@@ -556,7 +564,7 @@ impl Painter {
             return;
         }
         let content = content_rect(item, scale);
-        let Some(label) = &mut item.label else {
+        let Label::Realized(label) = &mut item.label else {
             return;
         };
         let size = item.style.text.size;
