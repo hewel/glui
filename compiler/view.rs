@@ -315,24 +315,59 @@ fn total_constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) ->
     }
 }
 
-fn primitive(expr: &Expr) -> bool {
-    matches!(
-        call(expr),
-        Some((
-            "glui",
+fn total_function(module: &str, name: &str) -> bool {
+    match module {
+        "gleam/int" | "gleam/float" => name == "to_string",
+        // These SDK wrappers construct data; attribute/style validation happens
+        // during materialization, not while evaluating the Gleam expression.
+        "glui" => matches!(
+            name,
             "text"
-                | "Text"
                 | "button"
-                | "Button"
                 | "column"
-                | "Column"
                 | "row"
-                | "Row"
                 | "input"
-                | "Input",
-            _
-        ))
-    )
+                | "style"
+                | "attr"
+                | "id"
+                | "on_click"
+                | "listen"
+                | "role"
+                | "label"
+                | "mode"
+                | "scope"
+                | "a11y_live"
+                | "tab_index"
+                | "selectable"
+                | "a11y_atomic"
+                | "disabled"
+                | "checked"
+                | "selected"
+                | "invalid"
+                | "focus"
+                | "modal"
+                | "prevent_close"
+        ),
+        _ => false,
+    }
+}
+
+fn total_pattern(pattern: &TypedPattern) -> bool {
+    match pattern {
+        Pattern::Variable { .. }
+        | Pattern::Discard { .. }
+        | Pattern::String { .. }
+        | Pattern::Float { .. } => true,
+        Pattern::Int { int_value, .. } => int_value.to_i64().is_some(),
+        Pattern::Assign { pattern, .. } => total_pattern(pattern),
+        Pattern::Constructor { arguments, .. } => arguments.iter().all(|a| total_pattern(&a.value)),
+        Pattern::Tuple { elements, .. } => elements.iter().all(total_pattern),
+        Pattern::List { elements, tail, .. } => {
+            elements.iter().all(total_pattern)
+                && tail.as_deref().is_none_or(|t| total_pattern(&t.pattern))
+        }
+        _ => false,
+    }
 }
 
 /// Partial evaluation is an optimization, not a grammar for application code.
@@ -407,7 +442,7 @@ enum Part {
         input: Option<TaskId>,
         modifiers: Vec<Modifier>,
     },
-    Fragment(TaskId),
+    Fragment(TaskId, FragmentShape),
 }
 
 fn call(expr: &Expr) -> Option<(&str, &str, &[CallArg<Expr>])> {
@@ -439,17 +474,6 @@ pub(super) fn callee(fun: &Expr) -> Option<(&str, &str)> {
     }
 }
 
-fn list(expr: &Expr) -> Option<&[Expr]> {
-    match expr {
-        Expr::List {
-            elements,
-            tail: None,
-            ..
-        } => Some(elements),
-        _ => None,
-    }
-}
-
 #[derive(Default)]
 struct Layers<'a> {
     modifiers: Vec<Layer<'a>>,
@@ -474,7 +498,7 @@ impl<'a> Layers<'a> {
         scope: usize,
         name: &str,
         args: &'a [CallArg<Expr>],
-    ) -> Option<()> {
+    ) -> Result<(), &'static str> {
         let text = |arg: &CallArg<Expr>| frame.evaluate(&arg.value)?.text();
         let flag = |arg: &CallArg<Expr>| match frame.evaluate(&arg.value)? {
             Static::Bool(value) => Some(value),
@@ -484,20 +508,20 @@ impl<'a> Layers<'a> {
         // every inner write, but no other dynamic key may change identity.
         let fixed = |key: String, value: &'a CallArg<Expr>, output| {
             if let Some(value) = text(value) {
-                Some(Layer::Attribute(key, value))
+                Ok(Layer::Attribute(key, value))
             } else if key != "id" || self.static_id {
-                Some(Layer::Fixed(scope, key, &value.value, output))
+                Ok(Layer::Fixed(scope, key, &value.value, output))
             } else {
-                None
+                Err("dynamic_id")
             }
         };
         let attribute = |key: &'a CallArg<Expr>, value: &'a CallArg<Expr>| {
             if let Some(key) = text(key) {
                 fixed(key, value, Output::Value)
             } else if self.static_id || frame.non_id(&key.value) {
-                Some(Layer::Dynamic(scope, &key.value, &value.value))
+                Ok(Layer::Dynamic(scope, &key.value, &value.value))
             } else {
-                None
+                Err("dynamic_id")
             }
         };
         let layer = match (name, args) {
@@ -520,8 +544,8 @@ impl<'a> Layers<'a> {
                 if let Some(("glui", "Attribute", [key, value])) = call(&attr.value) {
                     attribute(key, value)?
                 } else {
-                    let Static::Attribute(key, value) = frame.evaluate(&attr.value)? else {
-                        return None;
+                    let Some(Static::Attribute(key, value)) = frame.evaluate(&attr.value) else {
+                        return Err("modifier_unsupported");
                     };
                     Layer::Attribute(key.to_string(), value.to_string())
                 }
@@ -532,7 +556,11 @@ impl<'a> Layers<'a> {
             }
             ("tab_index", [value]) => Layer::Attribute(
                 name.to_owned(),
-                frame.evaluate(&value.value)?.int()?.to_string(),
+                frame
+                    .evaluate(&value.value)
+                    .and_then(|v| v.int())
+                    .ok_or("modifier_unsupported")?
+                    .to_string(),
             ),
             (
                 "selectable" | "a11y_atomic" | "disabled" | "checked" | "selected" | "invalid"
@@ -542,11 +570,11 @@ impl<'a> Layers<'a> {
                 Some(flag) => Layer::Attribute(name.to_owned(), flag.to_string()),
                 None => Layer::Fixed(scope, name.to_owned(), &value.value, Output::Flag),
             },
-            _ => return None,
+            _ => return Err("modifier_unsupported"),
         };
         self.static_id |= matches!(&layer, Layer::Attribute(key, _) if key == "id");
         self.modifiers.push(layer);
-        Some(())
+        Ok(())
     }
 }
 
@@ -587,6 +615,7 @@ impl<'m, 'a> View<'m, 'a> {
         view.sites.clear();
         view.push_fragment(
             None,
+            FragmentShape::Node,
             ScopedSlot {
                 module,
                 expr: root,
@@ -665,9 +694,8 @@ impl<'m, 'a> View<'m, 'a> {
             });
             if value_or_list(expr, "glui", "Node") {
                 if !total {
-                    if references != 1 {
-                        return false;
-                    }
+                    // Multiple references in one task (e.g. alternative case arms)
+                    // still evaluate this let once. Check actual consumers afterwards.
                     self.deferred.push((self.tasks.len(), binding));
                 } else if references == 1
                     && let Pattern::Variable { location, .. } = pattern
@@ -809,11 +837,12 @@ impl<'m, 'a> View<'m, 'a> {
     fn push_fragment(
         &mut self,
         parent: Option<usize>,
+        shape: FragmentShape,
         slot: ScopedSlot<'a>,
         fallback: Fallback<'a>,
     ) {
         let id = self.schedule(self.sites.len(), slot, TaskKind::Fragment(fallback));
-        self.sites.push((parent, Part::Fragment(id)));
+        self.sites.push((parent, Part::Fragment(id, shape)));
     }
 
     fn fragment(
@@ -825,7 +854,12 @@ impl<'m, 'a> View<'m, 'a> {
         trigger: &'a Expr,
     ) {
         let slot = self.slot(scope, expr);
-        self.push_fragment(parent, slot, Fallback { reason, trigger });
+        self.push_fragment(
+            parent,
+            FragmentShape::Node,
+            slot,
+            Fallback { reason, trigger },
+        );
     }
 
     fn visit(
@@ -877,6 +911,20 @@ impl<'m, 'a> View<'m, 'a> {
         Some((frame.caller, p.value))
     }
 
+    // A list passed through a layout wrapper is a structural use, including
+    // when it supplies only the spread. A partial pipeline has no standalone
+    // expression we could compile as a children slot.
+    fn child_list(&mut self, mut scope: usize, mut expr: &'a Expr) -> Option<(usize, &'a Expr)> {
+        while let Some((caller, node)) = self.argument(scope, expr) {
+            if node.steps.is_some() {
+                return None;
+            }
+            scope = caller;
+            expr = node.expr;
+        }
+        Some((scope, expr))
+    }
+
     fn expand(
         &mut self,
         scope: usize,
@@ -885,25 +933,26 @@ impl<'m, 'a> View<'m, 'a> {
         parent: Option<usize>,
         depth: usize,
         layers: Layers<'a>,
-    ) -> bool {
-        let Some((module, name, args)) = call(step) else {
-            return false;
+    ) -> Result<(), &'static str> {
+        let reason = if pipe.is_some() {
+            "modifier_unsupported"
+        } else {
+            "non_primitive_call"
         };
+        let (module, name, args) = call(step).ok_or(reason)?;
         // A source-level nested call in a structural argument restarts from
         // its caller; cap the physical stack as well as the expansion chain.
         if (module == "glui" && name != "on") || self.fuel <= args.len() || self.scopes.len() > 64 {
-            return false;
+            return Err(reason);
         }
         self.fuel -= 1 + args.len();
         let caller = &self.scopes[scope];
-        let Some(&(source, function)) = caller.functions.get(&(module, name)) else {
-            return false;
-        };
+        let &(source, function) = caller.functions.get(&(module, name)).ok_or(reason)?;
         if !node_type(function.return_type.clone())
             || function.body_start.is_none()
             || args.len() != function.arguments.len()
         {
-            return false;
+            return Err(reason);
         }
         let mut ancestor = scope;
         let mut nesting = 0;
@@ -911,7 +960,7 @@ impl<'m, 'a> View<'m, 'a> {
             let frame = &self.scopes[ancestor];
             if std::ptr::eq(frame.function, function) {
                 self.scopes[ancestor].recursive = true;
-                return false;
+                return Err(reason);
             }
             if ancestor == 0 {
                 break;
@@ -920,11 +969,11 @@ impl<'m, 'a> View<'m, 'a> {
             nesting += 1;
         }
         if nesting >= WRAPPER_DEPTH {
-            return false;
+            return Err(reason);
         }
         let body = function.body.as_slice();
         let Some(TypedStatement::Expression(root)) = body.last() else {
-            return false;
+            return Err(reason);
         };
         let mut frame = Evaluator::frame(
             caller.modules,
@@ -941,7 +990,7 @@ impl<'m, 'a> View<'m, 'a> {
                     name_location: location,
                     ..
                 } => (name.as_str(), *location),
-                _ => return false,
+                _ => return Err(reason),
             };
             let value = if i == 0
                 && let Some(pipe) = pipe
@@ -987,11 +1036,11 @@ impl<'m, 'a> View<'m, 'a> {
                     continue;
                 }
                 if p.structural {
-                    return false;
+                    return Err(reason);
                 }
                 let slot = self.slot(scope, p.value.expr);
                 if !deterministic(&slot, &frame.functions) {
-                    return false;
+                    return Err(reason);
                 }
                 p.input = Some(self.schedule(self.sites.len(), slot, TaskKind::Derived));
                 p.strict = false;
@@ -1002,7 +1051,7 @@ impl<'m, 'a> View<'m, 'a> {
         self.scopes.push(frame);
         let result = if !self.extend(id, body) {
             let _ = self.scopes.pop();
-            return false;
+            return Err(reason);
         } else if self.tasks.len() > start && layers.modifiers.is_empty() {
             // A dynamic final expression need not swallow the wrapper's prefix.
             self.visit(id, root, parent, depth).map(Ok)
@@ -1010,8 +1059,11 @@ impl<'m, 'a> View<'m, 'a> {
             self.element(id, Node::new(root), parent, depth, layers)
         };
         let frame = self.scopes.pop().unwrap();
+        if let Ok(Err(("dynamic_id", _))) = result {
+            return Err("dynamic_id");
+        }
         if !matches!(result, Ok(Ok(()))) || frame.recursive || self.fuel == 0 {
-            return false;
+            return Err(reason);
         }
 
         // Constructing a constructor reference (e.g. an input's Edit callback)
@@ -1043,15 +1095,15 @@ impl<'m, 'a> View<'m, 'a> {
                 && frame.params.get(i).is_some_and(movable)
             {
                 if moved.contains(&i) {
-                    return false;
+                    return Err(reason);
                 }
                 moved.push(i);
             } else if event != expected.next() {
-                return false;
+                return Err(reason);
             }
         }
         if expected.next().is_some() {
-            return false;
+            return Err(reason);
         }
         let mut write = mark;
         for read in mark..self.order.len() {
@@ -1061,7 +1113,7 @@ impl<'m, 'a> View<'m, 'a> {
             }
         }
         self.order.truncate(write);
-        true
+        Ok(())
     }
 
     fn element(
@@ -1135,11 +1187,8 @@ impl<'m, 'a> View<'m, 'a> {
                 && node_type(input.value.type_())
                 && name != "on"
             {
-                if layers
-                    .peel(&self.scopes[scope], scope, name, args)
-                    .is_none()
-                {
-                    return Ok(Err(("modifier_unsupported", step)));
+                if let Err(reason) = layers.peel(&self.scopes[scope], scope, name, args) {
+                    return Ok(Err((reason, step)));
                 }
                 node = pipe.unwrap_or_else(|| Node::new(&input.value));
                 continue;
@@ -1149,36 +1198,36 @@ impl<'m, 'a> View<'m, 'a> {
             if pipe.is_some()
                 || matches!(call(step), Some((module, name, _)) if module != "glui" || name == "on")
             {
-                let reason = if pipe.is_some() {
-                    "modifier_unsupported"
-                } else {
-                    "non_primitive_call"
-                };
-                return Ok(if self.expand(scope, step, pipe, parent, depth, layers) {
-                    Ok(())
-                } else {
-                    Err((reason, step))
-                });
+                return Ok(self
+                    .expand(scope, step, pipe, parent, depth, layers)
+                    .map_err(|reason| (reason, step)));
             }
             break expr;
         };
         let mut submit = None;
         let mut label = None;
         let mut children = &[][..];
+        let mut tail = None;
         let mut child_scope = scope;
         let mut input = None;
         let mut placeholder = String::new();
         let kind = match call(base) {
             Some(("glui", name @ ("row" | "Row" | "column" | "Column"), [arg])) => {
-                let mut value = &arg.value;
-                while let Some((caller, node)) = self.argument(child_scope, value) {
-                    child_scope = caller;
-                    value = node.expr;
-                }
-                let Some(items) = list(value) else {
+                let Some((owner, value)) = self.child_list(scope, &arg.value) else {
                     return Ok(Err(("dynamic_children", &arg.value)));
                 };
-                children = items;
+                child_scope = owner;
+                if let Expr::List {
+                    elements,
+                    tail: rest,
+                    ..
+                } = value
+                {
+                    children = elements;
+                    tail = rest.as_deref();
+                } else {
+                    tail = Some(value);
+                }
                 if matches!(name, "row" | "Row") {
                     Kind::Row
                 } else {
@@ -1261,7 +1310,37 @@ impl<'m, 'a> View<'m, 'a> {
                 owner = caller;
                 child = actual.expr;
             }
+            let site = self.sites.len();
             self.visit(owner, child, Some(index), depth + 1)?;
+            // Named nodes can move between siblings only inside one reconciler.
+            // Roll back this container, not its parent, when an id can migrate.
+            if (children.len() > 1 || tail.is_some())
+                && let Part::Fragment(slot, _) = self.sites[site].1
+                && matches!(
+                    self.tasks[slot].kind,
+                    TaskKind::Fragment(Fallback {
+                        reason: "dynamic_id",
+                        ..
+                    })
+                )
+            {
+                return Ok(Err(("dynamic_child_id", base)));
+            }
+        }
+        if let Some(expr) = tail {
+            let Some((owner, expr)) = self.child_list(child_scope, expr) else {
+                return Ok(Err(("dynamic_children", expr)));
+            };
+            let slot = self.slot(owner, expr);
+            self.push_fragment(
+                Some(index),
+                FragmentShape::Children,
+                slot,
+                Fallback {
+                    reason: "dynamic_children",
+                    trigger: expr,
+                },
+            );
         }
         // Modifiers consume the completed base node, including all its children.
         let mut modifiers = Vec::new();
@@ -1367,10 +1446,7 @@ impl<'m, 'a> View<'m, 'a> {
         };
         for (parent, part) in self.sites {
             let content = match part {
-                Part::Fragment(slot) => Content::Fragment {
-                    slot,
-                    shape: FragmentShape::Node,
-                },
+                Part::Fragment(slot, shape) => Content::Fragment { slot, shape },
                 Part::Element {
                     kind,
                     style,
@@ -1574,20 +1650,50 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             | Expr::TupleIndex { tuple: record, .. } => {
                 self.projectable(record.type_()) && self.total(record)
             }
+            Expr::NegateBool { value, .. } => self.total(value),
+            Expr::BinOp {
+                operator,
+                left,
+                right,
+                ..
+            } => {
+                matches!(
+                    operator,
+                    BinOp::Concatenate
+                        | BinOp::Eq
+                        | BinOp::NotEq
+                        | BinOp::LtInt
+                        | BinOp::LtEqInt
+                        | BinOp::GtInt
+                        | BinOp::GtEqInt
+                        | BinOp::LtFloat
+                        | BinOp::LtEqFloat
+                        | BinOp::GtFloat
+                        | BinOp::GtEqFloat
+                        | BinOp::And
+                        | BinOp::Or
+                ) && self.total(left)
+                    && self.total(right)
+            }
+            Expr::Pipeline {
+                first_value,
+                assignments,
+                finally,
+                ..
+            } => {
+                self.total(&first_value.value)
+                    && assignments.iter().all(|(a, _)| self.total(&a.value))
+                    && self.total(finally)
+            }
             Expr::Case {
                 subjects, clauses, ..
             } => {
-                self.evaluate(expr).is_some()
-                    || (subjects.iter().all(|s| self.total(s))
-                        && clauses.iter().all(|c| {
-                            c.guard.is_none()
-                                && matches!(c.then, Expr::String { .. })
-                                && c.patterns().flatten().all(|p| match p {
-                                    Pattern::Discard { .. } | Pattern::String { .. } => true,
-                                    Pattern::Constructor { arguments, .. } => arguments.is_empty(),
-                                    _ => false,
-                                })
-                        }))
+                subjects.iter().all(|s| self.total(s))
+                    && clauses.iter().all(|c| {
+                        c.guard.is_none()
+                            && c.patterns().flatten().all(total_pattern)
+                            && self.total(&c.then)
+                    })
             }
             Expr::Tuple { elements, .. } => elements.iter().all(|e| self.total(e)),
             Expr::List { elements, tail, .. } => {
@@ -1595,12 +1701,12 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     && tail.as_deref().is_none_or(|e| self.total(e))
             }
             Expr::Call { fun, arguments, .. } => {
-                let Some((module, _)) = callee(fun) else {
+                let Some((module, name)) = callee(fun) else {
                     return false;
                 };
                 arguments.iter().all(|a| self.total(&a.value))
                     && (fun.module_function_name().is_none()
-                        || primitive(expr)
+                        || total_function(module, name)
                         || (matches!(module, "glui/style" | "glui/theme")
                             && self.evaluate(expr).is_some()))
             }

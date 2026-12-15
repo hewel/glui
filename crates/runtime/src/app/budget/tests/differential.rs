@@ -382,6 +382,18 @@ fn compiled_view_strict() -> Result<()> {
 fn compiled_view_children() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut apps = pair("children", &dir)?;
+    let report: Json = serde_json::from_slice(&std::fs::read(
+        fixture("children", "template").join("report.json"),
+    )?)?;
+    assert_eq!(report["summary"]["root_fragment"], false);
+    let ranges = report["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|slot| slot["kind"] == "children")
+        .map(|slot| &slot["reads"])
+        .collect::<Vec<_>>();
+    assert_eq!(ranges, [&serde_json::json!([0]); 4]);
     let anonymous = |app: &App| {
         app.scene
             .nodes
@@ -490,6 +502,7 @@ fn check_workload(mode: &str, messages: &[&str], file: tempfile::NamedTempFile) 
     let trace = std::fs::read_to_string(file.path())?;
     assert_eq!(trace.lines().count(), messages.len());
     println!("{mode}: {}", report["summary"]);
+    assert_eq!(report["summary"]["root_fragment"], mode == "fragment");
     for (i, (message, line)) in messages.iter().zip(trace.lines()).enumerate() {
         let turn: Json = serde_json::from_str(line)?;
         assert_eq!(turn["turn"], i + 1);
@@ -535,6 +548,38 @@ fn check_workload(mode: &str, messages: &[&str], file: tempfile::NamedTempFile) 
                 serde_json::json!([])
             }
         );
+        if mode == "template" {
+            assert!(tracked);
+            let (kinds, targets, counts): (&[&str], &[&str], _) = match *message {
+                "Frame" => (&["children"], &["Fragment"], [1, 0, 0, 0]),
+                "ToggleMenu" => (&["children"], &["Fragment"], [u64::from(i == 1), 0, 0, 0]),
+                "Search" => (&["label"], &["Label"], [0; 4]),
+                "Filter" => (
+                    &["derived", "fragment"],
+                    &["Fragment"],
+                    if i == 2 { [1, 0, 3, 1] } else { [2, 1, 3, 0] },
+                ),
+                "ScrollSameFirst" => (&["derived"], &[], [0; 4]),
+                "ScrollNextFirst" => (
+                    &["derived", "derived", "fragment"],
+                    &["Fragment"],
+                    [2, 1, 1, 1],
+                ),
+                _ => unreachable!(),
+            };
+            assert_eq!(executed, kinds, "{message}");
+            assert_eq!(changed, targets, "{message}");
+            assert_eq!(work, counts, "{message}");
+            assert_eq!(
+                turn["scheduled_derived"].as_array().unwrap().len(),
+                kinds.iter().filter(|&&kind| kind == "derived").count()
+            );
+            assert_eq!(
+                turn["derived_equal_cutoffs"],
+                usize::from(*message == "ScrollSameFirst")
+            );
+            continue;
+        }
         assert_eq!(executed, ["fragment"]);
         if *message == "ScrollSameFirst" {
             assert!(changed.is_empty());

@@ -211,7 +211,7 @@ fn twice(x) { glui.Row([glui.Text(x), glui.Text(x)]) }
 pub fn view(m: Model) {
   let Pair(_, b) as p = pair(m.a)
   let label = first(p) <> b
-  glui.Column([twice(label <> m.b), glui.Text({ let f = fn() { p.second <> label } f() })])
+  glui.Column([twice(first(pair(label <> m.b))), glui.Text({ let f = fn() { p.second <> label } f() })])
 }"#,
     );
     let (functions, result) = lower(&entry, true);
@@ -260,7 +260,7 @@ fn fan_in_limit_falls_back_without_partial_tasks() {
     for n in [256, 257] {
         let mut src = String::from("import glui\npub fn view(m: String) {\n");
         for i in 0..n {
-            src.push_str(&format!("let s{i} = m <> \"!\"\n"));
+            src.push_str(&format!("let s{i} = case m {{ \"\" -> \"!\" _ -> m }}\n"));
         }
         src.push_str("glui.Column([glui.Text(case [");
         for i in 0..n {
@@ -766,11 +766,11 @@ pub fn view(m: Model) {
     glui.Text("b") |> glui.attr(key, "true"),
     glui.Text("c") |> glui.listen(m.event, m.cap, fn(_) { #(1, False) }),
     glui.Text("d") |> glui.on(m.event, fn(_) { 1 }),
-    glui.Text("e") |> glui.id(m.doc_id),
-    glui.Text("f") |> glui.attr(m.arbitrary_key, "x"),
+    glui.Column([glui.Text("e") |> glui.id(m.doc_id)]),
+    glui.Column([glui.Text("f") |> glui.attr(m.arbitrary_key, "x")]),
     glui.Text("g") |> glui.Decorated(glui.Attribute(m.arbitrary_key, m.title))
       |> glui.id(m.doc_id) |> glui.id("stable"),
-    glui.Text("h") |> glui.id("inner") |> glui.attr(case m.busy { True -> "id" False -> "label" }, m.title),
+    glui.Column([glui.Text("h") |> glui.id("inner") |> glui.attr(case m.busy { True -> "id" False -> "label" }, m.title)]),
   ])
 }"#,
         vec![("glui", "glui", ui)],
@@ -823,14 +823,14 @@ pub fn view(m: Model) {
     }
     assert_eq!(result["slots"][6]["reads"], json!([4, 5]));
     assert_eq!(result["slots"][7]["reads"], json!([4]));
-    for site in [5, 6, 8] {
+    for site in [6, 8, 11] {
         assert!(matches!(
             template.sites[site].content,
             Content::Fragment { .. }
         ));
     }
     assert!(matches!(
-        modifiers(7),
+        modifiers(9),
         [
             Modifier::Attr(AttrSource::Dynamic(_)),
             Modifier::Attr(AttrSource::Fixed { .. }),
@@ -1080,6 +1080,57 @@ pub fn view(model: Model) {{
 }
 
 #[test]
+fn child_ranges_keep_fixed_sites_and_group_movable_ids() {
+    use glui_bytecode::{Content, FragmentShape, Kind};
+    let ui = format!("{UI}\npub fn id(n: Node, _: String) {{ n }}");
+    let entry = module(
+        "example",
+        r#"import glui
+pub type Model { Model(nodes: List(glui.Node), name: String) }
+fn editor(name) { glui.Text("editor") |> glui.id(name) }
+fn prefixed(tail) { glui.Row([glui.Text("fixed") |> glui.id("stable"), ..tail]) }
+pub fn view(m: Model) {
+  glui.Column([
+    prefixed(m.nodes),
+    glui.Column(m.nodes),
+    glui.Row([editor(m.name), ..m.nodes]),
+    glui.Row([editor(m.name), editor("other" <> m.name)]),
+  ])
+}"#,
+        vec![("glui", "glui", &ui)],
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let (template, _) = View::analyze(&entry, view, false, &[&entry])
+        .unwrap()
+        .emit(None);
+    let sites = template.sites;
+    assert_eq!(sites.len(), 8);
+    assert!(
+        matches!(&sites[2].content, Content::Element { kind: Kind::Text, text, .. } if text == "fixed")
+    );
+    for (site, parent) in [(3, 1), (5, 4)] {
+        assert_eq!(sites[site].parent, Some(parent));
+        assert!(matches!(
+            sites[site].content,
+            Content::Fragment {
+                shape: FragmentShape::Children,
+                ..
+            }
+        ));
+    }
+    for site in &sites[6..] {
+        assert_eq!(site.parent, Some(0));
+        assert!(matches!(
+            site.content,
+            Content::Fragment {
+                shape: FragmentShape::Node,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn reports_triggers_at_emitted_slots_not_site_indices() {
     let result = report(
         r#"
@@ -1133,7 +1184,7 @@ pub fn view(m: Model) {
     assert_eq!(result["slots"][2]["kind"], "click");
     assert_eq!(
         result["summary"],
-        json!({"sites":13, "static_elements":5, "fragments":8, "slots":12,
+        json!({"sites":15, "static_elements":7, "fragments":8, "slots":12,
         "constant_slots":6, "field_slots":6, "whole_model_slots":0, "root_fragment":false,
         "dynamic_attr_slots":0, "dynamic_style_slots":1, "handler_slots":0, "derived_slots":0})
     );

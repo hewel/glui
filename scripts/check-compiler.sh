@@ -230,7 +230,9 @@ fn factory() -> fn(String) -> Nil { panic as "callback factory" }
 pub fn view(_) -> glui.Node(Nil) { glui.column([$2]) }
 EOF
     pair "$1" "$work/$1.gleam"
-    jq -e '.summary.fragments == 0' "$work/$1-template/report.json" >/dev/null
+    jq -e --argjson ranges "${4:-0}" '.summary.fragments == $ranges and
+        ([.slots[] | select(.kind == "children")] | length) == $ranges' \
+        "$work/$1-template/report.json" >/dev/null
     for mode in template fragment; do
         dir="$work/$1-$mode"
         if "$vm" "$dir/application.glui" --smoke > "$dir/error" 2>&1; then exit 1; fi
@@ -244,6 +246,8 @@ modifier_trap spans 'glui.text("x") |> glui.attr("spans", "v1;2")' 'invalid span
 modifier_trap factory 'glui.button("x") |> glui.on("click", factory())' 'callback factory'
 modifier_trap child_first 'glui.column([glui.text(panic as "child first")]) |> glui.on("click", factory())' 'child first'
 modifier_trap style_order 'glui.column([glui.text(panic as "child first")]) |> glui.style(panic as "style second")' 'child first'
+modifier_trap prefix_first 'glui.row([glui.text(panic as "prefix first"), ..panic as "tail second"]) |> glui.style(panic as "style last")' 'prefix first' 1
+modifier_trap tail_first 'glui.row([glui.text("prefix"), ..panic as "tail first"]) |> glui.style(panic as "style last")' 'tail first' 1
 modifier_trap key_first 'glui.text("x") |> glui.attr(panic as "key first", panic as "value second") |> glui.id("stable")' 'key first'
 modifier_trap event_first 'glui.text("x") |> glui.listen(panic as "event first", panic as "capture second", fn(_) { #(Nil, False) })' 'event first'
 cat > "$work/layout.gleam" <<'EOF'
@@ -287,6 +291,7 @@ smoke_pair "$work/keyed-template/application.glui" "$work/keyed-fragment/applica
 # Wait for publication before editing; never race a compiler with a sleep.
 project "$work/incremental"
 project "$work/clean"
+project "$work/spread"
 (
     cd "$work/incremental"
     cat > src/main.gleam <<'EOF'
@@ -300,12 +305,14 @@ pub fn update(m: helper.Model, swap: Bool) {
   }
 }
 fn outer(m: helper.Model) { helper.format_user(m) }
+fn tail(m: helper.Model) { [glui.text("tail:" <> m.email)] }
 pub fn view(m: helper.Model) {
   glui.column([
     helper.label(m),
     glui.text("outer:" <> outer(m)),
     glui.button("swap") |> glui.on_click(True),
     glui.button("email") |> glui.on_click(False),
+    glui.row([glui.text("a"), glui.text("b")]),
   ])
 }
 EOF
@@ -318,7 +325,7 @@ pub fn format_user(m: Model) {
 }
 pub fn label(m: Model) { glui.text(m.name) }
 EOF
-    touch -t 202001010000 src/helper.gleam
+    touch -t 202001010000 src/helper.gleam src/main.gleam
     mkfifo requests responses
     GLUI_DEV=1 GLUI_ENTRY=main GLUI_REACTIVITY_REPORT="$PWD/report.json" \
         "$compiler" check < requests > responses &
@@ -336,25 +343,38 @@ EOF
     ready
     cp application.glui before.glui
     jq -e '[.slots[] | select(.kind == "label") | .reads] == [[0], [0]]' report.json >/dev/null
-    sed 's/m\.name/m.email/; s/{ glui.text(m.email) }/{ let name = m.email <> ""\n  glui.text(name) }/' src/helper.gleam > edited
+    sed 's/m\.name/m.email/; s/{ glui.text(m.email) }/{ let name = case m.email { "" -> "" other -> other }\n  glui.text(name) }/' src/helper.gleam > edited
     mv edited src/helper.gleam
+    printf '\n' >&3
+    ready
+    jq -e '[.slots[:3][] | [.kind,.reads,.inputs]] ==
+        [["derived",[1],[]], ["label",[],[0]], ["label",[1],[]]]' report.json >/dev/null
+    cp src/*.gleam "$work/clean/src/"
+    compile "$work/clean" template
+    cmp "$work/clean/application.glui" application.glui
+    cmp "$work/clean/report.json" report.json
+    cp application.glui helper.glui
+
+    sed 's/glui.text("b")/..tail(m)/' src/main.gleam > edited
+    mv edited src/main.gleam
     printf '\n' >&3
     exec 3>&-
     ready
     wait "$pid"
-    jq -e '[.slots[:3][] | [.kind,.reads,.inputs]] ==
-        [["derived",[1],[]], ["label",[],[0]], ["label",[1],[]]]' report.json >/dev/null
-    cp src/*.gleam "$work/clean/src/"
+    jq -e '.summary.root_fragment == false and
+        [.slots[] | select(.kind == "children") | .reads] == [[1]]' report.json >/dev/null
+    cp src/*.gleam "$work/spread/src/"
+    compile "$work/spread" template
+    cmp "$work/spread/application.glui" application.glui
+    cmp "$work/spread/report.json" report.json
 )
-compile "$work/clean" template
-cmp "$work/clean/application.glui" "$work/incremental/application.glui"
-cmp "$work/clean/report.json" "$work/incremental/report.json"
+echo 'Incremental child spread and clean compilation agree'
 printf 'see first\nsee outer:first\nclick email\nsee outer:first\nclick swap\nsee outer:unrelated\n' > "$work/before.smoke"
 GLUI_SLOT_TRACE="$work/turns" "$vm" "$work/incremental/before.glui" --smoke "$work/before.smoke"
 jq -se '.[-2].executed_slots == [] and .[-1].executed_slots == [0, 1]' "$work/turns" >/dev/null
 printf 'see second\nabsent first\nclick swap\nsee first\nabsent second\n' > "$work/helper.smoke"
-smoke_pair "$work/clean/application.glui" "$work/incremental/application.glui" "$work/helper.smoke"
-GLUI_SLOT_TRACE="$work/edited-turns" "$vm" "$work/incremental/application.glui" --smoke "$work/helper.smoke"
+smoke_pair "$work/clean/application.glui" "$work/incremental/helper.glui" "$work/helper.smoke"
+GLUI_SLOT_TRACE="$work/edited-turns" "$vm" "$work/incremental/helper.glui" --smoke "$work/helper.smoke"
 jq -se '.[-1].executed_slots == [0, 1, 2]' "$work/edited-turns" >/dev/null
 echo 'Incremental helper edit and clean compilation agree'
 
@@ -377,11 +397,12 @@ cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$wo
 # its config fingerprint so Gleam doesn't re-resolve locked versions via Hex.
 cp "$work/clean/build/packages/glui.config_fingerprint" "$work/examples/build/packages/"
 # Each entry needs its own typed module cache, as in the SDK builds above.
-for entry in counter grid; do
+for entry in counter grid gallery; do
     GLUI_COMPILER="$compiler" GLUI_REACTIVITY_REPORT="$work/$entry.json" \
         scripts/build.sh --check --project "$work/examples" --entry "$entry"
 done
 jq -e '.summary.fragments == 0 and .summary.derived_slots == 0' "$work/counter.json" >/dev/null
+jq -e '.summary.root_fragment == false and any(.slots[]; .kind == "children")' "$work/gallery.json" >/dev/null
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
     and (.slots[0].source | startswith("grid.gleam:262:"))
     and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null

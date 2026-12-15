@@ -1,6 +1,6 @@
 use super::view::{Task, TaskKind, callee};
 use crate::{ast::TypedExpr as Expr, build::Module};
-use glui_bytecode::{Slot, SlotKind, Template};
+use glui_bytecode::{Content, FragmentShape, Slot, SlotKind, Template};
 use serde_json::{Value, json};
 use src_span::SrcSpan;
 
@@ -131,7 +131,16 @@ impl<'a> Report<'a> {
                     handler_slots += 1;
                     ("handler", None)
                 }
-                TaskKind::Fragment(fallback) => ("fragment", Some(fallback)),
+                TaskKind::Fragment(fallback) => {
+                    let kind = match template.sites[site].content {
+                        Content::Fragment {
+                            shape: FragmentShape::Children,
+                            ..
+                        } => "children",
+                        _ => "fragment",
+                    };
+                    (kind, Some(fallback))
+                }
             };
             if let Some(fallback) = fallback {
                 root_fragment |= parent.is_none();
