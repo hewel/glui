@@ -86,13 +86,15 @@ fn optimized_program_preserves_calls_patterns_and_bit_operands() {
     program.slots.push(Slot {
         function: 3,
         reads: None,
+        owner: 0,
         inputs: vec![],
         kind: glui_bytecode::SlotKind::Derived,
     });
     program.slots.push(Slot {
         function: 4,
         reads: Some(vec![]),
-        inputs: vec![0],
+        owner: 0,
+        inputs: vec![glui_bytecode::SlotInput::Derived(0)],
         kind: glui_bytecode::SlotKind::Binding,
     });
     opt::program(&mut program);

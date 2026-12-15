@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     AttrSource, BitKind, BitSegment, BitSize, BitSpec, Builtin, Content, Endian, FragmentShape,
-    Function, HEADER, HandlerSource, Kind, Modifier, Native, Op, Program, Site, Slot, SlotKind,
-    Style, StyleRule, StyleSource, Symbols, Template, Window,
+    Function, HEADER, HandlerSource, Kind, Modifier, Native, Op, Program, Site, Slot, SlotInput,
+    SlotKind, Style, StyleRule, StyleSource, SubTemplate, Symbols, Template, Window,
 };
 
 fn fixture() -> Package {
@@ -24,28 +24,32 @@ fn fixture() -> Package {
             height: 360,
         },
         template: Template {
-            sites: vec![
-                Site {
-                    parent: None,
-                    content: Content::Element {
-                        kind: Kind::Text,
-                        style: 0,
-                        text: "Count".into(),
-                        placeholder: String::new(),
-                        binding: None,
-                        click: None,
-                        input: None,
+            subs: vec![SubTemplate {
+                params: 0,
+                sites: vec![
+                    Site {
+                        parent: None,
+                        content: Content::Element {
+                            kind: Kind::Text,
+                            style: 0,
+                            text: "Count".into(),
+                            placeholder: String::new(),
+                            binding: None,
+                            click: None,
+                            input: None,
+                        },
                         modifiers: vec![],
                     },
-                },
-                Site {
-                    parent: Some(0),
-                    content: Content::Fragment {
-                        slot: 0,
-                        shape: FragmentShape::Node,
+                    Site {
+                        parent: Some(0),
+                        modifiers: vec![],
+                        content: Content::Fragment {
+                            slot: 0,
+                            shape: FragmentShape::Node,
+                        },
                     },
-                },
-            ],
+                ],
+            }],
             styles: vec![style],
         },
         program: Program {
@@ -61,6 +65,7 @@ fn fixture() -> Package {
             slots: vec![Slot {
                 function: 0,
                 reads: Some(vec![0]),
+                owner: 0,
                 inputs: vec![],
                 kind: SlotKind::Binding,
             }],
@@ -111,20 +116,20 @@ fn failure(result: bincode::Result<Package>) -> String {
 }
 
 #[test]
-fn representative_package_round_trips_with_strict_v5_framing() {
+fn representative_package_round_trips_with_strict_v6_framing() {
     let mut encoded = fixture().encode().unwrap();
     let start = HEADER.len() + 4;
-    assert!(encoded.starts_with(b"GLUI\x05"));
+    assert!(encoded.starts_with(b"GLUI\x06"));
     assert_eq!(
-        Package::decode(b"GLUI\x04").err().unwrap(),
-        "expected GLUI v5; rebuild the application"
+        Package::decode(b"GLUI\x05").err().unwrap(),
+        "expected GLUI v6; rebuild the application"
     );
     let decoded = Package::decode(&encoded).unwrap();
     assert_eq!(decoded.window.title, "日本語");
     assert_eq!(decoded.assets["img/icon.bin"], [0, 128, 255]);
     assert_eq!(decoded.symbols.messages, ["Increment"]);
     assert!(matches!(
-        decoded.template.sites[1].content,
+        decoded.template.subs[0].sites[1].content,
         Content::Fragment {
             slot: 0,
             shape: FragmentShape::Node
@@ -154,23 +159,30 @@ fn representative_package_round_trips_with_strict_v5_framing() {
 }
 
 #[test]
-fn frozen_v5_slot_and_template_layout() {
+fn frozen_v6_slot_and_template_layout() {
     let mut package = fixture();
     package.program.slots[0].kind = SlotKind::Derived;
-    package.program.slots.extend((1..=6).map(|function| Slot {
-        function,
-        reads: Some(vec![]),
-        inputs: vec![0],
+    package.program.slots.push(Slot {
+        function: 2,
         kind: SlotKind::Binding,
-    }));
-    let element = Content::Element {
-        kind: Kind::Column,
-        style: 0,
-        text: String::new(),
-        placeholder: String::new(),
-        binding: None,
-        click: None,
-        input: None,
+        reads: Some(vec![3]),
+        owner: 4,
+        inputs: vec![
+            SlotInput::Derived(0),
+            SlotInput::Param { owner: 5, index: 6 },
+        ],
+    });
+    let element = Site {
+        parent: Some(3),
+        content: Content::Element {
+            kind: Kind::Row,
+            style: 4,
+            text: "e".into(),
+            placeholder: "f".into(),
+            binding: Some(1),
+            click: Some(2),
+            input: Some(3),
+        },
         modifiers: vec![
             Modifier::Attr(AttrSource::Static {
                 key: "a".into(),
@@ -191,38 +203,95 @@ fn frozen_v5_slot_and_template_layout() {
             Modifier::Style(StyleSource::Dynamic(5)),
         ],
     };
-    let children = Content::Fragment {
-        slot: 6,
-        shape: FragmentShape::Children,
+    package.template = Template {
+        styles: vec![],
+        subs: vec![SubTemplate {
+            params: 2,
+            sites: vec![
+                element,
+                Site {
+                    parent: None,
+                    content: Content::Fragment {
+                        slot: 6,
+                        shape: FragmentShape::Children,
+                    },
+                    modifiers: vec![],
+                },
+                Site {
+                    parent: None,
+                    content: Content::Branch {
+                        selector: 7,
+                        shape: FragmentShape::Node,
+                        arms: vec![9, 8],
+                    },
+                    modifiers: vec![],
+                },
+                Site {
+                    parent: Some(1),
+                    content: Content::Keyed { list: 10, row: 11 },
+                    modifiers: vec![],
+                },
+            ],
+        }],
     };
-    // Pin discriminants and field order independently of the current decoder.
     let wire = options()
-        .serialize(&(
-            &package.program.slots[0],
-            &package.program.slots[1],
-            &element,
-            &package.template.sites[1].content,
-            &children,
-        ))
+        .serialize(&(&package.program.slots, &package.template))
         .unwrap();
     assert_eq!(
         wire,
         [
-            0, 1, 1, 0, 0, 0, // derived
-            1, 1, 0, 1, 0, 1, // binding
-            0, 0, 0, 0, 0, 0, 0, 0, 7, // element
-            0, 0, 1, b'a', 1, b'b', 0, 1, 1, b'c', 1, 0, 2, 2, // attributes
+            2, 0, 0, 1, 1, 0, 0, 0, // slots, derived
+            2, 1, 1, 1, 3, 4, 2, 0, 0, 1, 5, 6, // binding with derived and parameter inputs
+            0, 1, 2, 4, // styles, subs, params, sites
+            1, 3, 0, 1, 4, 1, b'e', 1, b'f', 1, 1, 1, 2, 1, 3, 7, 0, 0, 1, b'a', 1, b'b', 0, 1, 1,
+            b'c', 1, 0, 2, 2, // attributes
             1, 0, 1, b'd', 1, 3, 1, 1, 4, // handlers
             2, 0, 0, 2, 1, 5, // styles
-            1, 0, 0, 1, 6, 1, // node and children
+            0, 1, 6, 1, 0, // fragment
+            0, 2, 7, 0, 2, 9, 8, 0, // branch
+            1, 1, 3, 10, 11, 0, // keyed
         ]
     );
-    package.template.sites[0].content = element;
-    package.template.sites[1].content = children;
     let decoded = Package::decode(&package.encode().unwrap()).unwrap();
     assert_eq!(decoded.program.slots, package.program.slots);
-    for (actual, expected) in decoded.template.sites.iter().zip(package.template.sites) {
+    for (actual, expected) in decoded.template.subs[0]
+        .sites
+        .iter()
+        .zip(&package.template.subs[0].sites)
+    {
         assert_eq!(actual.content, expected.content);
+        assert_eq!(actual.modifiers, expected.modifiers);
+    }
+}
+
+#[test]
+fn scoped_collections_charge_declared_lengths_before_reading_elements() {
+    // Empty namespace, permissions, symbols, assets, window and styles.
+    let prefix = [0u8; 11];
+    for (path, charged) in [
+        (&[][..], 0),                                // subs
+        (&[1, 0][..], 1),                            // sites
+        (&[1, 0, 1, 0, 1, 0, 0][..], 2),             // fragment modifiers
+        (&[1, 0, 1, 0, 2, 0, 0][..], 2),             // branch arms
+        (&[1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0][..], 2), // slot inputs
+    ] {
+        let bytes = [&prefix[..], path, &[100]].concat();
+        let limits = Budget {
+            elements: charged + 99,
+            ..budget()
+        };
+        assert!(
+            failure(with_budget(&bytes, limits)).contains(ELEMENTS_ERROR),
+            "{path:?}"
+        );
+        let limits = Budget {
+            storage: 512,
+            ..budget()
+        };
+        assert!(
+            failure(with_budget(&bytes, limits)).contains(STORAGE_ERROR),
+            "{path:?}"
+        );
     }
 }
 
@@ -234,13 +303,10 @@ fn slot_inputs_and_modifiers_share_collection_and_string_budgets() {
         ..budget()
     };
     with_budget(&payload(&package), limits).unwrap();
-    package.program.slots[0].inputs = vec![0; 64];
+    package.program.slots[0].inputs = vec![SlotInput::Param { owner: 0, index: 1 }; 64];
     assert!(failure(with_budget(&payload(&package), limits)).contains(ELEMENTS_ERROR));
     package.program.slots[0].inputs.clear();
-    let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
-        unreachable!()
-    };
-    *modifiers = vec![Modifier::Style(StyleSource::Static(0)); 64];
+    package.template.subs[0].sites[0].modifiers = vec![Modifier::Style(StyleSource::Static(0)); 64];
     assert!(failure(with_budget(&payload(&package), limits)).contains(ELEMENTS_ERROR));
     for modifier in [
         Modifier::Attr(AttrSource::Static {
@@ -257,10 +323,7 @@ fn slot_inputs_and_modifiers_share_collection_and_string_budgets() {
             callback: 0,
         }),
     ] {
-        let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
-            unreachable!()
-        };
-        *modifiers = vec![modifier];
+        package.template.subs[0].sites[0].modifiers = vec![modifier];
         let limits = Budget {
             storage: 4096,
             ..budget()
@@ -273,7 +336,7 @@ fn slot_inputs_and_modifiers_share_collection_and_string_budgets() {
 fn storage_is_shared_by_template_text_program_literals_and_assets() {
     let mut package = fixture();
     let large = 4096;
-    let Content::Element { text, .. } = &mut package.template.sites[0].content else {
+    let Content::Element { text, .. } = &mut package.template.subs[0].sites[0].content else {
         unreachable!()
     };
     *text = "t".repeat(large);
@@ -290,7 +353,9 @@ fn storage_is_shared_by_template_text_program_literals_and_assets() {
     assert!(failure(with_budget(&payload(&package), limits)).contains(STORAGE_ERROR));
 
     let mut without_template_text = package.clone();
-    let Content::Element { text, .. } = &mut without_template_text.template.sites[0].content else {
+    let Content::Element { text, .. } =
+        &mut without_template_text.template.subs[0].sites[0].content
+    else {
         unreachable!()
     };
     text.clear();

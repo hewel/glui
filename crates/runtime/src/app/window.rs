@@ -1242,18 +1242,21 @@ pub(super) mod tests {
                 height: 480,
             },
             template: Template {
-                sites: vec![Site {
-                    parent: None,
-                    content: Content::Element {
-                        kind: Kind::Column,
-                        style: 0,
-                        text: String::new(),
-                        placeholder: String::new(),
-                        binding: None,
-                        click: None,
-                        input: None,
+                subs: vec![glui_bytecode::SubTemplate {
+                    params: 0,
+                    sites: vec![Site {
+                        parent: None,
+                        content: Content::Element {
+                            kind: Kind::Column,
+                            style: 0,
+                            text: String::new(),
+                            placeholder: String::new(),
+                            binding: None,
+                            click: None,
+                            input: None,
+                        },
                         modifiers: vec![],
-                    },
+                    }],
                 }],
                 styles: vec![Default::default()],
             },

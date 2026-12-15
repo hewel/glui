@@ -13,7 +13,10 @@ fn fixture() -> Package {
             width: 400,
             height: 200,
         },
-        template: Template::default(),
+        template: Template {
+            subs: vec![Default::default()],
+            styles: vec![],
+        },
         assets: [("image.png".into(), (0..=255).collect())].into(),
         permissions: vec!["network".into()],
         symbols: Default::default(),
@@ -58,7 +61,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
     let mut package = fixture();
     package.template.styles.push(Style::default());
     for (kind, parent, binding) in [(Kind::Column, None, None), (Kind::Text, Some(0), Some(0))] {
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent,
             content: Content::Element {
                 kind,
@@ -68,8 +71,8 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
                 binding,
                 click: None,
                 input: None,
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
     }
     let program = &mut package.program;
@@ -77,6 +80,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
     program.slots.push(Slot {
         function: 2,
         reads: None,
+        owner: 0,
         inputs: vec![],
         kind: glui_bytecode::SlotKind::Binding,
     });
@@ -145,7 +149,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
 }
 
 #[test]
-fn v5_children_evaluate_derived_and_binding_slots() {
+fn v6_children_evaluate_derived_and_binding_slots() {
     use glui_bytecode::{
         Content, FragmentShape, Kind, Modifier, Site, Slot, SlotKind, StyleSource,
     };
@@ -166,7 +170,7 @@ fn v5_children_evaluate_derived_and_binding_slots() {
     };
     let mut package = fixture();
     package.template.styles.push(Default::default());
-    package.template.sites.push(Site {
+    package.template.subs[0].sites.push(Site {
         parent: None,
         content: Content::Element {
             kind: Kind::Column,
@@ -176,8 +180,8 @@ fn v5_children_evaluate_derived_and_binding_slots() {
             binding: None,
             click: None,
             input: None,
-            modifiers: vec![Modifier::Style(StyleSource::Static(0))],
         },
+        modifiers: vec![Modifier::Style(StyleSource::Static(0))],
     });
     assert!(run(&package, "--smoke").status.success());
     package.program.functions.push(Function {
@@ -190,17 +194,20 @@ fn v5_children_evaluate_derived_and_binding_slots() {
     package.program.slots.push(Slot {
         function: 2,
         reads: None,
+        owner: 0,
         inputs: vec![],
         kind: SlotKind::Derived,
     });
     package.program.slots.push(Slot {
         function: 1,
         reads: Some(vec![]),
-        inputs: vec![0],
+        owner: 0,
+        inputs: vec![glui_bytecode::SlotInput::Derived(0)],
         kind: SlotKind::Binding,
     });
-    package.template.sites.push(Site {
+    package.template.subs[0].sites.push(Site {
         parent: Some(0),
+        modifiers: vec![],
         content: Content::Fragment {
             slot: 1,
             shape: FragmentShape::Children,
@@ -208,41 +215,150 @@ fn v5_children_evaluate_derived_and_binding_slots() {
     });
     let dump = String::from_utf8(run(&package, "--dump").stdout).unwrap();
     for expected in [
-        "GLUI v5:",
+        "GLUI v6:",
         "1 bindings, 1 derived",
         "modifiers: [Style(Static(0))]",
         "Fragment(children, 1)",
-        "inputs=[0]",
+        "inputs=[Derived(0)]",
     ] {
         assert!(dump.contains(expected), "{dump}");
     }
     assert!(!dump.contains("constant"));
     let diagnostics = run(&package, "--diagnostics");
     let json: serde_json::Value = serde_json::from_slice(&diagnostics.stdout).unwrap();
-    assert_eq!(json["format"], 5);
+    assert_eq!(json["format"], 6);
     traps(&package);
-    let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
-        unreachable!()
-    };
+    let modifiers = &mut package.template.subs[0].sites[0].modifiers;
     modifiers.clear();
-    package.template.sites.pop();
+    package.template.subs[0].sites.pop();
     package.program.slots.pop();
     traps(&package);
     package.program.slots[0].kind = SlotKind::Binding;
-    package.template.sites.push(Site {
+    package.template.subs[0].sites.push(Site {
         parent: Some(0),
+        modifiers: vec![],
         content: Content::Fragment {
             slot: 0,
             shape: FragmentShape::Children,
         },
     });
     traps(&package);
-    package.template.sites.pop();
-    let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
-        unreachable!()
-    };
+    package.template.subs[0].sites.pop();
+    let modifiers = &mut package.template.subs[0].sites[0].modifiers;
     modifiers.push(Modifier::Style(StyleSource::Dynamic(0)));
     traps(&package);
+}
+
+#[test]
+fn v6_diagnostics_verify_scopes_but_staging_rejects_them_before_init() {
+    use glui_bytecode::{
+        Content, FragmentShape::Node, Modifier, Site, Slot, SlotInput, SlotKind, StyleSource,
+        SubTemplate,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scopes.glui");
+    let run = |mode: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_glui"))
+            .arg(&path)
+            .arg(mode)
+            .output()
+            .unwrap()
+    };
+    let mut package = fixture();
+    package.program.functions[0].code = vec![Op::Panic("init executed".into())];
+    package.program.functions.push(Function {
+        name: "identity".into(),
+        arity: 1,
+        registers: 1,
+        locations: vec![],
+        code: vec![Op::Return(0)],
+    });
+    package.template.styles.push(Default::default());
+    let binding = Slot {
+        owner: 0,
+        function: 2,
+        reads: None,
+        inputs: vec![],
+        kind: SlotKind::Binding,
+    };
+    package.program.slots.push(binding.clone());
+    let site = |content| Site {
+        parent: None,
+        content,
+        modifiers: vec![],
+    };
+    let check = |package: &Package, expected: &[&str]| {
+        std::fs::write(&path, package.encode().unwrap()).unwrap();
+        let result = run("--diagnostics");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["format"], 6);
+        let dump = String::from_utf8(run("--dump").stdout).unwrap();
+        for part in expected {
+            assert!(dump.contains(part), "{dump}");
+        }
+        let result = run("--smoke");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success()
+                && error.contains("unsupported")
+                && !error.contains("init executed"),
+            "{error}"
+        );
+    };
+    let mut fragment = site(Content::Fragment {
+        slot: 0,
+        shape: Node,
+    });
+    fragment
+        .modifiers
+        .push(Modifier::Style(StyleSource::Static(0)));
+    package.template.subs[0].sites.push(fragment);
+    check(&package, &["Fragment(0)", "modifiers: [Style(Static(0))]"]);
+    package.template.subs[0].sites[0] = site(Content::Branch {
+        selector: 0,
+        shape: Node,
+        arms: vec![1],
+    });
+    package.template.subs.push(SubTemplate {
+        params: 0,
+        sites: vec![site(Content::Fragment {
+            slot: 1,
+            shape: Node,
+        })],
+    });
+    package.program.slots.push(Slot {
+        owner: 1,
+        ..binding
+    });
+    check(
+        &package,
+        &["Branch", "arms: [1]", "sub 1: params=0", "owner=1"],
+    );
+    package.template.subs[0].sites[0] = site(Content::Keyed { list: 0, row: 1 });
+    package.template.subs[1].params = 1;
+    check(&package, &["Keyed", "sub 1: params=1"]);
+    package.program.slots[1].function = 1;
+    package.program.slots[1]
+        .inputs
+        .push(SlotInput::Param { owner: 1, index: 0 });
+    check(&package, &["Param { owner: 1, index: 0 }"]);
+
+    package.template.subs[0].sites[0] = site(Content::Keyed { list: 0, row: 0 });
+    std::fs::write(&path, package.encode().unwrap()).unwrap();
+    assert!(run("--dump").status.success());
+    for mode in ["--diagnostics", "--smoke"] {
+        let result = run(mode);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains("invalid subtemplate reference"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -267,7 +383,7 @@ fn native_snapshot_matches_pixel_geometry_after_resize() {
                 .property(StyleRule::default(), name, [value, 0, 0, 0])
                 .unwrap();
         }
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent,
             content: Content::Element {
                 kind: Kind::Column,
@@ -277,8 +393,8 @@ fn native_snapshot_matches_pixel_geometry_after_resize() {
                 binding: None,
                 click: None,
                 input: None,
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
         package.template.styles.push(style);
     }

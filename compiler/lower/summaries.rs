@@ -160,7 +160,14 @@ pub(super) fn resolve<'a>(
             Slot {
                 function,
                 reads,
-                inputs: tasks[index].slot.inputs.clone(),
+                owner: 0,
+                inputs: tasks[index]
+                    .slot
+                    .inputs
+                    .iter()
+                    .copied()
+                    .map(glui_bytecode::SlotInput::Derived)
+                    .collect(),
                 kind: match tasks[index].kind {
                     super::super::view::TaskKind::Derived => SlotKind::Derived,
                     _ => SlotKind::Binding,

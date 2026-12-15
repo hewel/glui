@@ -99,7 +99,7 @@ pub(super) fn element<'a>(
     budget: &mut Budget,
     mut bind: impl FnMut(usize, Target) -> Result<Option<&'a Value>>,
 ) -> Result<Content> {
-    let spec = &template.sites[site];
+    let spec = &template.subs[0].sites[site];
     let glui_bytecode::Content::Element {
         kind,
         style,
@@ -108,7 +108,6 @@ pub(super) fn element<'a>(
         binding,
         click,
         input,
-        modifiers,
     } = &spec.content
     else {
         unreachable!()
@@ -150,7 +149,7 @@ pub(super) fn element<'a>(
         index += 1;
         value.context("missing modifier value")
     };
-    for modifier in modifiers {
+    for modifier in &spec.modifiers {
         match modifier {
             Modifier::Attr(AttrSource::Static { key, value }) => {
                 composer.attribute(key, value, budget)?

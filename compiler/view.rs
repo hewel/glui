@@ -21,7 +21,7 @@ use crate::{
 use ecow::EcoString;
 use glui_bytecode::{
     AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, Style, StyleRule,
-    StyleSource, Template, Utility, abi::UI_DEPTH_LIMIT,
+    StyleSource, SubTemplate, Template, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
@@ -1450,18 +1450,15 @@ impl<'m, 'a> View<'m, 'a> {
         if let Some(report) = report {
             report.bind(&self.tasks);
         }
-        let mut template = Template {
-            sites: Vec::with_capacity(self.sites.len()),
-            styles: Vec::new(),
-        };
+        let mut sites = Vec::with_capacity(self.sites.len());
         let mut styles = HashMap::new();
         let mut intern = |style| {
             let next = styles.len();
             *styles.entry(style).or_insert(next)
         };
         for (parent, part) in self.sites {
-            let content = match part {
-                Part::Fragment(slot, shape) => Content::Fragment { slot, shape },
+            let (content, modifiers) = match part {
+                Part::Fragment(slot, shape) => (Content::Fragment { slot, shape }, Vec::new()),
                 Part::Element {
                     kind,
                     style,
@@ -1482,21 +1479,30 @@ impl<'m, 'a> View<'m, 'a> {
                             }
                         }
                     }
-                    Content::Element {
-                        kind,
-                        style,
-                        text,
-                        placeholder,
-                        binding: label,
-                        input,
-                        click,
+                    (
+                        Content::Element {
+                            kind,
+                            style,
+                            text,
+                            placeholder,
+                            binding: label,
+                            input,
+                            click,
+                        },
                         modifiers,
-                    }
+                    )
                 }
             };
-            template.sites.push(Site { parent, content });
+            sites.push(Site {
+                parent,
+                content,
+                modifiers,
+            });
         }
-        template.styles.resize_with(styles.len(), Style::default);
+        let mut template = Template {
+            styles: vec![Style::default(); styles.len()],
+            subs: vec![SubTemplate { params: 0, sites }],
+        };
         for (style, id) in styles {
             template.styles[id] = style;
         }

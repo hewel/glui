@@ -136,6 +136,23 @@ impl<'de> BincodeRead<'de> for Input<'_, 'de> {
     }
 }
 
+pub(crate) fn serialize<T: serde::Serialize, S: serde::Serializer>(
+    value: &T,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    value.serialize(s)
+}
+
+pub(super) mod vec {
+    pub(crate) use super::serialize;
+    pub(crate) use super::vec as deserialize;
+}
+
+pub(super) mod reads {
+    pub(crate) use super::reads as deserialize;
+    pub(crate) use super::serialize;
+}
+
 pub(super) fn vec<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {

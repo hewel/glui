@@ -442,10 +442,7 @@ pub fn view(m: Model) {
         Some(&mut report),
     )
     .unwrap();
-    let Content::Element {
-        style, modifiers, ..
-    } = &template.sites[0].content
-    else {
+    let Content::Element { style, .. } = &template.subs[0].sites[0].content else {
         panic!("expected a static column")
     };
     let mut expected = Style::default();
@@ -455,7 +452,7 @@ pub fn view(m: Model) {
     assert_eq!(template.styles[*style], expected);
     let dynamic = |slot| Modifier::Style(StyleSource::Dynamic(slot));
     assert_eq!(
-        modifiers,
+        &template.subs[0].sites[0].modifiers,
         &[
             dynamic(2),
             Modifier::Style(StyleSource::Static(1)),
@@ -473,8 +470,8 @@ pub fn view(m: Model) {
         .legacy(Utility::Padding, 3, Default::default())
         .unwrap();
     assert_eq!(template.styles[1], expected);
-    assert!(matches!(&template.sites[1].content,
-        Content::Element { binding: Some(0), modifiers, .. } if modifiers == &[dynamic(1)]));
+    assert!(matches!(&template.subs[0].sites[1].content,
+        Content::Element { binding: Some(0), .. } if template.subs[0].sites[1].modifiers == [dynamic(1)]));
     let result = report.json(&entry, &template, &slots);
     assert_eq!(result["summary"]["dynamic_style_slots"], 3);
     for (i, field) in [2, 1, 0, 2, 1].into_iter().enumerate() {
@@ -730,12 +727,7 @@ pub fn view(m: Model) {
     let (template, tasks) = View::analyze(&entry, view, false, &modules)
         .unwrap()
         .emit(Some(&mut report));
-    let modifiers = |i: usize| {
-        let Content::Element { modifiers, .. } = &template.sites[i].content else {
-            panic!("fragment at {i}")
-        };
-        modifiers.as_slice()
-    };
+    let modifiers = |i: usize| template.subs[0].sites[i].modifiers.as_slice();
     let attr = |k: &str, v: &str| {
         Modifier::Attr(AttrSource::Static {
             key: k.into(),
@@ -836,12 +828,7 @@ pub fn view(m: Model) {
     )
     .unwrap();
     let result = report.json(&dynamic, &template, &slots);
-    let modifiers = |i: usize| {
-        let Content::Element { modifiers, .. } = &template.sites[i].content else {
-            panic!("fragment at {i}")
-        };
-        modifiers.as_slice()
-    };
+    let modifiers = |i: usize| template.subs[0].sites[i].modifiers.as_slice();
     for (i, key) in ["disabled", "label", "prevent_close", "a11y_live"]
         .iter()
         .enumerate()
@@ -858,7 +845,7 @@ pub fn view(m: Model) {
     assert_eq!(slots[0].kind, SlotKind::Derived);
     assert_eq!(slots[0].reads.as_deref(), Some(&[0][..]));
     assert_eq!(modifiers(2), [Modifier::Attr(AttrSource::Dynamic(5))]);
-    assert_eq!(slots[5].inputs, [0]);
+    assert_eq!(slots[5].inputs, [glui_bytecode::SlotInput::Derived(0)]);
     assert_eq!(slots[5].reads.as_deref(), Some(&[][..]));
     for (site, slot) in [(3, 6), (4, 7)] {
         assert_eq!(
@@ -870,7 +857,7 @@ pub fn view(m: Model) {
     assert_eq!(result["slots"][7]["reads"], json!([4]));
     for site in [6, 8, 11] {
         assert!(matches!(
-            template.sites[site].content,
+            template.subs[0].sites[site].content,
             Content::Fragment { .. }
         ));
     }
@@ -907,7 +894,7 @@ pub fn view(m: Model) {
         .unwrap()
         .emit(Some(&mut report));
     assert!(matches!(
-        template.sites[2].content,
+        template.subs[0].sites[2].content,
         Content::Element {
             binding: Some(0),
             input: Some(1),
@@ -916,7 +903,7 @@ pub fn view(m: Model) {
         }
     ));
     assert!(matches!(
-        template.sites[3].content,
+        template.subs[0].sites[3].content,
         Content::Element {
             binding: Some(3),
             click: Some(4),
@@ -968,7 +955,7 @@ pub fn view(m: Model) {
         .emit(None);
     // Exchange sibling sites without moving their computations to exercise
     // a non-monotonic execution schedule.
-    template.sites.swap(1, 2);
+    template.subs[0].sites.swap(1, 2);
     tasks[0].site = 2;
     tasks[1].site = 1;
     let mut report = Report::default();
@@ -1150,7 +1137,7 @@ pub fn view(m: Model) {
     let (template, _) = View::analyze(&entry, view, false, &[&entry])
         .unwrap()
         .emit(None);
-    let sites = template.sites;
+    let sites = &template.subs[0].sites;
     assert_eq!(sites.len(), 13);
     assert!(
         matches!(&sites[2].content, Content::Element { kind: Kind::Text, text, .. } if text == "fixed")

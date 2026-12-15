@@ -109,7 +109,8 @@ impl<'a> Report<'a> {
                 None => whole += 1,
             }
             let site = binding.site;
-            let parent = template.sites[site].parent;
+            let spec = &template.subs[entry.owner].sites[site];
+            let parent = spec.parent;
             let mut callee = None;
             let (kind, fallback) = match binding.kind {
                 TaskKind::Derived => {
@@ -132,7 +133,7 @@ impl<'a> Report<'a> {
                     ("handler", None)
                 }
                 TaskKind::Fragment(fallback) => {
-                    let kind = match template.sites[site].content {
+                    let kind = match spec.content {
                         Content::Fragment {
                             shape: FragmentShape::Children,
                             ..
@@ -162,7 +163,11 @@ impl<'a> Report<'a> {
             };
             details.push(json!({
                 "slot": slot, "site": site, "kind": kind, "reads": reads,
-                "slot_kind": slot_kind, "inputs": entry.inputs,
+                "slot_kind": slot_kind, "owner": entry.owner,
+                "inputs": entry.inputs.iter().map(|input| match input {
+                    glui_bytecode::SlotInput::Derived(id) => json!(id),
+                    glui_bytecode::SlotInput::Param { .. } => json!(input),
+                }).collect::<Vec<_>>(),
                 "source": source(binding.module, binding.span), "callee": callee.as_ref().or(model_callee.as_ref()),
                 "fallback_reason": fallback.map(|f| f.reason),
                 "whole_model_reason": binding.whole.map(|(usage, ..)| usage.reason()),
@@ -173,7 +178,7 @@ impl<'a> Report<'a> {
                 })),
             }));
         }
-        let sites = template.sites.len();
+        let sites: usize = template.subs.iter().map(|sub| sub.sites.len()).sum();
         let fragments = fallbacks.len();
         let mut report = json!({
             "entry": entry.name,

@@ -11,7 +11,7 @@ mod view;
 pub use native::Native;
 pub use view::*;
 
-pub const HEADER: &[u8] = b"GLUI\x05";
+pub const HEADER: &[u8] = b"GLUI\x06";
 pub const PACKAGE_BYTES_LIMIT: usize = 64 * 1024 * 1024;
 const PACKAGE_SIZE_ERROR: &str = "GLUI package exceeds the bytecode size limit";
 pub type Reg = u16;
@@ -63,7 +63,7 @@ impl Package {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let payload = bytes
             .strip_prefix(HEADER)
-            .ok_or("expected GLUI v5; rebuild the application")?;
+            .ok_or("expected GLUI v6; rebuild the application")?;
         if payload.len() > PACKAGE_BYTES_LIMIT {
             return Err(PACKAGE_SIZE_ERROR.into());
         }
@@ -98,16 +98,23 @@ pub enum SlotKind {
     Binding,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlotInput {
+    Derived(usize),
+    Param { owner: usize, index: u16 },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     pub function: Id,
-    /// None: whole model. Some([]): no direct model reads. Otherwise: top-level field indices.
-    #[serde(deserialize_with = "decode::reads")]
-    pub reads: Option<Vec<u16>>,
-    /// Unique earlier Derived slots, in function parameter order after the model.
-    #[serde(deserialize_with = "decode::vec")]
-    pub inputs: Vec<usize>,
     pub kind: SlotKind,
+    /// None: whole model. Some([]): no direct model reads. Otherwise: top-level field indices.
+    #[serde(with = "crate::decode::reads")]
+    pub reads: Option<Vec<u16>>,
+    pub owner: usize,
+    /// Unique lexical inputs in function parameter order after the model.
+    #[serde(with = "crate::decode::vec")]
+    pub inputs: Vec<SlotInput>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

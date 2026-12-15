@@ -60,7 +60,7 @@ fn panes(storage: &std::path::Path) -> Result<App> {
             ("start", 0),
             ("overflow", overflow),
         ]));
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent: Some(parent),
             content: Content::Element {
                 kind: Kind::Column,
@@ -70,8 +70,8 @@ fn panes(storage: &std::path::Path) -> Result<App> {
                 binding: None,
                 click: None,
                 input: None,
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
     }
     let effects = Effects::at(&package.namespace, storage)?;

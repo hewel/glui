@@ -8,7 +8,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use glui_bytecode::{Content, FragmentShape, Kind, Package, Program, SlotKind, Template};
+use glui_bytecode::{
+    Content, FragmentShape, Kind, Package, Program, SlotInput, SlotKind, Template,
+};
 use glui_vm::{Value, Vm};
 
 mod access;
@@ -36,6 +38,39 @@ mod trace;
 #[cfg(test)]
 mod transaction;
 mod window;
+
+fn verify_runtime_support(template: &Template, program: &Program) -> Result<()> {
+    ensure!(
+        template.subs.len() == 1
+            && template.subs[0].params == 0
+            && program.slots.iter().all(|slot| slot.owner == 0
+                && slot
+                    .inputs
+                    .iter()
+                    .all(|input| matches!(input, SlotInput::Derived(_)))),
+        "unsupported scoped UI template"
+    );
+    for (index, site) in template.subs[0].sites.iter().enumerate() {
+        match &site.content {
+            Content::Element {
+                kind, click, input, ..
+            } => compose::element_slots(
+                *kind,
+                site.parent.is_some(),
+                click.is_some(),
+                input.is_some(),
+                index,
+            )?,
+            Content::Fragment { .. } => {
+                ensure!(site.modifiers.is_empty(), "unsupported fragment modifiers")
+            }
+            Content::Branch { .. } | Content::Keyed { .. } => {
+                anyhow::bail!("unsupported scoped UI template")
+            }
+        }
+    }
+    Ok(())
+}
 
 use access::preferences::SystemPreferences;
 use effects::Effects;
@@ -240,8 +275,11 @@ impl Dependencies {
             deps.candidates.resize(len, None);
             deps.dirty.reserve(len);
             for (index, slot) in program.slots.iter().enumerate() {
-                for &input in &slot.inputs {
-                    deps.consumers[input].push(index);
+                for input in &slot.inputs {
+                    let SlotInput::Derived(dep) = *input else {
+                        unreachable!()
+                    };
+                    deps.consumers[dep].push(index);
                 }
             }
         }
@@ -547,6 +585,8 @@ impl App {
         );
         effects.set_permissions(&package.permissions);
         let mut vm = Vm::new(package.program)?;
+        vm.verify_template(&package.template)?;
+        verify_runtime_support(&package.template, vm.program())?;
         let deps = Dependencies::new(vm.program());
         vm.begin();
         let (model, command) = if let Some(model) = preserved {
@@ -715,22 +755,6 @@ impl App {
     }
 
     fn mount(&mut self, template: &Template, model: Value, mode: Mount) -> Result<()> {
-        ensure!(!template.sites.is_empty(), "invalid UI template size");
-        self.vm.verify_template(template)?;
-        for (index, site) in template.sites.iter().enumerate() {
-            if let Content::Element {
-                kind, click, input, ..
-            } = &site.content
-            {
-                compose::element_slots(
-                    *kind,
-                    site.parent.is_some(),
-                    click.is_some(),
-                    input.is_some(),
-                    index,
-                )?;
-            }
-        }
         let mut scene = Scene::default();
         scene.derived.resize(self.deps.candidates.len(), None);
         let count = self.vm.program().slots.len();
@@ -760,7 +784,7 @@ impl App {
         let mut next_id = self.next_id;
         let mut budget = budget::Budget::new(0, 0)?;
         let mut open = Vec::new();
-        for (site, spec) in template.sites.iter().enumerate() {
+        for (site, spec) in template.subs[0].sites.iter().enumerate() {
             let start = scene.nodes.len();
             let parent = match spec.parent {
                 None => {
@@ -822,6 +846,7 @@ impl App {
                     values[*slot] = None;
                     tree.mount(&mut scene.nodes);
                 }
+                Content::Branch { .. } | Content::Keyed { .. } => unreachable!(),
             }
         }
         let targets = targets
@@ -1112,7 +1137,7 @@ impl App {
                     }
                     Target::Fragment(site, shape) => {
                         let _fragment = budget.profile.enter(Stage::Fragment);
-                        let parent = self.template.sites[site]
+                        let parent = self.template.subs[0].sites[site]
                             .parent
                             .map(|p| self.scene.offsets[p]);
                         let fragment = Fragment::plan(

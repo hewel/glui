@@ -8,20 +8,29 @@ pub struct Window {
     pub height: u16,
 }
 
-/// Static sites are in preorder. Each fragment is an isolated mount point:
-/// only that slot's dependencies can replace its subtree.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Template {
-    #[serde(deserialize_with = "decode::vec")]
-    pub sites: Vec<Site>,
-    #[serde(deserialize_with = "decode::vec")]
+    #[serde(with = "crate::decode::vec")]
     pub styles: Vec<Style>,
+    /// Root first, with forward references to branch arms and keyed rows.
+    #[serde(with = "crate::decode::vec")]
+    pub subs: Vec<SubTemplate>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SubTemplate {
+    pub params: u16,
+    #[serde(with = "crate::decode::vec")]
+    pub sites: Vec<Site>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Site {
     pub parent: Option<usize>,
     pub content: Content,
+    /// Applied from innermost to outermost.
+    #[serde(with = "crate::decode::vec")]
+    pub modifiers: Vec<Modifier>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,13 +92,20 @@ pub enum Content {
         binding: Option<usize>,
         click: Option<usize>,
         input: Option<usize>,
-        /// Applied from innermost to outermost.
-        #[serde(deserialize_with = "decode::vec")]
-        modifiers: Vec<Modifier>,
     },
     Fragment {
         slot: usize,
         shape: FragmentShape,
+    },
+    Branch {
+        selector: usize,
+        shape: FragmentShape,
+        #[serde(with = "crate::decode::vec")]
+        arms: Vec<usize>,
+    },
+    Keyed {
+        list: usize,
+        row: usize,
     },
 }
 

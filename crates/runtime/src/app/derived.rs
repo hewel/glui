@@ -19,7 +19,12 @@ fn slot(p: &mut Package, kind: SlotKind, reads: Option<Vec<u16>>, inputs: &[usiz
     p.program.slots.push(Slot {
         function: p.program.functions.len() as u16,
         reads,
-        inputs: inputs.to_vec(),
+        owner: 0,
+        inputs: inputs
+            .iter()
+            .copied()
+            .map(glui_bytecode::SlotInput::Derived)
+            .collect(),
         kind,
     });
     p.program.functions.push(Function {
@@ -30,7 +35,7 @@ fn slot(p: &mut Package, kind: SlotKind, reads: Option<Vec<u16>>, inputs: &[usiz
         locations: vec![],
     });
     if kind == Binding {
-        p.template.sites.push(Site {
+        p.template.subs[0].sites.push(Site {
             parent: Some(0),
             content: Content::Element {
                 kind: Kind::Text,
@@ -40,8 +45,8 @@ fn slot(p: &mut Package, kind: SlotKind, reads: Option<Vec<u16>>, inputs: &[usiz
                 binding: Some(index),
                 click: None,
                 input: None,
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
     }
 }

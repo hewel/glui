@@ -52,19 +52,20 @@ fn element(parent: usize, kind: Kind, modifiers: Vec<Modifier>) -> Site {
             binding: None,
             input: None,
             click: None,
-            modifiers,
         },
+        modifiers,
     }
 }
 
 fn modifier_app(dir: &tempfile::TempDir, sites: Vec<Site>, fields: Vec<Value>) -> Result<App> {
     let mut package = window::tests::editor_package();
     package.program.subscriptions = None;
-    package.template.sites.extend(sites);
+    package.template.subs[0].sites.extend(sites);
     for field in 0..fields.len() as u16 {
         package.program.slots.push(Slot {
             function: package.program.functions.len() as u16,
             reads: Some(vec![field]),
+            owner: 0,
             inputs: vec![],
             kind: SlotKind::Binding,
         });
@@ -363,6 +364,7 @@ fn app(dir: &tempfile::TempDir) -> Result<App> {
         package.program.slots.push(Slot {
             function: functions.len() as u16,
             reads: None,
+            owner: 0,
             inputs: vec![],
             kind: SlotKind::Binding,
         });
@@ -373,8 +375,9 @@ fn app(dir: &tempfile::TempDir) -> Result<App> {
             code: field(slot as u16, reason),
             locations: vec![],
         });
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent: Some(0),
+            modifiers: vec![],
             content: Content::Fragment {
                 slot,
                 shape: FragmentShape::Node,

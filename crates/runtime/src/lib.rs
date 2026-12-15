@@ -28,11 +28,15 @@ fn dump(package: &Package) {
         .filter(|s| s.kind == SlotKind::Derived)
         .count();
     print!(
-        "GLUI v5: {} ({}×{}), {} sites, {} styles, {} bindings",
+        "GLUI v6: {} ({}×{}), {} sites, {} styles, {} bindings",
         window.title,
         window.width,
         window.height,
-        template.sites.len(),
+        template
+            .subs
+            .iter()
+            .map(|sub| sub.sites.len())
+            .sum::<usize>(),
         template.styles.len(),
         program.slots.len() - derived
     );
@@ -40,35 +44,26 @@ fn dump(package: &Package) {
         print!(", {derived} derived");
     }
     println!();
-    for (index, site) in template.sites.iter().enumerate() {
-        print!("site {index}: parent={:?} ", site.parent);
-        match &site.content {
-            Content::Fragment {
-                slot,
-                shape: FragmentShape::Node,
-            } => println!("Fragment({slot})"),
-            Content::Fragment {
-                slot,
-                shape: FragmentShape::Children,
-            } => println!("Fragment(children, {slot})"),
-            Content::Element {
-                kind,
-                style,
-                text,
-                placeholder,
-                binding,
-                click,
-                input,
-                modifiers,
-            } => {
-                print!(
-                    "Element {{ kind: {kind:?}, style: {style}, text: {text:?}, placeholder: {placeholder:?}, binding: {binding:?}, click: {click:?}, input: {input:?}"
-                );
-                if !modifiers.is_empty() {
-                    print!(", modifiers: {modifiers:?}");
-                }
-                println!(" }}");
+    // Walk the tables, not references: dump is also useful on invalid graphs.
+    for (owner, sub) in template.subs.iter().enumerate() {
+        println!("sub {owner}: params={}", sub.params);
+        for (index, site) in sub.sites.iter().enumerate() {
+            print!("site {index}: parent={:?} ", site.parent);
+            match &site.content {
+                Content::Fragment {
+                    slot,
+                    shape: FragmentShape::Node,
+                } => print!("Fragment({slot})"),
+                Content::Fragment {
+                    slot,
+                    shape: FragmentShape::Children,
+                } => print!("Fragment(children, {slot})"),
+                other => print!("{other:?}"),
             }
+            if !site.modifiers.is_empty() {
+                print!(" modifiers: {:?}", site.modifiers);
+            }
+            println!();
         }
     }
     for (index, slot) in program.slots.iter().enumerate() {
@@ -85,7 +80,7 @@ fn dump(package: &Package) {
         if !slot.inputs.is_empty() {
             print!(" inputs={:?}", slot.inputs);
         }
-        println!();
+        println!(" owner={}", slot.owner);
     }
     for (id, fun) in program.functions.iter().enumerate() {
         println!(
@@ -259,7 +254,7 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
             println!(
                 "{}",
                 serde_json::json!({
-                    "source":"glui","format":5,"application":package.namespace,
+                    "source":"glui","format":6,"application":package.namespace,
                     "view":package.symbols.view,"permissions":package.permissions,
                     "resources":package.assets.keys().collect::<Vec<_>>(),
                     "functions":vm.program().functions.iter().map(|f| serde_json::json!({

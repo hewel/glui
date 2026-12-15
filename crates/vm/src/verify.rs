@@ -1,8 +1,8 @@
 use super::{builtin_arity, exec::target};
 use anyhow::{Context, Result, ensure};
 use glui_bytecode::{
-    AttrSource, BitKind, BitSize, BitSpec, Content, FragmentShape, Function, HandlerSource,
-    Modifier, Op, Program, Reg, SlotKind, StyleSource, Template,
+    AttrSource, BitKind, BitSize, BitSpec, Content, FragmentShape, Function, HandlerSource, Kind,
+    Modifier, Op, Program, Reg, SlotInput, SlotKind, StyleSource, Template, abi::UI_DEPTH_LIMIT,
 };
 use std::rc::Rc;
 
@@ -61,8 +61,7 @@ pub(super) fn program(program: &Program) -> Result<()> {
     budget.store(program.model_schema.len())?;
     budget.store(program.functions.len() * size_of::<Function>())?;
     budget.store(program.slots.len() * size_of::<glui_bytecode::Slot>())?;
-    // Reuse the switch-tag scratch space: slot indices also fit in u16.
-    let mut tags = [0; ADDRESS_SPACE / 64];
+    let mut inputs = std::collections::HashSet::new();
     for (index, slot) in program.slots.iter().enumerate() {
         if let Some(reads) = &slot.reads {
             budget.spend(reads.len())?;
@@ -74,25 +73,24 @@ pub(super) fn program(program: &Program) -> Result<()> {
         );
         budget.spend(slot.inputs.len())?;
         budget.store(size_of_val(slot.inputs.as_slice()))?;
-        for &input in &slot.inputs {
-            ensure!(input < index, "input {input} must precede slot {index}");
+        inputs.clear();
+        for input in &slot.inputs {
+            if let SlotInput::Derived(dep) = *input {
+                ensure!(dep < index, "input {dep} must precede slot {index}");
+                ensure!(
+                    program.slots[dep].kind == SlotKind::Derived,
+                    "input {dep} is not derived"
+                );
+            }
             ensure!(
-                program.slots[input].kind == SlotKind::Derived,
-                "input {input} is not derived"
+                inputs.insert(input),
+                "duplicate input {input:?} for slot {index}"
             );
-            let (word, mask) = bit(input as u16);
-            ensure!(
-                tags[word] & mask == 0,
-                "duplicate input {input} for slot {index}"
-            );
-            tags[word] |= mask;
-        }
-        for &input in &slot.inputs {
-            tags[input / 64] = 0;
         }
         target(program, slot.function, 1 + slot.inputs.len())
             .with_context(|| format!("invalid function for slot {index}"))?;
     }
+    let mut tags = [0; ADDRESS_SPACE / 64];
     for (index, function) in program.functions.iter().enumerate() {
         verify_function(program, function, &mut budget, &mut tags)
             .with_context(|| format!("invalid bytecode in function {index} `{}`", function.name))?;
@@ -101,69 +99,228 @@ pub(super) fn program(program: &Program) -> Result<()> {
 }
 
 impl super::Vm {
-    /// Check template references against the verified slot table without evaluating any slots.
+    /// Verify all scopes, including inactive arms, without evaluating any slots.
     pub fn verify_template(&self, template: &Template) -> Result<()> {
         let slots = &self.program().slots;
+        let subs = &template.subs;
+        ensure!(
+            subs.first().context("missing root subtemplate")?.params == 0,
+            "root cannot have parameters"
+        );
+        // Forward ownership makes table order a topological traversal.
+        let mut roots = vec![None; subs.len()];
+        roots[0] = Some((FragmentShape::Node, 0));
+        let mut depths = Vec::new();
+        let mut open = Vec::new();
         let mut bound = vec![false; slots.len()];
-        let mut bind = |index: usize| -> Result<()> {
-            let slot = slots.get(index).context("invalid UI binding")?;
-            ensure!(
-                slot.kind == SlotKind::Binding,
-                "derived slot {index} used as a binding"
-            );
-            ensure!(!bound[index], "duplicate binding {index}");
-            bound[index] = true;
-            Ok(())
-        };
         let style = |index: usize| -> Result<()> {
             ensure!(index < template.styles.len(), "invalid style index {index}");
             Ok(())
         };
-        for site in &template.sites {
-            match &site.content {
-                Content::Fragment { slot, shape } => {
-                    ensure!(
-                        site.parent.is_some() || *shape == FragmentShape::Node,
-                        "children fragment cannot be the root"
-                    );
-                    bind(*slot)?;
-                }
-                Content::Element {
-                    style: base,
-                    binding,
-                    click,
-                    input,
-                    modifiers,
-                    ..
-                } => {
-                    style(*base)?;
-                    for &slot in [binding, click, input].into_iter().flatten() {
-                        bind(slot)?;
+        for (owner, sub) in subs.iter().enumerate() {
+            let (shape, base) = roots[owner].context("unowned subtemplate")?;
+            let mut bind = |index: usize| -> Result<()> {
+                let slot = slots.get(index).context("invalid UI binding")?;
+                ensure!(
+                    slot.kind == SlotKind::Binding,
+                    "derived slot {index} used as a binding"
+                );
+                ensure!(slot.owner == owner, "wrong owner for binding {index}");
+                ensure!(!bound[index], "duplicate binding {index}");
+                bound[index] = true;
+                Ok(())
+            };
+            let mut root_count = 0;
+            depths.clear();
+            open.clear();
+            for (i, site) in sub.sites.iter().enumerate() {
+                let depth = if let Some(p) = site.parent {
+                    while open.last().is_some_and(|&top| top != p) {
+                        open.pop();
                     }
-                    for modifier in modifiers {
-                        match modifier {
-                            Modifier::Attr(AttrSource::Static { .. }) => (),
-                            Modifier::Style(StyleSource::Static(index)) => style(*index)?,
-                            Modifier::Attr(
-                                AttrSource::Fixed { value: slot, .. } | AttrSource::Dynamic(slot),
-                            )
-                            | Modifier::Handler(
-                                HandlerSource::Fixed { callback: slot, .. }
-                                | HandlerSource::Dynamic(slot),
-                            )
-                            | Modifier::Style(StyleSource::Dynamic(slot)) => bind(*slot)?,
+                    ensure!(open.last() == Some(&p), "invalid parent at site {i}");
+                    depths[p] + 1
+                } else {
+                    open.clear();
+                    root_count += 1;
+                    base
+                };
+                ensure!(depth < UI_DEPTH_LIMIT, "UI nesting limit exceeded");
+                depths.push(depth);
+                if matches!(
+                    site.content,
+                    Content::Element {
+                        kind: Kind::Column | Kind::Row,
+                        ..
+                    }
+                ) {
+                    open.push(i);
+                }
+                let mut own = |child: usize, shape| -> Result<()> {
+                    ensure!(
+                        child > owner && child < subs.len(),
+                        "invalid subtemplate reference {child}"
+                    );
+                    ensure!(
+                        roots[child].replace((shape, depth + 1)).is_none(),
+                        "duplicate subtemplate owner for {child}"
+                    );
+                    Ok(())
+                };
+                if matches!(
+                    site.content,
+                    Content::Fragment {
+                        shape: FragmentShape::Children,
+                        ..
+                    } | Content::Branch {
+                        shape: FragmentShape::Children,
+                        ..
+                    }
+                ) {
+                    ensure!(
+                        site.parent.is_some() || shape == FragmentShape::Children,
+                        "children site cannot be the root of a node"
+                    );
+                    ensure!(
+                        site.modifiers.is_empty(),
+                        "children site cannot have modifiers"
+                    );
+                }
+                match &site.content {
+                    Content::Element {
+                        style: base,
+                        binding,
+                        click,
+                        input,
+                        ..
+                    } => {
+                        style(*base)?;
+                        for &slot in [binding, click, input].into_iter().flatten() {
+                            bind(slot)?;
                         }
+                    }
+                    Content::Fragment { slot, .. } => bind(*slot)?,
+                    Content::Branch {
+                        selector,
+                        shape,
+                        arms,
+                    } => {
+                        bind(*selector)?;
+                        ensure!(!arms.is_empty(), "branch requires arms");
+                        for &arm in arms {
+                            own(arm, *shape)?;
+                        }
+                    }
+                    Content::Keyed { list, row } => {
+                        bind(*list)?;
+                        own(*row, FragmentShape::Node)?;
+                        ensure!(subs[*row].params == 1, "keyed row requires one parameter");
+                    }
+                }
+                for modifier in &site.modifiers {
+                    match modifier {
+                        Modifier::Attr(AttrSource::Static { .. }) => (),
+                        Modifier::Style(StyleSource::Static(index)) => style(*index)?,
+                        Modifier::Attr(
+                            AttrSource::Fixed { value: slot, .. } | AttrSource::Dynamic(slot),
+                        )
+                        | Modifier::Handler(
+                            HandlerSource::Fixed { callback: slot, .. }
+                            | HandlerSource::Dynamic(slot),
+                        )
+                        | Modifier::Style(StyleSource::Dynamic(slot)) => bind(*slot)?,
                     }
                 }
             }
+            ensure!(
+                shape == FragmentShape::Children || root_count == 1,
+                "subtemplate {owner} must have exactly one root"
+            );
         }
+        let mut spans = vec![Span::default(); subs.len()];
         for (index, slot) in slots.iter().enumerate() {
             ensure!(
                 slot.kind == SlotKind::Derived || bound[index],
                 "unbound UI slot {index}"
             );
+            spans
+                .get_mut(slot.owner)
+                .context("invalid slot owner")?
+                .include(index, 1);
+        }
+        // Fold completed children into parents. Consecutive arms start directly
+        // after the selector; an empty subtree occupies no slot positions.
+        for (owner, sub) in subs.iter().enumerate().rev() {
+            for site in &sub.sites {
+                let (entry, children) = match &site.content {
+                    Content::Branch { selector, arms, .. } => (*selector, arms.as_slice()),
+                    Content::Keyed { list, row } => (*list, std::slice::from_ref(row)),
+                    _ => continue,
+                };
+                let mut next = entry + 1;
+                for &child in children {
+                    let span = spans[child];
+                    if span.count != 0 {
+                        ensure!(
+                            span.start == next,
+                            "invalid lexical order for subtemplate {child}"
+                        );
+                        spans[owner].include(next, span.count);
+                        next = span.end;
+                    }
+                }
+            }
+            let span = spans[owner];
+            ensure!(
+                span.end - span.start == span.count,
+                "interleaved slots in subtemplate {owner}"
+            );
+        }
+        // Each interval now contains exactly its subtree. An earlier derived
+        // owned by an enclosing interval necessarily precedes the entry slot:
+        // there is no space between that entry and the child's first slot.
+        for (index, slot) in slots.iter().enumerate() {
+            for input in &slot.inputs {
+                match *input {
+                    SlotInput::Derived(dep) => ensure!(
+                        spans[slots[dep].owner].contains(index),
+                        "input {dep} does not dominate slot {index}"
+                    ),
+                    SlotInput::Param {
+                        owner,
+                        index: param,
+                    } => ensure!(
+                        spans.get(owner).is_some_and(|span| span.contains(index))
+                            && param < subs[owner].params,
+                        "invalid parameter for slot {index}"
+                    ),
+                }
+            }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Span {
+    start: usize,
+    end: usize,
+    count: usize,
+}
+
+impl Span {
+    fn include(&mut self, start: usize, len: usize) {
+        self.start = if self.count == 0 {
+            start
+        } else {
+            self.start.min(start)
+        };
+        self.end = self.end.max(start + len);
+        self.count += len;
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        (self.start..self.end).contains(&index)
     }
 }
 

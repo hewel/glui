@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use anyhow::{Context, Result, bail, ensure};
-use glui_bytecode::{Builtin, Id, Program};
+use glui_bytecode::{Builtin, Id, Program, SlotInput};
 
 mod exec;
 mod retained;
@@ -342,11 +342,20 @@ impl Vm {
         &mut self,
         index: usize,
         model: &'a Value,
-        input: impl FnMut(usize) -> &'a Value,
+        mut input: impl FnMut(usize) -> &'a Value,
     ) -> Result<Value> {
         let slot = self.program.slots.get(index).context("invalid slot")?;
         self.execution.used_random = false;
-        let args = std::iter::once(model).chain(slot.inputs.iter().copied().map(input));
+        ensure!(
+            slot.inputs
+                .iter()
+                .all(|i| matches!(i, SlotInput::Derived(_))),
+            "slot {index} requires scoped parameters"
+        );
+        let args = std::iter::once(model).chain(slot.inputs.iter().map(|i| match *i {
+            SlotInput::Derived(dep) => input(dep),
+            SlotInput::Param { .. } => unreachable!(),
+        }));
         self.execution
             .call(&self.program, slot.function, &[], args, 0)
     }

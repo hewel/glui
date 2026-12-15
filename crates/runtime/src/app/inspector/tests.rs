@@ -37,7 +37,7 @@ fn app(dir: &Path, count: usize) -> App {
         .unwrap();
     pkg.template.styles.push(style);
     for i in 0..count {
-        pkg.template.sites.push(Site {
+        pkg.template.subs[0].sites.push(Site {
             parent: Some(if i == 2 { 2 } else { 0 }),
             content: Content::Element {
                 kind: match i {
@@ -55,8 +55,8 @@ fn app(dir: &Path, count: usize) -> App {
                 binding: None,
                 click: None,
                 input: None,
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
     }
     let effects = Effects::at(&pkg.namespace, dir).unwrap();

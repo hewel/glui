@@ -291,18 +291,50 @@ fn compiled_view_derived() -> Result<()> {
         .map(|s| (s.kind, s.reads.as_deref(), s.inputs.as_slice()))
         .collect::<Vec<_>>();
     use glui_bytecode::SlotKind::{Binding, Derived};
-    let expected: &[(glui_bytecode::SlotKind, Option<&[u16]>, &[usize])] = &[
+    let expected: &[(
+        glui_bytecode::SlotKind,
+        Option<&[u16]>,
+        &[glui_bytecode::SlotInput],
+    )] = &[
         (Derived, Some(&[0][..]), &[][..]),
-        (Derived, Some(&[1][..]), &[0][..]),
-        (Binding, Some(&[][..]), &[1][..]),
+        (
+            Derived,
+            Some(&[1][..]),
+            &[glui_bytecode::SlotInput::Derived(0)][..],
+        ),
+        (
+            Binding,
+            Some(&[][..]),
+            &[glui_bytecode::SlotInput::Derived(1)][..],
+        ),
         (Derived, Some(&[2, 3][..]), &[][..]),
-        (Binding, Some(&[][..]), &[3][..]),
-        (Binding, Some(&[][..]), &[3][..]),
+        (
+            Binding,
+            Some(&[][..]),
+            &[glui_bytecode::SlotInput::Derived(3)][..],
+        ),
+        (
+            Binding,
+            Some(&[][..]),
+            &[glui_bytecode::SlotInput::Derived(3)][..],
+        ),
         (Derived, Some(&[0][..]), &[][..]),
-        (Binding, Some(&[][..]), &[6][..]),
-        (Binding, Some(&[][..]), &[6][..]),
+        (
+            Binding,
+            Some(&[][..]),
+            &[glui_bytecode::SlotInput::Derived(6)][..],
+        ),
+        (
+            Binding,
+            Some(&[][..]),
+            &[glui_bytecode::SlotInput::Derived(6)][..],
+        ),
         (Derived, Some(&[4][..]), &[][..]),
-        (Binding, Some(&[][..]), &[9][..]),
+        (
+            Binding,
+            Some(&[][..]),
+            &[glui_bytecode::SlotInput::Derived(9)][..],
+        ),
     ];
     assert_eq!(graph, expected);
     for label in ["nudge", "scroll", "replace", "buy"] {

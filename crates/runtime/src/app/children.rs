@@ -35,6 +35,7 @@ fn package(shapes: &[FragmentShape]) -> Package {
         program.slots.push(Slot {
             function: program.functions.len() as u16,
             reads: None,
+            owner: 0,
             inputs: vec![],
             kind: SlotKind::Binding,
         });
@@ -45,8 +46,9 @@ fn package(shapes: &[FragmentShape]) -> Package {
             code: vec![Op::Field(0, 0, slot as u16), Op::Return(0)],
             locations: vec![(0, format!("source{slot}"))],
         });
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent: Some(0),
+            modifiers: vec![],
             content: Content::Fragment { slot, shape },
         });
     }
@@ -379,7 +381,7 @@ fn invalid_lists_and_failed_effect_preparation_never_publish() -> Result<()> {
 fn empty_tail_costs_no_node_at_capacity() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut package = package(&[Children]);
-    let sites = &mut package.template.sites;
+    let sites = &mut package.template.subs[0].sites;
     let tail = sites.pop().unwrap();
     let mut column = sites[0].clone();
     column.parent = Some(0);

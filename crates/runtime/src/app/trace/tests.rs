@@ -91,6 +91,7 @@ fn unchanged_derived_update_allocates_nothing() -> Result<()> {
     p.program.slots.push(Slot {
         function: 3,
         reads: None,
+        owner: 0,
         inputs: vec![],
         kind: glui_bytecode::SlotKind::Derived,
     });
@@ -120,6 +121,7 @@ fn derived_cutoff_update_allocates_nothing() -> Result<()> {
     p.program.slots.push(Slot {
         function: fun,
         reads: Some(vec![0]),
+        owner: 0,
         inputs: vec![],
         kind: glui_bytecode::SlotKind::Derived,
     });
@@ -145,6 +147,7 @@ fn labels() -> Package {
         package.program.slots.push(Slot {
             function: package.program.functions.len() as u16,
             reads,
+            owner: 0,
             inputs: vec![],
             kind: glui_bytecode::SlotKind::Binding,
         });
@@ -155,7 +158,7 @@ fn labels() -> Package {
             code: vec![Op::Field(0, 0, field), Op::Return(0)],
             locations: vec![],
         });
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent: Some(0),
             content: Content::Element {
                 kind: Kind::Text,
@@ -165,8 +168,8 @@ fn labels() -> Package {
                 binding: Some(slot),
                 click: None,
                 input: None,
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
     }
     package
@@ -233,13 +236,14 @@ fn exhausted_comparisons_are_conservative_not_proven_changes() -> Result<()> {
 fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut package = package();
-    package.template.sites[0].content = Content::Fragment {
+    package.template.subs[0].sites[0].content = Content::Fragment {
         slot: 0,
         shape: glui_bytecode::FragmentShape::Node,
     };
     package.program.slots.push(Slot {
         function: 3,
         reads: None,
+        owner: 0,
         inputs: vec![],
         kind: glui_bytecode::SlotKind::Binding,
     });

@@ -51,10 +51,11 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
         package.program.slots.extend([3, 4, 5].map(|function| Slot {
             function,
             reads: None,
+            owner: 0,
             inputs: vec![],
             kind: glui_bytecode::SlotKind::Binding,
         }));
-        package.template.sites.push(Site {
+        package.template.subs[0].sites.push(Site {
             parent: Some(0),
             content: Content::Element {
                 kind: Kind::Input,
@@ -64,8 +65,8 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
                 binding: Some(base),
                 click: Some(base + 1),
                 input: Some(base + 2),
-                modifiers: vec![],
             },
+            modifiers: vec![],
         });
     }
     let effects = crate::app::Effects::at(&package.namespace, storage)?;
@@ -84,13 +85,14 @@ fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<Ap
     use glui_bytecode::{Content, Function, Op, Slot, ViewTag};
 
     let mut package = super::super::tests::editor_package();
-    package.template.sites[0].content = Content::Fragment {
+    package.template.subs[0].sites[0].content = Content::Fragment {
         slot: 0,
         shape: glui_bytecode::FragmentShape::Node,
     };
     package.program.slots.push(Slot {
         function: 4,
         reads: None,
+        owner: 0,
         inputs: vec![],
         kind: glui_bytecode::SlotKind::Binding,
     });
@@ -531,8 +533,8 @@ fn scroll_app(storage: &std::path::Path, stop: bool) -> Result<App> {
             binding: None,
             click: None,
             input: None,
-            modifiers: vec![],
         },
+        modifiers: vec![],
     };
     let mut pane = Style::default();
     let mut child = Style::default();
@@ -556,7 +558,10 @@ fn scroll_app(storage: &std::path::Path, stop: bool) -> Result<App> {
             height: 100,
         },
         template: Template {
-            sites: vec![site(None, 0), site(Some(0), 1)],
+            subs: vec![glui_bytecode::SubTemplate {
+                params: 0,
+                sites: vec![site(None, 0), site(Some(0), 1)],
+            }],
             styles: vec![pane, child],
         },
         program: Program {

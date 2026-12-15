@@ -58,6 +58,7 @@ fn checks_definite_initialization_at_joins_and_entry_points() {
     let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
     program.slots.push(Slot {
         kind: SlotKind::Binding,
+        owner: 0,
         inputs: vec![],
         function: 1,
         reads: None,
@@ -91,7 +92,7 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
         symbols: Default::default(),
     };
     let bytes = package.encode().unwrap();
-    assert!(bytes.starts_with(b"GLUI\x05"));
+    assert!(bytes.starts_with(b"GLUI\x06"));
     let mut vm = Vm::new(Package::decode(&bytes).unwrap().program).unwrap();
     assert!(vm.program().effects);
     assert_eq!(vm.program().model_schema, "demo:Float");
@@ -105,7 +106,7 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
     );
 
     let mut old = bytes;
-    old[4] = 4;
+    old[4] = 5;
     assert!(
         Package::decode(&old)
             .err()
@@ -122,6 +123,7 @@ fn slot_program(count: usize) -> Program {
         Slot {
             function: 2,
             reads: None,
+            owner: 0,
             inputs: vec![],
             kind: SlotKind::Derived
         };
@@ -134,11 +136,11 @@ fn slot_program(count: usize) -> Program {
 fn slot_inputs_must_be_unique_earlier_derived_parameters() {
     let mut p = slot_program(3);
     p.slots[1].function = 1;
-    p.slots[1].inputs = vec![0];
+    p.slots[1].inputs = vec![SlotInput::Derived(0)];
     Vm::new(p.clone()).unwrap();
     for input in [1, 2, usize::MAX] {
         let mut invalid = p.clone();
-        invalid.slots[1].inputs[0] = input;
+        invalid.slots[1].inputs[0] = SlotInput::Derived(input);
         assert!(diagnostic(invalid).contains("must precede slot 1"));
     }
     let mut invalid = p.clone();
@@ -150,9 +152,9 @@ fn slot_inputs_must_be_unique_earlier_derived_parameters() {
     p.functions
         .push(function("pair", 3, 3, vec![Op::Return(2)]));
     p.slots[2].function = 3;
-    p.slots[2].inputs = vec![1, 0];
+    p.slots[2].inputs = vec![SlotInput::Derived(1), SlotInput::Derived(0)];
     Vm::new(p.clone()).unwrap();
-    p.slots[2].inputs[0] = 0;
+    p.slots[2].inputs[0] = SlotInput::Derived(0);
     assert!(diagnostic(p).contains("duplicate input"));
 }
 
@@ -164,7 +166,7 @@ fn slot_fan_in_is_bounded_even_with_matching_arity() {
         p.functions
             .push(function("join", arity, arity, vec![Op::Return(0)]));
         p.slots[count].function = 3;
-        p.slots[count].inputs = (0..count).collect();
+        p.slots[count].inputs = (0..count).map(SlotInput::Derived).collect();
         if count == 256 {
             Vm::new(p).unwrap();
         } else {
@@ -178,23 +180,26 @@ fn template_requires_one_target_per_binding_and_valid_styles_and_roots() {
     let mut p = slot_program(2);
     p.slots[1].kind = SlotKind::Binding;
     let vm = Vm::new(p).unwrap();
-    let check = |content| {
+    let check = |site| {
         vm.verify_template(&Template {
-            sites: vec![Site {
-                parent: None,
-                content,
+            subs: vec![SubTemplate {
+                params: 0,
+                sites: vec![site],
             }],
             styles: vec![Style::default()],
         })
     };
-    let element = |style, binding, modifiers| Content::Element {
-        kind: Kind::Text,
-        style,
-        text: String::new(),
-        placeholder: String::new(),
-        binding,
-        click: None,
-        input: None,
+    let element = |style, binding, modifiers| Site {
+        parent: None,
+        content: Content::Element {
+            kind: Kind::Text,
+            style,
+            text: String::new(),
+            placeholder: String::new(),
+            binding,
+            click: None,
+            input: None,
+        },
         modifiers,
     };
     for (content, reason) in [
@@ -211,17 +216,17 @@ fn template_requires_one_target_per_binding_and_valid_styles_and_roots() {
             "invalid style index",
         ),
         (
-            Content::Fragment {
+            root(Content::Fragment {
                 slot: 1,
                 shape: FragmentShape::Children,
-            },
+            }),
             "cannot be the root",
         ),
         (
-            Content::Fragment {
+            root(Content::Fragment {
                 slot: 0,
                 shape: FragmentShape::Node,
-            },
+            }),
             "derived slot",
         ),
     ] {
@@ -247,6 +252,293 @@ fn template_requires_one_target_per_binding_and_valid_styles_and_roots() {
             assert_eq!(result.is_ok(), slot == 1, "{result:?}");
         }
     }
+}
+
+fn root(content: Content) -> Site {
+    Site {
+        parent: None,
+        content,
+        modifiers: vec![],
+    }
+}
+
+fn column() -> Site {
+    root(Content::Element {
+        kind: Kind::Column,
+        style: 0,
+        text: String::new(),
+        placeholder: String::new(),
+        binding: None,
+        click: None,
+        input: None,
+    })
+}
+
+fn sub(site: Site) -> SubTemplate {
+    SubTemplate {
+        params: 0,
+        sites: vec![site],
+    }
+}
+
+fn branch(selector: usize, arms: Vec<usize>) -> Site {
+    root(Content::Branch {
+        selector,
+        arms,
+        shape: FragmentShape::Node,
+    })
+}
+
+fn scoped() -> (Program, Template) {
+    // Root branch -> keyed arm -> row branch -> fragment; the second
+    // outer arm has its own derived, then execution resumes in the root.
+    let mut p = slot_program(10);
+    for (s, owner) in p.slots.iter_mut().zip([0, 0, 1, 1, 3, 3, 4, 2, 2, 0]) {
+        s.owner = owner;
+    }
+    for i in [1, 3, 5, 6, 8] {
+        p.slots[i].kind = SlotKind::Binding;
+    }
+    for (i, input) in [
+        (3, SlotInput::Derived(2)),
+        (4, SlotInput::Param { owner: 3, index: 0 }),
+        (5, SlotInput::Derived(0)),
+        (8, SlotInput::Derived(7)),
+        (9, SlotInput::Derived(0)),
+    ] {
+        p.slots[i].inputs = vec![input];
+        p.slots[i].function = 1;
+    }
+    p.functions.push(function("row", 3, 3, vec![Op::Return(1)]));
+    p.slots[6].inputs = vec![
+        SlotInput::Derived(4),
+        SlotInput::Param { owner: 3, index: 0 },
+    ];
+    p.slots[6].function = 3;
+    let fragment = |slot| {
+        root(Content::Fragment {
+            slot,
+            shape: FragmentShape::Node,
+        })
+    };
+    let mut subs = vec![
+        sub(branch(1, vec![1, 2])),
+        sub(root(Content::Keyed { list: 3, row: 3 })),
+        sub(fragment(8)),
+        sub(branch(5, vec![4])),
+        sub(fragment(6)),
+    ];
+    subs[3].params = 1;
+    for s in &mut subs {
+        s.sites[0]
+            .modifiers
+            .push(Modifier::Style(StyleSource::Static(0)));
+    }
+    (
+        p,
+        Template {
+            styles: vec![Style::default()],
+            subs,
+        },
+    )
+}
+
+#[test]
+fn scoped_inputs_require_dominance_and_visible_parameters() {
+    let (p, t) = scoped();
+    let mut vm = Vm::new(p.clone()).unwrap();
+    vm.verify_template(&t).unwrap();
+    assert!(
+        vm.call_slot(6, &Value::Int(0), |_| panic!("missing scope"))
+            .unwrap_err()
+            .to_string()
+            .contains("scoped parameters")
+    );
+    for (i, input) in [
+        (8, SlotInput::Derived(2)), // sibling
+        (9, SlotInput::Derived(7)), // outgoing arm
+        (9, SlotInput::Derived(4)), // nested row
+        (6, SlotInput::Param { owner: 3, index: 1 }),
+        (6, SlotInput::Param { owner: 0, index: 0 }),
+        (
+            6,
+            SlotInput::Param {
+                owner: usize::MAX,
+                index: 0,
+            },
+        ),
+        (8, SlotInput::Param { owner: 3, index: 0 }),
+        (3, SlotInput::Param { owner: 3, index: 0 }),
+    ] {
+        let mut bad = p.clone();
+        bad.slots[i].inputs[0] = input.clone();
+        assert!(
+            Vm::new(bad).unwrap().verify_template(&t).is_err(),
+            "{i}: {input:?}"
+        );
+    }
+    let mut bad = p;
+    bad.slots[6].inputs[0] = bad.slots[6].inputs[1].clone();
+    assert!(diagnostic(bad).contains("duplicate input"));
+}
+
+#[test]
+fn lexical_spans_exclude_interleaving_and_late_parent_inputs() {
+    let (p, t) = scoped();
+    for (i, owner) in [(0, 1), (2, 0), (4, 1), (7, 0), (9, 1), (9, usize::MAX)] {
+        let mut bad = p.clone();
+        bad.slots[i].owner = owner;
+        assert!(
+            Vm::new(bad).unwrap().verify_template(&t).is_err(),
+            "{i}: {owner}"
+        );
+    }
+    let mut reversed = t.clone();
+    reversed.subs[0].sites[0] = branch(1, vec![2, 1]);
+    assert!(
+        Vm::new(p.clone())
+            .unwrap()
+            .verify_template(&reversed)
+            .is_err()
+    );
+    let mut bad = p;
+    bad.slots[4].owner = 0;
+    bad.slots[4].inputs.clear();
+    bad.slots[4].function = 2;
+    bad.slots[5].inputs[0] = SlotInput::Derived(4);
+    assert!(Vm::new(bad).unwrap().verify_template(&t).is_err());
+}
+
+#[test]
+fn every_arm_and_row_is_owned_and_checked_even_when_inactive() {
+    let (p, t) = scoped();
+    let vm = Vm::new(p).unwrap();
+    let reject = |change: fn(&mut Vec<SubTemplate>)| {
+        let mut copy = t.clone();
+        change(&mut copy.subs);
+        assert!(vm.verify_template(&copy).is_err(), "{:?}", copy.subs);
+    };
+    reject(|s| s.clear());
+    reject(|s| s[0].params = 1);
+    reject(|s| s.push(sub(column())));
+    reject(|s| s[0] = sub(branch(1, vec![])));
+    reject(|s| s[0] = sub(branch(1, vec![1, 2, 1])));
+    reject(|s| s[0] = sub(branch(1, vec![1, 2, usize::MAX])));
+    reject(|s| s[3].sites[0] = branch(5, vec![1, 4]));
+    reject(|s| s[1].sites[0] = root(Content::Keyed { list: 3, row: 0 }));
+    reject(|s| s[3].params = 2);
+    reject(|s| s[2].sites[0].modifiers = vec![Modifier::Style(StyleSource::Static(1))]);
+    reject(|s| s[0].sites[0] = branch(3, vec![1, 2]));
+    reject(|s| s[1].sites[0] = root(Content::Keyed { list: 2, row: 3 }));
+    reject(|s| s[2].sites[0].parent = Some(0));
+    reject(|s| s[2].sites[0].parent = Some(usize::MAX));
+    reject(|s| s[2].sites.push(column()));
+    reject(|s| s[3].sites.push(column()));
+    reject(|s| {
+        s[4].sites[0] = root(Content::Fragment {
+            slot: 6,
+            shape: FragmentShape::Children,
+        })
+    });
+    reject(|s| {
+        let mut child = column();
+        child.parent = Some(0);
+        s[2].sites.push(child);
+    });
+}
+
+#[test]
+fn children_arms_allow_empty_and_multiple_roots_but_no_range_modifiers() {
+    let mut p = slot_program(3);
+    for (slot, owner) in p.slots.iter_mut().zip([0, 2, 2]) {
+        slot.owner = owner;
+        slot.kind = SlotKind::Binding;
+    }
+    let vm = Vm::new(p).unwrap();
+    let range = |selector, arms| {
+        root(Content::Branch {
+            selector,
+            arms,
+            shape: FragmentShape::Children,
+        })
+    };
+    let mut t = Template {
+        styles: vec![Style::default()],
+        subs: vec![
+            sub(column()),
+            SubTemplate::default(),
+            sub(range(1, vec![3])),
+            sub(column()),
+        ],
+    };
+    let mut child = range(0, vec![1, 2]);
+    child.parent = Some(0);
+    t.subs[0].sites.push(child);
+    t.subs[2].sites.push(root(Content::Fragment {
+        slot: 2,
+        shape: FragmentShape::Children,
+    }));
+    vm.verify_template(&t).unwrap();
+    for (owner, i) in [(0, 1), (2, 0), (2, 1)] {
+        let mut bad = t.clone();
+        bad.subs[owner].sites[i]
+            .modifiers
+            .push(Modifier::Style(StyleSource::Static(0)));
+        assert!(vm.verify_template(&bad).is_err());
+    }
+    t.subs[0].sites[1] = branch(0, vec![1, 2]);
+    t.subs[0].sites[1].parent = Some(0);
+    assert!(
+        vm.verify_template(&t)
+            .unwrap_err()
+            .to_string()
+            .contains("exactly one root")
+    );
+}
+
+#[test]
+fn structural_depth_is_bounded_across_subtemplates() {
+    for n in [abi::UI_DEPTH_LIMIT, abi::UI_DEPTH_LIMIT + 1] {
+        let mut p = slot_program(n - 1);
+        let mut t = Template {
+            styles: vec![Style::default()],
+            subs: vec![],
+        };
+        for (i, slot) in p.slots.iter_mut().enumerate() {
+            slot.kind = SlotKind::Binding;
+            slot.owner = i;
+            t.subs.push(sub(branch(i, vec![i + 1])));
+        }
+        t.subs.push(sub(column()));
+        assert_eq!(
+            Vm::new(p).unwrap().verify_template(&t).is_ok(),
+            n == abi::UI_DEPTH_LIMIT
+        );
+    }
+}
+
+#[test]
+fn template_rejects_interleaved_non_preorder_children() {
+    let vm = Vm::new(slot_program(0)).unwrap();
+    let mut a = column();
+    a.parent = Some(0);
+    let mut b = column();
+    b.parent = Some(0);
+    let mut interleaved = column();
+    interleaved.parent = Some(1);
+    let template = Template {
+        styles: vec![Style::default()],
+        subs: vec![SubTemplate {
+            params: 0,
+            sites: vec![column(), a, b, interleaved],
+        }],
+    };
+    assert!(
+        vm.verify_template(&template)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid parent at site 3")
+    );
 }
 
 #[test]
