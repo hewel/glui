@@ -443,7 +443,7 @@ enum TextLayout {
     #[default]
     Empty,
     Shared(Rc<CachedLabel>),
-    Owned(Layout<Option<Color>>),
+    Owned(Box<Layout<Option<Color>>>),
 }
 
 #[cfg(test)]
@@ -459,13 +459,14 @@ pub(super) enum LabelSource {
 pub(super) struct TextBlock {
     layout: TextLayout,
     truncate_value: Option<Box<str>>,
-    ellipsis: Option<Layout<Option<Color>>>,
+    ellipsis: Option<Box<Layout<Option<Color>>>>,
     use_ellipsis: bool,
     prefix: usize,
     spans: Vec<Span>,
     scroll_y: f64,
     last_caret: Option<usize>,
-    frame_at: Option<Rect>,
+    frame_at: Rect,
+    fitted: bool,
     line_width: Option<f32>,
     broken: bool,
     measurements: [Option<(Option<f32>, Size<f32>)>; 2],
@@ -494,10 +495,10 @@ impl TextBlock {
 
     fn layout_mut(&mut self, profile: &crate::app::FrameProfile) -> &mut Layout<Option<Color>> {
         match &self.layout {
-            TextLayout::Empty => self.layout = TextLayout::Owned(Layout::default()),
+            TextLayout::Empty => self.layout = TextLayout::Owned(Box::default()),
             TextLayout::Shared(label) => {
                 profile.count(|c| c.text_detachments += 1);
-                self.layout = TextLayout::Owned(label.layout.clone());
+                self.layout = TextLayout::Owned(Box::new(label.layout.clone()));
             }
             TextLayout::Owned(_) => {}
         }
@@ -597,7 +598,7 @@ impl TextBlock {
         } else {
             // Rebuilding replaces the glyphs; never detach by cloning stale data.
             if !matches!(self.layout, TextLayout::Owned(_)) {
-                self.layout = TextLayout::Owned(Layout::default());
+                self.layout = TextLayout::Owned(Box::default());
             }
             let TextLayout::Owned(layout) = &mut self.layout else {
                 unreachable!()
@@ -624,7 +625,10 @@ impl TextBlock {
             self.max = widths.max;
             self.broken = false;
         }
-        self.frame_at = None;
+        self.fitted = false;
+        if style.wrap != TextWrap::Truncate || matches!(source, LabelSource::Input) {
+            self.ellipsis = None;
+        }
         self.measurements = [None; 2];
         self.use_ellipsis = false;
         self.caret = None;
@@ -782,7 +786,8 @@ impl TextBlock {
     }
 
     pub fn needs_fit(&self, content: Rect, wrap: bool) -> bool {
-        self.frame_at != Some(content)
+        !self.fitted
+            || self.frame_at != content
             || (matches!(self.layout, TextLayout::Owned(_))
                 && self.line_width != wrap.then_some(content.width() as f32))
     }
@@ -797,9 +802,7 @@ impl TextBlock {
     ) {
         shaper.profile.count(|c| c.text_fitted += 1);
         let width = content.width() as f32;
-        let changed = self
-            .frame_at
-            .is_none_or(|rect| rect.width() as f32 != width);
+        let changed = !self.fitted || self.frame_at.width() as f32 != width;
         // Wrapped center/right alignment uses Parley's finite line width.
         let use_intrinsic = matches!(self.layout, TextLayout::Shared(_))
             && (!wrap || (self.max <= width && style.align == TextAlign::Left));
@@ -822,7 +825,7 @@ impl TextBlock {
                 self.prefix = shaper.ellipsize(
                     self.ellipsis.get_or_insert_with(|| {
                         shaper.profile.count(|c| c.text_ellipsis_created += 1);
-                        Layout::default()
+                        Box::default()
                     }),
                     value,
                     style,
@@ -830,9 +833,12 @@ impl TextBlock {
                     width,
                     &self.spans,
                 );
+            } else {
+                self.ellipsis = None;
             }
         }
-        self.frame_at = Some(content);
+        self.frame_at = content;
+        self.fitted = true;
     }
 
     pub fn draw(&self, target: &mut impl PaintScene, origin: Affine, ink: Color) {
@@ -1015,6 +1021,98 @@ mod tests {
     }
 
     #[test]
+    fn input_edits_reuse_owned_layout_and_match_fresh_selection_geometry() {
+        let mut shaper = Shaper::default();
+        let mut style = Resolved::default();
+        style.text.wrap = TextWrap::Wrap;
+        let mut edited = TextBlock::default();
+        let mut address = None;
+        for value in ["", "a", "a\nשלום", "one two three\nfour", ""] {
+            let mut fresh = TextBlock::default();
+            for block in [&mut edited, &mut fresh] {
+                block.rebuild(
+                    &mut shaper,
+                    ValueForText {
+                        value,
+                        password: false,
+                        placeholder: false,
+                    },
+                    &style,
+                    1.,
+                    LabelSource::Input,
+                );
+                block.fit(
+                    &mut shaper,
+                    style.text,
+                    1.,
+                    Rect::new(0., 0., 48., 80.),
+                    true,
+                );
+                assert!(block.ellipsis.is_none());
+            }
+            let TextLayout::Owned(layout) = &edited.layout else {
+                panic!("input must own its layout");
+            };
+            let ptr = std::ptr::from_ref(&**layout);
+            assert_eq!(*address.get_or_insert(ptr), ptr);
+            let geometry = |block: &TextBlock| {
+                let layout = block.layout();
+                let mut rects = Vec::new();
+                Selection::new(
+                    Cursor::from_byte_index(layout, 0, Affinity::Downstream),
+                    Cursor::from_byte_index(layout, value.len(), Affinity::Upstream),
+                )
+                .geometry_with(layout, |r, _| rects.push((r.x0, r.y0, r.x1, r.y1)));
+                (measured_size(layout), rects)
+            };
+            assert_eq!(geometry(&edited), geometry(&fresh));
+        }
+    }
+
+    #[test]
+    fn ellipsis_is_lazy_reused_and_released_when_text_fits() {
+        let mut shaper = Shaper::default();
+        let mut style = Resolved::default();
+        style.text.wrap = TextWrap::Truncate;
+        let mut block = TextBlock::default();
+        let mut previous = None;
+        for value in ["a", "first long caption", "second long caption"] {
+            block.rebuild(
+                &mut shaper,
+                ValueForText {
+                    value,
+                    password: false,
+                    placeholder: false,
+                },
+                &style,
+                1.,
+                LabelSource::Cacheable,
+            );
+            block.fit(
+                &mut shaper,
+                style.text,
+                1.,
+                Rect::new(0., 0., 30., 32.),
+                false,
+            );
+            if value == "a" {
+                assert!(block.ellipsis.is_none());
+                continue;
+            }
+            let ptr = std::ptr::from_ref(block.ellipsis.as_deref().unwrap());
+            assert_eq!(*previous.get_or_insert(ptr), ptr);
+        }
+        block.fit(
+            &mut shaper,
+            style.text,
+            1.,
+            Rect::new(0., 0., 400., 32.),
+            false,
+        );
+        assert!(block.ellipsis.is_none());
+    }
+
+    #[test]
     fn rich_ranges_validate_utf8_coverage_count_and_bytes() {
         assert!(validate_spans("界", "v1;1,b;2").is_err());
         assert!(validate_spans("hi", "v1;1").is_err());
@@ -1158,6 +1256,15 @@ mod tests {
                 let narrow = label.measure(Some(24.), room, true, 1., false, &shaper.profile);
                 assert!(narrow.height > expected.height);
                 assert!(matches!(label.layout, TextLayout::Owned(_)));
+                label.fit(
+                    &mut shaper,
+                    style.text,
+                    1.,
+                    Rect::new(0., 0., 32., 100.),
+                    true,
+                );
+                assert_eq!(shaper.profile.take().text_detachments, 1);
+                assert!(matches!(sibling.layout, TextLayout::Shared(_)));
                 assert_eq!(sibling.visible().len(), 2);
                 assert_eq!(measured_size(sibling.visible()).height, expected.height);
             }

@@ -816,14 +816,25 @@ impl Painter {
             }
         }
         let dirty = std::mem::take(&mut item.dirty);
-        let metrics_changed = std::mem::take(&mut item.content_dirty)
-            || asset_changed
-            || pass.scroll_scale.is_some()
-            || (style_changed && item.style.text != style.text)
-            || item.kind != Some(node.kind);
+        let content_changed = std::mem::take(&mut item.content_dirty);
+        let kind_changed = item.kind != Some(node.kind);
+        item.kind = Some(node.kind);
+        // Empty text and inputs still have line metrics. Images can switch
+        // between a measured asset and a fallback label as loading completes.
+        let measurable = item.label.is_some()
+            || matches!(node.kind, Kind::Text | Kind::Button | Kind::Input)
+            || item.asset.is_some()
+            || asset_changed;
+        let metrics_changed = measurable
+            && (content_changed
+                || asset_changed
+                || pass.scroll_scale.is_some()
+                || kind_changed
+                || (style_changed && item.style.text != style.text));
         let mut brushes_changed = false;
         let mut span_metrics_changed = false;
-        if !metrics_changed
+        if measurable
+            && !metrics_changed
             && (dirty || style_changed)
             && let Some(label) = &mut item.label
         {
@@ -835,6 +846,7 @@ impl Painter {
         if !is_new && (blocked_changed || style_changed || needs_rebuild) {
             *item.fragment.get_mut() = None;
         }
+        let mut intrinsic_changed = false;
         if needs_rebuild {
             let _build = self.shaper.profile.enter(Stage::TextBuild);
             let wrap = wraps(node, style);
@@ -846,7 +858,7 @@ impl Painter {
                 && !wrap
                 && !item.wrap
                 && !asset_changed
-                && item.kind == Some(node.kind)
+                && !kind_changed
             {
                 item.label.as_mut().map(|label| {
                     label.measure(
@@ -863,8 +875,7 @@ impl Painter {
             };
             item.wrap = wrap;
             item.multiline = node.attrs.mode == "multiline";
-            item.kind = Some(node.kind);
-            let measured = item.label.is_some() || item.asset.is_some() || asset_changed;
+            let had_intrinsic = item.label.is_some() || item.asset.is_some() || asset_changed;
             let is_asset = item
                 .asset
                 .as_ref()
@@ -906,16 +917,15 @@ impl Painter {
                     )
             {
                 self.editor_dirty = true;
-            } else if !is_new && (measured || item.label.is_some()) {
-                self.tree.mark_dirty(item.taffy).unwrap();
-                self.shaper.profile.count(|c| c.explicit_dirty_marks += 1);
-                pass.layout_changed = true;
+            } else if had_intrinsic || item.label.is_some() {
+                intrinsic_changed = true;
             }
         }
         if let Some(style) = resolved {
             item.style = style;
             item.inherited_key = inherited_key;
         }
+        let mut style_written = false;
         if needs_flex {
             let _style = self.shaper.profile.enter(Stage::Style);
             let build = || {
@@ -934,9 +944,15 @@ impl Painter {
             if is_new || self.tree.style(item.taffy).unwrap() != &flex {
                 self.tree.set_style(item.taffy, flex).unwrap();
                 self.shaper.profile.count(|c| c.styles_written += 1);
-                pass.layout_changed = true;
+                style_written = true;
             }
         }
+        // set_style already invalidates this node and its ancestors.
+        if !is_new && intrinsic_changed && !style_written {
+            self.tree.mark_dirty(item.taffy).unwrap();
+            self.shaper.profile.count(|c| c.explicit_dirty_marks += 1);
+        }
+        pass.layout_changed |= style_written || intrinsic_changed;
         if let Some(scale) = pass.scroll_scale {
             item.scroll *= scale;
         }

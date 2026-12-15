@@ -125,8 +125,8 @@ fn m0_type_sizes() {
         ("Row", size_of::<Row>(), 40),
         ("Option<Row>", size_of::<Option<Row>>(), 40),
         ("PaintedNode", size_of::<PaintedNode>(), 624),
-        ("TextBlock", size_of::<TextBlock>(), 1352),
-        ("TextLayout", text::TEXT_LAYOUT_BYTES, 520),
+        ("TextBlock", size_of::<TextBlock>(), 328),
+        ("TextLayout", text::TEXT_LAYOUT_BYTES, 16),
         ("Resolved", size_of::<Resolved>(), 584),
         ("InheritedKey", size_of::<InheritedKey>(), 112),
         (
@@ -370,6 +370,36 @@ fn repeated_hide_restore_reuses_capacity() {
             assert_eq!(painter.nodes.capacity(), cap);
         }
     }
+}
+
+#[test]
+fn style_write_covers_intrinsic_invalidation_and_label_transitions() {
+    let mut scene = flat_scene(1, 2);
+    let mut painter = Painter::default();
+    sync_and_compare(&mut painter, &mut scene);
+    let profile = crate::app::FrameProfile::enabled();
+    painter.set_profile(profile.clone());
+    for (kind, width, text, writes, marks) in [
+        (Kind::Text, 120, "", 1, 0),
+        (Kind::Text, 48, "one two three\nfour", 1, 0),
+        (Kind::Text, 48, "short", 0, 1),
+        (Kind::Column, 48, "", 0, 1),
+        (Kind::Column, 48, "", 0, 0),
+        (Kind::Input, 96, "", 1, 0),
+    ] {
+        let mut child = node(2, kind, Some(0), &[("width", width)]);
+        child.text = text.into();
+        if kind == Kind::Input {
+            child.placeholder = "hint".into();
+        }
+        scene.nodes[1] = child;
+        painter.invalidate(2);
+        painter.prepare(&scene, (300, 160), 1.);
+        painter.assert_fresh(&scene, (300, 160), 1.);
+        let c = profile.take();
+        assert_eq!((c.styles_written, c.explicit_dirty_marks), (writes, marks));
+    }
+    assert!(painter.nodes[&2].label.as_ref().unwrap().placeholder);
 }
 
 #[test]
@@ -1957,4 +1987,15 @@ fn password_geometry_reports_original_bytes_and_masks_composition() {
     painter.prepare(&scene, (160, 80), 1.0);
     assert_eq!(painter.preedit.as_ref().unwrap().combined, "•••");
     assert!(painter.caret_rect(2).is_some());
+    scene.nodes[1].text = "中a".into();
+    painter.invalidate(2);
+    painter.prepare(&scene, (160, 80), 1.);
+    let mut fresh = Painter::default();
+    fresh.set_focus(Some(2));
+    fresh.set_selection(2, 3, 4);
+    fresh.set_preedit(2, "事".into(), Some(3));
+    fresh.prepare(&scene, (160, 80), 1.);
+    assert_eq!(painter.preedit.as_ref().unwrap().combined, "••");
+    assert_eq!(painter.caret_rect(2), fresh.caret_rect(2));
+    assert_eq!(painter.access_selection(2), fresh.access_selection(2));
 }
