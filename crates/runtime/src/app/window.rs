@@ -1252,6 +1252,7 @@ pub(super) mod tests {
                         binding: None,
                         click: None,
                         input: None,
+                        modifiers: vec![],
                     },
                 }],
                 styles: vec![Default::default()],

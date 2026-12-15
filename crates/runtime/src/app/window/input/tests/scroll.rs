@@ -70,6 +70,7 @@ fn panes(storage: &std::path::Path) -> Result<App> {
                 binding: None,
                 click: None,
                 input: None,
+                modifiers: vec![],
             },
         });
     }

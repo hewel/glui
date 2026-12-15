@@ -521,6 +521,7 @@ fn allocate_registers(function: &mut Function) {
 fn prune_functions(program: &mut Program) {
     let mut pending = vec![program.init, program.update];
     pending.extend(program.subscriptions);
+    // Derived functions are entry points too, even without a template target.
     pending.extend(program.slots.iter().map(|slot| slot.function));
     let mut keep = vec![false; program.functions.len()];
     while let Some(id) = pending.pop() {

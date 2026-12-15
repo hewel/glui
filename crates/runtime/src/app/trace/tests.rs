@@ -93,6 +93,8 @@ fn labels() -> Package {
         package.program.slots.push(Slot {
             function: package.program.functions.len() as u16,
             reads,
+            inputs: vec![],
+            kind: glui_bytecode::SlotKind::Binding,
         });
         package.program.functions.push(Function {
             name: format!("label{slot}"),
@@ -111,6 +113,7 @@ fn labels() -> Package {
                 binding: Some(slot),
                 click: None,
                 input: None,
+                modifiers: vec![],
             },
         });
     }
@@ -178,10 +181,15 @@ fn exhausted_comparisons_are_conservative_not_proven_changes() -> Result<()> {
 fn keyed_placements_exclude_retained_rows_and_share_frame_counters() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut package = package();
-    package.template.sites[0].content = Content::Fragment(0);
+    package.template.sites[0].content = Content::Fragment {
+        slot: 0,
+        shape: glui_bytecode::FragmentShape::Node,
+    };
     package.program.slots.push(Slot {
         function: 3,
         reads: None,
+        inputs: vec![],
+        kind: glui_bytecode::SlotKind::Binding,
     });
     package.program.functions[2].code = vec![Op::Closure(0, 3, vec![0]), Op::Return(0)];
     let empty = Value::variant(ViewTag::Keyed as u16, vec![Value::sequence(vec![])?])?;

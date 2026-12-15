@@ -17,7 +17,7 @@ use crate::{
 };
 use ecow::EcoString;
 use glui_bytecode::{
-    Content, Kind, Site, Style, StyleRule, Template, Utility, abi::UI_DEPTH_LIMIT,
+    Content, FragmentShape, Kind, Site, Style, StyleRule, Template, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
@@ -67,7 +67,7 @@ pub(super) struct ScopedSlot<'a> {
 type TaskId = usize;
 
 // A task's index is its execution position, independent of its template target.
-// In v4 every computation binds a site and takes only the model as input.
+// Each emitted binding currently takes just the model.
 pub(super) struct Task<'a> {
     pub slot: ScopedSlot<'a>,
     pub site: usize,
@@ -910,7 +910,10 @@ impl<'m, 'a> View<'m, 'a> {
         let mut styles = HashMap::new();
         for (parent, part) in self.sites {
             let content = match part {
-                Part::Fragment(id) => Content::Fragment(id),
+                Part::Fragment(slot) => Content::Fragment {
+                    slot,
+                    shape: FragmentShape::Node,
+                },
                 Part::Element {
                     kind,
                     style,
@@ -930,6 +933,7 @@ impl<'m, 'a> View<'m, 'a> {
                         binding: label,
                         input,
                         click,
+                        modifiers: Vec::new(),
                     }
                 }
             };

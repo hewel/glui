@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 pub use app::effects::{HostCancellation, HostError, HostRegistry};
 pub use glui_bytecode::Package;
+use glui_bytecode::{Content, FragmentShape, SlotKind};
 
 mod app;
 mod dev;
@@ -21,25 +22,70 @@ fn dump(package: &Package) {
         window,
         ..
     } = package;
-    println!(
-        "GLUI v4: {} ({}×{}), {} sites, {} styles, {} bindings",
+    let derived = program
+        .slots
+        .iter()
+        .filter(|s| s.kind == SlotKind::Derived)
+        .count();
+    print!(
+        "GLUI v5: {} ({}×{}), {} sites, {} styles, {} bindings",
         window.title,
         window.width,
         window.height,
         template.sites.len(),
         template.styles.len(),
-        program.slots.len()
+        program.slots.len() - derived
     );
-    for (index, site) in template.sites.iter().enumerate() {
-        println!("site {index}: parent={:?} {:?}", site.parent, site.content);
+    if derived > 0 {
+        print!(", {derived} derived");
     }
-    for (slot, binding) in program.slots.iter().enumerate() {
-        let reads = match &binding.reads {
-            Some(fields) if fields.is_empty() => "constant".to_string(),
-            Some(fields) => format!("fields {fields:?}"),
-            None => "whole model".to_string(),
-        };
-        println!("slot {slot}: fn {} ({reads})", binding.function);
+    println!();
+    for (index, site) in template.sites.iter().enumerate() {
+        print!("site {index}: parent={:?} ", site.parent);
+        match &site.content {
+            Content::Fragment {
+                slot,
+                shape: FragmentShape::Node,
+            } => println!("Fragment({slot})"),
+            Content::Fragment {
+                slot,
+                shape: FragmentShape::Children,
+            } => println!("Fragment(children, {slot})"),
+            Content::Element {
+                kind,
+                style,
+                text,
+                placeholder,
+                binding,
+                click,
+                input,
+                modifiers,
+            } => {
+                print!(
+                    "Element {{ kind: {kind:?}, style: {style}, text: {text:?}, placeholder: {placeholder:?}, binding: {binding:?}, click: {click:?}, input: {input:?}"
+                );
+                if !modifiers.is_empty() {
+                    print!(", modifiers: {modifiers:?}");
+                }
+                println!(" }}");
+            }
+        }
+    }
+    for (index, slot) in program.slots.iter().enumerate() {
+        print!("slot {index}: ");
+        if slot.kind == SlotKind::Derived {
+            print!("derived ");
+        }
+        print!("fn {} ", slot.function);
+        match slot.reads.as_deref() {
+            Some([]) if slot.inputs.is_empty() => print!("(constant)"),
+            Some(fields) => print!("(fields {fields:?})"),
+            None => print!("(whole model)"),
+        }
+        if !slot.inputs.is_empty() {
+            print!(" inputs={:?}", slot.inputs);
+        }
+        println!();
     }
     for (id, fun) in program.functions.iter().enumerate() {
         println!(
@@ -209,10 +255,11 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
         (Some("--dump"), None) => return Ok(dump(&package)),
         (Some("--diagnostics"), None) => {
             let vm = glui_vm::Vm::new(package.program)?;
+            vm.verify_template(&package.template)?;
             println!(
                 "{}",
                 serde_json::json!({
-                    "source":"glui","format":4,"application":package.namespace,
+                    "source":"glui","format":5,"application":package.namespace,
                     "view":package.symbols.view,"permissions":package.permissions,
                     "resources":package.assets.keys().collect::<Vec<_>>(),
                     "functions":vm.program().functions.iter().map(|f| serde_json::json!({

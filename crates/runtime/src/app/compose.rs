@@ -74,7 +74,7 @@ fn validate_root(kind: Kind, has_parent: bool, fragment: bool) -> Result<()> {
     Ok(())
 }
 
-// Check the v4 template shape before calling the VM. In particular a malformed
+// Check the element shape before calling the VM. In particular a malformed
 // root must fail before any of its event slots can be evaluated.
 pub(super) fn element_slots(
     kind: Kind,

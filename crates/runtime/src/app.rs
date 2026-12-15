@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use glui_bytecode::{Content, Kind, Package, Program, Template};
+use glui_bytecode::{Content, FragmentShape, Kind, Package, Program, SlotKind, Template};
 use glui_vm::{Value, Vm};
 
 mod access;
@@ -545,6 +545,42 @@ impl App {
             !template.sites.is_empty() && template.sites.len() <= MAX_NODES,
             "invalid UI template size"
         );
+        self.vm.verify_template(template)?;
+        ensure!(
+            self.vm
+                .program()
+                .slots
+                .iter()
+                .all(|slot| slot.kind == SlotKind::Binding && slot.inputs.is_empty()),
+            "unsupported GLUI v5 feature: derived slots or slot inputs"
+        );
+        for (index, site) in template.sites.iter().enumerate() {
+            match &site.content {
+                Content::Element {
+                    kind,
+                    click,
+                    input,
+                    modifiers,
+                    ..
+                } => {
+                    ensure!(
+                        modifiers.is_empty(),
+                        "unsupported GLUI v5 feature: element modifiers"
+                    );
+                    compose::element_slots(
+                        *kind,
+                        site.parent.is_some(),
+                        click.is_some(),
+                        input.is_some(),
+                        index,
+                    )?;
+                }
+                Content::Fragment { shape, .. } => ensure!(
+                    *shape == FragmentShape::Node,
+                    "unsupported GLUI v5 feature: children fragment"
+                ),
+            }
+        }
         let mut values = Vec::with_capacity(self.vm.program().slots.len());
         for slot in 0..self.vm.program().slots.len() {
             let function = self.vm.program().slots[slot].function;
@@ -600,17 +636,11 @@ impl App {
                     binding,
                     click,
                     input,
+                    ..
                 } => {
                     let kind = *kind;
                     let mut composer = compose::Composer::new(&mut budget)?;
                     let container = matches!(kind, Kind::Column | Kind::Row);
-                    compose::element_slots(
-                        kind,
-                        parent.is_some(),
-                        click.is_some(),
-                        input.is_some(),
-                        site,
-                    )?;
                     if container {
                         open.push(site);
                     }
@@ -649,7 +679,7 @@ impl App {
                         .push(content.node(next_id, Identity::Root, parent));
                     next_id += 1;
                 }
-                Content::Fragment(slot) => {
+                Content::Fragment { slot, .. } => {
                     let value = bind(*slot, Target::Fragment(site))?;
                     let tree = Fragment::plan(
                         &mut self.vm,

@@ -505,6 +505,8 @@ pub fn view(m: Model) {
         assert_eq!(slot["site"], site);
         assert_eq!(slot["kind"], kind);
         assert_eq!(slot["reads"], json!([id]));
+        assert_eq!(slot["slot_kind"], "binding");
+        assert_eq!(slot["inputs"], json!([]));
     }
 }
 
@@ -522,8 +524,8 @@ pub fn view(m: Model) {
     let (mut template, mut tasks) = View::analyze(&entry, view, false, &[&entry])
         .unwrap()
         .emit(None);
-    // v4 containers have no bindings. Exchange sibling sites without moving
-    // their computations to exercise a non-monotonic execution schedule.
+    // Exchange sibling sites without moving their computations to exercise
+    // a non-monotonic execution schedule.
     template.sites.swap(1, 2);
     tasks[0].site = 2;
     tasks[1].site = 1;

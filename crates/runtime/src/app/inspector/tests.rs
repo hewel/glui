@@ -55,6 +55,7 @@ fn app(dir: &Path, count: usize) -> App {
                 binding: None,
                 click: None,
                 input: None,
+                modifiers: vec![],
             },
         });
     }

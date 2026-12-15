@@ -81,10 +81,19 @@ fn optimized_program_preserves_calls_patterns_and_bit_operands() {
         ),
         function("mul", 2, 3, vec![Op::Mul(2, 0, 1), Op::Return(2)]),
         function("slot", 1, 1, vec![Op::Return(0)]),
+        function("binding", 2, 2, vec![Op::Return(1)]),
     ]);
     program.slots.push(Slot {
         function: 3,
         reads: None,
+        inputs: vec![],
+        kind: glui_bytecode::SlotKind::Derived,
+    });
+    program.slots.push(Slot {
+        function: 4,
+        reads: Some(vec![]),
+        inputs: vec![0],
+        kind: glui_bytecode::SlotKind::Binding,
     });
     opt::program(&mut program);
     // Protect the optimization goal, not exact op counts or register numbers.
@@ -108,7 +117,10 @@ fn optimized_program_preserves_calls_patterns_and_bit_operands() {
     let output = vm
         .call(vm.program().slots[0].function, &[&Value::Int(42)])
         .unwrap();
-    assert_eq!(output.int().unwrap(), 42);
+    let bound = vm
+        .call(vm.program().slots[1].function, &[&Value::Int(0), &output])
+        .unwrap();
+    assert_eq!(bound.int().unwrap(), 42);
 }
 
 #[test]

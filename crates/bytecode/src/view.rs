@@ -24,18 +24,73 @@ pub struct Site {
     pub content: Content,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FragmentShape {
+    Node,
+    Children,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttrSource {
+    Static {
+        key: String,
+        value: String,
+    },
+    /// Binding returning String.
+    Fixed {
+        key: String,
+        value: usize,
+    },
+    /// Binding returning glui.Attribute.
+    Dynamic(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HandlerSource {
+    /// Callback binding returning `fn(String) -> #(Msg, Bool)`.
+    Fixed {
+        name: String,
+        capture: bool,
+        callback: usize,
+    },
+    /// Binding returning `#(String, Bool, fn(String) -> #(Msg, Bool))`.
+    Dynamic(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StyleSource {
+    /// Index into `Template::styles`.
+    Static(usize),
+    /// Binding returning `List(glui/style.Style)`.
+    Dynamic(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Modifier {
+    Attr(AttrSource),
+    Handler(HandlerSource),
+    Style(StyleSource),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Content {
     Element {
         kind: Kind,
+        /// Base style in `Template::styles`, applied before modifiers.
         style: usize,
         text: String,
         placeholder: String,
         binding: Option<usize>,
         click: Option<usize>,
         input: Option<usize>,
+        /// Applied from innermost to outermost.
+        #[serde(deserialize_with = "decode::vec")]
+        modifiers: Vec<Modifier>,
     },
-    Fragment(usize),
+    Fragment {
+        slot: usize,
+        shape: FragmentShape,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use crate::{
     ast::{TypedArg, TypedFunction},
     build::Module,
 };
-use glui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot};
+use glui_bytecode::{Builtin, Function, Id, Native, Op, Program, Reg, Slot, SlotKind};
 use src_span::SrcSpan;
 use std::collections::{BTreeMap, VecDeque};
 

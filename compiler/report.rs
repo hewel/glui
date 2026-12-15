@@ -1,6 +1,6 @@
 use super::view::{Task, TaskKind, callee};
 use crate::{ast::TypedExpr as Expr, build::Module};
-use glui_bytecode::{Slot, Template};
+use glui_bytecode::{Slot, SlotKind, Template};
 use serde_json::{Value, json};
 use src_span::SrcSpan;
 
@@ -92,9 +92,15 @@ impl<'a> Report<'a> {
         let mut fallbacks = Vec::new();
         let mut details = Vec::with_capacity(slots.len());
         for (slot, binding) in self.bindings.into_iter().enumerate() {
-            let reads = slots[slot].reads.as_deref();
+            let entry = &slots[slot];
+            let reads = entry.reads.as_deref();
+            let slot_kind = match entry.kind {
+                SlotKind::Derived => "derived",
+                SlotKind::Binding => "binding",
+            };
             match reads {
-                Some([]) => constant += 1,
+                Some([]) if entry.inputs.is_empty() => constant += 1,
+                Some([]) => (),
                 Some(_) => fields += 1,
                 None => whole += 1,
             }
@@ -127,6 +133,7 @@ impl<'a> Report<'a> {
             };
             details.push(json!({
                 "slot": slot, "site": site, "kind": kind, "reads": reads,
+                "slot_kind": slot_kind, "inputs": entry.inputs,
                 "source": source(binding.module, binding.span), "callee": callee.as_ref().or(model_callee.as_ref()),
                 "fallback_reason": fallback.map(|f| f.reason),
                 "whole_model_reason": binding.whole.map(|(usage, ..)| usage.reason()),

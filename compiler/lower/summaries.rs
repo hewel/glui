@@ -1,5 +1,5 @@
 //! Resolve model arguments after emission, before inlining or register reuse.
-use super::{Function, Id, ModelUse, Module, Op, Report, Slot, SrcSpan, registers};
+use super::{Function, Id, ModelUse, Module, Op, Report, Slot, SlotKind, SrcSpan, registers};
 use petgraph::{algo::kosaraju_scc, graphmap::DiGraphMap};
 use std::collections::BTreeSet;
 
@@ -156,7 +156,12 @@ pub(super) fn resolve<'a>(
                 }
                 None => Some(reads.fields.into_iter().collect()),
             };
-            Slot { function, reads }
+            Slot {
+                function,
+                reads,
+                inputs: Vec::new(),
+                kind: SlotKind::Binding,
+            }
         })
         .collect()
 }

@@ -42,6 +42,8 @@ fn app(dir: &tempfile::TempDir) -> Result<App> {
         package.program.slots.push(Slot {
             function: functions.len() as u16,
             reads: None,
+            inputs: vec![],
+            kind: SlotKind::Binding,
         });
         functions.push(Function {
             name: reason.into(),
@@ -52,7 +54,10 @@ fn app(dir: &tempfile::TempDir) -> Result<App> {
         });
         package.template.sites.push(Site {
             parent: Some(0),
-            content: Content::Fragment(slot),
+            content: Content::Fragment {
+                slot,
+                shape: FragmentShape::Node,
+            },
         });
     }
     functions.push(Function {

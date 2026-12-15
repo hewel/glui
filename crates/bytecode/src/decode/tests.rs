@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    BitKind, BitSegment, BitSize, BitSpec, Builtin, Content, Endian, Function, HEADER, Kind,
-    Native, Op, Program, Site, Slot, Style, StyleRule, Symbols, Template, Window,
+    AttrSource, BitKind, BitSegment, BitSize, BitSpec, Builtin, Content, Endian, FragmentShape,
+    Function, HEADER, HandlerSource, Kind, Modifier, Native, Op, Program, Site, Slot, SlotKind,
+    Style, StyleRule, StyleSource, Symbols, Template, Window,
 };
 
 fn fixture() -> Package {
@@ -31,14 +32,18 @@ fn fixture() -> Package {
                         style: 0,
                         text: "Count".into(),
                         placeholder: String::new(),
-                        binding: Some(0),
+                        binding: None,
                         click: None,
                         input: None,
+                        modifiers: vec![],
                     },
                 },
                 Site {
                     parent: Some(0),
-                    content: Content::Fragment(0),
+                    content: Content::Fragment {
+                        slot: 0,
+                        shape: FragmentShape::Node,
+                    },
                 },
             ],
             styles: vec![style],
@@ -56,6 +61,8 @@ fn fixture() -> Package {
             slots: vec![Slot {
                 function: 0,
                 reads: Some(vec![0]),
+                inputs: vec![],
+                kind: SlotKind::Binding,
             }],
             effects: true,
             subscriptions: Some(0),
@@ -104,17 +111,24 @@ fn failure(result: bincode::Result<Package>) -> String {
 }
 
 #[test]
-fn representative_package_round_trips_with_strict_v4_framing() {
+fn representative_package_round_trips_with_strict_v5_framing() {
     let mut encoded = fixture().encode().unwrap();
     let start = HEADER.len() + 4;
-    assert!(encoded.starts_with(b"GLUI\x04"));
+    assert!(encoded.starts_with(b"GLUI\x05"));
+    assert_eq!(
+        Package::decode(b"GLUI\x04").err().unwrap(),
+        "expected GLUI v5; rebuild the application"
+    );
     let decoded = Package::decode(&encoded).unwrap();
     assert_eq!(decoded.window.title, "日本語");
     assert_eq!(decoded.assets["img/icon.bin"], [0, 128, 255]);
     assert_eq!(decoded.symbols.messages, ["Increment"]);
     assert!(matches!(
         decoded.template.sites[1].content,
-        Content::Fragment(0)
+        Content::Fragment {
+            slot: 0,
+            shape: FragmentShape::Node
+        }
     ));
     assert_eq!(decoded.template.styles[0], fixture().template.styles[0]);
     assert!(
@@ -137,6 +151,122 @@ fn representative_package_round_trips_with_strict_v4_framing() {
             .unwrap()
             .contains("trailing GLUI package data")
     );
+}
+
+#[test]
+fn frozen_v5_slot_and_template_layout() {
+    let mut package = fixture();
+    package.program.slots[0].kind = SlotKind::Derived;
+    package.program.slots.extend((1..=6).map(|function| Slot {
+        function,
+        reads: Some(vec![]),
+        inputs: vec![0],
+        kind: SlotKind::Binding,
+    }));
+    let element = Content::Element {
+        kind: Kind::Column,
+        style: 0,
+        text: String::new(),
+        placeholder: String::new(),
+        binding: None,
+        click: None,
+        input: None,
+        modifiers: vec![
+            Modifier::Attr(AttrSource::Static {
+                key: "a".into(),
+                value: "b".into(),
+            }),
+            Modifier::Attr(AttrSource::Fixed {
+                key: "c".into(),
+                value: 1,
+            }),
+            Modifier::Attr(AttrSource::Dynamic(2)),
+            Modifier::Handler(HandlerSource::Fixed {
+                name: "d".into(),
+                capture: true,
+                callback: 3,
+            }),
+            Modifier::Handler(HandlerSource::Dynamic(4)),
+            Modifier::Style(StyleSource::Static(0)),
+            Modifier::Style(StyleSource::Dynamic(5)),
+        ],
+    };
+    let children = Content::Fragment {
+        slot: 6,
+        shape: FragmentShape::Children,
+    };
+    // Pin discriminants and field order independently of the current decoder.
+    let wire = options()
+        .serialize(&(
+            &package.program.slots[0],
+            &package.program.slots[1],
+            &element,
+            &package.template.sites[1].content,
+            &children,
+        ))
+        .unwrap();
+    assert_eq!(
+        wire,
+        [
+            0, 1, 1, 0, 0, 0, // derived
+            1, 1, 0, 1, 0, 1, // binding
+            0, 0, 0, 0, 0, 0, 0, 0, 7, // element
+            0, 0, 1, b'a', 1, b'b', 0, 1, 1, b'c', 1, 0, 2, 2, // attributes
+            1, 0, 1, b'd', 1, 3, 1, 1, 4, // handlers
+            2, 0, 0, 2, 1, 5, // styles
+            1, 0, 0, 1, 6, 1, // node and children
+        ]
+    );
+    package.template.sites[0].content = element;
+    package.template.sites[1].content = children;
+    let decoded = Package::decode(&package.encode().unwrap()).unwrap();
+    assert_eq!(decoded.program.slots, package.program.slots);
+    for (actual, expected) in decoded.template.sites.iter().zip(package.template.sites) {
+        assert_eq!(actual.content, expected.content);
+    }
+}
+
+#[test]
+fn slot_inputs_and_modifiers_share_collection_and_string_budgets() {
+    let mut package = fixture();
+    let limits = Budget {
+        elements: 32,
+        ..budget()
+    };
+    with_budget(&payload(&package), limits).unwrap();
+    package.program.slots[0].inputs = vec![0; 64];
+    assert!(failure(with_budget(&payload(&package), limits)).contains(ELEMENTS_ERROR));
+    package.program.slots[0].inputs.clear();
+    let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
+        unreachable!()
+    };
+    *modifiers = vec![Modifier::Style(StyleSource::Static(0)); 64];
+    assert!(failure(with_budget(&payload(&package), limits)).contains(ELEMENTS_ERROR));
+    for modifier in [
+        Modifier::Attr(AttrSource::Static {
+            key: "id".into(),
+            value: "x".repeat(4096),
+        }),
+        Modifier::Attr(AttrSource::Fixed {
+            key: "y".repeat(4096),
+            value: 0,
+        }),
+        Modifier::Handler(HandlerSource::Fixed {
+            name: "z".repeat(4096),
+            capture: false,
+            callback: 0,
+        }),
+    ] {
+        let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
+            unreachable!()
+        };
+        *modifiers = vec![modifier];
+        let limits = Budget {
+            storage: 4096,
+            ..budget()
+        };
+        assert!(failure(with_budget(&payload(&package), limits)).contains(STORAGE_ERROR));
+    }
 }
 
 #[test]

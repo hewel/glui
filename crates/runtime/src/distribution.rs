@@ -312,6 +312,9 @@ mod tests {
         let work = tempfile::tempdir()?;
         let input = work.path().join("program.glui");
         let app = work.path().join("app");
+        std::fs::write(&input, b"GLUI\x04payload")?;
+        let error = embed(&std::env::current_exe()?, &input, &app).unwrap_err();
+        assert!(error.to_string().contains("rebuild the application"));
         let bytes = [glui_bytecode::HEADER, b"payload"].concat();
         std::fs::write(&input, &bytes)?;
         embed(&std::env::current_exe()?, &input, &app)?;

@@ -68,6 +68,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
                 binding,
                 click: None,
                 input: None,
+                modifiers: vec![],
             },
         });
     }
@@ -76,6 +77,8 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
     program.slots.push(Slot {
         function: 2,
         reads: None,
+        inputs: vec![],
+        kind: glui_bytecode::SlotKind::Binding,
     });
     program.functions.push(Function {
         name: "identity".into(),
@@ -142,6 +145,105 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
 }
 
 #[test]
+fn v5_features_are_inspectable_but_fail_closed_before_slot_execution() {
+    use glui_bytecode::{
+        Content, FragmentShape, Kind, Modifier, Site, Slot, SlotKind, StyleSource,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("future.glui");
+    let run = |package: &Package, mode: &str| {
+        std::fs::write(&path, package.encode().unwrap()).unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_glui"))
+            .arg(&path)
+            .arg(mode)
+            .output()
+            .unwrap()
+    };
+    let reject = |package: &Package, feature: &str| {
+        let result = run(package, "--smoke");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success()
+                && error.contains("unsupported GLUI v5 feature")
+                && error.contains(feature),
+            "{error}"
+        );
+    };
+    let mut package = fixture();
+    package.template.styles.push(Default::default());
+    package.template.sites.push(Site {
+        parent: None,
+        content: Content::Element {
+            kind: Kind::Column,
+            style: 0,
+            text: String::new(),
+            placeholder: String::new(),
+            binding: None,
+            click: None,
+            input: None,
+            modifiers: vec![Modifier::Style(StyleSource::Static(0))],
+        },
+    });
+    reject(&package, "modifiers");
+    package.program.functions.push(Function {
+        name: "trap".into(),
+        arity: 1,
+        registers: 1,
+        locations: vec![],
+        code: vec![Op::Panic("unexpected evaluation".into())],
+    });
+    package.program.slots.push(Slot {
+        function: 2,
+        reads: None,
+        inputs: vec![],
+        kind: SlotKind::Derived,
+    });
+    package.program.slots.push(Slot {
+        function: 1,
+        reads: Some(vec![]),
+        inputs: vec![0],
+        kind: SlotKind::Binding,
+    });
+    package.template.sites.push(Site {
+        parent: Some(0),
+        content: Content::Fragment {
+            slot: 1,
+            shape: FragmentShape::Children,
+        },
+    });
+    let dump = String::from_utf8(run(&package, "--dump").stdout).unwrap();
+    for expected in [
+        "GLUI v5:",
+        "1 bindings, 1 derived",
+        "modifiers: [Style(Static(0))]",
+        "Fragment(children, 1)",
+        "inputs=[0]",
+    ] {
+        assert!(dump.contains(expected), "{dump}");
+    }
+    assert!(!dump.contains("constant"));
+    let diagnostics = run(&package, "--diagnostics");
+    let json: serde_json::Value = serde_json::from_slice(&diagnostics.stdout).unwrap();
+    assert_eq!(json["format"], 5);
+    let Content::Element { modifiers, .. } = &mut package.template.sites[0].content else {
+        unreachable!()
+    };
+    modifiers.clear();
+    package.template.sites.pop();
+    package.program.slots.pop();
+    reject(&package, "derived");
+    package.program.slots[0].kind = SlotKind::Binding;
+    package.template.sites.push(Site {
+        parent: Some(0),
+        content: Content::Fragment {
+            slot: 0,
+            shape: FragmentShape::Children,
+        },
+    });
+    reject(&package, "children");
+}
+
+#[test]
 fn native_snapshot_matches_pixel_geometry_after_resize() {
     use glui_bytecode::{Content, Kind, Site, Style, StyleRule};
     let directory = tempfile::tempdir().unwrap();
@@ -173,6 +275,7 @@ fn native_snapshot_matches_pixel_geometry_after_resize() {
                 binding: None,
                 click: None,
                 input: None,
+                modifiers: vec![],
             },
         });
         package.template.styles.push(style);

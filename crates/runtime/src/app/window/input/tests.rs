@@ -51,6 +51,8 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
         package.program.slots.extend([3, 4, 5].map(|function| Slot {
             function,
             reads: None,
+            inputs: vec![],
+            kind: glui_bytecode::SlotKind::Binding,
         }));
         package.template.sites.push(Site {
             parent: Some(0),
@@ -62,6 +64,7 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
                 binding: Some(base),
                 click: Some(base + 1),
                 input: Some(base + 2),
+                modifiers: vec![],
             },
         });
     }
@@ -81,10 +84,15 @@ fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<Ap
     use glui_bytecode::{Content, Function, Op, Slot, ViewTag};
 
     let mut package = super::super::tests::editor_package();
-    package.template.sites[0].content = Content::Fragment(0);
+    package.template.sites[0].content = Content::Fragment {
+        slot: 0,
+        shape: glui_bytecode::FragmentShape::Node,
+    };
     package.program.slots.push(Slot {
         function: 4,
         reads: None,
+        inputs: vec![],
+        kind: glui_bytecode::SlotKind::Binding,
     });
     let mut code = vec![
         Op::Text(1, "move".into()),
@@ -477,6 +485,7 @@ fn scroll_app(storage: &std::path::Path, stop: bool) -> Result<App> {
             binding: None,
             click: None,
             input: None,
+            modifiers: vec![],
         },
     };
     let mut pane = Style::default();

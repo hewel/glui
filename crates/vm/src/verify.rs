@@ -1,9 +1,13 @@
 use super::{builtin_arity, exec::target};
 use anyhow::{Context, Result, ensure};
-use glui_bytecode::{BitKind, BitSize, BitSpec, Function, Op, Program, Reg};
+use glui_bytecode::{
+    AttrSource, BitKind, BitSize, BitSpec, Content, FragmentShape, Function, HandlerSource,
+    Modifier, Op, Program, Reg, SlotKind, StyleSource, Template,
+};
 use std::rc::Rc;
 
 const ADDRESS_SPACE: usize = u16::MAX as usize + 1;
+const MAX_SLOT_INPUTS: usize = 256;
 const FLOW_WORD_LIMIT: usize = 4_000_000;
 const VERIFICATION_WORK_LIMIT: usize = 32_000_000;
 // Serialized opcode streams can be highly compressed. Bound their expanded
@@ -57,20 +61,110 @@ pub(super) fn program(program: &Program) -> Result<()> {
     budget.store(program.model_schema.len())?;
     budget.store(program.functions.len() * size_of::<Function>())?;
     budget.store(program.slots.len() * size_of::<glui_bytecode::Slot>())?;
+    // Reuse the switch-tag scratch space: slot indices also fit in u16.
+    let mut tags = [0; ADDRESS_SPACE / 64];
     for (index, slot) in program.slots.iter().enumerate() {
         if let Some(reads) = &slot.reads {
             budget.spend(reads.len())?;
             budget.store(size_of_val(reads.as_slice()))?;
         }
-        target(program, slot.function, 1)
+        ensure!(
+            slot.inputs.len() <= MAX_SLOT_INPUTS,
+            "too many inputs for slot {index}"
+        );
+        budget.spend(slot.inputs.len())?;
+        budget.store(size_of_val(slot.inputs.as_slice()))?;
+        for &input in &slot.inputs {
+            ensure!(input < index, "input {input} must precede slot {index}");
+            ensure!(
+                program.slots[input].kind == SlotKind::Derived,
+                "input {input} is not derived"
+            );
+            let (word, mask) = bit(input as u16);
+            ensure!(
+                tags[word] & mask == 0,
+                "duplicate input {input} for slot {index}"
+            );
+            tags[word] |= mask;
+        }
+        for &input in &slot.inputs {
+            tags[input / 64] = 0;
+        }
+        target(program, slot.function, 1 + slot.inputs.len())
             .with_context(|| format!("invalid function for slot {index}"))?;
     }
-    let mut tags = [0; ADDRESS_SPACE / 64];
     for (index, function) in program.functions.iter().enumerate() {
         verify_function(program, function, &mut budget, &mut tags)
             .with_context(|| format!("invalid bytecode in function {index} `{}`", function.name))?;
     }
     Ok(())
+}
+
+impl super::Vm {
+    /// Check template references against the verified slot table without evaluating any slots.
+    pub fn verify_template(&self, template: &Template) -> Result<()> {
+        let slots = &self.program().slots;
+        let mut bound = vec![false; slots.len()];
+        let mut bind = |index: usize| -> Result<()> {
+            let slot = slots.get(index).context("invalid UI binding")?;
+            ensure!(
+                slot.kind == SlotKind::Binding,
+                "derived slot {index} used as a binding"
+            );
+            ensure!(!bound[index], "duplicate binding {index}");
+            bound[index] = true;
+            Ok(())
+        };
+        let style = |index: usize| -> Result<()> {
+            ensure!(index < template.styles.len(), "invalid style index {index}");
+            Ok(())
+        };
+        for site in &template.sites {
+            match &site.content {
+                Content::Fragment { slot, shape } => {
+                    ensure!(
+                        site.parent.is_some() || *shape == FragmentShape::Node,
+                        "children fragment cannot be the root"
+                    );
+                    bind(*slot)?;
+                }
+                Content::Element {
+                    style: base,
+                    binding,
+                    click,
+                    input,
+                    modifiers,
+                    ..
+                } => {
+                    style(*base)?;
+                    for &slot in [binding, click, input].into_iter().flatten() {
+                        bind(slot)?;
+                    }
+                    for modifier in modifiers {
+                        match modifier {
+                            Modifier::Attr(AttrSource::Static { .. }) => (),
+                            Modifier::Style(StyleSource::Static(index)) => style(*index)?,
+                            Modifier::Attr(
+                                AttrSource::Fixed { value: slot, .. } | AttrSource::Dynamic(slot),
+                            )
+                            | Modifier::Handler(
+                                HandlerSource::Fixed { callback: slot, .. }
+                                | HandlerSource::Dynamic(slot),
+                            )
+                            | Modifier::Style(StyleSource::Dynamic(slot)) => bind(*slot)?,
+                        }
+                    }
+                }
+            }
+        }
+        for (index, slot) in slots.iter().enumerate() {
+            ensure!(
+                slot.kind == SlotKind::Derived || bound[index],
+                "unbound UI slot {index}"
+            );
+        }
+        Ok(())
+    }
 }
 
 fn verify_function(

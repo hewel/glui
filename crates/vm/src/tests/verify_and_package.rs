@@ -57,6 +57,8 @@ fn checks_definite_initialization_at_joins_and_entry_points() {
 
     let mut program = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
     program.slots.push(Slot {
+        kind: SlotKind::Binding,
+        inputs: vec![],
         function: 1,
         reads: None,
     });
@@ -89,7 +91,7 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
         symbols: Default::default(),
     };
     let bytes = package.encode().unwrap();
-    assert!(bytes.starts_with(b"GLUI\x04"));
+    assert!(bytes.starts_with(b"GLUI\x05"));
     let mut vm = Vm::new(Package::decode(&bytes).unwrap().program).unwrap();
     assert!(vm.program().effects);
     assert_eq!(vm.program().model_schema, "demo:Float");
@@ -103,13 +105,148 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
     );
 
     let mut old = bytes;
-    old[4] = 3;
+    old[4] = 4;
     assert!(
         Package::decode(&old)
             .err()
             .unwrap()
             .contains("rebuild the application")
     );
+}
+
+fn slot_program(count: usize) -> Program {
+    let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
+    p.functions
+        .push(function("read", 1, 1, vec![Op::Return(0)]));
+    p.slots = vec![
+        Slot {
+            function: 2,
+            reads: None,
+            inputs: vec![],
+            kind: SlotKind::Derived
+        };
+        count
+    ];
+    p
+}
+
+#[test]
+fn slot_inputs_must_be_unique_earlier_derived_parameters() {
+    let mut p = slot_program(3);
+    p.slots[1].function = 1;
+    p.slots[1].inputs = vec![0];
+    Vm::new(p.clone()).unwrap();
+    for input in [1, 2, usize::MAX] {
+        let mut invalid = p.clone();
+        invalid.slots[1].inputs[0] = input;
+        assert!(diagnostic(invalid).contains("must precede slot 1"));
+    }
+    let mut invalid = p.clone();
+    invalid.slots[0].kind = SlotKind::Binding;
+    assert!(diagnostic(invalid).contains("not derived"));
+    let mut invalid = p.clone();
+    invalid.slots[1].function = 2;
+    assert!(diagnostic(invalid).contains("expects 1 arguments, got 2"));
+    p.functions
+        .push(function("pair", 3, 3, vec![Op::Return(2)]));
+    p.slots[2].function = 3;
+    p.slots[2].inputs = vec![1, 0];
+    Vm::new(p.clone()).unwrap();
+    p.slots[2].inputs[0] = 0;
+    assert!(diagnostic(p).contains("duplicate input"));
+}
+
+#[test]
+fn slot_fan_in_is_bounded_even_with_matching_arity() {
+    for count in [256, 257] {
+        let mut p = slot_program(count + 1);
+        let arity = count as u16 + 1;
+        p.functions
+            .push(function("join", arity, arity, vec![Op::Return(0)]));
+        p.slots[count].function = 3;
+        p.slots[count].inputs = (0..count).collect();
+        if count == 256 {
+            Vm::new(p).unwrap();
+        } else {
+            assert!(diagnostic(p).contains("too many inputs"));
+        }
+    }
+}
+
+#[test]
+fn template_requires_one_target_per_binding_and_valid_styles_and_roots() {
+    let mut p = slot_program(2);
+    p.slots[1].kind = SlotKind::Binding;
+    let vm = Vm::new(p).unwrap();
+    let check = |content| {
+        vm.verify_template(&Template {
+            sites: vec![Site {
+                parent: None,
+                content,
+            }],
+            styles: vec![Style::default()],
+        })
+    };
+    let element = |style, binding, modifiers| Content::Element {
+        kind: Kind::Text,
+        style,
+        text: String::new(),
+        placeholder: String::new(),
+        binding,
+        click: None,
+        input: None,
+        modifiers,
+    };
+    for (content, reason) in [
+        (element(0, None, vec![]), "unbound UI slot"),
+        (
+            element(0, Some(1), vec![Modifier::Style(StyleSource::Dynamic(1))]),
+            "duplicate binding",
+        ),
+        (element(0, Some(0), vec![]), "derived slot"),
+        (element(0, Some(2), vec![]), "invalid UI binding"),
+        (element(1, Some(1), vec![]), "invalid style index"),
+        (
+            element(0, Some(1), vec![Modifier::Style(StyleSource::Static(1))]),
+            "invalid style index",
+        ),
+        (
+            Content::Fragment {
+                slot: 1,
+                shape: FragmentShape::Children,
+            },
+            "cannot be the root",
+        ),
+        (
+            Content::Fragment {
+                slot: 0,
+                shape: FragmentShape::Node,
+            },
+            "derived slot",
+        ),
+    ] {
+        let error = check(content).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    for slot in [0, 1, usize::MAX] {
+        for modifier in [
+            Modifier::Attr(AttrSource::Fixed {
+                key: "title".into(),
+                value: slot,
+            }),
+            Modifier::Attr(AttrSource::Dynamic(slot)),
+            Modifier::Handler(HandlerSource::Fixed {
+                name: "click".into(),
+                capture: false,
+                callback: slot,
+            }),
+            Modifier::Handler(HandlerSource::Dynamic(slot)),
+            Modifier::Style(StyleSource::Dynamic(slot)),
+        ] {
+            let result = check(element(0, None, vec![modifier]));
+            assert_eq!(result.is_ok(), slot == 1, "{result:?}");
+        }
+    }
 }
 
 #[test]
