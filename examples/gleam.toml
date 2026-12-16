@@ -3,4 +3,5 @@ version = "0.1.0"
 
 [dependencies]
 glui = { path = "../packages/glui" }
+glui_shadcn = { path = "../packages/glui_shadcn" }
 gleam_stdlib = "1.3.1"

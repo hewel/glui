@@ -22,17 +22,23 @@ if [ -z "${GLUI_COMPILER:-}" ]; then
         --manifest-path build/gleam-fork/Cargo.toml --target-dir build/gleam-target glui::
 fi
 compiler=$(scripts/build.sh --compiler)
-mkdir -p "$work/packages/glui"
-cp -R packages/glui/src packages/glui/gleam.toml "$work/packages/glui/"
+sdk_packages='glui glui_shadcn'
+for package in $sdk_packages; do
+    mkdir -p "$work/packages/$package"
+    cp -R "packages/$package/src" "packages/$package/gleam.toml" "$work/packages/$package/"
+done
 project() {
     mkdir -p "$1/src"
     cp examples/gleam.toml examples/manifest.toml "$1/"
     # All fixtures use the examples lock and the same local SDK config.
     # Avoid resolving the locked stdlib through Hex for every compile pair.
-    if [ -f examples/build/packages/glui.config_fingerprint ]; then
-        mkdir -p "$1/build/packages"
-        cp -p examples/build/packages/glui.config_fingerprint "$1/build/packages/"
-    fi
+    mkdir -p "$1/build/packages"
+    for package in $sdk_packages; do
+        fingerprint="examples/build/packages/$package.config_fingerprint"
+        if [ -f "$fingerprint" ]; then
+            cp -p "$fingerprint" "$1/build/packages/"
+        fi
+    done
 }
 compile() (
     cd "$1"
@@ -534,9 +540,10 @@ done
 # Keep the reference build independent of any local Gleam cache or priv links.
 mkdir -p "$work/examples/build/packages"
 cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$work/examples/"
-# Both projects use the same path dependency and locked manifest. Carry only
-# its config fingerprint so Gleam doesn't re-resolve locked versions via Hex.
-cp "$work/clean/build/packages/glui.config_fingerprint" "$work/examples/build/packages/"
+# Carry only the local config fingerprints so Gleam can reuse the lock offline.
+for package in $sdk_packages; do
+    cp -p "$work/clean/build/packages/$package.config_fingerprint" "$work/examples/build/packages/"
+done
 # Each entry needs its own typed module cache, as in the SDK builds above.
 for entry in counter todos grid gallery; do
     GLUI_COMPILER="$compiler" GLUI_REACTIVITY_REPORT="$work/$entry.json" \

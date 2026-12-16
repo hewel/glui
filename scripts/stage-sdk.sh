@@ -16,11 +16,14 @@ mkdir "$out" || { echo "Choose a new SDK destination: $out" >&2; exit 1; }
 trap 'rm -rf "$out"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir -p "$out/packages/glui" "$out/templates/starter/src" "$out/templates/starter/test"
+mkdir -p "$out/templates/starter/src" "$out/templates/starter/test"
 install -m 755 "$runtime" "$out/glui$suffix"
 install -m 755 "$compiler" "$out/gluic$suffix"
-cp -R "$root/packages/glui/src" "$out/packages/glui/"
-cp "$root/packages/glui/gleam.toml" "$root/packages/glui/manifest.toml" "$out/packages/glui/"
+for package in glui glui_shadcn; do
+    src="$root/packages/$package"
+    mkdir -p "$out/packages/$package"
+    cp -R "$src/src" "$src/gleam.toml" "$src/manifest.toml" "$out/packages/$package/"
+done
 cp "$root/templates/starter/src/main.gleam" "$out/templates/starter/src/"
 cp "$root/templates/starter/test/main.smoke" "$out/templates/starter/test/"
 cp "$root/LICENSE" "$out/LICENSE"

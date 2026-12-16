@@ -30,9 +30,12 @@ def package(root):
 stdlib = Path('examples/build/packages/gleam_stdlib')
 if not (stdlib / 'gleam.toml').is_file():
     sys.exit('Fetch dependencies first: (cd examples && gleam deps download)')
-deps = [package(stdlib), package(Path('packages/glui'))]
-if deps[0]['config']['version'] != deps[1]['config']['dependencies']['gleam_stdlib']:
-    sys.exit('Installed gleam_stdlib does not match packages/glui/gleam.toml')
+deps = [package(stdlib)]
+for root in (Path('packages/glui'), Path('packages/glui_shadcn')):
+    dep = package(root)
+    if deps[0]['config']['version'] != dep['config']['dependencies']['gleam_stdlib']:
+        sys.exit(f'Installed gleam_stdlib does not match {root}/gleam.toml')
+    deps.append(dep)
 Path(sys.argv[1]).write_text(json.dumps(deps, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
 PY
 fi

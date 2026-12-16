@@ -453,6 +453,7 @@ mod tests {
                     let packages = [
                         dependency("examples/build/packages/gleam_stdlib"),
                         dependency("packages/glui"),
+                        dependency("packages/glui_shadcn"),
                     ];
                     let start = Instant::now();
                     let session =
@@ -529,6 +530,34 @@ mod tests {
                     .namespace
                     .ends_with(".studio")
             );
+        });
+    }
+
+    #[test]
+    fn shadcn_button_lowers_to_a_native_template_element() {
+        with_session(|session| {
+            let project = ProjectSnapshot {
+                entry: "main".into(),
+                files: BTreeMap::from([(
+                    "src/main.gleam".into(),
+                    r#"import glui
+import glui_shadcn/button
+pub type Msg { Save }
+pub fn init() { 0 }
+pub fn update(model: Int, _msg: Msg) { model }
+pub fn view(_model: Int) { glui.column([button.button("Save", Save)]) }"#
+                        .into(),
+                )]),
+            };
+            let bytes = success(session, &project, &mut Assets::new());
+            let package = Package::decode(&bytes).unwrap();
+            assert!(matches!(
+                package.template.subs[0].sites[1].content,
+                glui_bytecode::Content::Element {
+                    kind: glui_bytecode::Kind::Button,
+                    ..
+                }
+            ));
         });
     }
 

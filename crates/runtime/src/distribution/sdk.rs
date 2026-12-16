@@ -69,7 +69,7 @@ impl Options {
 struct Sdk {
     compiler: PathBuf,
     runtime: PathBuf,
-    library: PathBuf,
+    packages: PathBuf,
     templates: PathBuf,
 }
 
@@ -83,7 +83,7 @@ impl Sdk {
             return Ok(Self {
                 compiler: PathBuf::from(compiler).canonicalize()?,
                 runtime: exe,
-                library: root.join("packages/glui"),
+                packages: root.join("packages"),
                 templates: root.join("templates/starter"),
             });
         }
@@ -103,7 +103,7 @@ impl Sdk {
         Ok(Self {
             compiler: root.join(binary("gluic")),
             runtime: root.join(binary("glui")),
-            library: root.join("packages/glui"),
+            packages: root.join("packages"),
             templates: root.join("templates/starter"),
         })
     }
@@ -333,8 +333,9 @@ fn hex_tarball(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let sdk = Sdk::locate()?;
     let work = tempfile::tempdir()?;
     let stage = work.path();
-    copy_tree(&sdk.library.join("src"), &stage.join("src"))?;
-    let mut config = read_toml(&sdk.library.join("gleam.toml"))?;
+    let library = sdk.packages.join("glui");
+    copy_tree(&library.join("src"), &stage.join("src"))?;
+    let mut config = read_toml(&library.join("gleam.toml"))?;
     config.insert("licences".into(), toml::Value::Array(vec![licence.into()]));
     let name = config
         .get("name")
@@ -348,10 +349,7 @@ fn hex_tarball(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let ver = version(ver)?;
     let filename = format!("{name}-{ver}.tar");
     fs::write(stage.join("gleam.toml"), toml::to_string(&config)?)?;
-    fs::copy(
-        sdk.library.join("manifest.toml"),
-        stage.join("manifest.toml"),
-    )?;
+    fs::copy(library.join("manifest.toml"), stage.join("manifest.toml"))?;
     if let Some(licence_file) = licence_file {
         fs::copy(licence_file, stage.join("LICENSE"))?;
     }
@@ -427,6 +425,11 @@ fn collect_scenarios(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) 
     Ok(())
 }
 
+// Older SDKs shipped only the core package.
+fn sdk_packages(root: &Path) -> impl Iterator<Item = &'static str> {
+    std::iter::once("glui").chain(root.join("glui_shadcn").exists().then_some("glui_shadcn"))
+}
+
 fn scaffold(sdk: &Sdk, project: &Path) -> Result<()> {
     let name = project
         .file_name()
@@ -437,18 +440,16 @@ fn scaffold(sdk: &Sdk, project: &Path) -> Result<()> {
     valid_entry(&name)?;
     let source = fs::read(sdk.templates.join("src/main.gleam"))?;
     let scenario = fs::read(sdk.templates.join("test/main.smoke"))?;
-    let dependency = staging::dependency_path(&sdk.library)?;
-    let config: toml::Table = toml::from_str(&format!(
+    let mut config: toml::Table = toml::from_str(&format!(
         "name = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\ngleam_stdlib = \"1.3.1\"\n"
     ))?;
-    let mut config = config;
-    let mut path = toml::Table::new();
-    path.insert("path".into(), dependency.into());
-    config
-        .get_mut("dependencies")
-        .and_then(toml::Value::as_table_mut)
-        .unwrap()
-        .insert("glui".into(), path.into());
+    let dependencies = config["dependencies"].as_table_mut().unwrap();
+    for package in sdk_packages(&sdk.packages) {
+        let mut path = toml::Table::new();
+        let dependency = staging::dependency_path(&sdk.packages.join(package))?;
+        path.insert("path".into(), dependency.into());
+        dependencies.insert(package.into(), path.into());
+    }
     fs::create_dir(project)
         .with_context(|| format!("creating {} (must not already exist)", project.display()))?;
     fs::create_dir(project.join("src"))?;
@@ -544,10 +545,19 @@ fn toolchain(args: Vec<OsString>) -> Result<()> {
         [verb, path] if verb == "install" => {
             let source = PathBuf::from(path).canonicalize()?;
             let ver = sdk_version(&source)?;
+            let packages = source.join("packages");
+            for name in sdk_packages(&packages) {
+                let package = packages.join(name);
+                ensure!(
+                    package.join("gleam.toml").is_file()
+                        && package.join("manifest.toml").is_file()
+                        && package.join("src").is_dir(),
+                    "incomplete SDK package: {name}"
+                );
+            }
             ensure!(
                 source.join(binary("glui")).is_file()
                     && source.join(binary("gluic")).is_file()
-                    && source.join("packages/glui/gleam.toml").is_file()
                     && source.join("templates/starter/src/main.gleam").is_file()
                     && source.join("templates/starter/test/main.smoke").is_file(),
                 "incomplete SDK directory"
@@ -622,4 +632,50 @@ fn toolchain(args: Vec<OsString>) -> Result<()> {
         _ => bail!("{HELP}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_projects_resolve_only_their_sdk_packages() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let sdk = Sdk {
+            compiler: root.path().join("gluic"),
+            runtime: root.path().join("glui"),
+            packages: root.path().join("packages"),
+            templates: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/starter"),
+        };
+        fs::create_dir_all(sdk.packages.join("glui"))?;
+        let core = root.path().join("core");
+        scaffold(&sdk, &core)?;
+        fs::create_dir(sdk.packages.join("glui_shadcn"))?;
+        let styled = root.path().join("styled");
+        scaffold(&sdk, &styled)?;
+
+        for (project, has_shadcn) in [(&core, false), (&styled, true)] {
+            let config = staging::config(project)?;
+            let stage = staging::stage(project, &config, copy_tree)?;
+            let staged = read_toml(&stage.path().join("gleam.toml"))?;
+            let deps = staged["dependencies"].as_table().unwrap();
+            assert_eq!(deps.contains_key("glui_shadcn"), has_shadcn);
+            assert_eq!(
+                deps["glui"]["path"].as_str().unwrap(),
+                staging::dependency_path(&sdk.packages.join("glui"))?
+            );
+            if has_shadcn {
+                let sibling = Path::new(deps["glui_shadcn"]["path"].as_str().unwrap());
+                assert_eq!(
+                    sibling.canonicalize()?,
+                    sdk.packages.join("glui_shadcn").canonicalize()?
+                );
+                assert_eq!(
+                    sibling.join("../glui").canonicalize()?,
+                    sdk.packages.join("glui").canonicalize()?
+                );
+            }
+        }
+        Ok(())
+    }
 }
