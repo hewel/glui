@@ -22,12 +22,13 @@ mod view;
 
 type Result<T, E = (SrcSpan, &'static str)> = std::result::Result<T, E>;
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LowerOptions {
     pub force_fragment: bool,
     pub reactivity_report: bool,
 }
 
+#[derive(Debug)]
 pub struct LowerOutput {
     pub bytes: Vec<u8>,
     pub report: Option<String>,

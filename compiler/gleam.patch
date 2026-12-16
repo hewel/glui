@@ -82,7 +82,15 @@
   "hexpm",
   "http",
   "id-arena",
-@@ -1703,6 +1713,15 @@
+@@ -1674,6 +1684,7 @@
+  "hexpm",
+  "imbl",
+  "itertools 0.13.0",
++ "js-sys",
+  "serde",
+  "serde-wasm-bindgen",
+  "termcolor",
+@@ -1703,6 +1714,15 @@
   "serde",
  ]
  
@@ -98,6 +106,16 @@
  [[package]]
  name = "group"
  version = "0.13.0"
+--- a/compiler-core/src/build.rs
++++ b/compiler-core/src/build.rs
+@@ -14,6 +14,7 @@
+ 
+ pub use self::package_compiler::PackageCompiler;
+ pub use self::package_loader::StaleTracker;
++pub use self::project_compiler::glui::session as glui_session;
+ pub use self::project_compiler::{Built, Options, ProjectCompiler};
+ pub use self::telemetry::{NullTelemetry, Telemetry};
+ 
 --- a/compiler-core/src/build/module_loader.rs
 +++ b/compiler-core/src/build/module_loader.rs
 @@ -77,7 +77,7 @@
@@ -115,7 +133,7 @@
  // SPDX-License-Identifier: Apache-2.0
  // SPDX-FileCopyrightText: 2020 The Gleam contributors
  
-+mod glui;
++pub(super) mod glui;
 +
  use crate::{
      Error, Result,
@@ -162,3 +180,28 @@
              Error::HexSessionRevoked => vec![Diagnostic {
                  title: "Hex session revoked".into(),
                  text: "Your Hex session has been revoked or has expired.
+--- a/compiler-wasm/Cargo.toml
++++ b/compiler-wasm/Cargo.toml
+@@ -12,7 +12,11 @@
+ # This package compiles to wasm
+ crate-type = ["cdylib", "rlib"]
+ 
++[features]
++glui = []
++
+ [dependencies]
++js-sys = "0.3"
+ gleam-core = { path = "../compiler-core" }
+ gleam-format = { path = "../format" }
+ console_error_panic_hook = "0"
+--- a/compiler-wasm/src/lib.rs
++++ b/compiler-wasm/src/lib.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: 2021 The Gleam contributors
+ 
++#[cfg(feature = "glui")]
++pub mod glui;
+ #[cfg(test)]
+ mod tests;
+ mod wasm_filesystem;

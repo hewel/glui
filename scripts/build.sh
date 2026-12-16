@@ -66,18 +66,9 @@ case $(uname -m) in
     i?86) host_arch=x86 ;;
     *) host_arch=$(uname -m) ;;
 esac
-sha256() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi
-}
-verify_archive() {
-    actual=$(sha256 "$1")
-    [ "${actual%% *}" = "$checksum" ] || { echo "Gleam archive SHA-256 mismatch: $1" >&2; exit 1; }
-}
 mkdir -p build
 work=$(mktemp -d "$root/build/glui-app.XXXXXX")
-lockdir=
 cleanup() {
-    [ -z "$lockdir" ] || rmdir "$lockdir"
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -92,57 +83,13 @@ elif [ -n "${GLUI_COMPILER:-}" ] && [ "$mode" != --sdk ]; then
     case "$compiler" in /*|[A-Za-z]:*) ;; *) compiler="$caller/$compiler" ;; esac
     [ -x "$compiler" ] || { echo "Missing executable compiler: $compiler" >&2; exit 1; }
 else
-    read -r version checksum < "${GLUI_COMPILER_LOCK:-compiler/gleam.lock}"
-    case "$version" in ''|*[!0-9.]*) echo 'Invalid Gleam release version' >&2; exit 2 ;; esac
-    case "$checksum" in *[!0-9a-f]*) usage ;; esac
-    [ "${#checksum}" = 64 ] || usage
-    archive=build/gleam-$version.tar.gz
-    fork=build/gleam-fork
-    # The lock covers both changing the source tree and compiling it.
-    if command -v flock >/dev/null 2>&1; then
-        exec 9>build/gleam-build.lock
-        flock 9
-    elif mkdir build/gleam-build.guard 2>/dev/null; then
-        lockdir=build/gleam-build.guard
-    else
-        echo 'Another compiler setup is using build/gleam-build.guard. If it was interrupted, remove the empty guard directory and retry.' >&2
-        exit 1
-    fi
-    sha256 compiler/gleam.patch > "$work/stamp"
-    printf '%s\n' "$checksum" >> "$work/stamp"
-    if ! cmp -s "$work/stamp" "$fork/.glui-patch"; then
-        if [ ! -f "$archive" ]; then
-            curl -fLsS --retry 2 "https://codeload.github.com/gleam-lang/gleam/tar.gz/refs/tags/v$version" -o "$work/gleam.tar.gz"
-            verify_archive "$work/gleam.tar.gz"
-            mv "$work/gleam.tar.gz" "$archive"
-        else
-            verify_archive "$archive"
-        fi
-        mkdir "$work/fork"
-        tar -xzf "$archive" --strip-components=1 -C "$work/fork"
-        patch --quiet -p1 -F0 -t -N -d "$work/fork" < compiler/gleam.patch
-        pass="$work/fork/compiler-core/src/build/project_compiler"
-        mkdir -p "$pass"
-        if [ "$host_os" != windows ]; then ln -s ../../../../../../compiler "$pass/glui"; fi
-        mv "$work/stamp" "$work/fork/.glui-patch"
-        if [ -d "$fork" ]; then mv "$fork" "$work/old"; fi
-        mv "$work/fork" "$fork"
-    fi
-    if [ "$host_os" = windows ]; then
-        # Git Bash does not create real symlinks on a default Windows account.
-        pass="$fork/compiler-core/src/build/project_compiler/glui"
-        rm -rf "$pass"
-        mkdir -p "$pass"
-        cp -R compiler/. "$pass/"
-    fi
     build_compiler() {
-        set -- build --locked --quiet -p gleam --manifest-path "$fork/Cargo.toml" --target-dir build/gleam-target
+        set -- build --locked --quiet -p gleam --manifest-path build/gleam-fork/Cargo.toml --target-dir build/gleam-target
         if [ "$compiler_profile" = release ]; then set -- "$@" --release; fi
-        CARGO_PROFILE_DEV_DEBUG=0 cargo "$@"
+        CARGO_PROFILE_DEV_DEBUG=0 scripts/prepare-gleam.sh cargo "$@"
     }
     build_compiler
     compiler="$root/build/gleam-target/$compiler_profile/gleam$suffix"
-    if [ -n "$lockdir" ]; then rmdir "$lockdir"; lockdir=; else exec 9>&-; fi
 fi
 if [ "$mode" = --compiler ]; then printf '%s\n' "$compiler"; exit 0; fi
 

@@ -1,5 +1,5 @@
 //! In-memory package analysis and GLUI lowering. Only dependency bodies survive a request.
-use super::{LowerOptions, LowerOutput};
+pub use super::{LowerOptions, LowerOutput};
 use crate::{
     Error, Warning,
     analyse::TargetSupport,
@@ -26,18 +26,21 @@ const ROOT: &str = "/project";
 const MAX_FILES: usize = 128;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
+#[derive(Debug)]
 pub struct DependencyPackage {
     pub config: PackageConfig,
     /// Package-relative src/**/*.gleam sources, without native files.
     pub files: BTreeMap<String, String>,
 }
 
+#[derive(Debug)]
 pub struct ProjectSnapshot {
     /// Module name, e.g. `studio`, not a file path.
     pub entry: String,
     pub files: BTreeMap<String, String>,
 }
 
+#[derive(Debug)]
 pub struct CompileOutcome {
     pub output: Option<LowerOutput>,
     pub diagnostics: Vec<SessionDiagnostic>,
@@ -62,7 +65,7 @@ pub struct RelatedLocation {
     pub message: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DiagnosticSpan {
     pub start_byte: u32,
     pub end_byte: u32,
@@ -72,13 +75,14 @@ pub struct DiagnosticSpan {
     pub end_column_utf16: u32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct Analysis {
     ids: UniqueIdGenerator,
     interfaces: imbl::HashMap<EcoString, ModuleInterface>,
     defined: imbl::HashMap<EcoString, DefinedModuleOrigin>,
 }
 
+#[derive(Debug)]
 pub struct DependencySnapshot {
     analysis: Analysis,
     modules: Vec<Module>,
@@ -121,6 +125,7 @@ impl DependencySnapshot {
     }
 }
 
+#[derive(Debug)]
 pub struct CompileSession {
     dependencies: DependencySnapshot,
 }
