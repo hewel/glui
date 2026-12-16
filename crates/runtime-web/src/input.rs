@@ -74,7 +74,7 @@ pub(crate) fn copy(
     cut: bool,
     write: impl FnOnce(&str) -> bool,
 ) -> Result<bool> {
-    if !host.selected_text().is_some_and(write) {
+    if !host.selected_text().as_deref().is_some_and(write) {
         return Ok(false);
     }
     if cut {
@@ -343,25 +343,25 @@ mod tests {
             assert!(matches!(logical("Escape"), Key::Named("Escape")));
             assert!(key("ArrowDown", "ArrowDown").send(&mut host)?);
             primary("a", "KeyA", !mac).send(&mut host)?;
-            assert_eq!(host.selected_text(), None);
+            assert_eq!(host.selected_text().as_deref(), None);
             primary("a", "KeyA", mac).send(&mut host)?;
-            assert_eq!(host.selected_text(), Some("unsaved"));
+            assert_eq!(host.selected_text().as_deref(), Some("unsaved"));
             let mut alt = primary("a", "KeyA", false);
             alt.modifiers.alt = true;
             alt.alt_graph = true;
             assert!(!alt.send(&mut host)?);
-            assert_eq!(host.selected_text(), Some("unsaved"));
+            assert_eq!(host.selected_text().as_deref(), Some("unsaved"));
             assert!(!key("a", "KeyA").send(&mut host)?);
-            assert_eq!(host.selected_text(), Some("unsaved"));
+            assert_eq!(host.selected_text().as_deref(), Some("unsaved"));
             let event = crate::ime::Phase::Idle
                 .input("insertText", false, "a".into())
                 .unwrap();
             host.handle(InputEvent::Composition(event))?;
             primary("a", "KeyA", mac).send(&mut host)?;
-            assert_eq!(host.selected_text(), Some("a"));
+            assert_eq!(host.selected_text().as_deref(), Some("a"));
             assert!(key("Backspace", "Backspace").send(&mut host)?);
             primary("a", "KeyA", mac).send(&mut host)?;
-            assert_eq!(host.selected_text(), None);
+            assert_eq!(host.selected_text().as_deref(), None);
         }
         Ok(())
     }
@@ -385,7 +385,7 @@ mod tests {
             }
             let expected = (!password).then_some("unsaved");
             assert!(!copy(&mut host, true, |_| false)?);
-            assert_eq!(host.selected_text(), expected);
+            assert_eq!(host.selected_text().as_deref(), expected);
             for cut in [false, true] {
                 let mut written = None;
                 assert_eq!(
@@ -396,11 +396,17 @@ mod tests {
                     !password
                 );
                 assert_eq!(written.as_deref(), expected);
-                assert_eq!(host.selected_text(), if cut { None } else { expected });
+                assert_eq!(
+                    host.selected_text().as_deref(),
+                    if cut { None } else { expected }
+                );
             }
             paste(&mut host, "中文😀".into())?;
             primary("a", "KeyA", false).send(&mut host)?;
-            assert_eq!(host.selected_text(), (!password).then_some("中文😀"));
+            assert_eq!(
+                host.selected_text().as_deref(),
+                (!password).then_some("中文😀")
+            );
             if password {
                 assert!(
                     !matches!(host.text_input, Some(HostAction::SyncTextInput(s)) if s.surrounding.is_some())

@@ -263,16 +263,10 @@ impl Session {
         }
     }
 
-    /// Borrow the selection before handling a host copy/cut. Private subtrees,
-    /// password controls and inactive selections never leave the session.
-    pub fn selected_text(&self) -> Option<&str> {
-        let id = self.app.focused?;
-        if !self.input.active || self.app.scene.blocked(id) {
-            return None;
-        }
-        let (a, b) = self.input.selection(&self.app, id)?;
-        let node = self.app.scene.node(id)?;
-        (a != b).then(|| &node.text[a.min(b)..a.max(b)])
+    /// Borrow or collect the active selection before handling a host copy/cut.
+    /// Private subtrees, password controls and inactive selections never leave the session.
+    pub fn selected_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.input.selected_text(&self.app)
     }
 
     /// Install fallback fonts in priority order and invalidate shaped layouts.

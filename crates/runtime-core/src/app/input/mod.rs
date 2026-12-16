@@ -1,4 +1,5 @@
 use crate::app::AppBackend;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use anyhow::{Result, bail};
@@ -29,6 +30,18 @@ use ime::ImeState;
 use playback::PlaybackInput;
 use pointer::ScrollbarDrag;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextEndpoint {
+    pub node: NodeId,
+    pub byte: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextRange {
+    pub anchor: TextEndpoint,
+    pub focus: TextEndpoint,
+}
+
 #[derive(Default)]
 pub struct Input {
     pub active: bool,
@@ -45,6 +58,7 @@ pub struct Input {
     pub reveal: bool,
     pub ime: ImeState,
     pub editors: HashMap<NodeId, Editor>,
+    pub text_selection: Option<TextRange>,
     pub clipboard: keyboard::Backend,
     pub mac: bool,
     pub size: Option<(u32, u32)>,
@@ -349,6 +363,12 @@ impl Input {
                 continue;
             }
             if let Some(old) = self.announced_focus.take() {
+                if self.text_selection.is_some_and(|range| {
+                    next != Some(range.anchor.node) && next != Some(range.focus.node)
+                }) {
+                    self.text_selection = None;
+                    app.painter.clear_multi_selection();
+                }
                 if let Some(editor) = self.editors.get_mut(&old) {
                     editor.end_group();
                 }
@@ -374,7 +394,9 @@ impl Input {
                 .node(id)
                 .is_some_and(|node| node.supports_selection())
         });
-        if let Some(id) = app.focused {
+        if self.text_selection.is_some() {
+            self.sync_text_selection(app);
+        } else if let Some(id) = app.focused {
             self.sync_editor(app, id);
         }
         let previous_press = app.pressed;
@@ -428,6 +450,14 @@ impl Input {
         if crate::app::access::is_private(&app.scene, id) {
             return None;
         }
+        if self.text_selection.is_some()
+            && let Some((_, a, b)) = self
+                .resolved_text_selection(app)
+                .into_iter()
+                .find(|s| s.0 == id)
+        {
+            return Some((a, b));
+        }
         let end = node.text.len();
         Some(
             self.editors
@@ -435,6 +465,106 @@ impl Input {
                 .filter(|e| e.text() == node.text)
                 .map_or((end, end), Editor::selection),
         )
+    }
+
+    pub(crate) fn resolved_text_selection(
+        &self,
+        app: &App<impl AppBackend>,
+    ) -> Vec<(NodeId, usize, usize)> {
+        let Some(range) = self.text_selection else {
+            return Vec::new();
+        };
+        let (Some(&a_idx), Some(&f_idx)) = (
+            app.scene.index.get(&range.anchor.node),
+            app.scene.index.get(&range.focus.node),
+        ) else {
+            return Vec::new();
+        };
+        let scope = app.painter.layer_scope(&app.scene, range.anchor.node);
+        if app.painter.layer_scope(&app.scene, range.focus.node) != scope {
+            return Vec::new();
+        }
+        let (start_idx, start_byte, end_idx, end_byte) =
+            if a_idx < f_idx || (a_idx == f_idx && range.anchor.byte <= range.focus.byte) {
+                (a_idx, range.anchor.byte, f_idx, range.focus.byte)
+            } else {
+                (f_idx, range.focus.byte, a_idx, range.anchor.byte)
+            };
+        let clamp = |text: &str, byte: usize| text.floor_char_boundary(byte.min(text.len()));
+        let mut ranges = Vec::new();
+        for idx in start_idx..=end_idx {
+            let node = &app.scene.nodes[idx];
+            if !node.selectable()
+                || app.scene.blocked(node.id)
+                || crate::app::access::is_private(&app.scene, node.id)
+                || app.painter.layer_scope(&app.scene, node.id) != scope
+            {
+                continue;
+            }
+            let a = if idx == start_idx {
+                clamp(&node.text, start_byte)
+            } else {
+                0
+            };
+            let b = if idx == end_idx {
+                clamp(&node.text, end_byte)
+            } else {
+                node.text.len()
+            };
+            if a < b {
+                ranges.push((node.id, a, b));
+            }
+        }
+        ranges
+    }
+
+    pub(crate) fn sync_text_selection(&mut self, app: &mut App<impl AppBackend>) {
+        if self.text_selection.is_none() {
+            app.painter.clear_multi_selection();
+            return;
+        }
+        let ranges = self.resolved_text_selection(app);
+        if ranges.is_empty() {
+            self.text_selection = None;
+            app.painter.clear_multi_selection();
+        } else {
+            app.painter.set_multi_selection(ranges);
+        }
+    }
+
+    pub fn selected_text<'a>(&self, app: &'a App<impl AppBackend>) -> Option<Cow<'a, str>> {
+        let id = app.focused?;
+        if !self.active || app.scene.blocked(id) {
+            return None;
+        }
+        if self.text_selection.is_some() {
+            let ranges = self.resolved_text_selection(app);
+            if !ranges.is_empty() {
+                let mut out = String::new();
+                let mut prev_parent: Option<usize> = None;
+                for (nid, a, b) in ranges {
+                    let Some(node) = app.scene.node(nid) else {
+                        continue;
+                    };
+                    if !out.is_empty() {
+                        let inline = prev_parent.is_some()
+                            && prev_parent == node.parent
+                            && node
+                                .parent
+                                .is_some_and(|p| app.scene.nodes[p].kind == Kind::Row);
+                        if !inline {
+                            out.push('\n');
+                        }
+                    }
+                    out.push_str(&node.text[a..b]);
+                    prev_parent = node.parent;
+                }
+                return (!out.is_empty()).then_some(Cow::Owned(out));
+            }
+        }
+        let (a, b) = self.selection(app, id)?;
+        let node = app.scene.node(id)?;
+        (a != b).then(|| Cow::Borrowed(&node.text[a.min(b)..a.max(b)]))
     }
 
     pub fn fill(&mut self, app: &mut App<impl AppBackend>, id: NodeId, value: &str) -> Result<()> {

@@ -70,7 +70,10 @@ fn host_selection_and_cut_respect_passwords() -> Result<()> {
             ..Default::default()
         }))?;
         session.handle(press(Key::Character("a")))?;
-        assert_eq!(session.selected_text(), (!password).then_some("unsaved"));
+        assert_eq!(
+            session.selected_text().as_deref(),
+            (!password).then_some("unsaved")
+        );
         let cut = session.handle(EditCommand::Cut.into())?;
         assert_eq!(cut.changed, !password);
         assert_eq!(
@@ -107,5 +110,163 @@ fn late_fonts_repaint_a_settled_session_and_both_targets_agree() -> Result<()> {
     assert!(list.census().runs > 0);
     renderer.render_to_vec(|scene| list.lower_to(scene), &mut recorded);
     assert!(direct == recorded);
+    Ok(())
+}
+
+#[test]
+fn drag_and_shift_click_select_and_copy_across_selectable_blocks() -> Result<()> {
+    use crate::app::{
+        NodeId, Scene,
+        input::{Clipboard, state::Position},
+        paint::fixtures::node,
+    };
+    use crate::{MouseButton, PointerKind};
+    use std::cell::RefCell;
+
+    struct MemoryClipboard(std::rc::Rc<RefCell<Option<String>>>);
+    impl Clipboard for MemoryClipboard {
+        fn read(&mut self) -> Option<String> {
+            self.0.borrow().clone()
+        }
+        fn write(&mut self, text: String) -> bool {
+            *self.0.borrow_mut() = Some(text);
+            true
+        }
+    }
+
+    let mut session = Session::new(
+        editor_package(),
+        Viewport {
+            size: (400, 260),
+            scale: 1.0,
+        },
+    )?;
+    let copied = std::rc::Rc::new(RefCell::new(None));
+    session.input = crate::app::input::Input::new(Box::new(MemoryClipboard(copied.clone())), false);
+    session.input.active = true;
+
+    let text_node = |id: NodeId, parent: usize, content: &str, selectable: bool| {
+        let mut n = node(
+            id,
+            Kind::Text,
+            Some(parent),
+            &[("text_size", 14), ("height", 24)],
+        );
+        n.text = content.into();
+        n.attrs.selectable = selectable;
+        n
+    };
+    session.app.scene = Scene {
+        nodes: vec![
+            node(
+                1,
+                Kind::Column,
+                None,
+                &[("padding", 16), ("gap", 8), ("cross", 1)],
+            ),
+            text_node(2, 0, "Markdown preview", true),
+            text_node(3, 0, "Try bold, emphasis or inline code.", true),
+            node(4, Kind::Row, Some(0), &[("gap", 6), ("cross", 2)]),
+            text_node(5, 3, "•", false),
+            text_node(6, 3, "Edit the source", true),
+            node(7, Kind::Row, Some(0), &[("gap", 6), ("cross", 2)]),
+            text_node(8, 6, "•", false),
+            text_node(9, 6, "See the result", true),
+        ],
+        ..Default::default()
+    };
+    session.app.scene.reindex();
+    session.app.painter.structure_changed(&session.app.scene);
+    session.prepare_frame()?;
+
+    let center_of = |session: &Session, id: NodeId| {
+        let r = session.app.painter.visible_rect(id).unwrap();
+        Position::new((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5)
+    };
+    let start = center_of(&session, 3);
+    let end = center_of(&session, 9);
+
+    session.handle(InputEvent::PointerMoved {
+        position: start,
+        kind: PointerKind::Mouse,
+    })?;
+    session.handle(InputEvent::PointerButton {
+        button: MouseButton::Left,
+        state: ElementState::Pressed,
+        position: start,
+        kind: PointerKind::Mouse,
+    })?;
+    session.handle(InputEvent::PointerMoved {
+        position: end,
+        kind: PointerKind::Mouse,
+    })?;
+    session.handle(InputEvent::PointerButton {
+        button: MouseButton::Left,
+        state: ElementState::Released,
+        position: end,
+        kind: PointerKind::Mouse,
+    })?;
+
+    let selected = session
+        .selected_text()
+        .expect("cross-block selection")
+        .into_owned();
+    assert!(selected.contains("Edit the source"), "{selected:?}");
+    assert!(selected.contains('\n'), "{selected:?}");
+    assert!(
+        !selected.contains('•'),
+        "unselectable bullets skipped: {selected:?}"
+    );
+    assert!(session.app.painter.access_selection(3).is_some());
+    assert!(session.app.painter.access_selection(6).is_some());
+    assert!(session.app.painter.access_selection(9).is_some());
+    assert!(session.app.painter.access_selection(5).is_none());
+
+    let copy = session.handle(EditCommand::Copy.into())?;
+    assert!(copy.consumed);
+    assert_eq!(copied.borrow().as_deref(), Some(selected.as_str()));
+
+    let mut list = PaintList::default();
+    session.prepare_frame()?.record_into(&mut list);
+    assert!(
+        list.census().rounded >= 3,
+        "expected rounded highlight across all 3 selected blocks: {:?}",
+        list.census()
+    );
+
+    // Shift+Click upward onto the heading extends range backward to heading.
+    let top = center_of(&session, 2);
+    session.handle(InputEvent::ModifiersChanged(Modifiers {
+        shift: true,
+        ..Default::default()
+    }))?;
+    session.handle(InputEvent::PointerMoved {
+        position: top,
+        kind: PointerKind::Mouse,
+    })?;
+    session.handle(InputEvent::PointerButton {
+        button: MouseButton::Left,
+        state: ElementState::Pressed,
+        position: top,
+        kind: PointerKind::Mouse,
+    })?;
+    let upward = session
+        .selected_text()
+        .expect("upward shift-click range")
+        .into_owned();
+    assert!(upward.contains("preview"), "{upward:?}");
+    assert!(upward.contains("Try"), "{upward:?}");
+    assert!(session.app.painter.access_selection(2).is_some());
+
+    // Plain click clears the cross-block range.
+    session.handle(InputEvent::ModifiersChanged(Modifiers::default()))?;
+    session.handle(InputEvent::PointerButton {
+        button: MouseButton::Left,
+        state: ElementState::Pressed,
+        position: top,
+        kind: PointerKind::Mouse,
+    })?;
+    assert!(session.input.text_selection.is_none());
+    assert!(session.app.painter.access_selection(3).is_none());
     Ok(())
 }

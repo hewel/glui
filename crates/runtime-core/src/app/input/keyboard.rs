@@ -81,16 +81,21 @@ impl Input {
                 {
                     return Ok(EventOutcome::new(false, true));
                 }
-                let selected = editor(&mut self.editors, app, id)
-                    .filter(|(editor, mode)| {
-                        *mode != Mode::Password && !editor.selected_text().is_empty()
-                    })
-                    .map(|(editor, _)| editor.selected_text());
+                let selected =
+                    if matches!(command, EditCommand::Copy) && self.text_selection.is_some() {
+                        self.selected_text(app).map(|text| text.into_owned())
+                    } else {
+                        editor(&mut self.editors, app, id)
+                            .filter(|(editor, mode)| {
+                                *mode != Mode::Password && !editor.selected_text().is_empty()
+                            })
+                            .map(|(editor, _)| editor.selected_text().to_owned())
+                    };
                 if let Some(text) = selected
                     && self
                         .clipboard
                         .backend()
-                        .is_none_or(|backend| backend.write(text.to_owned()))
+                        .is_none_or(|backend| backend.write(text))
                     && matches!(command, EditCommand::Cut)
                 {
                     self.edit(app, id, Editor::cut_selection)?
@@ -464,6 +469,7 @@ impl Input {
         let Some((editor, mode)) = editor(&mut self.editors, app, id) else {
             return Ok(false);
         };
+        self.text_selection = None;
         let changed = update(editor, mode);
         let (anchor, caret) = editor.selection();
         app.painter.set_selection(id, anchor, caret);

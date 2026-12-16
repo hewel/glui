@@ -2,12 +2,12 @@ use super::keyboard::editor;
 use super::state::{Drag, Position, Press, Wheel};
 use super::{
     Cursor, ElementState, EventOutcome, Host, HostAction, InputEvent, MouseButton, PointerId,
-    PointerKind, WheelDelta, WheelPhase, focus,
+    PointerKind, TextEndpoint, TextRange, WheelDelta, WheelPhase, focus,
 };
 use super::{Input, activate, has_handler, prepare, prepare_pointer};
 use crate::app::AppBackend;
 use crate::app::paint::ScrollbarHit;
-use crate::app::{App, NodeId, Scene};
+use crate::app::{App, Node, NodeId, Scene};
 use crate::time::Instant;
 use anyhow::{Result, ensure};
 use kurbo::Vec2;
@@ -292,6 +292,7 @@ impl Input {
         }
         let mut last_target = None;
         let mut prevented = false;
+        let mut sync_multi = false;
         for press in self
             .pointer
             .pressed
@@ -319,18 +320,51 @@ impl Input {
             if prevented || press_blocked(app, press) {
                 continue;
             }
-            if update_drag(app, press, scale)?
-                && press.default
-                && app.focused == Some(press.target)
-                && let Some(byte) = app
-                    .painter
-                    .text_position(press.target, position.x, position.y)
-                && let Some((editor, _)) = editor(&mut self.editors, app, press.target)
+            if update_drag(app, press, scale)? && press.default && app.focused == Some(press.target)
             {
-                editor.place(byte, true);
-                let (anchor, caret) = editor.selection();
-                app.painter.set_selection(press.target, anchor, caret);
+                let selectable = app.scene.node(press.target).is_some_and(Node::selectable);
+                if selectable
+                    && let Some((target_id, byte)) = app.painter.selectable_text_target(
+                        &app.scene,
+                        press.target,
+                        position.x,
+                        position.y,
+                    )
+                    && let Some((editor, _)) = editor(&mut self.editors, app, press.target)
+                {
+                    let (anchor, _) = editor.selection();
+                    if target_id != press.target {
+                        self.text_selection = Some(TextRange {
+                            anchor: TextEndpoint {
+                                node: press.target,
+                                byte: anchor,
+                            },
+                            focus: TextEndpoint {
+                                node: target_id,
+                                byte,
+                            },
+                        });
+                        sync_multi = true;
+                    } else {
+                        self.text_selection = None;
+                        editor.place(byte, true);
+                        let (anchor, caret) = editor.selection();
+                        app.painter.set_selection(press.target, anchor, caret);
+                    }
+                } else if let Some(byte) =
+                    app.painter
+                        .text_position(press.target, position.x, position.y)
+                    && let Some((editor, _)) = editor(&mut self.editors, app, press.target)
+                {
+                    self.text_selection = None;
+                    editor.place(byte, true);
+                    let (anchor, caret) = editor.selection();
+                    app.painter.set_selection(press.target, anchor, caret);
+                }
             }
+        }
+        if sync_multi {
+            self.sync_text_selection(app);
         }
         Ok(self.sync_drag(app) || changed)
     }
@@ -455,6 +489,21 @@ impl Input {
                 if !press_blocked(app, &press) {
                     if press.default && button == MouseButton::Left {
                         if let Some(id) = focus::pointer_focus(&app.scene, &app.painter, target) {
+                            let shift_anchor = self
+                                .modifiers
+                                .shift
+                                .then(|| {
+                                    self.text_selection.map(|r| r.anchor).or_else(|| {
+                                        let prev = app.focused?;
+                                        app.scene.node(prev).filter(|n| n.selectable())?;
+                                        let (anchor, _) = self.selection(app, prev)?;
+                                        Some(TextEndpoint {
+                                            node: prev,
+                                            byte: anchor,
+                                        })
+                                    })
+                                })
+                                .flatten();
                             if let Some(host) = host
                                 && self.ime.field == Some(id)
                                 && app.painter.is_composing()
@@ -466,17 +515,35 @@ impl Input {
                             if let Some(byte) =
                                 app.painter.text_position(id, position.x, position.y)
                             {
-                                let extend = self.modifiers.shift;
-                                self.edit(app, id, |editor, _| {
-                                    editor.place(byte, extend);
-                                    false
-                                })?;
+                                if let Some(anchor) = shift_anchor
+                                    && anchor.node != id
+                                    && app.scene.node(id).is_some_and(Node::selectable)
+                                    && app.painter.layer_scope(&app.scene, anchor.node)
+                                        == app.painter.layer_scope(&app.scene, id)
+                                {
+                                    self.text_selection = Some(TextRange {
+                                        anchor,
+                                        focus: TextEndpoint { node: id, byte },
+                                    });
+                                    self.sync_text_selection(app);
+                                } else {
+                                    let extend = self.modifiers.shift;
+                                    self.edit(app, id, |editor, _| {
+                                        editor.place(byte, extend);
+                                        false
+                                    })?;
+                                }
+                            } else {
+                                self.text_selection = None;
+                                app.painter.clear_multi_selection();
                             }
                         } else if !focus::ancestors(&app.scene, target).any(|node| {
                             (node.attrs.tab_index < 0 && node.attrs.tab_index != i32::MIN)
                                 || node.attrs.modal
                                 || app.scene.layers.trap == Some(app.scene.index[&node.id])
                         }) {
+                            self.text_selection = None;
+                            app.painter.clear_multi_selection();
                             self.request_focus(app, None);
                         }
                     }
@@ -487,6 +554,8 @@ impl Input {
                 && app.scene.layers.trap.is_none()
                 && app.painter.hit_node(position.x, position.y).is_none()
             {
+                self.text_selection = None;
+                app.painter.clear_multi_selection();
                 self.request_focus(app, None);
                 self.pointer.reset_click();
             }

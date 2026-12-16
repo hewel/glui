@@ -192,7 +192,7 @@ impl WebHost {
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) fn selected_text(&self) -> Option<&str> {
+    pub(crate) fn selected_text(&self) -> Option<std::borrow::Cow<'_, str>> {
         self.session.selected_text()
     }
 

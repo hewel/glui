@@ -57,6 +57,9 @@ impl Painter {
     }
 
     pub fn access_selection(&self, id: NodeId) -> Option<(usize, usize)> {
+        if let Some(&(_, anchor, caret)) = self.multi_selection.iter().find(|s| s.0 == id) {
+            return Some((anchor, caret));
+        }
         self.selection
             .filter(|selected| selected.0 == id)
             .map(|(_, anchor, caret)| (anchor, caret))
@@ -203,6 +206,111 @@ impl Painter {
                 .realized()?
                 .at_point(self.world_transform(item).inverse() * Point::new(x, y)),
         )
+    }
+
+    pub(crate) fn layer_scope(&self, scene: &Scene, mut id: NodeId) -> Option<NodeId> {
+        loop {
+            let item = self.nodes.get(&id)?;
+            if item.popup || scene.node(id).is_some_and(|n| n.attrs.modal) {
+                return Some(id);
+            }
+            id = item.parent?;
+        }
+    }
+
+    /// Resolve the target selectable `Kind::Text` node and byte offset while
+    /// drag-selecting across multiple text blocks inside the same layer scope.
+    pub fn selectable_text_target(
+        &self,
+        scene: &Scene,
+        anchor: NodeId,
+        x: f64,
+        y: f64,
+    ) -> Option<(NodeId, usize)> {
+        let point = Point::new(x, y);
+        let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
+        let scope = self.layer_scope(scene, anchor);
+
+        // 1. Direct hit on any visible selectable text node in the same layer scope.
+        for &entry in self.visible.iter().rev() {
+            let item = self.nodes.get_slot(entry.slot, entry.id);
+            if item.selectable
+                && !item.inert
+                && !scene.blocked(entry.id)
+                && self.layer_scope(scene, entry.id) == scope
+                && self.contains_item(item, point, scale)
+                && let Some(byte) = self.text_position(entry.id, x, y)
+            {
+                return Some((entry.id, byte));
+            }
+        }
+
+        // 2. Pointer in a gap/margin/above/below selectable blocks: pick the
+        // visually nearest selectable text block in the same column & layer.
+        let mut best: Option<(f64, NodeId, Rect)> = None;
+        for &entry in &self.visible {
+            let item = self.nodes.get_slot(entry.slot, entry.id);
+            if !item.selectable
+                || item.inert
+                || scene.blocked(entry.id)
+                || !positive(item.visual_rect)
+                || item.label.realized().is_none()
+                || self.layer_scope(scene, entry.id) != scope
+            {
+                continue;
+            }
+            let r = item.visual_rect;
+            let col = {
+                let mut parent = item.parent;
+                if let Some(pid) = parent
+                    && self
+                        .nodes
+                        .get(&pid)
+                        .is_some_and(|p| p.kind == Some(Kind::Row))
+                {
+                    parent = self.nodes[&pid].parent.or(parent);
+                }
+                parent
+                    .and_then(|pid| self.nodes.get(&pid))
+                    .map(|p| p.visual_rect)
+                    .filter(|pr| positive(*pr))
+                    .unwrap_or(r)
+            };
+            let dx_col = if x < col.x0 {
+                col.x0 - x
+            } else if x > col.x1 {
+                x - col.x1
+            } else {
+                0.0
+            };
+            let dy = if y < r.y0 {
+                r.y0 - y
+            } else if y > r.y1 {
+                y - r.y1
+            } else {
+                0.0
+            };
+            let dx = if x < r.x0 {
+                r.x0 - x
+            } else if x > r.x1 {
+                x - r.x1
+            } else {
+                0.0
+            };
+            let score = dx_col * 4.0 + dy * 2.0 + dx * 0.01;
+            if best.is_none_or(|(best_score, ..)| score < best_score) {
+                best = Some((score, entry.id, r));
+            }
+        }
+        let (_, id, r) = best?;
+        let byte = if y < r.y0 {
+            0
+        } else if y > r.y1 {
+            scene.node(id)?.text.len()
+        } else {
+            self.text_position(id, x, y)?
+        };
+        Some((id, byte))
     }
 
     pub fn vertical_text_position(&self, id: NodeId, byte: usize, lines: i32) -> Option<usize> {

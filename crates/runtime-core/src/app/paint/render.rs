@@ -320,9 +320,7 @@ impl Painter {
                     preedit.map_or((label.visible(), label.offset), |p| (&p.label, p.offset));
                 let origin = transform * Affine::translate(offset);
                 target.clip(transform, ClipShape::Rect(content));
-                if let Some((_, anchor, caret)) = self
-                    .selection
-                    .filter(|s| focused && s.0 == node.id && s.1 != s.2)
+                if let Some((anchor, caret)) = self.selection_range(node.id, focused)
                     && preedit.is_none()
                     && !label.placeholder
                 {

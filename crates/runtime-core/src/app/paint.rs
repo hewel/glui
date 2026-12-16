@@ -293,6 +293,7 @@ pub struct Painter {
     pub system_locale: String,
     system_style_changed: bool,
     selection: Option<(NodeId, usize, usize)>,
+    multi_selection: Vec<(NodeId, usize, usize)>,
     preedit: Option<Preedit>,
     diagnostic: Option<Diagnostic>,
 }
@@ -344,6 +345,7 @@ impl Painter {
             system_locale: String::new(),
             system_style_changed: false,
             selection: None,
+            multi_selection: Vec::new(),
             preedit: None,
             diagnostic: None,
         }
@@ -380,6 +382,7 @@ impl Painter {
         self.interaction.hovered = self.interaction.hovered.filter(enabled);
         self.interaction.active = self.interaction.active.filter(enabled);
         self.selection = self.selection.filter(|(id, ..)| enabled(id));
+        self.multi_selection.retain(|(id, ..)| enabled(id));
         if self.preedit.as_ref().is_some_and(|p| !enabled(&p.id)) {
             self.clear_preedit();
         }
@@ -390,6 +393,7 @@ impl Painter {
         // on the next layout. Input can consult composition before that pass.
         let live = |id: &NodeId| scene.index.contains_key(id);
         self.selection = self.selection.filter(|(id, ..)| live(id));
+        self.multi_selection.retain(|(id, ..)| live(id));
         self.scrollbar_highlight = self.scrollbar_highlight.filter(|(id, _)| live(id));
         self.interaction.focused = self.interaction.focused.filter(live);
         self.interaction.hovered = self.interaction.hovered.filter(live);
@@ -505,10 +509,43 @@ impl Painter {
 
     pub fn set_selection(&mut self, id: NodeId, anchor: usize, caret: usize) {
         let selection = Some((id, anchor, caret));
-        if self.selection != selection {
+        if self.selection != selection || !self.multi_selection.is_empty() {
             self.selection = selection;
+            self.multi_selection.clear();
             self.editor_dirty = true;
         }
+    }
+
+    pub fn set_multi_selection(&mut self, ranges: Vec<(NodeId, usize, usize)>) {
+        if self.multi_selection != ranges || self.selection.is_some() {
+            self.selection = None;
+            self.multi_selection = ranges;
+            self.editor_dirty = true;
+        }
+    }
+
+    pub fn clear_multi_selection(&mut self) {
+        if !self.multi_selection.is_empty() {
+            self.multi_selection.clear();
+            self.editor_dirty = true;
+        }
+    }
+
+    pub(super) fn selection_range(&self, id: NodeId, focused: bool) -> Option<(usize, usize)> {
+        if !self.multi_selection.is_empty() {
+            if self.interaction.focused.is_none() {
+                return None;
+            }
+            return self
+                .multi_selection
+                .iter()
+                .find(|s| s.0 == id)
+                .and_then(|&(_, a, c)| (a != c).then_some((a, c)));
+        }
+        focused
+            .then_some(())
+            .and_then(|_| self.selection.filter(|s| s.0 == id && s.1 != s.2))
+            .map(|(_, a, c)| (a, c))
     }
 
     pub fn set_preedit(&mut self, id: NodeId, text: String, cursor: Option<usize>) {
