@@ -225,7 +225,7 @@ button =
             ("zh-hANS.ftl", "count = { $count } 条\nglui-close = 关闭"),
             (
                 "en.ftl",
-                "count = { $count ->\n  [0] Empty\n  [one] One\n *[other] { $count } items\n}",
+                "count = { $count ->\n  [0] Empty\n  [one] One\n *[other] { $count } items\n}\nglui-close = Close { $title }",
             ),
             ("ar.ftl", ""),
             ("ignore.txt", "invalid"),
@@ -247,7 +247,7 @@ button =
         assert!(out.contains("pub fn count(t: i18n.Translator, count count: Int)"));
         assert!(out.contains("i18n.Integer(count)"));
         assert!(out.contains("#(\"glui-close\", i18n.Pattern(\"关闭\"))"));
-        assert!(!out.contains("pub fn glui_"));
+        assert!(out.contains("pub fn glui_close(t: i18n.Translator, title title: String) -> String"));
         fixture.run(true).unwrap();
         fs::write(&file, "drift").unwrap();
         assert!(
@@ -351,6 +351,10 @@ button =
             (
                 vec![("en.ftl", ""), ("fr.ftl", "wrong = oui")],
                 "fr.ftl:1:1: unknown key",
+            ),
+            (
+                vec![("en.ftl", ""), ("fr.ftl", "glui-close = Fermer")],
+                "fr.ftl:1:1: unknown key `glui-close` in non-default locale",
             ),
             (
                 vec![("en.ftl", "a = { $x }"), ("fr.ftl", "a = { $y }")],

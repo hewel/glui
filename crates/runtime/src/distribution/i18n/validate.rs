@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::{Catalog, parser::Kind};
 
@@ -105,17 +105,15 @@ pub(super) fn accessors(catalogs: &[Catalog]) -> Result<BTreeMap<&str, Accessor<
     for catalog in catalogs {
         let file = catalog.path.display();
         for (key, entry) in &catalog.entries {
-            let base = default.get(key);
-            ensure!(
-                base.is_some() || key.starts_with("glui-"),
-                "{file}:{}: unknown key `{key}` in non-default locale",
-                entry.at
-            );
+            let base = default.get(key).with_context(|| {
+                format!(
+                    "{file}:{}: unknown key `{key}` in non-default locale",
+                    entry.at
+                )
+            })?;
             let args = types.entry(key).or_default();
             for (name, kind, pos) in &entry.variables {
-                if let Some(base) = base
-                    && !std::ptr::eq(base, entry)
-                {
+                if !std::ptr::eq(base, entry) {
                     ensure!(
                         base.variables.iter().any(|(n, _, _)| n == name),
                         "{file}:{pos}: unknown variable `${name}` for `{key}`"
@@ -134,9 +132,6 @@ pub(super) fn accessors(catalogs: &[Catalog]) -> Result<BTreeMap<&str, Accessor<
     }
     let mut result = BTreeMap::new();
     for (key, vars) in types {
-        if key.starts_with("glui-") {
-            continue;
-        }
         let file = catalogs[0].path.display();
         let pos = default[key].at;
         let function = ident(key);
