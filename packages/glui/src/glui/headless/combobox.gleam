@@ -58,7 +58,7 @@ pub fn config(
     False,
     None,
     anchor.placement(anchor.Bottom)
-      |> anchor.width(anchor.Match)
+      |> anchor.width(anchor.AtLeast)
       |> anchor.max_available_height(True),
     False,
     0,
@@ -256,6 +256,10 @@ pub fn is_empty(parts: Parts(msg)) -> Bool {
   collection.size(parts.config.items) == 0
 }
 
+pub fn shell_id(parts: Parts(msg)) -> String {
+  part.id(parts.config.id, "shell")
+}
+
 pub fn input_id(parts: Parts(msg)) -> String {
   part.id(parts.config.id, "input")
 }
@@ -291,6 +295,12 @@ pub fn editable(
     Some(id) -> glui.active_descendant(node, id)
     None -> node
   }
+}
+
+/// Identifies the wrapper around the input and its adjacent controls.
+pub fn shell(parts: Parts(msg)) -> part.Decorator(msg) {
+  let id = shell_id(parts)
+  glui.id(_, id)
 }
 
 pub fn input(parts: Parts(msg)) -> part.Decorator(msg) {
@@ -369,6 +379,12 @@ pub fn clear(parts: Parts(msg)) -> part.Decorator(msg) {
 }
 
 pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
+  content_for(parts, input_id(parts))
+}
+
+/// Uses `anchor_id` for placement and outside interactions. Pass `shell_id(parts)`
+/// to include the entire shell while keeping the input as the listbox label.
+pub fn content_for(parts: Parts(msg), anchor_id: String) -> part.Decorator(msg) {
   let send = parts.send
   let input = input_id(parts)
   let placement = parts.config.placement
@@ -377,7 +393,7 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
       layer.Config(
         ..layer.non_modal(content_id(parts)),
         parent: parts.config.parent_layer,
-        trigger: Some(input),
+        trigger: Some(anchor_id),
         inert: parts_inert(parts),
       ),
       fn(reason) { send(Close(reason)) },
@@ -387,7 +403,7 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
     |> glui.role("listbox")
     |> glui.labelled_by([input])
     |> root
-    |> anchor.attach(anchor.Id(input), placement)
+    |> anchor.attach(anchor.Id(anchor_id), placement)
     |> glui.tab_index(-1)
   }
 }

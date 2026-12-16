@@ -122,7 +122,7 @@ fn selects() {
     let assert [trigger, panel] = children(view)
     assert attr(trigger, "role") == "combobox"
     assert attr(panel, "role") == "listbox"
-    assert attr(panel, "anchor_width") == "match"
+    assert attr(panel, "anchor_width") == "at_least"
     assert has_style(panel, s.scroll())
     let assert [selected, disabled, active] = children(panel)
     assert attr(selected, "role") == "option"

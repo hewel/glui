@@ -41,7 +41,7 @@ pub fn config(
     False,
     None,
     anchor.placement(anchor.Bottom)
-      |> anchor.width(anchor.Match)
+      |> anchor.width(anchor.AtLeast)
       |> anchor.max_available_height(True),
     typeahead.config(),
     0,

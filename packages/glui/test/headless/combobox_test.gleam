@@ -20,6 +20,7 @@ pub fn run() {
   assert collection.items(all) == items
   let c = box.config("fruit", all, "", Some("b"))
   editing(c, a, x, b)
+  popup(c)
   keyboard(c)
   palette(cmd.config("actions", all, ""), a, x)
 }
@@ -102,6 +103,27 @@ fn editing(c: box.Config, a, x, b) {
   })
   let assert #(cleared, box.Cleared, _) = box.update(state, box.Clear, c)
   assert !box.is_open(cleared) && box.highlighted(cleared) == None
+}
+
+fn popup(c: box.Config) {
+  let #(state, _, _) = box.update(box.init(), box.Open, c)
+  let p = box.connect(state, c, identity)
+  let input = box.input_node(p, "Find")
+  let content = box.content(p)(glui.column([]))
+  assert attr(content, "anchor_width") == Some("at_least")
+  assert attr(content, "anchor")
+    == Some("bottom,start,8,8,true,true,id:" <> box.input_id(p))
+  assert attr(content, "layer_trigger") == attr(input, "id")
+
+  let trigger = box.trigger(p)(glui.button("Open"))
+  let shell = box.shell(p)(glui.row([input, trigger]))
+  assert box.shell_id(p) == "fruit-shell"
+  assert attr(shell, "id") == Some(box.shell_id(p))
+  let popup = box.content_for(p, box.shell_id(p))(glui.column([]))
+  assert attr(popup, "anchor")
+    == Some("bottom,start,8,8,true,true,id:" <> box.shell_id(p))
+  assert attr(popup, "layer_trigger") == attr(shell, "id")
+  assert attr(popup, "a11y_labelled_by") == Some(box.input_id(p))
 }
 
 fn keyboard(c: box.Config) {
