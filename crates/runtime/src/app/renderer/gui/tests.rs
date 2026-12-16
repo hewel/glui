@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::NativeExt;
-use crate::app::paint::BoxShape;
+use crate::app::paint::{BoxShape, CornerShape};
 use crate::app::{
     paint::list::{Border, BoxShadow, ClipShape, PaintItem as Item, Ring, Vector, VectorSource},
     style::ShadowLayer,
@@ -189,7 +189,101 @@ fn retained_geometry_matches_full_uploads() {
 }
 
 #[test]
+fn retained_curve_changes_update_only_the_affected_record() {
+    use CornerShape::{Continuous, Round};
+
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut frame = |clip, fill| {
+        let mut list = PaintList::default();
+        let rounded = PANEL.to_rounded_rect(10.);
+        list.push(
+            ID,
+            Item::PushClip(ClipShape::RoundedRect(BoxShape::new(rounded, clip))),
+        );
+        // Expose the left corners of the fill and the right corners of the clip.
+        list.push(
+            Affine::translate((5., 0.)),
+            Item::RoundedRect(BoxShape::new(rounded, fill), Color::WHITE),
+        );
+        list.push(ID, Item::PopClip);
+        let pixels = offscreen(&handle, &mut pipeline, &mut list, (SIZE, SIZE));
+        let mut fresh = Pipeline::new(&handle.device, Format::Rgba8Unorm);
+        assert!(pixels == offscreen(&handle, &mut fresh, &mut list, (SIZE, SIZE)));
+        (pixels, pipeline.uploaded_bytes)
+    };
+    let (round, _) = frame(Round, Round);
+    let (clipped, bytes) = frame(Continuous, Round);
+    assert_eq!(bytes, size_of::<batch::Shape>() as u64);
+    assert!(clipped != round);
+    let (both, bytes) = frame(Continuous, Continuous);
+    assert_eq!(bytes, size_of::<batch::Instance>() as u64);
+    assert!(both != clipped);
+    assert_eq!(frame(Continuous, Continuous).1, 0);
+    assert!(frame(Continuous, Round).0 == clipped);
+    assert!(frame(Round, Round).0 == round);
+}
+
+#[test]
+fn continuous_corner_matches_supersampled_area() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let shape = BoxShape::new(PANEL.to_rounded_rect(9.), CornerShape::Continuous);
+    let inner = shape.border_inner([0.5; 4]).unwrap();
+    let mut list = PaintList::default();
+    list.push(ID, Item::RoundedRect(shape, Color::WHITE));
+    let fill = offscreen(&handle, &mut pipeline, &mut list, (SIZE, SIZE));
+    list.clear();
+    list.borders.push(Border {
+        shape,
+        widths: [0.5; 4],
+        colors: [Color::WHITE; 4],
+    });
+    list.push(ID, Item::Border(0));
+    let border = offscreen(&handle, &mut pipeline, &mut list, (SIZE, SIZE));
+
+    // Cover the entire top-left quadrant, including both shoulder endpoints.
+    let mut worst_fill = 0;
+    let mut worst_border = 0;
+    for y in PANEL.y0 as usize..PANEL.center().y as usize {
+        for x in PANEL.x0 as usize..PANEL.center().x as usize {
+            let mut inside = 0;
+            let mut stroke = 0;
+            for j in 0..32 {
+                for k in 0..32 {
+                    let p = kurbo::Point::new(
+                        x as f64 + (k as f64 + 0.5) / 32.,
+                        y as f64 + (j as f64 + 0.5) / 32.,
+                    );
+                    if shape.contains(p) {
+                        inside += 1;
+                        stroke += u32::from(!inner.contains(p));
+                    }
+                }
+            }
+            let alpha = |n: u32| ((n * 255 + 512) / 1024) as u8;
+            let i = (y * SIZE as usize + x) * 4 + 3;
+            worst_fill = worst_fill.max(fill[i].abs_diff(alpha(inside)));
+            worst_border = worst_border.max(border[i].abs_diff(alpha(stroke)));
+        }
+    }
+    eprintln!("Continuous 32x32: fill max={worst_fill} hairline max={worst_border}");
+    assert!(worst_fill <= 5 && worst_border <= 5);
+}
+
+#[test]
 fn geometry_matches_vello_cpu() {
+    check_geometry(CornerShape::Round);
+}
+
+#[test]
+fn continuous_geometry_matches_vello_cpu() {
+    check_geometry(CornerShape::Continuous);
+}
+
+fn check_geometry(corners: CornerShape) {
     let context = WGPUContext::new();
     let Ok(handle) = pollster::block_on(context.create_device_handle(None)) else {
         eprintln!("no wgpu adapter for offscreen parity");
@@ -244,10 +338,18 @@ fn geometry_matches_vello_cpu() {
                 flat = flat.max(diff);
             }
         }
-        eprintln!("{name}: flat={flat} max={worst} at {location:?} changed={changed} sum={total}");
-        // Vello flattens each arc independently. The two contours of a
-        // hairline can therefore differ by more than a single arc's tolerance.
-        if flat != 0 || worst > max || total > SIZE as usize * SIZE as usize * 3 / 2 {
+        eprintln!(
+            "{corners:?} {name}: flat={flat} max={worst} at {location:?} changed={changed} sum={total}"
+        );
+        // The expanded ring has two long, independently flattened shoulders
+        // per corner on each contour. Keep the same per-pixel edge limit.
+        let pixels = (SIZE * SIZE) as usize;
+        let sum_limit = if corners == CornerShape::Continuous && name == "out-ring" {
+            pixels * 2
+        } else {
+            pixels * 3 / 2
+        };
+        if flat != 0 || worst > max || total > sum_limit {
             failures.push(name);
         }
         if name == "gradient" {
@@ -259,7 +361,7 @@ fn geometry_matches_vello_cpu() {
                 }
             }
         }
-        if name == "hairline" {
+        if name == "hairline" && corners == CornerShape::Round {
             // Compare the corner to the actual area of an annulus independent
             // of how the CPU backend tessellates it.
             for y in 0..9 {
@@ -281,36 +383,94 @@ fn geometry_matches_vello_cpu() {
         }
     };
     let ink = Color::from_rgb8(31, 129, 199);
-    let r = BoxShape::round(PANEL.to_rounded_rect(9.));
-    check("order", 0, &|l| {
-        l.push(ID, Item::Rect(CANVAS, ink));
-        l.push(ID, Item::Rect(PANEL, Color::WHITE));
-        l.push(ID, Item::Rect(Rect::new(8., 8., 28., 32.), Color::BLACK));
-    });
-    check("blend", 0, &|l| {
-        l.push(ID, Item::Rect(CANVAS, Color::from_rgb8(20, 40, 80)));
-        l.push(ID, Item::Rect(PANEL, Color::from_rgba8(200, 100, 50, 128)));
-    });
-    check("round", 64, &|l| l.push(ID, Item::RoundedRect(r, ink)));
+    let r = BoxShape::new(PANEL.to_rounded_rect(9.), corners);
+    let rotation = Affine::rotate_about(0.31, PANEL.center());
+    if corners == CornerShape::Continuous {
+        for (name, radius) in [("r2", 2.), ("r4", 4.), ("r16", 16.)] {
+            let shape = BoxShape::new(PANEL.to_rounded_rect(radius), corners);
+            check(name, 64, &|l| l.push(ID, Item::RoundedRect(shape, ink)));
+        }
+        for (name, width) in [("capsule", 64.), ("blend-r20", 52.), ("circle", 40.)] {
+            let rect = Rect::new(32. - width / 2., 12., 32. + width / 2., 52.);
+            let shape = BoxShape::new(rect.to_rounded_rect(20.), corners);
+            check(name, 64, &|l| l.push(ID, Item::RoundedRect(shape, ink)));
+        }
+        let skew = Affine::new([1.15, 0.2, -0.3, 0.8, 4.8, 0.]);
+        for (name, transform) in [("rotated-fill", rotation), ("scaled-skew", skew)] {
+            check(name, 64, &|l| l.push(transform, Item::RoundedRect(r, ink)));
+        }
+        check("mixed-clips", 64, &|l| {
+            let round = BoxShape::round(r.rounded);
+            l.push(ID, Item::PushClip(ClipShape::RoundedRect(round)));
+            l.push(rotation, Item::PushClip(ClipShape::RoundedRect(r)));
+            l.push(ID, Item::Rect(CANVAS, ink));
+            l.push(ID, Item::PopClip);
+            l.push(ID, Item::PopClip);
+        });
+        check("opacity", 32, &|l| {
+            l.push(ID, Item::PushClip(ClipShape::RoundedRect(r)));
+            l.push(
+                ID,
+                Item::PushOpacity {
+                    alpha: 0.5,
+                    bounds: PANEL,
+                },
+            );
+            l.push(ID, Item::Rect(CANVAS, Color::WHITE));
+            l.push(ID, Item::Rect(PANEL, Color::BLACK));
+            l.push(ID, Item::PopOpacity);
+            l.push(ID, Item::PopClip);
+        });
+    } else {
+        check("order", 0, &|l| {
+            l.push(ID, Item::Rect(CANVAS, ink));
+            l.push(ID, Item::Rect(PANEL, Color::WHITE));
+            l.push(ID, Item::Rect(Rect::new(8., 8., 28., 32.), Color::BLACK));
+        });
+        check("blend", 0, &|l| {
+            l.push(ID, Item::Rect(CANVAS, Color::from_rgb8(20, 40, 80)));
+            l.push(ID, Item::Rect(PANEL, Color::from_rgba8(200, 100, 50, 128)));
+        });
+        check("rotated", 32, &|l| l.push(rotation, Item::Rect(PANEL, ink)));
+        check("line", 32, &|l| {
+            l.push(ID, Item::Line(Line::new((4., 16.), (56., 37.)), 2., ink))
+        });
+        check("rect-clips", 0, &|l| {
+            l.push(ID, Item::PushClip(ClipShape::Rect(PANEL)));
+            l.push(
+                Affine::translate((4., -5.)),
+                Item::PushClip(ClipShape::Rect(PANEL)),
+            );
+            l.push(ID, Item::Rect(CANVAS, ink));
+            l.push(ID, Item::PopClip);
+            l.push(ID, Item::PopClip);
+        });
+    }
+    check("r9", 64, &|l| l.push(ID, Item::RoundedRect(r, ink)));
     check("asymmetric", 64, &|l| {
         l.push(
             ID,
             Item::RoundedRect(
-                BoxShape::round(PANEL.to_rounded_rect(RoundedRectRadii::new(0., 3., 80., 9.))),
+                BoxShape::new(
+                    PANEL.to_rounded_rect(RoundedRectRadii::new(0., 3., 80., 9.)),
+                    corners,
+                ),
                 ink,
             ),
         )
     });
-    let rotation = Affine::rotate_about(0.31, PANEL.center());
-    check("rotated", 32, &|l| l.push(rotation, Item::Rect(PANEL, ink)));
     check("gradient", 64, &|l| {
         l.gradients.push((r, (ink, Color::WHITE, 37)));
         l.push(ID, Item::LinearGradient(0));
     });
-    for (name, widths, colors) in [
-        ("hairline", [0.5; 4], [ink; 4]),
+    // Vello flattens the two hairline contours independently. Bound their
+    // combined error here and check actual area separately by supersampling.
+    let hairline_max = if r.is_continuous() { 128 } else { 112 };
+    for (name, max, widths, colors) in [
+        ("hairline", hairline_max, [0.5; 4], [ink; 4]),
         (
             "border",
+            72,
             [3., 6., 4., 2.],
             [
                 ink,
@@ -320,7 +480,7 @@ fn geometry_matches_vello_cpu() {
             ],
         ),
     ] {
-        check(name, if name == "hairline" { 112 } else { 72 }, &|l| {
+        check(name, max, &|l| {
             l.borders.push(Border {
                 shape: r,
                 widths,
@@ -340,16 +500,18 @@ fn geometry_matches_vello_cpu() {
             l.push(ID, Item::Ring(0));
         });
     }
-    check("line", 32, &|l| {
-        l.push(ID, Item::Line(Line::new((4., 16.), (56., 37.)), 2., ink))
-    });
-    for (name, kind, blur) in [
-        ("out-sharp", BoxShadowKind::Outset, 0.),
-        ("out-blur", BoxShadowKind::Outset, 6.),
-        ("in-sharp", BoxShadowKind::Inset, 0.),
-        ("in-blur", BoxShadowKind::Inset, 6.),
+    // Vello's inset Gaussian clips to the round receiver in addition to the
+    // Continuous path. Their shared arc gets AA twice, unlike the GPU.
+    let inset_max = if r.is_continuous() { 96 } else { 64 };
+    for (name, kind, blur, max) in [
+        ("out-sharp", BoxShadowKind::Outset, 0., 64),
+        ("out-blur", BoxShadowKind::Outset, 6., 64),
+        ("in-sharp", BoxShadowKind::Inset, 0., 64),
+        ("in-blur", BoxShadowKind::Inset, 6., inset_max),
+        ("unclipped-sharp", BoxShadowKind::OutsetUnclipped, 0., 64),
+        ("unclipped-blur", BoxShadowKind::OutsetUnclipped, 6., 64),
     ] {
-        check(name, 64, &|l| {
+        check(name, max, &|l| {
             l.shadows.push(BoxShadow {
                 shape: r,
                 kind,
@@ -364,16 +526,6 @@ fn geometry_matches_vello_cpu() {
             l.push(ID, Item::BoxShadow(0));
         });
     }
-    check("rect-clips", 0, &|l| {
-        l.push(ID, Item::PushClip(ClipShape::Rect(PANEL)));
-        l.push(
-            Affine::translate((4., -5.)),
-            Item::PushClip(ClipShape::Rect(PANEL)),
-        );
-        l.push(ID, Item::Rect(CANVAS, ink));
-        l.push(ID, Item::PopClip);
-        l.push(ID, Item::PopClip);
-    });
     check("rounded-clips", 64, &|l| {
         l.push(ID, Item::PushClip(ClipShape::RoundedRect(r)));
         l.push(

@@ -10,7 +10,7 @@ use anyrender::{Paint, recording::RenderCommand};
 use kurbo::Vec2;
 use std::{mem::swap, ops::Range};
 
-use crate::app::paint::BoxShape;
+use crate::app::paint::{BoxShape, CornerShape};
 use anyrender::{BoxShadowKind, NonUniformRoundedRect};
 use bytemuck::{Pod, Zeroable};
 use kurbo::{Affine, Rect, RoundedRect};
@@ -60,16 +60,23 @@ fn positive(r: Rect) -> bool {
     r.width() > 0. && r.height() > 0.
 }
 
+fn curve_bits(corners: CornerShape) -> u32 {
+    match corners {
+        CornerShape::Round => 0,
+        CornerShape::Continuous => 1,
+    }
+}
+
 impl Shape {
-    fn new(r: RoundedRect, transform: Affine, clip: u32, kind: u32) -> Self {
+    fn new(shape: BoxShape, transform: Affine, clip: u32, op: u32) -> Self {
         let [a, b, c, d, e, f] = transform.inverse().as_coeffs().map(|v| v as f32);
         Self {
-            rect: coords(r.rect()),
-            radii: radii(r).map(|x| x as f32),
+            rect: coords(shape.rect()),
+            radii: radii(shape.rounded).map(|x| x as f32),
             inverse: [a, b, c, d],
             shift: [e, f],
             clip,
-            kind,
+            kind: op | (curve_bits(shape.corners) << 8),
         }
     }
 }
@@ -191,8 +198,8 @@ impl Batches {
                     Item::PushClip(clip) => {
                         self.stack.push(state);
                         let r = match clip {
-                            ClipShape::Rect(r) => r.to_rounded_rect(0.),
-                            ClipShape::RoundedRect(r) => r.rounded,
+                            ClipShape::Rect(r) => BoxShape::rect(r),
+                            ClipShape::RoundedRect(r) => r,
                         };
                         let bounds = t.transform_rect_bbox(r.rect());
                         state.scissor = state.scissor.intersect(bounds.expand());
@@ -202,10 +209,7 @@ impl Batches {
                         let [_, b, c, ..] = t.as_coeffs();
                         // Fractional edges need coverage in addition to the conservative scissor.
                         if positive(state.scissor)
-                            && (b != 0.
-                                || c != 0.
-                                || bounds != bounds.round()
-                                || r.radii().as_single_radius() != Some(0.))
+                            && (b != 0. || c != 0. || bounds != bounds.round() || !r.is_rect())
                         {
                             self.clips.push(Shape::new(r, t, state.clip, 0));
                             state.clip = self.clips.len() as u32;
@@ -381,8 +385,8 @@ impl Batches {
                 }
                 let mut inst = Instance::zeroed();
                 let (shape, kind, ink) = match item {
-                    Item::Rect(r, c) => (r.to_rounded_rect(0.), 0, c),
-                    Item::RoundedRect(r, c) => (r.rounded, 0, c),
+                    Item::Rect(r, c) => (BoxShape::rect(r), 0, c),
+                    Item::RoundedRect(r, c) => (r, 0, c),
                     Item::Line(l, width, c) => {
                         let v = l.p1 - l.p0;
                         let len = v.hypot();
@@ -391,7 +395,8 @@ impl Batches {
                         }
                         t = t * Affine::translate(l.p0.to_vec2()) * Affine::rotate(v.atan2());
                         let half = width / 2.;
-                        (RoundedRect::new(-half, -half, len + half, half, half), 0, c)
+                        let line = RoundedRect::new(-half, -half, len + half, half, half);
+                        (BoxShape::round(line), 0, c)
                     }
                     Item::LinearGradient(i) => {
                         let (r, (from, to, degrees)) = list.gradients[i];
@@ -399,7 +404,7 @@ impl Batches {
                         let span = r.width() * x.abs() + r.height() * y.abs();
                         inst.params = [(x / span) as f32, (y / span) as f32, 0., 0.];
                         inst.colors[1] = color(to);
-                        (r.rounded, 1, from)
+                        (r, 1, from)
                     }
                     Item::Border(i) => {
                         let border = &list.borders[i];
@@ -409,11 +414,11 @@ impl Batches {
                         inst.hole(border.shape.border_inner(border.widths));
                         let ink = border.colors[first];
                         if (0..4).all(|i| border.widths[i] == 0. || border.colors[i] == ink) {
-                            (border.shape.rounded, 2, ink)
+                            (border.shape, 2, ink)
                         } else {
                             inst.colors = border.colors.map(color);
                             inst.params = border.widths.map(|v| v as f32);
-                            (border.shape.rounded, 3, border.colors[0])
+                            (border.shape, 3, border.colors[0])
                         }
                     }
                     Item::Ring(i) => {
@@ -423,7 +428,7 @@ impl Batches {
                             continue;
                         };
                         inst.hole(inner);
-                        (outer.rounded, 2, ring.color)
+                        (outer, 2, ring.color)
                     }
                     Item::BoxShadow(i) => {
                         let s = &list.shadows[i];
@@ -433,26 +438,20 @@ impl Batches {
                         } else {
                             layer.spread
                         };
-                        let shadow = NonUniformRoundedRect::from(s.shape.rounded).spread(spread);
-                        inst.secondary = coords(shadow.rect + layer.offset);
                         if layer.blur > 0. {
+                            let shadow =
+                                NonUniformRoundedRect::from(s.shape.rounded).spread(spread);
+                            inst.secondary = coords(shadow.rect + layer.offset);
                             inst.blur(&shadow, (layer.blur * 0.5) as f32);
                         } else {
-                            let a = shadow.radii;
-                            inst.radii = [
-                                a.top_left.x,
-                                a.top_right.x,
-                                a.bottom_right.x,
-                                a.bottom_left.x,
-                            ]
-                            .map(|x| x as f32);
+                            inst.hole(Some(s.shape.spread(spread) + layer.offset));
                         }
                         let kind = match s.kind {
                             BoxShadowKind::Outset => 4,
                             BoxShadowKind::Inset => 5,
                             BoxShadowKind::OutsetUnclipped => 6,
                         };
-                        (s.shape.rounded, kind, layer.color)
+                        (s.shape, kind, layer.color)
                     }
                     _ => unreachable!(),
                 };
@@ -492,12 +491,7 @@ impl Batches {
             return;
         }
         let mut inst = Instance::zeroed();
-        inst.shape = Shape::new(
-            r.to_rounded_rect(0.),
-            t,
-            state.clip,
-            if mask { 7 } else { 8 },
-        );
+        inst.shape = Shape::new(BoxShape::rect(r), t, state.clip, if mask { 7 } else { 8 });
         inst.bounds = coords(visible.expand());
         inst.colors[0] = tint;
         inst.params = [offset.x as f32, offset.y as f32, 0., 0.];

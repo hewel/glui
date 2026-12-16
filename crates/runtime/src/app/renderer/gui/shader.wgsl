@@ -48,21 +48,95 @@ fn coverage(d: f32, n: vec2f, m: vec4f) -> f32 {
     return select(1.-tail, tail, d >= 0.);
 }
 
-fn box(p: vec2f, r: vec4f, radii: vec4f, m: vec4f) -> f32 {
-    if any(r.zw <= r.xy) { return 0.; }
-    let v = p - (r.xy+r.zw)*0.5;
-    let radius = select(select(radii.x, radii.y, v.x>0.), select(radii.w, radii.z, v.x>0.), v.y>0.);
-    let q = abs(v) - (r.zw-r.xy)*0.5 + radius;
-    if radius > 0. && all(q > vec2f(0.)) {
-        let len = length(q);
-        return coverage(len-radius, sign(v)*q/len, m);
+fn smooth_factor(extent: f32, radius: f32) -> f32 {
+    let s = clamp(extent / radius - 1., 0., 0.6);
+    return select(s, 0., s < 1e-6);
+}
+
+fn shoulder_step(t: f32, b3: f32, c: f32, xi: f32) -> f32 {
+    let f = b3 * (2. * t - t * t) + c * t * t * t - xi;
+    let df = 2. * b3 * (1. - t) + 3. * c * t * t;
+    return clamp(t - f / max(df, 1e-12), 0., 1.);
+}
+
+// Invert the cubic along the edge. Its depth and slope give a signed
+// residual and matching (unnormalized) gradient for pixel integration.
+fn continuous_shoulder(along: f32, depth: f32, r: f32, s: f32, sin_b: f32, cos_b: f32) -> vec2f {
+    let c = r * tan(0.39269908169872414 * s) * cos_b;
+    let d = r * (1. - cos_b);
+    let b3 = r * (s + sin_b) - c;
+    let xi = (1. + s) * r - along;
+    let xi_max = b3 + c;
+    if xi >= xi_max {
+        // Continue along the junction tangent for pixels straddling the arc.
+        let slope = sin_b / cos_b;
+        return vec2f(d + (xi - xi_max) * slope - depth, slope);
     }
+    if xi <= 0. { return vec2f(-depth, 0.); }
+    var t = 1. - sqrt(max(0., 1. - xi / xi_max));
+    t = shoulder_step(t, b3, c, xi);
+    t = shoulder_step(t, b3, c, xi);
+    t = shoulder_step(t, b3, c, xi);
+    let slope = (3. * d * t * t) / max(2. * b3 * (1. - t) + 3. * c * t * t, 1e-12);
+    return vec2f(d * t * t * t - depth, slope);
+}
+
+fn rect_coverage(p: vec2f, r: vec4f, m: vec4f) -> f32 {
     // Integrate opposing edges separately, including subpixel rules.
     let nx = vec2f(1,0);
     let ny = vec2f(0,1);
     let x = coverage(r.x-p.x,nx,m) - coverage(r.z-p.x,nx,m);
     let y = coverage(r.y-p.y,ny,m) - coverage(r.w-p.y,ny,m);
     return x*y;
+}
+
+fn box(p: vec2f, r: vec4f, radii: vec4f, m: vec4f, curve: u32) -> f32 {
+    if any(r.zw <= r.xy) { return 0.; }
+    let v = p - (r.xy+r.zw)*0.5;
+    let radius = select(select(radii.x, radii.y, v.x>0.), select(radii.w, radii.z, v.x>0.), v.y>0.);
+    let extent = (r.zw-r.xy)*0.5;
+    if curve == 0u {
+        let q = abs(v) - extent + radius;
+        if radius > 0. && all(q > vec2f(0.)) {
+            let len = length(q);
+            return coverage(len-radius, sign(v)*q/len, m);
+        }
+        return rect_coverage(p, r, m);
+    }
+
+    let rect_cov = rect_coverage(p, r, m);
+    if radius <= 0. || rect_cov == 0. { return rect_cov; }
+    let u = extent.x - abs(v.x);
+    let w = extent.y - abs(v.y);
+    let sx = smooth_factor(extent.x, radius);
+    let sy = smooth_factor(extent.y, radius);
+    if u >= (1. + sx) * radius || w >= (1. + sy) * radius { return rect_cov; }
+    let ox = radius - u;
+    let oy = radius - w;
+    if ox <= 0. && oy <= 0. { return rect_cov; }
+
+    let sv = select(vec2f(-1.), vec2f(1.), v >= vec2f(0.));
+    if sx > 0. {
+        let beta = 0.7853981633974483 * sx;
+        let sin_b = sin(beta);
+        let cos_b = cos(beta);
+        if ox * cos_b < oy * sin_b {
+            let sd = continuous_shoulder(u, w, radius, sx, sin_b, cos_b);
+            return coverage(sd.x, sv * vec2f(sd.y, 1.), m);
+        }
+    }
+    if sy > 0. {
+        let beta = 0.7853981633974483 * sy;
+        let sin_b = sin(beta);
+        let cos_b = cos(beta);
+        if oy * cos_b < ox * sin_b {
+            let sd = continuous_shoulder(w, u, radius, sy, sin_b, cos_b);
+            return coverage(sd.x, sv * vec2f(1., sd.y), m);
+        }
+    }
+    let q = vec2f(ox, oy);
+    let len = max(length(q), 1e-12);
+    return coverage(len - radius, sv * q / len, m);
 }
 
 // Each sector runs from an outer corner through the corresponding inner
@@ -115,9 +189,11 @@ fn blurred(p: vec2f, rect: vec4f, params: vec4f, extent: vec4f) -> f32 {
     let s = i.shape;
     let pixel = v.position.xy + v.origin;
     let p = local(s,pixel);
-    var alpha = box(p,s.rect,s.radii,s.inverse);
+    let op = s.kind & 255u;
+    let curve = (s.kind >> 8u) & 15u;
+    var alpha = box(p,s.rect,s.radii,s.inverse,curve);
     var color = i.colors[0];
-    switch s.kind {
+    switch op {
         case 1u: {
             let t = saturate(0.5+dot(p-(s.rect.xy+s.rect.zw)*0.5,i.params.xy));
             // Same sample positions as vello_cpu's two-stop gradient LUT.
@@ -125,32 +201,33 @@ fn blurred(p: vec2f, rect: vec4f, params: vec4f, extent: vec4f) -> f32 {
             color = floor(sample*255.+0.5)/255.;
         }
         case 2u, 3u: {
-            alpha = max(0.,alpha-box(p,i.secondary,i.radii,s.inverse));
-            if s.kind==3u { color = border(i,p); }
+            alpha = max(0.,alpha-box(p,i.secondary,i.radii,s.inverse,curve));
+            if op==3u { color = border(i,p); }
         }
         case 4u, 5u, 6u: {
-            if s.kind==4u { alpha = 1.-alpha; }
-            if s.kind==6u { alpha = 1.; }
+            if op==4u { alpha = 1.-alpha; }
+            if op==6u { alpha = 1.; }
             if alpha == 0. { return vec4f(0); }
             var shadow: f32;
             if i.params.x > 0. {
                 shadow = blurred(p,i.secondary,i.params,i.radii);
             } else {
-                shadow = box(p,i.secondary,i.radii,s.inverse);
+                shadow = box(p,i.secondary,i.radii,s.inverse,curve);
             }
-            alpha *= select(shadow,1.-shadow,s.kind==5u);
+            alpha *= select(shadow,1.-shadow,op==5u);
         }
         case 7u, 8u: {
             let uv = (p + i.params.xy) / vec2f(textureDimensions(source));
             let texel = textureSampleLevel(source, linear, uv, 0.);
-            color *= select(texel, vec4f(texel.r), s.kind == 7u);
+            color *= select(texel, vec4f(texel.r), op == 7u);
         }
         default: {}
     }
     var link = s.clip;
     while link != 0u {
         let c = clips[link-1u];
-        alpha *= box(local(c,pixel),c.rect,c.radii,c.inverse);
+        let clip_curve = (c.kind >> 8u) & 15u;
+        alpha *= box(local(c,pixel),c.rect,c.radii,c.inverse,clip_curve);
         link = c.clip;
     }
     return color*alpha;
