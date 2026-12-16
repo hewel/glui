@@ -191,51 +191,26 @@ pub fn portal(
 /// active modal and restores its invoker; request a specific initial focus with
 /// `effect.focus` or `glui.focus` on a child control.
 pub fn dialog(
+  t: i18n.Translator,
   viewport: Viewport,
   surface: Surface,
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
-  dialog_localized(i18n.english(), viewport, surface, dismiss, body)
-}
-
-pub fn dialog_localized(
-  labels: i18n.Labels,
-  viewport: Viewport,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  body: List(glui.Node(msg)),
-) -> glui.Node(msg) {
-  floating(
-    labels,
-    Fixed(viewport, Center),
-    surface,
-    disclosure.Modal,
-    dismiss,
-    body,
-  )
+  floating(t, Fixed(viewport, Center), surface, disclosure.Modal, dismiss, body)
 }
 
 /// A right-edge modal drawer with scrollable contents and the same focus and
 /// dismissal contract as `dialog`.
 pub fn drawer(
-  viewport: Viewport,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  body: List(glui.Node(msg)),
-) -> glui.Node(msg) {
-  drawer_localized(i18n.english(), viewport, surface, dismiss, body)
-}
-
-pub fn drawer_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   viewport: Viewport,
   surface: Surface,
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
   floating(
-    labels,
+    t,
     Fixed(viewport, RightEdge),
     surface,
     disclosure.Modal,
@@ -247,17 +222,7 @@ pub fn drawer_localized(
 /// A nonmodal surface. Use `effect.focus` to enter and restore the opener on
 /// dismissal. Tab cycles within the open surface until the user dismisses it.
 pub fn popover(
-  viewport: Viewport,
-  anchor: Rect,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  body: List(glui.Node(msg)),
-) -> glui.Node(msg) {
-  popover_localized(i18n.english(), viewport, anchor, surface, dismiss, body)
-}
-
-pub fn popover_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   viewport: Viewport,
   anchor: Rect,
   surface: Surface,
@@ -265,7 +230,7 @@ pub fn popover_localized(
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
   floating(
-    labels,
+    t,
     Fixed(viewport, Below(anchor)),
     surface,
     disclosure.Popover,
@@ -276,24 +241,7 @@ pub fn popover_localized(
 
 /// Follow the live bounds of a unique trigger in the same modal scope.
 pub fn anchored_popover(
-  anchor_id: String,
-  placement: Placement,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  body: List(glui.Node(msg)),
-) -> glui.Node(msg) {
-  anchored_popover_localized(
-    i18n.english(),
-    anchor_id,
-    placement,
-    surface,
-    dismiss,
-    body,
-  )
-}
-
-pub fn anchored_popover_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   anchor_id: String,
   placement: Placement,
   surface: Surface,
@@ -301,7 +249,7 @@ pub fn anchored_popover_localized(
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
   floating(
-    labels,
+    t,
     Anchored(anchor_id, placement),
     surface,
     disclosure.Popover,
@@ -350,15 +298,7 @@ pub fn menu_bar_effect(
 /// Controlled in-window menu. Route global F10/Alt to `navigation.menu_bar_key`
 /// with `subscription.keys`; focused triggers and items handle keys directly.
 pub fn menu_bar(
-  menus: List(window.Menu),
-  state: navigation.MenuBarState,
-  change: fn(navigation.MenuBarUpdate) -> msg,
-) -> glui.Node(msg) {
-  menu_bar_localized(i18n.english(), menus, state, change)
-}
-
-pub fn menu_bar_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   menus: List(window.Menu),
   state: navigation.MenuBarState,
   change: fn(navigation.MenuBarUpdate) -> msg,
@@ -471,7 +411,7 @@ pub fn menu_bar_localized(
   |> glui.style([s.h_px(33), s.w_percent(100), s.stretch()])
   |> glui.id(state.id)
   |> glui.role("menubar")
-  |> glui.label(labels.menu_bar)
+  |> glui.label(i18n.text_or(t, "glui-menu.bar", "Menu bar", []))
   |> glui.listen("key_down", False, fn(key) {
     let current = case state.active == None && !navigation.activate_key(key) {
       True -> navigation.MenuBarState(..state, active: Some(0))
@@ -491,28 +431,7 @@ pub fn menu_bar_localized(
 /// A dropdown menu anchored to a trigger. Arrow keys and Home/End move between
 /// enabled actions; Enter/Space activate an action, and Escape/Tab close the menu.
 pub fn dropdown_menu(
-  viewport: Viewport,
-  anchor: Rect,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  items: List(c.Choice(value)),
-  focus: fn(String) -> msg,
-  choose: fn(value) -> msg,
-) -> glui.Node(msg) {
-  dropdown_menu_localized(
-    i18n.english(),
-    viewport,
-    anchor,
-    surface,
-    dismiss,
-    items,
-    focus,
-    choose,
-  )
-}
-
-pub fn dropdown_menu_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   viewport: Viewport,
   anchor: Rect,
   surface: Surface,
@@ -522,7 +441,7 @@ pub fn dropdown_menu_localized(
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
   menu(
-    labels,
+    t,
     Fixed(viewport, Below(anchor)),
     surface,
     dismiss,
@@ -534,28 +453,7 @@ pub fn dropdown_menu_localized(
 
 /// Like `dropdown_menu`, but the host measures and tracks the trigger.
 pub fn anchored_dropdown_menu(
-  anchor_id: String,
-  placement: Placement,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  items: List(c.Choice(value)),
-  focus: fn(String) -> msg,
-  choose: fn(value) -> msg,
-) -> glui.Node(msg) {
-  anchored_dropdown_menu_localized(
-    i18n.english(),
-    anchor_id,
-    placement,
-    surface,
-    dismiss,
-    items,
-    focus,
-    choose,
-  )
-}
-
-pub fn anchored_dropdown_menu_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   anchor_id: String,
   placement: Placement,
   surface: Surface,
@@ -565,7 +463,7 @@ pub fn anchored_dropdown_menu_localized(
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
   menu(
-    labels,
+    t,
     Anchored(anchor_id, placement),
     surface,
     dismiss,
@@ -577,6 +475,7 @@ pub fn anchored_dropdown_menu_localized(
 
 /// A context menu at the point received by `context_trigger`.
 pub fn context_menu(
+  t: i18n.Translator,
   viewport: Viewport,
   x: Int,
   y: Int,
@@ -586,39 +485,7 @@ pub fn context_menu(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  context_menu_localized(
-    i18n.english(),
-    viewport,
-    x,
-    y,
-    surface,
-    dismiss,
-    items,
-    focus,
-    choose,
-  )
-}
-
-pub fn context_menu_localized(
-  labels: i18n.Labels,
-  viewport: Viewport,
-  x: Int,
-  y: Int,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  items: List(c.Choice(value)),
-  focus: fn(String) -> msg,
-  choose: fn(value) -> msg,
-) -> glui.Node(msg) {
-  menu(
-    labels,
-    Fixed(viewport, At(x, y)),
-    surface,
-    dismiss,
-    items,
-    focus,
-    choose,
-  )
+  menu(t, Fixed(viewport, At(x, y)), surface, dismiss, items, focus, choose)
 }
 
 /// Focus the first enabled item, the menu itself if all are disabled, or
@@ -645,7 +512,7 @@ fn menu_item_id(surface: Surface, id: String) -> String {
 }
 
 fn menu(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   location: Location,
   surface: Surface,
   dismiss: Dismiss(msg),
@@ -673,36 +540,13 @@ fn menu(
         }
       })
     })
-  floating(labels, location, surface, disclosure.Menu, dismiss, actions)
+  floating(t, location, surface, disclosure.Menu, dismiss, actions)
 }
 
 /// A searchable modal action picker. Use `palette_input_id` for initial focus.
 /// Enter commits the highlighted action; arrow keys change the highlight.
 pub fn command_palette(
-  viewport: Viewport,
-  surface: Surface,
-  dismiss: Dismiss(msg),
-  hint: String,
-  empty: String,
-  state: forms.Lookup,
-  actions: List(c.Choice(value)),
-  lookup_actions: forms.LookupActions(value, msg),
-) -> glui.Node(msg) {
-  command_palette_localized(
-    i18n.english(),
-    viewport,
-    surface,
-    dismiss,
-    hint,
-    empty,
-    state,
-    actions,
-    lookup_actions,
-  )
-}
-
-pub fn command_palette_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   viewport: Viewport,
   surface: Surface,
   dismiss: Dismiss(msg),
@@ -713,8 +557,8 @@ pub fn command_palette_localized(
   lookup_actions: forms.LookupActions(value, msg),
 ) -> glui.Node(msg) {
   let input =
-    forms.combo_box_localized(
-      labels,
+    forms.combo_box(
+      t,
       palette_input_id(surface),
       surface.title,
       hint,
@@ -724,7 +568,7 @@ pub fn command_palette_localized(
       lookup_actions,
       invalid: False,
     )
-  floating(labels, Fixed(viewport, Center), surface, disclosure.Modal, dismiss, [
+  floating(t, Fixed(viewport, Center), surface, disclosure.Modal, dismiss, [
     input,
   ])
 }
@@ -735,7 +579,7 @@ pub fn palette_input_id(surface: Surface) -> String {
 }
 
 fn floating(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   location: Location,
   surface: Surface,
   kind: disclosure.Surface,
@@ -771,7 +615,9 @@ fn floating(
           c.icon_button(
             close_id(surface),
             "close",
-            i18n.format(labels.close_surface, [#("title", surface.title)]),
+            i18n.text_or(t, "glui-overlay.close", "Close {title}", [
+              #("title", i18n.Text(surface.title)),
+            ]),
             False,
             dismiss.escape,
           ),

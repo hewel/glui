@@ -272,135 +272,6 @@ pub fn negotiate(
   }
 }
 
-/// Built-in widget text and accessible names. Pass to `*_localized` functions;
-/// `apply` sets language and direction but does not rewrite rendered strings.
-/// Override individual fields with `Labels(..english(), no_records: "No items")`.
-/// Templates use `format`: `{title}` for surfaces and columns, `{title}` and
-/// `{value}` for controls, and `{title}` and `{message}` for notifications.
-pub type Labels {
-  Labels(
-    select_placeholder: String,
-    control_value: String,
-    breadcrumb: String,
-    notification: String,
-    close_notification: String,
-    close_surface: String,
-    previous_group: String,
-    next_group: String,
-    no_records: String,
-    data_rows: String,
-    select: String,
-    sort: String,
-    sort_ascending: String,
-    sort_descending: String,
-    resize_column: String,
-    pagination: String,
-    first_page: String,
-    previous_page: String,
-    next_page: String,
-    last_page: String,
-    empty_tree: String,
-    not_found: String,
-    invalid_path: String,
-    permission_denied: String,
-    timeout: String,
-    already_exists: String,
-    invalid_desktop_response: String,
-    menu_bar: String,
-    markdown_image: String,
-    markdown_quote: String,
-    markdown_code: String,
-    markdown_table: String,
-    invalid_markdown: String,
-  )
-}
-
-/// The default catalog for widgets and errors.
-pub fn english() -> Labels {
-  Labels(
-    select_placeholder: "Please select",
-    control_value: "{title}: {value}",
-    breadcrumb: "Breadcrumb navigation",
-    notification: "{title}. {message}",
-    close_notification: "Close notification",
-    close_surface: "Close {title}",
-    previous_group: "Previous group",
-    next_group: "Next group",
-    no_records: "No records",
-    data_rows: "Data rows",
-    select: "Select",
-    sort: "{title}, toggle sort",
-    sort_ascending: "{title}, ascending, toggle sort",
-    sort_descending: "{title}, descending, toggle sort",
-    resize_column: "Resize {title} column using the left and right arrow keys",
-    pagination: "Pagination",
-    first_page: "First page",
-    previous_page: "Previous page",
-    next_page: "Next page",
-    last_page: "Last page",
-    empty_tree: "No folders",
-    not_found: "Not found",
-    invalid_path: "Invalid path",
-    permission_denied: "Permission denied",
-    timeout: "Request timed out",
-    already_exists: "Already exists",
-    invalid_desktop_response: "Invalid native desktop response",
-    menu_bar: "Menu bar",
-    markdown_image: "[Image: {title}]",
-    markdown_quote: "Block quote",
-    markdown_code: "Code or plain text",
-    markdown_table: "Table",
-    invalid_markdown: "Invalid Markdown document",
-  )
-}
-
-/// Simplified Chinese widget and error messages.
-pub fn chinese() -> Labels {
-  Labels(
-    select_placeholder: "请选择",
-    control_value: "{title}：{value}",
-    breadcrumb: "面包屑导航",
-    notification: "{title}。{message}",
-    close_notification: "关闭通知",
-    close_surface: "关闭 {title}",
-    previous_group: "上一组",
-    next_group: "下一组",
-    no_records: "没有记录",
-    data_rows: "数据行",
-    select: "选择",
-    sort: "{title}，切换排序",
-    sort_ascending: "{title}，升序，切换排序",
-    sort_descending: "{title}，降序，切换排序",
-    resize_column: "调整{title}列宽；使用左右方向键",
-    pagination: "分页",
-    first_page: "首页",
-    previous_page: "上一页",
-    next_page: "下一页",
-    last_page: "末页",
-    empty_tree: "没有目录",
-    not_found: "未找到",
-    invalid_path: "路径无效",
-    permission_denied: "权限不足",
-    timeout: "请求超时",
-    already_exists: "已存在",
-    invalid_desktop_response: "原生桌面响应无效",
-    menu_bar: "菜单栏",
-    markdown_image: "[图片：{title}]",
-    markdown_quote: "引用",
-    markdown_code: "代码或纯文本",
-    markdown_table: "表格",
-    invalid_markdown: "Markdown 文档无效",
-  )
-}
-
-/// Match the primary language, falling back to English for unsupported locales.
-pub fn labels(value: Locale) -> Labels {
-  case value.language {
-    "zh" -> chinese()
-    _ -> english()
-  }
-}
-
 /// Logical reading and layout direction.
 pub type Direction {
   LeftToRight
@@ -416,15 +287,6 @@ pub type Plural {
   Few
   Many
   Other
-}
-
-/// Normalize a BCP 47 or POSIX locale tag. Language is lowercase; language
-/// matching ignores region. Empty tags, `C`, and `POSIX` fall back to `en`.
-pub fn locale(value: String) -> Locale {
-  case from_host(value) {
-    Ok(parsed) if parsed.language != "und" -> parsed
-    _ -> en()
-  }
 }
 
 fn before(value: String, delimiter: String) -> String {
@@ -474,14 +336,7 @@ pub fn direction(value: Locale) -> Direction {
 
 /// Inherit locale and its reading direction on this UI subtree. Apply to the
 /// root for a locale switch; nested nodes may opt into a different language.
-pub fn apply(node: glui.Node(msg), value: Locale) -> glui.Node(msg) {
-  with_locale(node, value)
-}
-
-pub fn apply_translator(
-  node: glui.Node(msg),
-  value: Translator,
-) -> glui.Node(msg) {
+pub fn apply(node: glui.Node(msg), value: Translator) -> glui.Node(msg) {
   with_locale(node, value.active)
 }
 
@@ -502,12 +357,15 @@ pub fn with_direction(
 }
 
 /// Receive the host locale at app startup, including `GLUI_LOCALE` overrides.
-pub fn system_locale(then: fn(Locale) -> msg) -> subscription.Subscription(msg) {
-  subscription.platform("locale", fn(value) { then(locale(value)) })
-}
-
-pub fn plural(value: Locale, count: Int) -> Plural {
-  plural_cardinal(value, count)
+pub fn system_locale(
+  then: fn(Locale) -> msg,
+) -> subscription.Subscription(msg) {
+  subscription.platform("locale", fn(value) {
+    then(case from_host(value) {
+      Ok(parsed) if parsed.language != "und" -> parsed
+      _ -> en()
+    })
+  })
 }
 
 pub fn plural_cardinal(value: Locale, count: Int) -> Plural {
@@ -542,43 +400,6 @@ pub fn plural_cardinal(value: Locale, count: Int) -> Plural {
     _ if one -> One
     _ -> Other
   }
-}
-
-/// Substitute `{name}` variables. Missing variables remain visible; substituted
-/// text is not interpreted as another placeholder. Use simple names without braces.
-pub fn format(pattern: String, values: List(#(String, String))) -> String {
-  case string.split(pattern, "{") {
-    [] -> pattern
-    [head, ..parts] ->
-      [head, ..list.map(parts, fn(part) { substitute(part, values) })]
-      |> string.concat()
-  }
-}
-
-fn substitute(part: String, values: List(#(String, String))) -> String {
-  case string.split_once(part, "}") {
-    Ok(#(name, tail)) ->
-      case list.key_find(values, name) {
-        Ok(value) -> value <> tail
-        Error(_) -> "{" <> part
-      }
-    Error(_) -> "{" <> part
-  }
-}
-
-/// Render a cardinal message, supplying the formatted `{count}` variable.
-/// Missing categories use the provided `other` message.
-pub fn plural_text(
-  value: Locale,
-  count: Int,
-  forms: List(#(Plural, String)),
-  other: String,
-) -> String {
-  let pattern = case list.key_find(forms, plural(value, count)) {
-    Ok(pattern) -> pattern
-    Error(_) -> other
-  }
-  format(pattern, [#("count", format_int(value, count))])
 }
 
 pub fn plural_ordinal(value: Locale, count: Int) -> Plural {

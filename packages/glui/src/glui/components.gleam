@@ -276,18 +276,7 @@ pub fn select_value(state: SelectState(value)) -> value {
 }
 
 pub fn select(
-  id: String,
-  title: String,
-  options: List(Choice(value)),
-  state: SelectState(value),
-  disabled: Bool,
-  change: fn(SelectState(value)) -> msg,
-) -> glui.Node(msg) {
-  select_localized(i18n.english(), id, title, options, state, disabled, change)
-}
-
-pub fn select_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   title: String,
   options: List(Choice(value)),
@@ -301,7 +290,7 @@ pub fn select_localized(
     list.find(options, fn(item) { item.value == state.value })
   {
     Ok(item) -> item.label
-    Error(_) -> labels.select_placeholder
+    Error(_) -> i18n.text_or(t, "glui-select.placeholder", "Please select", [])
   }
   let trigger =
     row([
@@ -318,7 +307,10 @@ pub fn select_localized(
     |> control(
       id,
       "combobox",
-      i18n.format(labels.control_value, [#("title", title), #("value", display)]),
+      i18n.text_or(t, "glui-select.value", "{title}: {value}", [
+        #("title", i18n.Text(title)),
+        #("value", i18n.Text(display)),
+      ]),
       disabled || enabled == [],
     )
     |> glui.attr("a11y_expanded", disclosure.expanded(open))
@@ -541,14 +533,7 @@ pub fn tabs(
 }
 
 pub fn breadcrumb(
-  items: List(#(String, String, msg)),
-  current: String,
-) -> glui.Node(msg) {
-  breadcrumb_localized(i18n.english(), items, current)
-}
-
-pub fn breadcrumb_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   items: List(#(String, String, msg)),
   current: String,
 ) -> glui.Node(msg) {
@@ -558,7 +543,9 @@ pub fn breadcrumb_localized(
     })
   row(list.append(ancestors, [label(current) |> glui.selected(True)]))
   |> glui.attr("role", "navigation")
-  |> glui.label(labels.breadcrumb)
+  |> glui.label(
+    i18n.text_or(t, "glui-breadcrumb.label", "Breadcrumb navigation", []),
+  )
   |> glui.style([s.gap(1), s.wrap()])
 }
 
@@ -592,12 +579,15 @@ pub fn sidebar(
   ])
 }
 
-pub fn alert(tone: Tone, title: String, message: String) -> glui.Node(msg) {
-  alert_localized(i18n.english(), tone, title, message)
+fn announcement(t: i18n.Translator, title: String, message: String) -> String {
+  i18n.text_or(t, "glui-notification.announcement", "{title}. {message}", [
+    #("title", i18n.Text(title)),
+    #("message", i18n.Text(message)),
+  ])
 }
 
-pub fn alert_localized(
-  labels: i18n.Labels,
+pub fn alert(
+  t: i18n.Translator,
   tone: Tone,
   title: String,
   message: String,
@@ -612,9 +602,7 @@ pub fn alert_localized(
       |> glui.style([s.gap(1), s.min_w(0), s.grow()]),
   ])
   |> glui.attr("role", "alert")
-  |> glui.label(
-    i18n.format(labels.notification, [#("title", title), #("message", message)]),
-  )
+  |> glui.label(announcement(t, title, message))
   |> glui.style([
     s.w_percent(100),
     s.p(3),
@@ -652,17 +640,7 @@ pub fn tooltip_with_placement(
 }
 
 pub fn toast(
-  tone: Tone,
-  title: String,
-  message: String,
-  dismiss_id: String,
-  dismiss: msg,
-) -> glui.Node(msg) {
-  toast_localized(i18n.english(), tone, title, message, dismiss_id, dismiss)
-}
-
-pub fn toast_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   tone: Tone,
   title: String,
   message: String,
@@ -677,12 +655,16 @@ pub fn toast_localized(
       text(message) |> glui.style([s.text_wrap()]),
     ])
       |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
-    icon_button(dismiss_id, "close", labels.close_notification, False, dismiss),
+    icon_button(
+      dismiss_id,
+      "close",
+      i18n.text_or(t, "glui-notification.close", "Close notification", []),
+      False,
+      dismiss,
+    ),
   ])
   |> glui.attr("role", "status")
-  |> glui.label(
-    i18n.format(labels.notification, [#("title", title), #("message", message)]),
-  )
+  |> glui.label(announcement(t, title, message))
   |> glui.style([
     s.p(3),
     s.rounded_px(12),

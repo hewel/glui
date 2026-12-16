@@ -3,6 +3,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import glui
 import glui/i18n as i
+import glui/internal/sub
 
 pub fn run() {
   locales()
@@ -19,6 +20,11 @@ fn loc(tag) {
 }
 
 fn locales() {
+  let assert sub.Platform("locale", receive) =
+    i.system_locale(fn(value) { value })
+  assert receive("ar_EG.UTF-8") == loc("ar-EG")
+  assert receive("und-US") == i.en()
+  assert receive("bad!") == i.en()
   let value = loc("ZH-hANT-tw-1901-ABCDE-T-EN-us-U-ca-gregory-NU-LATN-X-a-BC")
   assert i.tag(value)
     == "zh-Hant-TW-1901-abcde-t-en-us-u-ca-gregory-nu-latn-x-a-bc"
@@ -327,7 +333,7 @@ fn translation() {
   assert i.text(arabic, "count", args) == "١٬٢٣٤"
   assert i.text(arabic, "items", args) == "1,234 items"
   let node = glui.text("x")
-  assert i.apply_translator(node, arabic)
+  assert i.apply(node, arabic)
     == node |> glui.attr("locale", "ar") |> glui.attr("direction", "rtl")
   let wanted = loc("ar-EG-u-nu-latn")
   let latin = i.reselect(arabic, [loc("it"), wanted])

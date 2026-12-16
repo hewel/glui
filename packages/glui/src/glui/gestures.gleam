@@ -269,26 +269,7 @@ pub type Limits {
 /// A 40px hit target for resizing a neighboring surface. Arrow keys resize
 /// by 16px; Home and End reach the configured limits.
 pub fn resize_handle(
-  id: String,
-  label: String,
-  axis: Axis,
-  state: Resize,
-  limits: Limits,
-  change: fn(Resize) -> msg,
-) -> glui.Node(msg) {
-  resize_handle_localized(
-    i18n.english(),
-    id,
-    label,
-    axis,
-    state,
-    limits,
-    change,
-  )
-}
-
-pub fn resize_handle_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   label: String,
   axis: Axis,
@@ -309,9 +290,9 @@ pub fn resize_handle_localized(
   |> glui.id(id)
   |> glui.role("separator")
   |> glui.label(
-    i18n.format(labels.control_value, [
-      #("title", label),
-      #("value", int.to_string(bounded.size)),
+    i18n.text_or(t, "glui-resize.value", "{title}: {value}", [
+      #("title", i18n.Text(label)),
+      #("value", i18n.Integer(bounded.size)),
     ]),
   )
   |> glui.tab_index(0)
@@ -376,30 +357,7 @@ fn along(point: Point, axis: Axis) -> Int {
 /// second pane. Constrain the outer node to the available height for scrolling
 /// child panes, and choose limits appropriate to both panes' minimum sizes.
 pub fn split_pane(
-  id: String,
-  label: String,
-  axis: Axis,
-  state: Resize,
-  limits: Limits,
-  first: glui.Node(msg),
-  second: glui.Node(msg),
-  change: fn(Resize) -> msg,
-) -> glui.Node(msg) {
-  split_pane_localized(
-    i18n.english(),
-    id,
-    label,
-    axis,
-    state,
-    limits,
-    first,
-    second,
-    change,
-  )
-}
-
-pub fn split_pane_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   label: String,
   axis: Axis,
@@ -411,8 +369,7 @@ pub fn split_pane_localized(
 ) -> glui.Node(msg) {
   let low = int.max(0, limits.min)
   let pixels = int.clamp(state.size, low, int.max(low, limits.max))
-  let handle =
-    resize_handle_localized(labels, id, label, axis, state, limits, change)
+  let handle = resize_handle(t, id, label, axis, state, limits, change)
   let flexible =
     second |> glui.style([s.grow(), s.basis_px(0), s.min_w(0), s.min_h(0)])
   case axis {

@@ -7,6 +7,7 @@ import glui/components as c
 import glui/data
 import glui/effect
 import glui/forms
+import glui/gestures
 import glui/headless/disclosure
 import glui/headless/menu
 import glui/headless/select
@@ -78,7 +79,8 @@ fn markdown() {
   assert md.decode("[[\"ol\",\"bad\",[]]]") == Error(md.InvalidList)
   assert md.decode("[[\"text\",1,[]]]") == Error(md.InvalidElement)
   assert md.decode("[[\"unknown\",\"\",[]]]") == Error(md.InvalidElement)
-  let attrs = copy(md.view(doc))
+  let en = i18n.default()
+  let attrs = copy(md.view(en, doc))
   assert list.contains(attrs, #("spans", "v1;4,b"))
   assert list.contains(attrs, #("selectable", "true"))
   let links =
@@ -90,25 +92,29 @@ fn markdown() {
         md.Image([md.Text("alt")]),
       ]),
     ])
-  assert clicks(md.view(links)) == []
-  let labels = i18n.chinese()
-  let opts = md.Options(labels, False, Some(fn(url) { url }))
+  assert clicks(md.view(en, links)) == []
+  let assert Ok(images) =
+    i18n.catalog(i18n.en(), [
+      #("glui-markdown.image", i18n.Pattern("Picture ({title})")),
+    ])
+  let opts =
+    md.Options(i18n.with_overlay(en, images), False, Some(fn(url) { url }))
   let rendered = md.view_with(links, opts)
   assert clicks(rendered) == ["https://example.org"]
   let attrs = copy(rendered)
   assert list.contains(attrs, #("role", "link"))
   assert list.contains(attrs, #("selectable", "false"))
-  assert list.contains(attrs, #(
-    "text",
-    "inertunsafe" <> i18n.format(labels.markdown_image, [#("title", "alt")]),
-  ))
+  assert list.contains(attrs, #("text", "inertunsafePicture (alt)"))
   let huge =
     string.repeat("€", 24_000) <> "a" <> string.repeat("\u{301}", 26_000)
   let styled =
     list.repeat([md.Strong([md.Text("a")]), md.Emphasis([md.Text("b")])], 160)
     |> list.flatten
   let nodes =
-    md.view(md.Document([md.Paragraph(styled), md.Paragraph([md.Text(huge)])]))
+    md.view(
+      en,
+      md.Document([md.Paragraph(styled), md.Paragraph([md.Text(huge)])]),
+    )
     |> copy
   let spans =
     list.filter_map(nodes, fn(pair) {
@@ -277,17 +283,20 @@ fn overlay_controls() {
     "anchor",
     ["top,center,6,8,true,true,parent"],
   )
-  let picker = copy(c.select("pick", "Pick", items, open, False, ignore))
+  let t = i18n.default()
+  let picker = copy(c.select(t, "pick", "Pick", items, open, False, ignore))
   expect_copy(picker, "anchor", [default])
   expect_copy(picker, "role", ["combobox", "listbox", "option"])
   expect_copy(picker, "a11y_expanded", ["true"])
   let surface = overlay.Surface("panel", "Tools", 200, 120)
   let dismiss = overlay.Dismiss(Nil, Some(Nil), Nil)
-  let dialog = copy(overlay.anchored_popover("help", p, surface, dismiss, []))
+  let dialog =
+    copy(overlay.anchored_popover(t, "help", p, surface, dismiss, []))
   expect_copy(dialog, "role", ["dialog"])
   expect_copy(dialog, "anchor", ["top,center,6,8,true,true,id:help"])
   let actions =
     copy(overlay.anchored_dropdown_menu(
+      t,
       "tools",
       p,
       surface,
@@ -372,23 +381,21 @@ pub fn main() {
 }
 
 fn localization() {
-  let en = i18n.english()
-  let zh = i18n.chinese()
-  list.each(["", "en-US", "fr"], fn(tag) {
-    assert i18n.labels(i18n.locale(tag)) == en
-  })
-  list.each(["zh", "zh-CN", "zh-Hans"], fn(tag) {
-    assert i18n.labels(i18n.locale(tag)) == zh
-  })
-  let custom =
-    i18n.Labels(
-      ..en,
-      select_placeholder: "Choose",
-      control_value: "{value} ({title})",
-    )
+  let en = i18n.default()
+  let assert Ok(locale) = i18n.parse("en-u-nu-arab")
+  let assert Ok(overrides) =
+    i18n.catalog(locale, [
+      #("glui-select.placeholder", i18n.Pattern("Choose")),
+      #("glui-select.value", i18n.Pattern("{value} ({title})")),
+      #("glui-data.sort-descending", i18n.Pattern("Descending: {title}")),
+      #("glui-notification.announcement", i18n.Pattern("{message} ({title})")),
+      #("glui-overlay.close", i18n.Pattern("Dismiss {title}")),
+      #("glui-lookup.range", i18n.Pattern("{start} to {end} of {total}")),
+      #("glui-resize.value", i18n.Pattern("{value} px ({title})")),
+    ])
+  let custom = i18n.with_overlay(i18n.for_locale(locale), overrides)
   let state = c.select_state(0)
-  let select =
-    c.select_localized(custom, "s", "Color", [], state, False, fn(_) { Nil })
+  let select = c.select(custom, "s", "Color", [], state, False, ignore)
   assert list.contains(copy(select), #("label", "Choose (Color)"))
 
   let grid =
@@ -414,15 +421,16 @@ fn localization() {
   let defaults =
     copy(
       glui.column([
-        data.data_grid(grid),
-        data.pagination("p", page, ignore),
-        data.tree_view("t", [], fn(_) { False }, None, ignore),
-        c.breadcrumb([], "Home"),
-        c.toast(c.Info, "Saved", "Done", "close", Nil),
-        overlay.dialog(viewport, surface, dismiss, []),
-        c.select("s", "Color", [], state, False, ignore),
+        data.data_grid(en, grid),
+        data.pagination(en, "p", page, ignore),
+        data.tree_view(en, "t", [], fn(_) { False }, None, ignore),
+        c.breadcrumb(en, [], "Home"),
+        c.toast(en, c.Info, "Saved", "Done", "close", Nil),
+        overlay.dialog(en, viewport, surface, dismiss, []),
+        c.select(en, "s", "Color", [], state, False, ignore),
         forms.repeat(forms.rows(["Item"]), fn(row) { glui.text(row.value) }),
         forms.combo_box(
+          en,
           "b",
           "Find",
           "",
@@ -455,6 +463,8 @@ fn localization() {
     "No records",
     "No folders",
     "Please select",
+    "2 / 3",
+    "1–4 / 5",
     "Item",
   ])
   expect_copy(defaults, "button", [
@@ -469,18 +479,24 @@ fn localization() {
   let localized =
     copy(
       glui.column([
-        data.data_grid_localized(
-          zh,
+        data.data_grid(
+          custom,
           data.Grid(..grid, sort: Some(data.Sort("name", data.Descending))),
         ),
-        data.pagination_localized(zh, "p", page, ignore),
-        data.tree_view_localized(zh, "t", [], fn(_) { False }, None, ignore),
-        c.breadcrumb_localized(zh, [], "Home"),
-        c.toast_localized(zh, c.Info, "Saved", "Done", "close", Nil),
-        overlay.dialog_localized(zh, viewport, surface, dismiss, []),
-        c.select_localized(zh, "s", "Color", [], state, False, ignore),
-        forms.auto_complete_localized(
-          zh,
+        data.pagination(custom, "p", page, ignore),
+        c.alert(custom, c.Info, "Saved", "Done"),
+        overlay.dialog(custom, viewport, surface, dismiss, []),
+        gestures.resize_handle(
+          custom,
+          "width",
+          "Panel",
+          gestures.Horizontal,
+          gestures.resize(150),
+          gestures.Limits(0, 120),
+          ignore,
+        ),
+        forms.auto_complete(
+          custom,
           "b",
           "Find",
           "",
@@ -493,19 +509,12 @@ fn localization() {
       ]),
     )
   expect_copy(localized, "label", [
-    "选择",
-    "Name，降序，切换排序",
-    "调整Name列宽；使用左右方向键",
-    "数据行",
-    "分页",
-    "面包屑导航",
-    "Saved。Done",
-    "关闭通知",
-    "关闭 Settings",
-    "Color：请选择",
+    "Descending: Name",
+    "Done (Saved)",
+    "Dismiss Settings",
+    "١٢٠ px (Panel)",
   ])
-  expect_copy(localized, "text", ["没有记录", "没有目录", "请选择"])
-  expect_copy(localized, "button", ["首页", "上一页", "下一页", "末页", "上一组", "下一组"])
+  expect_copy(localized, "text", ["٢ / ٣", "١ to ٤ of ٥", "No records"])
 }
 
 fn ignore(_: a) -> Nil {

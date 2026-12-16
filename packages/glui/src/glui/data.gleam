@@ -503,15 +503,7 @@ pub type Column(row, msg) {
 /// Columns keep their minimum widths in narrow windows; scroll horizontally
 /// to see remaining columns. For large sources, pass one `page` or a grid.
 pub fn table(
-  id: String,
-  columns: List(Column(row, msg)),
-  rows: List(Row(row)),
-) -> glui.Node(msg) {
-  table_localized(i18n.english(), id, columns, rows)
-}
-
-pub fn table_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   columns: List(Column(row, msg)),
   rows: List(Row(row)),
@@ -524,7 +516,7 @@ pub fn table_localized(
       }),
     )
   let body = case rows {
-    [] -> [empty_rows(labels.no_records)]
+    [] -> [empty_rows(i18n.text_or(t, "glui-data.empty", "No records", []))]
     _ ->
       list.map(rows, fn(row) {
         glui.row(row_cells(columns, row.value, "cell"))
@@ -611,23 +603,19 @@ pub type Grid(row, msg) {
 
 /// Render an interactive table with sticky headers, sortable controls,
 /// keyboard and pointer resize handles, and independently selected rows.
-pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
-  data_grid_localized(i18n.english(), grid)
-}
-
-pub fn data_grid_localized(
-  labels: i18n.Labels,
-  grid: Grid(row, msg),
-) -> glui.Node(msg) {
+pub fn data_grid(t: i18n.Translator, grid: Grid(row, msg)) -> glui.Node(msg) {
   let send = grid.on_action
   let header =
     header_line([
-      selection_gutter(labels),
-      ..list.map(grid.columns, fn(column) { grid_header(labels, grid, column) })
+      selection_gutter(t),
+      ..list.map(grid.columns, fn(column) { grid_header(t, grid, column) })
     ])
   let #(first, last) = visible(grid.window)
   let rows = case grid.window.total {
-    0 -> glui.column([empty_rows(labels.no_records)])
+    0 ->
+      glui.column([
+        empty_rows(i18n.text_or(t, "glui-data.empty", "No records", [])),
+      ])
     _ ->
       glui.keyed_list_by(
         items: generate(first, last, fn(i) { #(i, grid.load(i)) }),
@@ -640,7 +628,7 @@ pub fn data_grid_localized(
       send(Scroll(delta))
     })
     |> glui.role("group")
-    |> glui.label(labels.data_rows)
+    |> glui.label(i18n.text_or(t, "glui-data.rows", "Data rows", []))
     |> glui.focus(grid.focus)
     |> glui.on("blur", fn(_) { send(BodyBlur) })
     |> on_browse(fn(action) { send(Browse(action)) })
@@ -651,30 +639,39 @@ pub fn data_grid_localized(
 }
 
 fn grid_header(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   grid: Grid(row, msg),
   column: Column(row, msg),
 ) -> glui.Node(msg) {
   let send = grid.on_action
   let key = column.id
-  let #(sort_label, indicator) = case grid.sort {
+  let args = [#("title", i18n.Text(column.title))]
+  let #(sort_key, fallback, indicator) = case grid.sort {
     Some(Sort(id, direction)) if id == column.id -> {
-      let #(label, glyph) = case direction {
-        Ascending -> #(labels.sort_ascending, "chevron_up")
-        Descending -> #(labels.sort_descending, "chevron_down")
+      let #(sort_key, fallback, glyph) = case direction {
+        Ascending -> #(
+          "glui-data.sort-ascending",
+          "{title}, ascending, toggle sort",
+          "chevron_up",
+        )
+        Descending -> #(
+          "glui-data.sort-descending",
+          "{title}, descending, toggle sort",
+          "chevron_down",
+        )
       }
-      #(label, [
+      #(sort_key, fallback, [
         c.icon(glyph, "")
         |> glui.style([s.w(4), s.h(4), s.text_token("accent")]),
       ])
     }
-    _ -> #(labels.sort, [])
+    _ -> #("glui-data.sort", "{title}, toggle sort", [])
   }
   let title = case list.contains(grid.sortable, column.id) {
     True ->
       glui.row([header_text(column.title), ..indicator])
       |> glui.id(grid.id <> "-sort-" <> column.id)
-      |> glui.label(i18n.format(sort_label, [#("title", column.title)]))
+      |> glui.label(i18n.text_or(t, sort_key, fallback, args))
       |> glui.role("button")
       |> glui.tab_index(0)
       |> glui.on("click", fn(_) { send(SortBy(key)) })
@@ -695,7 +692,12 @@ fn grid_header(
     resize_handle(
       grid.id <> "-resize-" <> key,
       key,
-      i18n.format(labels.resize_column, [#("title", column.title)]),
+      i18n.text_or(
+        t,
+        "glui-data.resize-column",
+        "Resize {title} column using the left and right arrow keys",
+        args,
+      ),
       send,
     ),
   ])
@@ -803,10 +805,10 @@ fn gutter_style(node: glui.Node(msg)) -> glui.Node(msg) {
   node |> glui.style([s.w(12), s.h_percent(100), s.center(), s.items_center()])
 }
 
-fn selection_gutter(labels: i18n.Labels) -> glui.Node(msg) {
+fn selection_gutter(t: i18n.Translator) -> glui.Node(msg) {
   glui.row([])
   |> glui.role("columnheader")
-  |> glui.label(labels.select)
+  |> glui.label(i18n.text_or(t, "glui-data.select", "Select", []))
   |> gutter_style()
 }
 
@@ -913,15 +915,7 @@ pub fn page_items(page: Page, load: fn(Int) -> item) -> List(item) {
 
 /// Render one set of page controls; clicks emit zero-based page indexes.
 pub fn pagination(
-  id: String,
-  page: Page,
-  on_page: fn(Int) -> msg,
-) -> glui.Node(msg) {
-  pagination_localized(i18n.english(), id, page, on_page)
-}
-
-pub fn pagination_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   page: Page,
   on_page: fn(Int) -> msg,
@@ -935,30 +929,35 @@ pub fn pagination_localized(
   c.row([
     c.compact_button(
       id <> "-first",
-      labels.first_page,
+      i18n.text_or(t, "glui-pagination.first", "First page", []),
       c.Quiet,
       first,
       on_page(0),
     ),
     c.compact_button(
       id <> "-previous",
-      labels.previous_page,
+      i18n.text_or(t, "glui-pagination.previous", "Previous page", []),
       c.Quiet,
       first,
       on_page(page.index - 1),
     ),
-    c.muted(int.to_string(current) <> " / " <> int.to_string(page.count))
+    c.muted(
+      i18n.text_or(t, "glui-pagination.summary", "{current} / {total}", [
+        #("current", i18n.Integer(current)),
+        #("total", i18n.Integer(page.count)),
+      ]),
+    )
       |> glui.style([s.tabular_nums(), s.px(2), s.nowrap()]),
     c.compact_button(
       id <> "-next",
-      labels.next_page,
+      i18n.text_or(t, "glui-pagination.next", "Next page", []),
       c.Quiet,
       last,
       on_page(page.index + 1),
     ),
     c.compact_button(
       id <> "-last",
-      labels.last_page,
+      i18n.text_or(t, "glui-pagination.last", "Last page", []),
       c.Quiet,
       last,
       on_page(page.count - 1),
@@ -966,7 +965,7 @@ pub fn pagination_localized(
   ])
   |> glui.id(id)
   |> glui.role("navigation")
-  |> glui.label(labels.pagination)
+  |> glui.label(i18n.text_or(t, "glui-pagination.label", "Pagination", []))
   |> glui.style([s.gap(1), s.wrap()])
 }
 
@@ -991,17 +990,7 @@ type Branch {
 /// Render a collapsible tree with roving focus, arrow keys and Home/End. Tell
 /// the view which branches are expanded and which visible item is active.
 pub fn tree_view(
-  id: String,
-  roots: List(TreeItem),
-  expanded: fn(String) -> Bool,
-  active: Option(String),
-  on_action: fn(TreeAction) -> msg,
-) -> glui.Node(msg) {
-  tree_view_localized(i18n.english(), id, roots, expanded, active, on_action)
-}
-
-pub fn tree_view_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   roots: List(TreeItem),
   expanded: fn(String) -> Bool,
@@ -1010,7 +999,7 @@ pub fn tree_view_localized(
 ) -> glui.Node(msg) {
   let branches = collect_branches(roots, expanded, 0, None, []) |> list.reverse
   let nodes = case branches {
-    [] -> [empty_rows(labels.empty_tree)]
+    [] -> [empty_rows(i18n.text_or(t, "glui-tree.empty", "No folders", []))]
     [first, ..] -> {
       let current = case active {
         Some(item) ->

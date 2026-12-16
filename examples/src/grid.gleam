@@ -1,3 +1,4 @@
+import example_i18n
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
@@ -6,7 +7,6 @@ import gleam/set.{type Set}
 import glui
 import glui/components as c
 import glui/data
-import glui/i18n
 import glui/style as s
 import glui/subscription
 import glui/theme
@@ -380,10 +380,11 @@ fn toolbar(model: Model) -> glui.Node(Msg) {
 }
 
 fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
+  let t = example_i18n.chinese()
   case model.mode {
     DataGrid ->
-      data.data_grid_localized(
-        i18n.chinese(),
+      data.data_grid(
+        t,
         data.Grid(
           id: "archive-grid",
           window: windowed,
@@ -410,12 +411,7 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
           let record = catalog.at(rank, model.sort)
           data.Row(record.code, record)
         })
-      data.table_localized(
-        i18n.chinese(),
-        "archive-table",
-        columns(model),
-        rows,
-      )
+      data.table(t, "archive-table", columns(model), rows)
       |> glui.label("档案分页表格")
     }
     List ->
@@ -437,8 +433,8 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       )
       |> browse_view(model, "档案卡片网格")
     Tree ->
-      data.tree_view_localized(
-        i18n.chinese(),
+      data.tree_view(
+        t,
         "archive-tree",
         tree_roots(),
         set.contains(model.expanded, _),
@@ -619,12 +615,7 @@ fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       let page = data.page(catalog.total, model.table_page, table_size)
       #(
         range_label(page.start, page.end),
-        data.pagination_localized(
-          i18n.chinese(),
-          "archive-page",
-          page,
-          OpenPage,
-        ),
+        data.pagination(example_i18n.chinese(), "archive-page", page, OpenPage),
       )
     }
     Tree -> #(

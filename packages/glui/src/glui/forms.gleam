@@ -160,6 +160,7 @@ pub type LookupActions(value, msg) {
 /// Render an editable ComboBox. Enter commits the active match, or the first
 /// enabled match while open. Remember the chosen value separately from its text.
 pub fn combo_box(
+  t: i18n.Translator,
   id: String,
   title: String,
   hint: String,
@@ -169,71 +170,13 @@ pub fn combo_box(
   actions: LookupActions(value, msg),
   invalid invalid: Bool,
 ) -> glui.Node(msg) {
-  combo_box_localized(
-    i18n.english(),
-    id,
-    title,
-    hint,
-    empty,
-    state,
-    options,
-    actions,
-    invalid: invalid,
-  )
-}
-
-pub fn combo_box_localized(
-  labels: i18n.Labels,
-  id: String,
-  title: String,
-  hint: String,
-  empty: String,
-  state: Lookup,
-  options: List(c.Choice(value)),
-  actions: LookupActions(value, msg),
-  invalid invalid: Bool,
-) -> glui.Node(msg) {
-  lookup_view(
-    labels,
-    id,
-    title,
-    hint,
-    empty,
-    state,
-    options,
-    actions,
-    invalid,
-    True,
-  )
+  lookup_view(t, id, title, hint, empty, state, options, actions, invalid, True)
 }
 
 /// Render an AutoComplete. Enter commits a suggestion only after arrow navigation
 /// activates it; otherwise the caller receives `submit` for the current free text.
 pub fn auto_complete(
-  id: String,
-  title: String,
-  hint: String,
-  empty: String,
-  state: Lookup,
-  options: List(c.Choice(value)),
-  actions: LookupActions(value, msg),
-  invalid invalid: Bool,
-) -> glui.Node(msg) {
-  auto_complete_localized(
-    i18n.english(),
-    id,
-    title,
-    hint,
-    empty,
-    state,
-    options,
-    actions,
-    invalid: invalid,
-  )
-}
-
-pub fn auto_complete_localized(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   title: String,
   hint: String,
@@ -244,7 +187,7 @@ pub fn auto_complete_localized(
   invalid invalid: Bool,
 ) -> glui.Node(msg) {
   lookup_view(
-    labels,
+    t,
     id,
     title,
     hint,
@@ -258,7 +201,7 @@ pub fn auto_complete_localized(
 }
 
 fn lookup_view(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   title: String,
   hint: String,
@@ -309,14 +252,14 @@ fn lookup_view(
       |> glui.style([s.text_token("muted"), s.px(2), s.py(1), s.text_wrap()]),
     ]
     True, [_, ..] -> [
-      lookup_options(labels, id, title, matches, highlight, state, actions),
+      lookup_options(t, id, title, matches, highlight, state, actions),
     ]
   }
   c.column([editor, ..results]) |> glui.style([s.gap(1)])
 }
 
 fn lookup_options(
-  labels: i18n.Labels,
+  t: i18n.Translator,
   id: String,
   title: String,
   options: List(c.Choice(value)),
@@ -334,18 +277,18 @@ fn lookup_options(
       c.row([
         c.compact_button(
           id <> "-previous",
-          labels.previous_group,
+          i18n.text_or(t, "glui-lookup.previous", "Previous group", []),
           c.Quiet,
           page == 0,
           lookup_page(options, state, page - 4, actions),
         )
           |> glui.tab_index(-1),
         c.text(
-          int.to_string(page + 1)
-          <> "–"
-          <> int.to_string(int.min(count, page + 4))
-          <> " / "
-          <> int.to_string(count),
+          i18n.text_or(t, "glui-lookup.range", "{start}–{end} / {total}", [
+            #("start", i18n.Integer(page + 1)),
+            #("end", i18n.Integer(int.min(count, page + 4))),
+            #("total", i18n.Integer(count)),
+          ]),
         )
           |> glui.role("status")
           |> glui.style([
@@ -356,7 +299,7 @@ fn lookup_options(
           ]),
         c.compact_button(
           id <> "-next",
-          labels.next_group,
+          i18n.text_or(t, "glui-lookup.next", "Next group", []),
           c.Quiet,
           page + 4 >= count,
           lookup_page(options, state, page + 4, actions),

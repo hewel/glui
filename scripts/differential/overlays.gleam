@@ -2,6 +2,7 @@ import glui
 import glui/components as c
 import glui/headless/disclosure
 import glui/headless/select
+import glui/i18n
 import glui/style as s
 
 pub fn init() {
@@ -18,7 +19,9 @@ pub fn view(model: String) {
   let tip = disclosure.tooltip(c.tooltip_state(), disclosure.Focus(True))
   let card =
     c.column([
-      c.select("pick", "Number", choices, state, False, fn(_) { model }),
+      c.select(i18n.default(), "pick", "Number", choices, state, False, fn(_) {
+        model
+      }),
       c.tooltip(
         c.button("hint", "Help", c.Quiet, False, model),
         "Hint",

@@ -1,3 +1,4 @@
+import example_i18n
 import gallery/forms.{muted}
 import gallery/specimens
 import gallery/state.{
@@ -9,7 +10,6 @@ import gleam/option.{None, Some}
 import glui
 import glui/components as c
 import glui/effect
-import glui/i18n
 import glui/style as s
 import glui/theme
 
@@ -45,8 +45,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     None -> [shell]
     Some(notice) -> [
       shell,
-      c.toast_localized(
-        i18n.chinese(),
+      c.toast(
+        example_i18n.chinese(),
         notice.tone,
         notice.title,
         notice.body,
@@ -116,8 +116,8 @@ fn page(model: Model) -> glui.Node(Msg) {
   c.column(case model.page {
     Workbench -> sections
     _ -> [
-      c.breadcrumb_localized(
-        i18n.chinese(),
+      c.breadcrumb(
+        example_i18n.chinese(),
         [#("breadcrumb-workbench", "评审工作台", Navigate(Workbench))],
         title,
       ),

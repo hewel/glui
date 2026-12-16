@@ -1,3 +1,4 @@
+import example_i18n
 import gallery/forms.{muted}
 import gallery/state.{
   type Draft, type Model, type Msg, type Snapshot, CancelPreview, Done, Forms,
@@ -8,7 +9,6 @@ import gleam/int
 import gleam/list
 import glui
 import glui/components as c
-import glui/i18n
 import glui/style as s
 
 pub fn view(model: Model) -> glui.Node(Msg) {
@@ -44,7 +44,7 @@ fn settings(model: Model) -> glui.Node(Msg) {
   }
   let validation = case model.show_errors, state.snapshot(model.draft) {
     True, Error(error) -> [
-      c.alert_localized(i18n.chinese(), c.Warning, "请检查评审设置", error),
+      c.alert(example_i18n.chinese(), c.Warning, "请检查评审设置", error),
     ]
     _, _ -> []
   }

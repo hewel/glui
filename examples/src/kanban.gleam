@@ -1,3 +1,4 @@
+import example_i18n
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -5,7 +6,6 @@ import glui
 import glui/components as c
 import glui/effect
 import glui/gestures as g
-import glui/i18n
 import glui/style as s
 import glui/subscription
 import glui/theme
@@ -296,8 +296,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   let content = case model.width < 1000 {
     True -> c.column([board, inspector(model)])
     False ->
-      g.split_pane_localized(
-        i18n.chinese(),
+      g.split_pane(
+        example_i18n.chinese(),
         "layout-splitter",
         "看板宽度",
         g.Horizontal,

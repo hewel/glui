@@ -37,12 +37,12 @@
   },
   {
     "id": "grid", "title": "Data grid", "description": "Sort and browse a catalog of cities.",
-    "group": "Rich Interactions", "project": "examples", "entry": "grid", "files": ["src/grid.gleam", "src/grid/catalog.gleam"],
+    "group": "Rich Interactions", "project": "examples", "entry": "grid", "files": ["src/grid.gleam", "src/grid/catalog.gleam", "src/example_i18n.gleam"],
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1032, 724]
   },
   {
     "id": "kanban", "title": "Kanban", "description": "Drag tasks between columns on the board.",
-    "group": "Rich Interactions", "project": "examples", "entry": "kanban", "files": ["src/kanban.gleam"],
+    "group": "Rich Interactions", "project": "examples", "entry": "kanban", "files": ["src/kanban.gleam", "src/example_i18n.gleam"],
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1180, 720]
   },
   {
@@ -52,12 +52,12 @@
   },
   {
     "id": "studio", "title": "Studio", "description": "Plan a release with date, time and color pickers.",
-    "group": "Rich Interactions", "project": "examples", "entry": "studio", "files": ["src/studio.gleam", "src/studio/state.gleam"],
+    "group": "Rich Interactions", "project": "examples", "entry": "studio", "files": ["src/studio.gleam", "src/studio/state.gleam", "src/example_i18n.gleam"],
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1080, 780]
   },
   {
     "id": "gallery", "title": "Component gallery", "description": "Explore form controls and copy a review summary.",
-    "group": "Rich Interactions", "project": "examples", "entry": "gallery", "files": ["src/gallery.gleam", "src/gallery/forms.gleam", "src/gallery/specimens.gleam", "src/gallery/state.gleam", "src/gallery/workbench.gleam"],
+    "group": "Rich Interactions", "project": "examples", "entry": "gallery", "files": ["src/gallery.gleam", "src/gallery/forms.gleam", "src/gallery/specimens.gleam", "src/gallery/state.gleam", "src/gallery/workbench.gleam", "src/example_i18n.gleam"],
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": true}, "viewport": [1168, 792]
   },
   {
@@ -72,7 +72,7 @@
   },
   {
     "id": "markdown", "title": "Markdown", "description": "Edit and preview Markdown. Switching examples clears temporary files.",
-    "group": "Temporary Storage", "project": "examples", "entry": "markdown", "files": ["src/markdown.gleam"],
+    "group": "Temporary Storage", "project": "examples", "entry": "markdown", "files": ["src/markdown.gleam", "src/example_i18n.gleam"],
     "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": true, "clipboardWrite": false}, "viewport": [1120, 750]
   }
 ]

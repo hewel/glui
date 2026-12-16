@@ -67,12 +67,12 @@ see DA-000001
 
 # The read-only table paginates the same source, including the short last page.
 click_id archive-mode-table
-see 1 / 16667
+see 1 / 16,667
 click_id archive-page-next
 see DA-000007
 absent DA-000001
 click_id archive-page-last
-see 16667 / 16667
+see 16,667 / 16,667
 see DA-100000
 absent DA-000007
 

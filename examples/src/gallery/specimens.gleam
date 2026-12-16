@@ -1,3 +1,4 @@
+import example_i18n
 import gallery/forms.{muted}
 import gallery/state.{
   type Model, type Msg, Copy, ExampleNotice, Navigate, Tooltip, Workbench,
@@ -6,7 +7,6 @@ import gleam/int
 import gleam/list
 import glui
 import glui/components as c
-import glui/i18n
 import glui/style as s
 
 pub fn layout() -> glui.Node(Msg) {
@@ -135,28 +135,14 @@ fn icon_label(icon: String, description: String) -> glui.Node(msg) {
 }
 
 pub fn feedback(model: Model) -> glui.Node(Msg) {
+  let t = example_i18n.chinese()
   c.grid(2, [
     c.card([
       c.heading("就地反馈", 2),
       muted("关键信息留在操作附近，不打断当前工作。"),
-      c.alert_localized(
-        i18n.chinese(),
-        c.Info,
-        "预览只在本机生成",
-        "安装包不包含网页运行时；这些交互在桌面窗口中运行。",
-      ),
-      c.alert_localized(
-        i18n.chinese(),
-        c.Warning,
-        "远程评审需要访问口令",
-        "切换评审方式后，请在输入与选择页填写至少 4 个字符。",
-      ),
-      c.alert_localized(
-        i18n.chinese(),
-        c.Success,
-        "评审准备就绪",
-        "当设置通过校验时，即可生成本地摘要。",
-      ),
+      c.alert(t, c.Info, "预览只在本机生成", "安装包不包含网页运行时；这些交互在桌面窗口中运行。"),
+      c.alert(t, c.Warning, "远程评审需要访问口令", "切换评审方式后，请在输入与选择页填写至少 4 个字符。"),
+      c.alert(t, c.Success, "评审准备就绪", "当设置通过校验时，即可生成本地摘要。"),
     ])
       |> glui.style([s.gap(4)]),
     c.card([
