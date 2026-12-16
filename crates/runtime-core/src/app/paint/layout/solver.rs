@@ -381,7 +381,7 @@ impl TraversePartialTree for PathRoundView<'_, '_> {
 
     fn child_ids(&self, id: NodeId) -> Self::ChildIter<'_> {
         self.path
-            .get(self.tree.node(id).depth + 1)
+            .get(usize::from(self.tree.node(id).depth) + 1)
             .copied()
             .map(Slot::to_taffy)
             .into_iter()

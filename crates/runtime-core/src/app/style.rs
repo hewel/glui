@@ -193,6 +193,7 @@ pub fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
                 .sum(),
             StyleValue::Animation(ClipRef::Static(_), _) => unreachable!("unlinked clip"),
             StyleValue::TransformOrigin(_)
+            | StyleValue::Flip(_)
             | StyleValue::Number(..)
             | StyleValue::Layer(..)
             | StyleValue::Corners(_)
@@ -363,6 +364,7 @@ fn apply(
                 | Utility::EnterFrom
                 | Utility::ExitTo
                 | Utility::Animate
+                | Utility::Flip
         ) {
             // Inserting a declaration can scan and move existing declarations.
             budget.charge_style_work(style.declarations.len())?;
@@ -382,7 +384,11 @@ fn apply(
                 depth + 1,
                 budget,
             )?,
-            Utility::TransformOrigin | Utility::EnterFrom | Utility::ExitTo | Utility::Animate => {
+            Utility::TransformOrigin
+            | Utility::EnterFrom
+            | Utility::ExitTo
+            | Utility::Animate
+            | Utility::Flip => {
                 style
                     .push_motion(rule, utility, f, |work, bytes| {
                         budget
@@ -608,6 +614,7 @@ pub struct ResolvedMotion {
     pub enter_from: [Option<(ResolvedKeyValue, TimingSpec)>; MotionProperty::COUNT],
     pub exit_to: [Option<(ResolvedKeyValue, TimingSpec)>; MotionProperty::COUNT],
     pub animation: Option<(Arc<KeyframeClip>, PlaybackSpec)>,
+    pub flip: Option<TimingSpec>,
 }
 
 impl FocusRing {
@@ -701,6 +708,10 @@ impl Resolved {
         self.motion
             .as_ref()
             .map_or(OriginSpec::default(), |m| m.transform_origin)
+    }
+
+    pub fn flip(&self) -> Option<TimingSpec> {
+        self.motion.as_ref()?.flip
     }
 
     pub fn timing(&self, property: MotionProperty) -> Option<TimingSpec> {
@@ -1079,6 +1090,10 @@ impl Style {
                     }
                     continue;
                 }
+                StyleValue::Flip(timing) => {
+                    result.motion.get_or_insert_with(Default::default).flip = Some(*timing);
+                    continue;
+                }
                 StyleValue::Animation(ClipRef::Shared(clip), mode) => {
                     result.motion.get_or_insert_with(Default::default).animation =
                         Some((Arc::clone(clip), *mode));
@@ -1277,9 +1292,8 @@ impl Style {
                 }
                 Translate => result.translate = (n, b as f32),
                 TranslateInline => result.translate_inline = n,
-                Transition | TransitionDelay | Animation | EnterFrom | ExitTo | TransformOrigin => {
-                    ()
-                }
+                Transition | TransitionDelay | Animation | Flip | EnterFrom | ExitTo
+                | TransformOrigin => (),
                 Rotate => result.rotate = n,
                 Scale => result.scale = Some(n / 100.0),
                 Theme => (),
@@ -1351,6 +1365,7 @@ mod tests {
             let clip = v(0, vec![list(initial), list(steps)]);
             let attrs = list(vec![
                 v(Utility::Animate as u16, vec![clip, looped.clone()]),
+                v(Utility::Flip as u16, vec![timing(220)]),
                 v(
                     Utility::EnterFrom as u16,
                     vec![
@@ -1395,6 +1410,7 @@ mod tests {
         let s = style.resolve(Some(&parent), 0, 100., false);
         let m = s.motion.as_ref().unwrap();
         assert_eq!(m.transform_origin, OriginSpec::Px(1, 2));
+        assert_eq!(s.flip(), Some(TimingSpec::Spring(220)));
         assert_eq!(
             m.animation.as_ref().unwrap().0.initial,
             [KeyValueSpec::Opacity(4)]

@@ -222,6 +222,7 @@ impl Style {
                 }
                 return Ok(());
             }
+            (Utility::Flip, [timing]) => StyleValue::Flip(TimingSpec::decode(timing)?),
             (Utility::Animate, [clip, mode]) => {
                 let (tag, f) = mode.record().ok_or(INVALID)?;
                 let mode = match MotionPlaybackTag::decode(tag, f.len()).ok_or(INVALID)? {

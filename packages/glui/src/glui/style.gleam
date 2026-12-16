@@ -32,6 +32,7 @@ pub type Style {
   EnterFrom(List(m.Value), m.Timing)
   ExitTo(List(m.Value), m.Timing)
   Animate(m.Clip, m.Playback)
+  Flip(m.Timing)
 }
 
 pub fn transform_origin(origin: Origin) -> Style {
@@ -51,6 +52,12 @@ pub fn exit_to(values: List(m.Value), over timing: m.Timing) -> Style {
 /// positive total duration and respect the system reduced-motion preference.
 pub fn animate(clip: m.Clip, playback mode: m.Playback) -> Style {
   Animate(clip, mode)
+}
+
+/// Animate surviving direct children of a keyed list when their layout
+/// position changes within the list container.
+pub fn flip(over timing: m.Timing) -> Style {
+  Flip(timing)
 }
 
 fn value(property: String, n: Int) -> Style {

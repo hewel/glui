@@ -382,6 +382,7 @@ impl LayerIndex {
 
 pub struct Node {
     pub id: NodeId,
+    pub keyed_container: bool,
     pub identity: Identity,
     pub parent: Option<usize>,
     pub kind: Kind,

@@ -572,6 +572,8 @@ fn spin() -> m.Clip {
 pub fn view(_model: Int) {
   glui.column([
     glui.column([]) |> glui.style([s.animate(spin(), playback: m.Once(2))]),
+    glui.keyed_list([1, 2], fn(id) { id }, fn(_) { glui.text("row") })
+      |> glui.style([s.flip(over: m.Spring(220))]),
   ]) |> glui.style([
     s.transform_origin(s.AnchorOrigin),
     s.enter_from([m.opacity(0), m.scale(80)], over: m.Spring(90)),
@@ -601,6 +603,7 @@ pub fn view(_model: Int) {
                 ExitTo(V::BgToken("panel".into()), TimingSpec::Spring(70)),
                 Animation(ClipRef::Static(0), PlaybackSpec::Once(2)),
                 Animation(ClipRef::Static(0), PlaybackSpec::DecorativeLoop),
+                Flip(TimingSpec::Spring(220)),
             ] {
                 assert!(
                     values.contains(&&expected),

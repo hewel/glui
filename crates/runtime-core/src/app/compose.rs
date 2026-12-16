@@ -15,6 +15,7 @@ use super::{
 
 /// A candidate has no scene identity until all modifiers and bindings are valid.
 pub(super) struct Content {
+    keyed_container: bool,
     pub kind: Kind,
     pub attrs: Attributes,
     style: Style,
@@ -31,6 +32,7 @@ impl Content {
             identity,
             parent,
             kind: self.kind,
+            keyed_container: self.keyed_container,
             style: self.style,
             text: self.text,
             placeholder: self.placeholder,
@@ -46,6 +48,7 @@ impl Content {
 /// overwritten values, but defer checks involving multiple fields until finish.
 #[derive(Default)]
 pub(super) struct Composer<'a> {
+    keyed_container: bool,
     attrs: Attributes,
     click: Option<Value>,
     base: Option<StyleLayer<'a>>,
@@ -170,6 +173,7 @@ impl<'b> Bindings<'b> {
         let spec = &template.subs[site.sub].sites[site.site];
         let mut composer = Composer::new(budget)?;
         if matches!(spec.content, glui_bytecode::Content::Keyed { .. }) {
+            composer.keyed_container = true;
             self.modifiers(site, &mut composer, budget)?;
             return composer.finish(
                 Kind::Column,
@@ -427,6 +431,7 @@ impl<'a> Composer<'a> {
         let placeholder = placeholder?;
         budget.charge_bytes(text.len() + placeholder.len())?;
         Ok(Content {
+            keyed_container: self.keyed_container,
             kind,
             style,
             text: text.to_owned(),
@@ -490,6 +495,7 @@ pub(super) fn fragment<'a>(
     if let Some((bindings, site)) = outer {
         bindings.modifiers(site, &mut composer, budget)?;
     }
+    composer.keyed_container = tag == ViewTag::Keyed;
     let content = composer.finish(kind, has_parent, Body::Fragment { args }, budget)?;
     Ok((content, tag, args))
 }

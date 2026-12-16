@@ -1193,6 +1193,7 @@ mod tests {
     fn selectable_label_exposes_plain_runs_without_mutation_actions() {
         let view = Node {
             id: 1,
+            keyed_container: false,
             identity: Identity::Root,
             parent: None,
             kind: Kind::Text,
@@ -1246,6 +1247,7 @@ mod tests {
     fn password_mode_never_exports_value_even_with_an_editable_role() {
         let view = Node {
             id: 1,
+            keyed_container: false,
             identity: Identity::Root,
             parent: None,
             kind: Kind::Input,
@@ -1291,6 +1293,7 @@ mod tests {
     #[test]
     fn active_modal_exposes_only_its_public_subtree() {
         let make = |id, parent, kind, text: &str, attrs| Node {
+            keyed_container: false,
             id,
             identity: Identity::Position(id as usize),
             parent,

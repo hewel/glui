@@ -6,6 +6,7 @@ use peniko::Color;
 pub(crate) struct PresentationOverride {
     pub opacity: Option<f32>,
     pub translate: Option<(f32, f32)>,
+    pub flip: Option<(f32, f32)>,
     pub rotate: Option<f32>,
     pub scale: Option<f32>,
     pub background: Option<Color>,
@@ -50,6 +51,9 @@ impl Presented<'_> {
 
     pub fn opacity(self) -> Option<f32> {
         self.get(|p| p.opacity).or(self.style.opacity)
+    }
+    pub fn flip(self) -> (f32, f32) {
+        self.overrides.and_then(|p| p.flip).unwrap_or_default()
     }
     pub fn translate(self) -> (f32, f32) {
         self.get(|p| p.translate).unwrap_or(self.style.translate)

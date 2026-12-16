@@ -399,6 +399,7 @@ pub fn main() {
   assert s.enter_from(initial, over: timing) == s.EnterFrom(initial, timing)
   assert s.exit_to(initial, over: timing) == s.ExitTo(initial, timing)
   assert s.animate(clip, playback: m.Once(2)) == s.Animate(clip, m.Once(2))
+  assert s.flip(over: m.Spring(220)) == s.Flip(m.Spring(220))
   assert s.transition(m.Opacity, over: timing)
     == s.Transitions([m.Opacity], timing)
   assert s.transitions(properties, over: timing)

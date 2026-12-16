@@ -139,7 +139,8 @@ schema! {
         Transitions(list!(MOTION_PROPERTY), TIMING), TransitionDelay(list!(MOTION_PROPERTY), INT),
         TransformOrigin(Named("glui/style", "Origin", &[])),
         EnterFrom(list!(VALUE), TIMING), ExitTo(list!(VALUE), TIMING),
-        Animate(Named("glui/motion", "Clip", &[]), Named("glui/motion", "Playback", &[]))
+        Animate(Named("glui/motion", "Clip", &[]), Named("glui/motion", "Playback", &[])),
+        Flip(TIMING)
     }
     OriginTag: "glui/style", "Origin", 0 {
         OriginPercent(@"x" INT, @"y" INT), OriginPx(@"x" INT, @"y" INT), AnchorOrigin()
@@ -287,6 +288,6 @@ mod tests {
     #[test]
     fn stable_schema() {
         assert_eq!(ViewTag::WithLifecycle as u16, 11);
-        assert_eq!(fingerprint(), 2_756_945_270);
+        assert_eq!(fingerprint(), 1_274_556_385);
     }
 }

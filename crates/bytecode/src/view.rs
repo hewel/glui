@@ -257,6 +257,7 @@ pub enum StyleField {
     EnterFrom,
     ExitTo,
     Animation,
+    Flip,
 }
 
 impl MotionProperty {
@@ -438,6 +439,7 @@ pub enum StyleValue {
     EnterFrom(KeyValueSpec, TimingSpec),
     ExitTo(KeyValueSpec, TimingSpec),
     Animation(ClipRef, PlaybackSpec),
+    Flip(TimingSpec),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -466,6 +468,7 @@ impl StyleValue {
             Self::EnterFrom(..) => Some(StyleField::EnterFrom),
             Self::ExitTo(..) => Some(StyleField::ExitTo),
             Self::Animation(..) => Some(StyleField::Animation),
+            Self::Flip(_) => Some(StyleField::Flip),
             Self::Number(field, ..)
             | Self::ColorToken(field, ..)
             | Self::Tint(field, ..)

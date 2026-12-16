@@ -365,6 +365,7 @@ impl Fragment {
                     || old.attrs.disabled != node.attrs.disabled
                     || old.attrs.anchor.is_some() != node.attrs.anchor.is_some();
                 let content_changed = old.text != node.text
+                    || old.keyed_container != node.keyed_container
                     || old.placeholder != node.placeholder
                     || old.attrs.content_changed(&node.attrs);
                 if content_changed || old.attrs != node.attrs || old.style != node.style {

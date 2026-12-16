@@ -22,6 +22,157 @@ mod transitions {
         }
     }
 
+    fn rows(keyed: bool, timing: TimingSpec) -> Scene {
+        let mut list = node(1, Kind::Column, None, &[]);
+        list.keyed_container = keyed;
+        let mut style = Style::default();
+        style.push(Default::default(), StyleValue::Flip(timing));
+        style.property(Default::default(), "start", [0; 4]).unwrap();
+        style
+            .property(Default::default(), "overflow", [2, 0, 0, 0])
+            .unwrap();
+        list.style = style.into();
+        let mut scene = Scene {
+            nodes: vec![list],
+            ..Default::default()
+        };
+        for id in 2..=4 {
+            let mut row = node(
+                id,
+                Kind::Button,
+                Some(0),
+                &[("width", 80), ("height", 40), ("translate", 20)],
+            );
+            row.text = id.to_string();
+            scene.nodes.push(row);
+        }
+        scene.reindex();
+        scene
+    }
+
+    fn reverse(p: &mut Painter, scene: &mut Scene) {
+        scene.nodes[1..].reverse();
+        scene.reindex();
+        p.structure_changed(scene);
+        p.prepare(scene, SIZE, 1.);
+    }
+
+    #[test]
+    fn flip_moves_hit_bounds_and_preserves_author_translation_without_layout() {
+        let mut scene = rows(true, TimingSpec::Tween(100, EasingSpec::Linear));
+        let mut p = Painter::default();
+        let profile = FrameProfile::enabled();
+        p.set_profile(profile.clone());
+        p.prepare(&scene, SIZE, 1.);
+        assert!(!p.animations.is_animating());
+        let origin = p.rect(2).unwrap();
+        reverse(&mut p, &mut scene);
+        assert_eq!(p.rect(2), Some(origin));
+        assert!(p.animations.has_finite_motion());
+        assert_eq!(
+            p.animations.local_motion(2),
+            list::MotionHint::PureTranslate
+        );
+        profile.take();
+        p.advance(at(20));
+        p.prepare(&scene, SIZE, 1.);
+        let mid = p.rect(2).unwrap();
+        let sample = p.presented(&p.nodes[&2]);
+        assert_eq!(sample.translate(), (20., 0.));
+        assert_eq!(sample.flip(), (0., -64.));
+        assert_eq!(mid, origin + Vec2::new(0., 16.));
+        assert_eq!(p.hit(mid.center().x, mid.y0 + 4.), Some(2));
+        assert_ne!(p.hit(mid.center().x, origin.y0 + 4.), Some(2));
+        let c = profile.take();
+        assert_eq!(
+            (c.taffy_solves, c.styles_written, c.text_measured),
+            (0, 0, 0)
+        );
+        p.advance(at(100));
+        p.prepare(&scene, SIZE, 1.);
+        assert_eq!(p.rect(2), Some(origin + Vec2::new(0., 80.)));
+        assert!(!p.animations.has_finite_motion());
+        assert!(!p.animations.has_presentation());
+    }
+
+    #[test]
+    fn flip_spring_reversal_preserves_position_and_velocity() {
+        let mut scene = rows(true, TimingSpec::Spring(220));
+        let mut p = Painter::default();
+        p.prepare(&scene, SIZE, 1.);
+        reverse(&mut p, &mut scene);
+        let y = |p: &Painter| p.rect(2).unwrap().y0;
+        p.advance(at(39));
+        p.prepare(&scene, SIZE, 1.);
+        let before = y(&p);
+        p.advance(at(40));
+        p.prepare(&scene, SIZE, 1.);
+        let turn = y(&p);
+        reverse(&mut p, &mut scene);
+        assert!((y(&p) - turn).abs() < 0.001);
+        p.advance(at(41));
+        p.prepare(&scene, SIZE, 1.);
+        let incoming = turn - before;
+        assert!(incoming > 0.5);
+        assert!((y(&p) - turn - incoming).abs() < 0.15);
+        p.advance(at(260));
+        p.prepare(&scene, SIZE, 1.);
+        assert!(!p.animations.is_animating());
+    }
+
+    #[test]
+    fn flip_ignores_scroll_and_drops_removed_rows_without_animating_insertions() {
+        let mut scene = rows(true, TimingSpec::Spring(220));
+        let mut p = Painter::default();
+        p.prepare(&scene, (SIZE.0, 70), 1.);
+        assert!(p.access_scroll_by(1, Vec2::new(0., 12.)));
+        // Force a solve without moving the centered rows horizontally.
+        p.prepare(&scene, (SIZE.0, 71), 1.);
+        assert!(!p.animations.is_animating());
+        reverse(&mut p, &mut scene);
+        assert!(p.animations.is_animating());
+        scene.nodes[1].id = 5;
+        scene.nodes[3].id = 6;
+        scene.reindex();
+        p.structure_changed(&scene);
+        p.prepare(&scene, SIZE, 1.);
+        assert!(!p.animations.has_finite_motion());
+        assert!(!p.animations.has_presentation());
+    }
+
+    #[test]
+    fn flip_requires_keyed_parent_and_respects_zero_and_reduced_motion() {
+        for (keyed, ms, forced) in [
+            (false, 220, false),
+            (true, 0, false),
+            (true, 220, true),
+            (true, 220, false),
+        ] {
+            let mut scene = rows(keyed, TimingSpec::Spring(ms));
+            if forced {
+                scene.nodes[0]
+                    .attrs
+                    .set_lifecycle(crate::app::events::NodeLifecycle {
+                        generation: 1,
+                        leaving: false,
+                        force_reduced: true,
+                        on_complete: None,
+                    });
+            }
+            let mut p = Painter::default();
+            p.prepare(&scene, SIZE, 1.);
+            let end = p.rect(4);
+            reverse(&mut p, &mut scene);
+            if keyed && ms > 0 && !forced {
+                assert!(p.animations.is_animating());
+                p.set_reduced_motion(true);
+                p.prepare(&scene, SIZE, 1.);
+            }
+            assert!(!p.animations.is_animating());
+            assert_eq!(p.rect(2), end);
+        }
+    }
+
     fn button(properties: &[(MotionProperty, &str, i64, i64)]) -> Scene {
         let base = StyleRule::default();
         let hover = base.and("hover", 0).unwrap();

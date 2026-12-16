@@ -44,6 +44,10 @@ pub(super) struct Lifecycles {
 }
 
 impl Lifecycles {
+    pub(super) fn force_reduced(&self, node: NodeId) -> bool {
+        self.members.get(&node).is_some_and(|s| s.force_reduced)
+    }
+
     fn ticket(&self, scope: Scope) -> ExitTicket {
         ExitTicket {
             owner: scope.owner,
@@ -100,10 +104,7 @@ impl AnimationRuntime {
     }
 
     pub(super) fn force_reduced(&self, node: NodeId) -> bool {
-        self.lifecycle
-            .members
-            .get(&node)
-            .is_some_and(|s| s.force_reduced)
+        self.lifecycle.force_reduced(node)
     }
 
     // Layout visits in preorder. Propagate a changed scope just like inherited

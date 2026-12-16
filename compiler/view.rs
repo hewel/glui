@@ -3337,7 +3337,8 @@ fn apply_items(
                 kind @ (Utility::TransformOrigin
                 | Utility::EnterFrom
                 | Utility::ExitTo
-                | Utility::Animate),
+                | Utility::Animate
+                | Utility::Flip),
                 fields,
             ) => {
                 style.push_motion(rule, kind, fields, |work, _| {

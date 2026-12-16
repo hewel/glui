@@ -1,5 +1,6 @@
 mod clips;
 mod clock;
+mod flip;
 use clips::ActiveClip;
 mod lifecycle;
 pub(crate) use lifecycle::LifecycleCompletion;
@@ -31,6 +32,7 @@ pub(crate) struct AnimationRuntime {
     now: Duration,
     reduced: bool,
     tracks: FastMap<TrackKey, ActiveTrack>,
+    flip_tracks: FastMap<NodeId, flip::FlipTrack>,
     clips: FastMap<NodeId, ActiveClip>,
     presentation: FastMap<NodeId, PresentationOverride>,
     pub dirty: FastMap<NodeId, Dirty>,
@@ -81,6 +83,7 @@ impl AnimationRuntime {
         {
             GeneralTransform
         } else if clip.is_some_and(|p| p.translate.is_some())
+            || p.is_some_and(|p| p.flip.is_some())
             || (p.is_some_and(|p| p.translate.is_some()) && active(Translate))
         {
             PureTranslate
@@ -95,12 +98,14 @@ impl AnimationRuntime {
 
     pub fn is_animating(&self) -> bool {
         self.lifecycle.deferred
+            || !self.flip_tracks.is_empty()
             || !self.clips.is_empty()
             || self.tracks.values().any(|track| self.now >= track.start_at)
     }
 
     pub fn has_finite_motion(&self) -> bool {
         self.lifecycle.deferred
+            || !self.flip_tracks.is_empty()
             || !self.tracks.is_empty()
             || self.clips.values().any(|clip| !clip.looping)
     }
@@ -116,6 +121,7 @@ impl AnimationRuntime {
     pub fn set_reduced(&mut self, reduced: bool, profile: &FrameProfile) {
         self.reduced = reduced;
         if reduced {
+            self.retain_flips(|_| None, profile);
             profile.count(|c| c.animation_tracks_cancelled += self.tracks.len() as u64);
             for (key, track) in self.tracks.drain() {
                 mark(&mut self.dirty, key);
@@ -147,6 +153,13 @@ impl AnimationRuntime {
             live
         });
         self.clips.retain(|node, _| {
+            let live = scene.index.contains_key(node);
+            if !live {
+                profile.count(|c| c.animation_tracks_cancelled += 1);
+            }
+            live
+        });
+        self.flip_tracks.retain(|node, _| {
             let live = scene.index.contains_key(node);
             if !live {
                 profile.count(|c| c.animation_tracks_cancelled += 1);
@@ -273,6 +286,7 @@ impl AnimationRuntime {
             return;
         }
         self.now = time.elapsed;
+        self.advance_flips(profile);
         self.clips.retain(|&node, clip| {
             clip.invalidate(node, &mut self.dirty);
             profile.count(|c| c.animation_tracks_sampled += 1);

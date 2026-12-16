@@ -230,6 +230,7 @@ impl Painter {
                 .parent
                 .map_or(0, |i| self.nodes[self.next_child_slots[i]].depth + 1);
             let item = &mut self.nodes[slot];
+            item.same_parent = item.kind.is_some() && item.parent == parent;
             item.parent_changed |= item.parent != parent;
             item.moved_or_new =
                 item.kind.is_none() || item.parent_changed || self.order_slots[item.index] != slot;
@@ -400,6 +401,14 @@ impl Painter {
             self.apply_changes(scene, &mut pass, previous);
         }
         drop(refresh);
+        self.animations.retain_flips(
+            |id| {
+                let item = &self.nodes[&id];
+                let parent = item.parent?;
+                (item.same_parent && self.nodes[&parent].flip_timing().is_some()).then_some(parent)
+            },
+            &self.shaper.profile,
+        );
         if pass.refresh_sources {
             self.assets.trim();
             if scene.has_anchors || !self.anchors.is_empty() {
@@ -464,11 +473,24 @@ impl Painter {
         let _geometry = self.profile().enter(Stage::Geometry);
         for (index, node) in scene.nodes.iter().enumerate() {
             let slot = self.order_slots[index];
-            let parent_box = self.nodes.get_slot(slot, node.id).parent.map(|parent| {
-                let p = &self.nodes[&parent];
+            let parent = self.nodes.get_slot(slot, node.id).parent;
+            let mut flip = None;
+            let parent_box = parent.map(|id| {
+                let p = &self.nodes[&id];
+                flip = p.flip_timing().filter(|_| {
+                    self.animations.allows_flip(id) && self.animations.allows_flip(node.id)
+                });
                 (p.solver.unrounded_layout.size, p.solver.final_layout.size)
             });
             let item = self.nodes.get_slot_mut(slot, node.id);
+            // Only sync_geometry changes location. Snapshot in parent space so
+            // scrolling and ancestor transforms never contribute to a reorder.
+            let old = item.location;
+            let first = flip.filter(|_| item.same_parent).map(|timing| {
+                let (x, y) = self.animations.presented(node.id, &item.style).flip();
+                (timing, old + Vec2::new(f64::from(x), f64::from(y)) * scale)
+            });
+            item.same_parent = true;
             item.sync_geometry(
                 node.id == root,
                 self.bounds,
@@ -476,6 +498,18 @@ impl Painter {
                 !node.text.is_empty(),
                 parent_box,
             );
+            // An unrelated solve must not restart a running spring.
+            if old != item.location
+                && let Some((timing, first)) = first
+            {
+                self.animations.invert_flip(
+                    node.id,
+                    first - item.location,
+                    scale,
+                    timing,
+                    &self.shaper.profile,
+                );
+            }
             if item.eager_fit() {
                 item.fit_label(&mut self.shaper, scale);
             }
@@ -670,6 +704,7 @@ impl Painter {
         };
         let item = self.nodes.get_slot_mut(slot, node.id);
         let is_new = item.kind.is_none();
+        item.keyed_container = node.keyed_container;
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
         let style_changed = is_new || (!Rc::ptr_eq(&item.style, style) && **style != *item.style);
@@ -986,6 +1021,13 @@ fn subpixel_axis(
 }
 
 impl PaintedNode {
+    fn flip_timing(&self) -> Option<glui_bytecode::TimingSpec> {
+        if !self.keyed_container {
+            return None;
+        }
+        self.style.flip().filter(|timing| timing.duration_ms() != 0)
+    }
+
     pub(super) fn sync_geometry(
         &mut self,
         root: bool,

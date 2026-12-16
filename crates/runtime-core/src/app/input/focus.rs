@@ -415,6 +415,7 @@ mod tests {
         Node {
             id,
             identity: Identity::Root,
+            keyed_container: false,
             parent,
             kind: Kind::Column,
             style: Style::from(glui_bytecode::Style::default()),

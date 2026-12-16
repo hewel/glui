@@ -363,8 +363,9 @@ impl Painter {
         anchor: Option<Vec2>,
     ) -> Affine {
         use glui_bytecode::OriginSpec;
-        let (x, y) = presented.translate();
-        let translation = Vec2::new(f64::from(x) * scale, f64::from(y) * scale);
+        let (ax, ay) = presented.translate();
+        let (fx, fy) = presented.flip();
+        let translation = Vec2::new(f64::from(ax + fx) * scale, f64::from(ay + fy) * scale);
         let mut transform = Affine::translate(item.location + translation);
         let rotate = presented.rotate();
         let zoom = presented.scale().unwrap_or(1.);
