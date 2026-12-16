@@ -64,6 +64,7 @@ struct StyleKey {
     states: u8,
     kind: u8,
     stacking: bool,
+    multiline: bool,
 }
 
 struct CachedStyle {
@@ -614,6 +615,7 @@ impl Painter {
             }
             style
         };
+        let multiline = node.kind == Kind::Input && node.attrs.mode == "multiline";
         let (resolved, inherited_key, cached_flex) = if !resolve {
             (None, old.inherited_key, None)
         } else if let Some(parent) = parent
@@ -630,6 +632,7 @@ impl Painter {
                 states,
                 kind: node.kind as u8,
                 stacking,
+                multiline,
             };
             let (style, key, flex) = self.styles.get_or_insert(key, &profile, compute);
             (Some(style), key, flex)
@@ -690,6 +693,7 @@ impl Painter {
             || root_resized
             || item.kind != Some(node.kind)
             || item.stacking != stacking
+            || item.multiline != multiline
             || (style_changed && !flex_like(&item.style, style));
         let blocked_changed = item.blocked != blocked;
         let geometry_changed = !is_new
@@ -736,6 +740,7 @@ impl Painter {
             || asset_changed;
         let metrics_changed = measurable
             && (content_changed
+                || item.multiline != multiline
                 || asset_changed
                 || pass.scroll_scale.is_some()
                 || kind_changed
@@ -788,7 +793,7 @@ impl Painter {
                 None
             };
             item.wrap = wrap;
-            item.multiline = node.attrs.mode == "multiline";
+            item.multiline = multiline;
             let had_intrinsic = !item.label.is_none() || item.asset.is_some() || asset_changed;
             let is_asset = item
                 .asset
@@ -904,6 +909,18 @@ impl Painter {
     }
 }
 
+// Taffy rounds the overflow rect and bordered viewport separately. Only
+// expose a scroll range when content exceeds the viewport by over half a pixel.
+fn scroll_extent(rounded: f32, unrounded: f32) -> f64 {
+    if unrounded <= 0.5 {
+        0.0
+    } else if rounded > 0.0 {
+        f64::from(rounded)
+    } else {
+        f64::from(unrounded)
+    }
+}
+
 impl PaintedNode {
     fn sync_geometry(&mut self, root: bool, bounds: Rect) {
         let layout = &self.solver.final_layout;
@@ -929,10 +946,13 @@ impl PaintedNode {
         self.scroll_enabled = self.style.overflow == Overflow::Scroll
             || (root && self.style.overflow != Overflow::Clip);
         if self.scroll_enabled {
+            let unrounded = &self.solver.unrounded_layout;
             let reversed = layout.scrollable_overflow_rect.is_reversed();
+            let width = scroll_extent(layout.scroll_width(), unrounded.scroll_width());
+            let height = scroll_extent(layout.scroll_height(), unrounded.scroll_height());
             let overflow = Vec2::new(
-                f64::from(layout.scroll_width().max(0.0)) * if reversed.x { -1.0 } else { 1.0 },
-                f64::from(layout.scroll_height().max(0.0)) * if reversed.y { -1.0 } else { 1.0 },
+                if reversed.x { -width } else { width },
+                if reversed.y { -height } else { height },
             );
             self.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
             self.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));

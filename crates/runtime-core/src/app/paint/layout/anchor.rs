@@ -307,8 +307,11 @@ impl Painter {
         self.anchor_reflow |= scene.is_none() && measured != height;
         if item.scroll_enabled {
             let layout = &item.solver.final_layout;
-            let overflow =
-                f64::from((layout.scroll_height() + layout.size.height - height).max(0.));
+            let extent = super::scroll_extent(
+                layout.scroll_height(),
+                item.solver.unrounded_layout.scroll_height(),
+            );
+            let overflow = (extent + f64::from(layout.size.height - height)).max(0.);
             if layout.scrollable_overflow_rect.is_reversed().y {
                 item.scroll_min.y = -overflow;
             } else {

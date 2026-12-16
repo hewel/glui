@@ -1287,6 +1287,27 @@ fn rtl_input_refits_when_both_values_fit_the_same_overflow_rect() {
 }
 
 #[test]
+fn editing_single_line_input_keeps_ancestor_scroll_range_stable() {
+    let mut scene = input_scene();
+    scene.nodes[2] = node(
+        3,
+        Kind::Row,
+        Some(1),
+        &[("width", 241), ("height", 62), ("overflow", 2)],
+    );
+    scene.nodes[3] = node(4, Kind::Input, Some(2), &[("width", 117), ("height", 35)]);
+    scene.reindex();
+    let mut painter = Painter::default();
+    let size = (803, 451);
+    painter.prepare(&scene, size, 1.);
+    scene.nodes[3].text = "a long search query that overflows the parent".repeat(2);
+    painter.invalidate(4);
+    painter.prepare(&scene, size, 1.);
+    assert_eq!(painter.nodes[&3].scroll_max.x, 0.);
+    painter.assert_fresh(&scene, size, 1.);
+}
+
+#[test]
 fn input_edits_requiring_full_geometry() {
     for case in [
         "wrap",
@@ -1296,7 +1317,6 @@ fn input_edits_requiring_full_geometry() {
         "style",
         "resize",
         "absolute",
-        "ancestor scroll",
         "anchor",
         "two edits",
     ] {
@@ -1332,15 +1352,6 @@ fn input_edits_requiring_full_geometry() {
                     &[("position", 1), ("width", 298), ("height", 95)],
                 )
             }
-            "ancestor scroll" => {
-                scene.nodes[2] = node(
-                    3,
-                    Kind::Row,
-                    Some(1),
-                    &[("width", 241), ("height", 62), ("overflow", 2)],
-                );
-                scene.nodes[3] = node(4, Kind::Input, Some(2), &[("width", 117), ("height", 35)]);
-            }
             "anchor" => {
                 use crate::app::budget::{Budget, retained_bytes};
                 scene.nodes[3].attrs.id = "search".into();
@@ -1361,7 +1372,6 @@ fn input_edits_requiring_full_geometry() {
         let mut painter = Painter::default();
         painter.prepare(&scene, (803, 451), 1.);
         let sibling = painter.rect(5);
-        let scroll = painter.nodes[&3].scroll_max;
         let profile = crate::app::FrameProfile::enabled();
         painter.set_profile(profile.clone());
         if case == "style" {
@@ -1386,9 +1396,6 @@ fn input_edits_requiring_full_geometry() {
         assert_eq!(c.geometry_visits, n, "{case}");
         if case == "reflow" {
             assert_ne!(sibling, painter.rect(5));
-        }
-        if case == "ancestor scroll" {
-            assert!(painter.nodes[&3].scroll_max.x > scroll.x);
         }
         painter.assert_fresh(&scene, size, 1.);
     }
@@ -1885,6 +1892,88 @@ fn press_feedback_only_tints_controls_without_an_active_style() {
             (Some(1), [255, 0, 0])
         );
     }
+}
+
+#[test]
+fn fractional_scale_bordered_scroll_dialog_has_no_phantom_scrollbar() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[
+                    ("width", 322),
+                    ("height", 162),
+                    ("border", 1),
+                    ("overflow", 2),
+                ],
+            ),
+            node(3, Kind::Column, Some(1), &[("width", 320), ("height", 160)]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let mut list = PaintList::default();
+    for scale in [1., 1.25, 1.5, 1.75] {
+        // At 1.25x the 402.5px panel starts at x = 400.25 in a 1203px viewport.
+        for size in [(1202, 602), (1203, 603)] {
+            painter.paint_list(&scene, &mut list, size, scale, None, None, None);
+            let panel = &painter.nodes[&2];
+            assert_eq!(panel.scroll_max, Vec2::ZERO, "{size:?} at {scale}x");
+            let painted = list.census();
+            assert_eq!(painted.rects + painted.rounded, 0, "{size:?} at {scale}x");
+        }
+    }
+}
+
+#[test]
+fn single_line_input_and_truncated_text_do_not_trigger_ancestor_horizontal_scroll() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[("width", 160), ("height", 96), ("overflow", 2)],
+            ),
+            node(3, Kind::Input, Some(1), &[("width", 160), ("height", 36)]),
+            node(
+                4,
+                Kind::Text,
+                Some(1),
+                &[("width", 160), ("height", 36), ("text_wrap", 2)],
+            ),
+        ],
+        ..Default::default()
+    };
+    for leaf in &mut scene.nodes[2..] {
+        leaf.text = "A very long line that cannot fit inside the panel".repeat(4);
+    }
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (320, 200), 1.);
+    assert_eq!(painter.nodes[&2].scroll_max.x, 0.);
+}
+
+#[test]
+fn one_pixel_overflow_paints_scrollbars_on_both_axes() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[("overflow", 2)]),
+            node(2, Kind::Column, Some(0), &[("width", 101), ("height", 81)]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let list = parity(&mut painter, &scene, (100, 80), 1., None, None);
+    assert_eq!(painter.nodes[&1].scroll_max, Vec2::new(1., 1.));
+    let painted = list.census();
+    assert_eq!(painted.rects + painted.rounded, 2);
 }
 
 #[test]

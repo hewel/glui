@@ -144,7 +144,10 @@ pub(super) fn flex_style(
     let root_scroll = viewport.is_some() && style.overflow != Overflow::Clip;
     let overflow = if root_scroll || style.overflow == Overflow::Scroll {
         FlexOverflow::Scroll
-    } else if style.overflow == Overflow::Clip {
+    } else if style.overflow == Overflow::Clip
+        || (node.kind == Kind::Input && node.attrs.mode != "multiline")
+        || style.text.wrap == TextWrap::Truncate
+    {
         FlexOverflow::Hidden
     } else {
         FlexOverflow::Visible
