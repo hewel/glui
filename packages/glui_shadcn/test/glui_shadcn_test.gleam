@@ -1,3 +1,4 @@
+import base_test
 import gleam/list
 import gleam/option.{Some}
 import glui/style as s
@@ -11,6 +12,7 @@ pub fn main() {
   colors()
   palettes()
   cascade()
+  base_test.run()
 }
 
 fn scales() {
