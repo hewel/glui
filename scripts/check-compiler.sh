@@ -567,7 +567,7 @@ jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
 (cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
 jq -e '.summary.root_fragment == false and .summary.branches == 1 and .summary.fragment_sites == 0
     and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])
-    and any(.slots[]; .kind == "selector" and (.source | startswith("notepad.gleam:137:")))' \
+    and any(.slots[]; .kind == "selector" and (.source | startswith("notepad.gleam:140:")))' \
     "$work/notepad.json" >/dev/null
 GLUI_NOTEPAD_FIXTURE="$work/examples/application.glui" cargo test --locked -q -p glui --lib compiled_notepad -- --ignored
 for module in standard language; do

@@ -1,12 +1,15 @@
-import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import gleam/string
-import glui/style as s
-import lui_theme
-import glui/subscription
 import glui
-import glui/components as c
+import glui/effect.{type Effect}
+import glui/style as s
+import glui/subscription
+import glui_shadcn/button
+import glui_shadcn/layout
+import glui_shadcn/tokens as t
+import glui_shadcn/typography
+import lui_theme
 
 pub const window = #("随手记", 744, 540)
 
@@ -129,34 +132,50 @@ fn counts(text: String) -> String {
 }
 
 pub fn view(model: Model) -> glui.Node(Msg) {
-  glui.column([
-    c.row([
-      c.heading("随手记", 2),
-      c.spacer(),
-      c.switch("dark", "深色", model.dark, False, Theme),
+  layout.column([
+    layout.row([
+      typography.heading(2, "随手记"),
+      layout.spacer(),
+      theme_switch(model.dark),
       case model.status {
-        ReadFailed -> c.button("retry", "重新打开", c.Primary, False, Retry)
+        ReadFailed -> action("retry", "重新打开", Retry)
         WriteFailed ->
-          c.row([
-            c.button("discard", "放弃更改", c.Quiet, False, Retry),
-            c.button("save", "重试保存", c.Primary, False, Save),
+          layout.row([
+            button.ghost("放弃更改", Retry)
+              |> glui.id("discard")
+              |> glui.role("button")
+              |> glui.label("放弃更改"),
+            action("save", "重试保存", Save),
           ])
+          |> glui.style([s.gap(3), s.items_center()])
         _ ->
-          c.button("save", "保存  Ctrl+S", c.Primary, model.status != Dirty, Save)
+          action("save", "保存  Ctrl+S", Save)
+          |> glui.disabled(model.status != Dirty)
       },
     ])
-      |> glui.style([s.w_percent(100), s.items_center()]),
-    c.textarea(
-      "note",
-      "笔记正文",
+      |> glui.style([s.w_percent(100), s.items_center(), s.gap(3)]),
+    // Bind the native multiline editor directly so theme changes only restyle it.
+    glui.input(
       model.text,
       placeholder: "在这里记录想法…",
-      disabled: model.status == Loading || model.status == ReadFailed,
-      invalid: False,
-      change: Edit,
+      on_change: Edit,
       submit: Save,
     )
+      |> glui.id("note")
+      |> glui.role("textbox")
+      |> glui.label("笔记正文")
+      |> glui.mode("multiline")
+      |> glui.disabled(model.status == Loading || model.status == ReadFailed)
       |> glui.style([
+        s.w_percent(100),
+        s.h(24),
+        s.align_left(),
+        s.text_wrap(),
+        t.text(t.Foreground),
+        t.border(t.Input),
+        s.hover([t.border(t.BorderStrong)]),
+        t.focus_visible(),
+        s.disabled([t.bg(t.Disabled), t.text(t.DisabledInk)]),
         s.grow(),
         s.shrink(),
         s.p(5),
@@ -166,8 +185,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         s.corners_continuous(),
         s.bg_token("elevated"),
       ]),
-    glui.row([
-      c.text(case model.too_large {
+    layout.row([
+      typography.text(case model.too_large {
         True -> "笔记最大 128 KiB，未载入超限内容"
         False -> status(model.status)
       })
@@ -177,7 +196,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           || model.status == Saving
           || model.status == WriteFailed,
         ),
-      c.muted(counts(model.text)) |> glui.style([s.tabular_nums()]),
+      typography.muted(counts(model.text)) |> glui.style([s.tabular_nums()]),
     ])
       |> glui.style([s.w_percent(100), s.between(), s.wrap()]),
   ])
@@ -189,4 +208,47 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.stretch(),
   ])
   |> glui.style(lui_theme.palette(model.dark))
+}
+
+fn action(id: String, label: String, message: Msg) -> glui.Node(Msg) {
+  button.button(label, message)
+  |> glui.id(id)
+  |> glui.role("button")
+  |> glui.label(label)
+}
+
+// Keep the toolbar static instead of applying a higher-order switch decorator.
+fn theme_switch(dark: Bool) -> glui.Node(Msg) {
+  layout.row([
+    layout.row([
+      layout.column([])
+        |> glui.style([
+          s.w_px(16),
+          s.h_px(16),
+          t.rounded(t.RadiusFull),
+          t.bg(t.Thumb),
+        ]),
+    ])
+      |> glui.style([
+        s.w_px(36),
+        s.h_px(20),
+        s.padding(2, 2, 2, 2),
+        t.rounded(t.RadiusFull),
+        t.bg(case dark {
+          True -> t.Primary
+          False -> t.Input
+        }),
+        case dark {
+          True -> s.end()
+          False -> s.start()
+        },
+      ]),
+    typography.small("深色"),
+  ])
+  |> glui.id("dark")
+  |> glui.role("switch")
+  |> glui.label("深色")
+  |> glui.checked(dark)
+  |> glui.on("click", fn(_) { Theme(!dark) })
+  |> glui.style([s.items_center(), s.gap(2), s.min_h(10), t.focus_visible()])
 }

@@ -1,21 +1,11 @@
-import glui/style as s
 import glui
-import glui/components as c
-
-pub fn action(
-  label: String,
-  message: msg,
-  width: Int,
-  primary: Bool,
-) -> glui.Node(msg) {
-  compact(label, message, width, case primary {
-    True -> c.Primary
-    False -> c.Secondary
-  })
-}
+import glui/style as s
+import glui_shadcn/button
 
 pub fn quiet(label: String, message: msg, width: Int) -> glui.Node(msg) {
-  compact(label, message, width, c.Quiet)
+  button.ghost(label, message)
+  |> compact(width)
+  |> glui.style([s.text_token("muted"), s.hover([s.text_token("text")])])
 }
 
 pub fn text_action(label: String, message: msg, width: Int) -> glui.Node(msg) {
@@ -36,15 +26,8 @@ pub fn text_action(label: String, message: msg, width: Int) -> glui.Node(msg) {
   ])
 }
 
-fn compact(
-  label: String,
-  message: msg,
-  width: Int,
-  emphasis: c.Emphasis,
-) -> glui.Node(msg) {
-  glui.button(label)
-  |> glui.on_click(message)
-  |> glui.style(c.action_styles(emphasis))
+pub fn compact(node: glui.Node(msg), width: Int) -> glui.Node(msg) {
+  node
   |> glui.style([
     s.w(width),
     s.h_px(32),

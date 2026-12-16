@@ -1,11 +1,15 @@
-import todos/controls
-import glui/effect.{type Effect}
 import gleam/int
+import gleam/option.{Some}
 import gleam/string
-import glui/style as s
-import todos/task_store
 import glui
-import glui/components as c
+import glui/effect.{type Effect}
+import glui/style as s
+import glui_shadcn/button
+import glui_shadcn/input
+import glui_shadcn/layout
+import glui_shadcn/typography
+import todos/controls
+import todos/task_store
 
 pub type Model {
   Closed
@@ -80,27 +84,24 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       |> glui.id("import")
       |> glui.style([s.align_right()])
     Editing(url, error) ->
-      glui.column([
-        glui.row([
-          c.input(
-            "address",
-            "任务列表网址",
-            url,
-            placeholder: "https://…/tasks.json",
-            disabled: False,
-            invalid: error != "",
-            change: Address,
-            submit: Fetch,
+      layout.column([
+        layout.row([
+          input.input_with(
+            input.Config(
+              ..input.config("address", "任务列表网址", url, Address),
+              placeholder: "https://…/tasks.json",
+              invalid: error != "",
+              on_submit: Some(Fetch),
+            ),
+            input.styles(),
           )
             |> glui.style([s.w(81)]),
-          controls.action("导入", Fetch, 20, True),
+          button.button("导入", Fetch) |> controls.compact(20),
           controls.quiet("取消", Close, 19),
         ])
           |> glui.style([s.items_center(), s.gap(2)]),
         case error {
-          "" ->
-            glui.text("导入 JSON 字符串数组，保留现有任务。")
-            |> glui.style([s.text_token("muted"), s.text_px(14)])
+          "" -> typography.muted("导入 JSON 字符串数组，保留现有任务。")
           _ ->
             glui.text(error)
             |> glui.role("alert")
@@ -109,7 +110,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       ])
       |> glui.style([s.start(), s.gap(2)])
     Fetching(_) ->
-      glui.row([
+      layout.row([
         glui.text("正在获取任务…") |> glui.style([s.start(), s.w(104)]),
         controls.quiet("取消", Close, 20),
       ])
