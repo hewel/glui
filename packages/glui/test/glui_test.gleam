@@ -17,6 +17,7 @@ import glui/overlay
 import glui/overlay/choices
 import glui/theme
 import glui/window
+import i18n_test
 
 fn menu_bar() {
   let file = window.Menu("File", [window.MenuItem("new", "New", True)])
@@ -285,6 +286,7 @@ fn live_regions() {
 }
 
 pub fn main() {
+  i18n_test.run()
   menu_bar()
   markdown()
   system_accent()
