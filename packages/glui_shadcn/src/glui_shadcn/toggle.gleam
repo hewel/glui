@@ -59,7 +59,7 @@ pub fn toggle_with(
   }
   let border = case variant {
     Default -> []
-    Outline -> [t.border(t.Input)]
+    Outline -> [t.inner_border(t.Input)]
   }
   let surface = case pressed {
     True -> [t.bg(t.Accent), t.text(t.AccentForeground), ..border]

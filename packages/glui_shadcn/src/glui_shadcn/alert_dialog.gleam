@@ -107,7 +107,7 @@ pub fn cancel(parts: h_dialog.Parts(msg), label: String) -> Node(msg) {
         s.weight(t.weight_value(t.Medium)),
         ..control.chrome()
       ],
-      [t.border(t.Input), t.bg(t.Background), t.text(t.Foreground)],
+      [t.inner_border(t.Input), t.bg(t.Background), t.text(t.Foreground)],
       control.sizing(t.Md),
       [
         s.hover([t.bg(t.Accent)]),

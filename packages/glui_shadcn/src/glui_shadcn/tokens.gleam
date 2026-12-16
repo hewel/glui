@@ -341,6 +341,18 @@ pub fn border(role: ColorRole) -> Style {
   border_with(Border1, role)
 }
 
+pub fn inner_border_with(width: BorderWidth, role: ColorRole) -> Style {
+  case width {
+    Hairline -> s.inner_hairline_token(color_token(role))
+    Border1 -> s.inner_border_px_token(1, color_token(role))
+    Border2 -> s.inner_border_px_token(2, color_token(role))
+  }
+}
+
+pub fn inner_border(role: ColorRole) -> Style {
+  inner_border_with(Border1, role)
+}
+
 pub fn ring(role: ColorRole) -> Style {
   s.ring_token(2, 2, color_token(role))
 }

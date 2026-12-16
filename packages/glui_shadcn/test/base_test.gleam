@@ -48,7 +48,7 @@ fn buttons() {
     #(b.Default, t.bg(t.Primary)),
     #(b.Secondary, t.bg(t.Secondary)),
     #(b.Destructive, t.text(t.Destructive)),
-    #(b.Outline, t.border(t.Input)),
+    #(b.Outline, t.inner_border(t.Input)),
     #(b.Ghost, t.text(t.Foreground)),
     #(b.Link, t.text(t.Primary)),
   ]
@@ -118,8 +118,14 @@ fn buttons() {
   assert list.contains(group, s.gap(0))
   assert list.contains(left, s.rounded_left(t.radius_px(t.RadiusMd)))
   assert list.contains(right, s.border_left(0, 0))
+  assert list.contains(right, s.inner_border_left(0, 0))
   assert_corners(b.button("Go", 3), [s.corners_continuous()])
   let assert Styled(glui.OnClick(glui.Button("Go"), 3), _) = b.button("Go", 3)
+  let assert Styled(_, destructive_root) = b.destructive("Delete", 4)
+  assert list.contains(
+    destructive_root,
+    s.hover([t.inner_border(t.Destructive)]),
+  )
   Nil
 }
 
@@ -128,7 +134,7 @@ fn badges() {
     #(badge.Default, t.bg(t.Primary)),
     #(badge.Secondary, t.bg(t.Secondary)),
     #(badge.Destructive, t.text(t.Destructive)),
-    #(badge.Outline, t.border(t.Border)),
+    #(badge.Outline, t.inner_border(t.Border)),
     #(badge.Success, t.text(t.SuccessInk)),
     #(badge.Warning, t.text(t.WarningInk)),
   ]

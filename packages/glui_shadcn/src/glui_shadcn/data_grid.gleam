@@ -210,10 +210,7 @@ fn grid_row(
     |> glui.role("gridcell")
     |> gutter_style()
     |> glui.style(case cursor {
-      True -> [
-        s.border_left_token(3, t.color_token(t.Primary)),
-        s.padding(0, 3, 0, 0),
-      ]
+      True -> [s.inner_border_left_token(3, t.color_token(t.Primary))]
       False -> []
     })
   let cells =

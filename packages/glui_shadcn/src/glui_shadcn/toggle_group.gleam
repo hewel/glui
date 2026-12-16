@@ -54,7 +54,7 @@ pub fn item(
 ) -> Node(msg) {
   let border = case variant {
     toggle.Default -> []
-    toggle.Outline -> [t.border(t.Input)]
+    toggle.Outline -> [t.inner_border(t.Input)]
   }
   let surface = case headless.is_pressed(parts, entry.id) {
     True -> [t.bg(t.Accent), t.text(t.AccentForeground), ..border]

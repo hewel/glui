@@ -114,6 +114,11 @@ fn colors() {
     == s.hairline_token("border_subtle")
   assert t.border_with(t.Border2, t.Destructive)
     == s.border_px_token(2, "danger")
+  assert t.inner_border(t.Input) == s.inner_border_px_token(1, "border_input")
+  assert t.inner_border_with(t.Hairline, t.BorderSubtle)
+    == s.inner_hairline_token("border_subtle")
+  assert t.inner_border_with(t.Border2, t.Destructive)
+    == s.inner_border_px_token(2, "danger")
   assert t.focus_visible()
     == s.focus_visible([s.ring_token(2, 2, "focus_ring")])
   list.each(

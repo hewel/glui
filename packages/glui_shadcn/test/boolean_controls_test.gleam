@@ -108,7 +108,7 @@ fn toggles() {
   assert attr(off, "pressed") == "false"
   assert press("") == #(True, True)
   let assert Styled(_, plain) = visual(off)
-  assert !list.contains(plain, t.border(t.Input))
+  assert !list.contains(plain, t.inner_border(t.Input))
   assert !list.contains(plain, t.bg(t.Accent))
   list.each([t.Xs, t.Sm, t.Md, t.Lg], fn(size) {
     let slots = toggle.Styles([s.h_px(48)], [s.bold()])
@@ -127,7 +127,7 @@ fn toggles() {
     assert release("") == #(False, True)
     let assert Styled(Row([Styled(Text("Bold"), label)]), root) = visual(on)
     assert label == [s.bold()]
-    assert list.contains(root, t.border(t.Input))
+    assert list.contains(root, t.inner_border(t.Input))
     assert list.contains(root, t.bg(t.Accent))
     assert list.contains(root, s.h_px(t.control_height(size)))
     assert list.last(root) == Ok(s.h_px(48))

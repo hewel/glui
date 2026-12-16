@@ -47,7 +47,11 @@ fn appearance(
     Default -> [t.bg(t.Primary), t.text(t.PrimaryForeground)]
     Secondary -> [t.bg(t.Secondary), t.text(t.SecondaryForeground)]
     Destructive -> [t.bg(t.DestructiveSurface), t.text(t.Destructive)]
-    Outline -> [t.border(t.Input), t.bg(t.Background), t.text(t.Foreground)]
+    Outline -> [
+      t.inner_border(t.Input),
+      t.bg(t.Background),
+      t.text(t.Foreground),
+    ]
     Ghost -> [t.text(t.Foreground)]
     Link -> [t.text(t.Primary)]
   }
@@ -61,7 +65,7 @@ fn appearance(
   let #(hover, active) = case variant {
     Default -> #(t.bg(t.PrimaryHover), t.bg(t.PrimaryPressed))
     Link -> #(t.text(t.PrimaryHover), t.text(t.PrimaryPressed))
-    Destructive -> #(t.border(t.Destructive), s.opacity(80))
+    Destructive -> #(t.inner_border(t.Destructive), s.opacity(80))
     Secondary | Outline | Ghost -> #(t.bg(t.Accent), t.bg(t.ControlPressed))
   }
   control.compose(
@@ -174,8 +178,17 @@ pub fn button_group(children: List(Node(msg))) -> Node(msg) {
         case index {
           0 -> group_end(child, [s.rounded_left(radius)])
           _ if index == last ->
-            group_end(child, [s.rounded_right(radius), s.border_left(0, 0)])
-          _ -> glui.style(child, [s.rounded_px(0), s.border_left(0, 0)])
+            group_end(child, [
+              s.rounded_right(radius),
+              s.border_left(0, 0),
+              s.inner_border_left(0, 0),
+            ])
+          _ ->
+            glui.style(child, [
+              s.rounded_px(0),
+              s.border_left(0, 0),
+              s.inner_border_left(0, 0),
+            ])
         }
       })
     }

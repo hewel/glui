@@ -43,7 +43,7 @@ pub fn badge_content(
     Default -> [t.bg(t.Primary), t.text(t.PrimaryForeground)]
     Secondary -> [t.bg(t.Secondary), t.text(t.SecondaryForeground)]
     Destructive -> [t.bg(t.DestructiveSurface), t.text(t.Destructive)]
-    Outline -> [t.border(t.Border), t.text(t.Foreground)]
+    Outline -> [t.inner_border(t.Border), t.text(t.Foreground)]
     Success -> [t.bg(t.SuccessSurface), t.text(t.SuccessInk)]
     Warning -> [t.bg(t.WarningSurface), t.text(t.WarningInk)]
   }
