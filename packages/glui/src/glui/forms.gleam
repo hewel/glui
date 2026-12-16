@@ -6,7 +6,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
 import glui/components as c
-import glui/headless/disclosure
+import glui/legacy/disclosure
 import glui/overlay/choices
 import glui/style as s
 

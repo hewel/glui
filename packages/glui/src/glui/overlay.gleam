@@ -9,8 +9,8 @@ import glui/anchor as wire
 import glui/components as c
 import glui/effect
 import glui/forms
-import glui/headless/disclosure
-import glui/headless/menu as navigation
+import glui/legacy/disclosure
+import glui/legacy/menu as navigation
 import glui/overlay/choices
 import glui/style as s
 import glui/window

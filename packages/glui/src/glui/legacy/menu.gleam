@@ -2,8 +2,8 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import glui/components.{type Choice}
-import glui/headless/disclosure
-import glui/headless/select
+import glui/legacy/disclosure
+import glui/legacy/select
 import glui/overlay/choices
 import glui/window
 

@@ -3,7 +3,7 @@ import glui/components/primitives.{stack, text}
 import glui/style as s
 
 import glui/anchor
-import glui/headless/disclosure
+import glui/legacy/disclosure
 
 pub type TooltipState =
   disclosure.TooltipState

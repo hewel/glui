@@ -7,8 +7,8 @@ import glui/components/primitives.{control, focus_ring, selection_style}
 import glui/components/slider
 import glui/components/toggles
 import glui/components/tooltip
-import glui/headless/disclosure
-import glui/headless/select as selection
+import glui/legacy/disclosure
+import glui/legacy/select as selection
 import glui/style as s
 
 pub type Emphasis {

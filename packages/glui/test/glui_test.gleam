@@ -8,9 +8,9 @@ import glui/data
 import glui/effect
 import glui/forms
 import glui/gestures
-import glui/headless/disclosure
-import glui/headless/menu
-import glui/headless/select
+import glui/legacy/disclosure
+import glui/legacy/menu
+import glui/legacy/select
 import glui/i18n
 import glui/internal/sub
 import glui/json

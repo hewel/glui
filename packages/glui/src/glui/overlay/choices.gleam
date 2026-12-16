@@ -2,7 +2,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui/components.{type Choice}
-import glui/headless/select
+import glui/legacy/select
 
 /// Filter by case-insensitive label substring, preserving the original order.
 pub fn matching(

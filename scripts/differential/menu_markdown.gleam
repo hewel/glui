@@ -2,7 +2,7 @@ import gleam/option.{Some}
 import gleam/string
 import glui
 import glui/effect
-import glui/headless/menu
+import glui/legacy/menu
 import glui/markdown
 import glui/overlay
 import glui/subscription

@@ -1,7 +1,7 @@
 import glui
 import glui/components as c
-import glui/headless/disclosure
-import glui/headless/select
+import glui/legacy/disclosure
+import glui/legacy/select
 import glui/style as s
 
 pub fn init() {
