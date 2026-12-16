@@ -1,4 +1,6 @@
-use glui_runtime_core::CompositionEvent;
+use glui_runtime_core::{CompositionEvent, MountToken, TextInputState};
+
+type Client = (u64, Option<MountToken>);
 
 // Clamp incomplete surrogate pairs and partial UTF-8 characters to their start.
 fn utf16_to_utf8_byte(s: &str, mut col: usize) -> usize {
@@ -24,6 +26,16 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
+    // A full enable can subsume a disable in the host's pending actions.
+    // Return whether the old DOM session must lose focus before installing the new one.
+    fn bind(&mut self, current: &mut Option<Client>, next: &TextInputState) -> bool {
+        if *current == Some(next.client) && next.enable.is_none() {
+            return false;
+        }
+        *self = Self::Idle;
+        current.replace(next.client).is_some()
+    }
+
     pub fn suppress_key(&self, key: &str, composing: bool, key_code: u32) -> bool {
         *self == Self::Composing || composing || key == "Process" || key_code == 229
     }
@@ -47,8 +59,18 @@ impl Phase {
                     Some(CompositionEvent::Commit(text))
                 }
             }
+            // A delayed end after a focus transfer can still have an untagged input.
+            "compositionend" if !text.is_empty() => {
+                *self = Self::Committed;
+                None
+            }
             _ => None,
         }
+    }
+
+    pub fn suppress_beforeinput(&self, kind: &str) -> bool {
+        *self == Self::Committed
+            || matches!(kind, "insertFromComposition" | "insertCompositionText")
     }
 
     pub fn expire(&mut self) {
@@ -84,14 +106,14 @@ pub(crate) use dom::Proxy;
 #[cfg(target_arch = "wasm32")]
 mod dom {
     use super::*;
-    use glui_runtime_core::{Mode, SurroundingText, TextInputState};
+    use glui_runtime_core::{Mode, SurroundingText};
     use wasm_bindgen::prelude::*;
     use web_sys::{Document, FocusOptions, HtmlCanvasElement, HtmlElement, HtmlTextAreaElement};
 
     pub(crate) struct Proxy {
         pub node: HtmlTextAreaElement,
         pub phase: Phase,
-        pub enabled: bool,
+        client: Option<Client>,
         context: Option<SurroundingText>,
     }
 
@@ -119,13 +141,17 @@ mod dom {
             Ok(Self {
                 node,
                 phase: Phase::Idle,
-                enabled: false,
+                client: None,
                 context: None,
             })
         }
 
+        pub fn enabled(&self) -> bool {
+            self.client.is_some()
+        }
+
         pub fn disable(&mut self) {
-            self.enabled = false;
+            self.client = None;
             self.phase = Phase::Idle;
             self.context = None;
             self.node.set_value("");
@@ -134,12 +160,17 @@ mod dom {
         pub fn sync(
             &mut self,
             canvas: &HtmlCanvasElement,
+            document: &Document,
             scale: f64,
             state: TextInputState,
         ) -> Result<(), JsValue> {
+            if self.phase.bind(&mut self.client, &state) {
+                // Hop through the canvas so internal focus listeners see a related target.
+                transfer(document, &self.node, canvas)?;
+                self.context = None;
+                self.node.set_value("");
+            }
             if let Some(mode) = state.enable {
-                self.disable();
-                self.enabled = true;
                 self.node.set_attribute(
                     "inputmode",
                     if mode == Mode::Number {
@@ -225,18 +256,21 @@ mod dom {
             canvas: &HtmlCanvasElement,
             document: &Document,
         ) -> Result<(), JsValue> {
-            let (from, to): (&HtmlElement, &HtmlElement) = if self.enabled {
-                (canvas, &self.node)
+            if self.enabled() {
+                transfer(document, canvas, &self.node)
             } else {
-                (&self.node, canvas)
-            };
-            if document.active_element().as_ref() == Some(from.as_ref()) {
-                let options = FocusOptions::new();
-                options.set_prevent_scroll(true);
-                to.focus_with_options(&options)?;
+                transfer(document, &self.node, canvas)
             }
-            Ok(())
         }
+    }
+
+    fn transfer(document: &Document, from: &HtmlElement, to: &HtmlElement) -> Result<(), JsValue> {
+        if document.active_element().as_ref() == Some(from.as_ref()) {
+            let options = FocusOptions::new();
+            options.set_prevent_scroll(true);
+            to.focus_with_options(&options)?;
+        }
+        Ok(())
     }
 
     impl Drop for Proxy {
@@ -249,6 +283,33 @@ mod dom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_client_switch_aborts_composition_but_area_updates_do_not() {
+        let mut phase = Phase::Idle;
+        let mut client = Some((1, None));
+        let mut state = TextInputState {
+            client: (1, None),
+            enable: None,
+            area: Some(Default::default()),
+            surrounding: None,
+        };
+        phase.composition("compositionstart", String::new());
+        assert!(!phase.bind(&mut client, &state));
+        assert!(matches!(
+            phase.composition("compositionupdate", "old".into()),
+            Some(CompositionEvent::Preedit(..))
+        ));
+        state.client = (2, None);
+        state.enable = Some(glui_runtime_core::Mode::Text);
+        assert!(phase.bind(&mut client, &state));
+        assert!(phase.composition("compositionend", "old".into()).is_none());
+        assert!(phase.input("insertText", false, "old".into()).is_none());
+        phase.composition("compositionstart", String::new());
+        assert!(
+            matches!(phase.composition("compositionend", "new".into()), Some(CompositionEvent::Commit(s)) if s == "new")
+        );
+    }
 
     #[test]
     fn offsets_are_scalar_boundaries() {
@@ -283,6 +344,7 @@ mod tests {
             assert!(
                 matches!(phase.composition("compositionend", "中文".into()), Some(CompositionEvent::Commit(t)) if t == "中文")
             );
+            assert!(phase.suppress_beforeinput(trailing));
             assert!(
                 phase
                     .input(trailing, false, "different payload".into())

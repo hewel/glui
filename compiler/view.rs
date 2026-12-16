@@ -2156,6 +2156,8 @@ impl<'m, 'a> View<'m, 'a> {
             Some(("glui", "Decorated" | "Handle" | "input" | "Input", _)) => {
                 return Ok(Err(("modifier_unsupported", base)));
             }
+            // Hosted leaves (surface and Surface) need their full runtime descriptor.
+            // The fragment fallback still peels independently optimizable outer layers.
             _ if matches!(base, Expr::Call { .. }) => return Ok(Err(("non_primitive_call", base))),
             _ => return Ok(Err(("expression", base))),
         };

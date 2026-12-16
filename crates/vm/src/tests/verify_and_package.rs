@@ -93,7 +93,7 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
         symbols: Default::default(),
     };
     let bytes = package.encode().unwrap();
-    assert!(bytes.starts_with(b"GLUI\x06"));
+    assert!(bytes.starts_with(b"GLUI\x07"));
     let mut vm = Vm::new(Package::decode(&bytes).unwrap().program).unwrap();
     assert!(vm.program().effects);
     assert_eq!(vm.program().model_schema, "demo:Float");

@@ -92,7 +92,7 @@ fn element(parent: Option<usize>, kind: Kind, binding: Option<usize>) -> Site {
 
 fn mount(p: Package, model: Value, dir: &tempfile::TempDir) -> Result<App> {
     let bytes = p.encode()?;
-    assert!(bytes.starts_with(b"GLUI\x06"));
+    assert!(bytes.starts_with(b"GLUI\x07"));
     let p = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
     let effects = Effects::at(&p.namespace, dir.path())?;
     App::new(p, Some(model), 1, effects, "branch", None)

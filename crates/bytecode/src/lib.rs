@@ -11,7 +11,7 @@ mod view;
 pub use native::Native;
 pub use view::*;
 
-pub const HEADER: &[u8] = b"GLUI\x06";
+pub const HEADER: &[u8] = b"GLUI\x07";
 pub const PACKAGE_BYTES_LIMIT: usize = 64 * 1024 * 1024;
 const PACKAGE_SIZE_ERROR: &str = "GLUI package exceeds the bytecode size limit";
 pub type Reg = u16;
@@ -63,7 +63,7 @@ impl Package {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let payload = bytes
             .strip_prefix(HEADER)
-            .ok_or("expected GLUI v6; rebuild the application")?;
+            .ok_or("expected GLUI v7; rebuild the application")?;
         if payload.len() > PACKAGE_BYTES_LIMIT {
             return Err(PACKAGE_SIZE_ERROR.into());
         }

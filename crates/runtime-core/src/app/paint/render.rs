@@ -233,7 +233,7 @@ impl Painter {
     ) {
         // TextBlock caches its own glyphs. Recording its rectangular content
         // clip as a path would force an isolated layer on CPU replay.
-        let cached = node.kind != Kind::Input
+        let cached = !matches!(node.kind, Kind::Input | Kind::Surface)
             && item.label.is_none()
             && (item.asset.is_some()
                 || !node.attrs.canvas.is_empty()
@@ -289,6 +289,18 @@ impl Painter {
         decorations::paint_box(target, shape, style, transform, scale, pressed);
         let content = content_rect(item, scale);
         if positive(content) {
+            if let Some(descriptor) = node.attrs.surface()
+                && let Some(frame) = descriptor.frame.borrow().as_ref()
+            {
+                target.clip(transform, ClipShape::RoundedRect(shape));
+                target.clip(transform, ClipShape::Rect(content));
+                frame.draw.replay(
+                    target,
+                    transform * Affine::translate(content.origin().to_vec2()),
+                );
+                target.pop_clip();
+                target.pop_clip();
+            }
             if !node.attrs.canvas.is_empty() {
                 target.clip(transform, ClipShape::RoundedRect(shape));
                 target.canvas(&node.attrs.canvas, content, transform, scale);

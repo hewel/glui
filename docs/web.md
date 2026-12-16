@@ -1,13 +1,13 @@
 # Web Showcase & Playground
 
-Glui's portable `glui-runtime-core` and `glui-vm` crates also compile to WebAssembly so the same Gleam applications can run in a browser—both as a precompiled static **Web Showcase** and as an interactive multi-file **Playground** that compiles Gleam to `GLUI v6` bytecode inside a Web Worker.
+Glui's portable `glui-runtime-core` and `glui-vm` crates also compile to WebAssembly so the same Gleam applications can run in a browser—both as a precompiled static **Web Showcase** and as an interactive multi-file **Playground** that compiles Gleam to `GLUI v7` bytecode inside a Web Worker.
 
 ## Architecture
 
 | Component | Path | Role |
 | --- | --- | --- |
 | Web Runtime | [`crates/runtime-web/`](../crates/runtime-web/) | `glui-runtime-web` (`WebApp`, `WebHost`, `WebEffects`, `MemoryStorage`): runs `.glui` packages on an HTML `<canvas>` using `anyrender_vello_cpu` (`ImageData`), DOM pointer/keyboard/IME input, `requestAnimationFrame` scheduling, and browser media preferences (`prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast`, `navigator.language`). |
-| WASM Compiler | [`compiler/wasm/`](../compiler/wasm/) | `glui-compiler-wasm` (`GluiCompiler`): wraps in-memory `DependencySnapshot` + `CompileSession` so Gleam sources and `priv/` assets compile to owned `Uint8Array` `GLUI v6` bytes with UTF-16 `DiagnosticSpan`s. Built with an 8 MiB WASM stack (`-zstack-size=8388608`). |
+| WASM Compiler | [`compiler/wasm/`](../compiler/wasm/) | `glui-compiler-wasm` (`GluiCompiler`): wraps in-memory `DependencySnapshot` + `CompileSession` so Gleam sources and `priv/` assets compile to owned `Uint8Array` `GLUI v7` bytes with UTF-16 `DiagnosticSpan`s. Built with an 8 MiB WASM stack (`-zstack-size=8388608`). |
 | Web Frontend | [`web/`](../web/) | Vite + TypeScript frontend (`web/src/`): hash-routed showcase shell, theme/locale/reduced-motion controls, CodeMirror 6 multi-file editor, lazy Web Worker compiler client (300 ms debounce, 15 s watchdog with retry), and live `replacePackage` hot-reload. |
 | Showcase Packager | [`web/showcase.py`](../web/showcase.py) | Compiles curated examples from [`web/examples.json`](../web/examples.json), bundles sources and `priv/` assets with content hashes, subsets system fonts (`pyftsubset`) with license notices, and emits `web/generated/manifest.json`. |
 

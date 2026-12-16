@@ -1,0 +1,23 @@
+wait echoed
+wait R123/R3E/R1GE
+wait grid:R1
+await_surface_ready grid panel
+await_surface_ready pixels animation
+await_surface_revision pixels animation 3
+see grid:R1
+key grid | Ctrl+Shift+t
+key grid | Ctrl+c
+see grid:R1T
+key grid | f
+focused cancel
+key grid | a
+ime_commit grid | 文
+wheel_at grid | 0,40
+a11y_focused GridCell | Row 1 | value=a文
+click cancel
+see cancelled
+await_idle
+see R123/R3E/R1GE
+reload
+await_surface_ready grid panel
+a11y GridCell | Row 1 | value=a文

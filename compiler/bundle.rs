@@ -60,7 +60,12 @@ pub(super) fn permissions(entry: &Module) -> Result<Vec<String>> {
                 | "file_drop"
                 | "host"
                 | "sidecar"
-        ) {
+        ) && !name.strip_prefix("host:").is_some_and(|namespace| {
+            (1..=64).contains(&namespace.len())
+                && namespace
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) {
             return Err((
                 *location,
                 "Unknown Glui permission. Check the native capabilities list.",

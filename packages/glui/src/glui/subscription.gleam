@@ -1,8 +1,8 @@
 import gleam/list
 import glui/effect
 import glui/internal/sub.{
-  Background, Batch, Close, Every, File, Focus, Frame, Key, Keys, None, Open,
-  Platform, Resize, Scope, Sse, Theme, WindowMessage,
+  Background, Batch, Close, Every, File, Focus, Frame, Host, Key, Keys, None,
+  Open, Platform, Resize, Scope, Sse, Theme, WindowMessage,
 }
 
 pub type EventSource {
@@ -22,8 +22,26 @@ pub type SseEvent {
   SseStopped(effect.Error)
 }
 
+pub type HostEvent {
+  Ready
+  Data(BitArray)
+  Gap(Int)
+  End
+  Failed(effect.Error)
+}
+
 pub type Subscription(msg) =
-  sub.Subscription(msg, EventSource, SseEvent)
+  sub.Subscription(msg, EventSource, SseEvent, HostEvent)
+
+/// Keep one registered stream per key and scope until its source or config changes.
+pub fn host(
+  key: String,
+  source: String,
+  config: BitArray,
+  then: fn(HostEvent) -> msg,
+) -> Subscription(msg) {
+  Host(key, source, config, then)
+}
 
 /// Keep one GET stream per key in this scope. Requires `network`.
 /// Changing the source restarts it. Reconnects resume with Last-Event-ID;
@@ -147,6 +165,8 @@ pub fn map(
     Platform(name, then) -> Platform(name, fn(data) { transform(then(data)) })
     Frame(then) -> Frame(fn(time) { transform(then(time)) })
     Scope(owner, child) -> Scope(owner, map(child, transform))
+    Host(key, source, config, then) ->
+      Host(key, source, config, fn(event) { transform(then(event)) })
     Sse(key, source, then) ->
       Sse(key, source, fn(event) { transform(then(event)) })
     WindowMessage(channel, then) ->

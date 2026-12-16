@@ -47,6 +47,26 @@ impl<State: 'static> Lane<State> {
         initial: impl FnOnce() -> State + Send + 'static,
         action: impl FnOnce(&mut State) -> Option<Outcome<T>> + Send + 'static,
     ) -> Outcome<Receiver<Outcome<T>>> {
+        let (replies, rx) = mpsc::channel();
+        self.enqueue(
+            name,
+            initial,
+            Box::new(move |state| {
+                if let Some(result) = action(state) {
+                    let _ = replies.send(result);
+                    wakeup.wake();
+                }
+            }),
+        )?;
+        Ok(rx)
+    }
+
+    fn enqueue(
+        &mut self,
+        name: &str,
+        initial: impl FnOnce() -> State + Send + 'static,
+        action: Action<State>,
+    ) -> Outcome<()> {
         if self.worker.is_none() {
             let (tx, rx) = mpsc::sync_channel::<Action<State>>(QUEUE_SIZE);
             let worker = thread::Builder::new().name(name.into()).spawn(move || {
@@ -57,19 +77,11 @@ impl<State: 'static> Lane<State> {
             })?;
             self.worker = Some((tx, worker));
         }
-        let (replies, rx) = mpsc::channel();
         let (tx, _) = self.worker.as_ref().expect("worker started");
-        tx.try_send(Box::new(move |state| {
-            if let Some(result) = action(state) {
-                let _ = replies.send(result);
-                wakeup.wake();
-            }
-        }))
-        .map_err(|err| match err {
+        tx.try_send(action).map_err(|err| match err {
             TrySendError::Full(_) => Error::Io("the effect queue is full".into()),
             TrySendError::Disconnected(_) => disconnected(),
-        })?;
-        Ok(rx)
+        })
     }
 }
 
@@ -115,6 +127,16 @@ impl Drop for Pending {
 // it alive across windows/reloads. These bounded lanes can't stall VM replacement.
 static CLIPBOARD: Mutex<Lane<Option<arboard::Clipboard>>> = Mutex::new(Lane { worker: None });
 static CPU: Mutex<Lane<()>> = Mutex::new(Lane { worker: None });
+
+pub(super) fn short_cpu(run: Box<dyn FnOnce() + Send>) -> Outcome<()> {
+    CPU.lock()
+        .map_err(|_| disconnected())?
+        .enqueue("glui-cpu", || (), Box::new(move |_| run()))
+        .map_err(|error| match error {
+            Error::Io(_) => Error::Platform("host busy: CPU queue full".into()),
+            other => other,
+        })
+}
 
 struct Disk {
     storage: Arc<Storage>,
@@ -198,6 +220,25 @@ impl EffectBackend for Workers {
         Ok(Box::new(rx))
     }
 
+    fn host_endpoint(
+        &self,
+        module: &str,
+        operation: &str,
+        kind: super::PayloadKind,
+    ) -> Outcome<super::EndpointSpec> {
+        self.hosts.spec(module, operation, kind)
+    }
+
+    fn host_stream(
+        &self,
+        source: &str,
+        config: &[u8],
+        scope: Option<&Arc<Cancellation>>,
+    ) -> Outcome<super::HostStream> {
+        self.hosts
+            .stream(source, config, scope, self.wakeup.clone())
+    }
+
     fn post(&mut self, task: HostRequest, scope: Option<&Arc<Cancellation>>) -> Outcome<RequestId> {
         let disk = match task {
             HostRequest::ReadClipboard | HostRequest::WriteClipboard(_) => {
@@ -224,19 +265,8 @@ impl EffectBackend for Workers {
                 )?;
                 return Ok(Box::new(Pending::interactive(rx, cancellation)));
             }
-            HostRequest::Host(module, operation, payload) => {
-                let handler = self.hosts.lookup(&module, &operation)?;
-                let cancellation = Cancellation::new(scope);
-                let scope = cancellation.clone();
-                let rx = CPU.lock().map_err(|_| disconnected())?.post(
-                    "glui-cpu",
-                    self.wakeup.clone(),
-                    || (),
-                    move |_| {
-                        (!scope.cancelled()).then(|| super::host::invoke(handler, &payload, &scope))
-                    },
-                )?;
-                return Ok(Box::new(Pending::interactive(rx, cancellation)));
+            HostRequest::Host(..) | HostRequest::HostBytes(..) => {
+                return self.hosts.post(task, scope, self.wakeup.clone());
             }
             HostRequest::Compute(module) => {
                 let cancellation = Cancellation::new(scope);
@@ -471,15 +501,21 @@ impl NativeExt for NativeEffects {
     }
 }
 impl glui_runtime_core::app::AppBackend for Workers {
+    fn surface_catalog(&self) -> crate::SurfaceCatalog {
+        self.hosts.surfaces()
+    }
     fn replacement(&self, namespace: &str) -> Result<Self> {
-        if self.storage.namespace == namespace {
-            return Ok(self.fork());
-        }
         ensure!(component(namespace), "invalid application data namespace");
-        let mut next = Self::new(Storage::new(namespace));
-        next.hosts = self.hosts.clone();
-        next.wakeup = self.wakeup.clone();
-        Ok(next)
+        // Share service registrations, never the outgoing registry of live visuals.
+        Ok(if self.storage.namespace == namespace {
+            self.fork()
+        } else {
+            Self {
+                hosts: self.hosts.clone(),
+                wakeup: self.wakeup.clone(),
+                ..Self::new(Storage::new(namespace))
+            }
+        })
     }
     fn files(&self) -> Option<Arc<dyn crate::resources::FileReader>> {
         Some(self.storage.clone())

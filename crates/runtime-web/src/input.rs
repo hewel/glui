@@ -44,9 +44,6 @@ impl Keyboard<'_> {
             Key::Character(_) if self.code.starts_with("Digit") => Key::Character(&self.code[5..]),
             _ => key,
         };
-        if shortcut && matches!(plain, Key::Character("c" | "C" | "x" | "X" | "v" | "V")) {
-            return Ok(false);
-        }
         let mut hash = DefaultHasher::new();
         if self.code.is_empty() {
             self.key
@@ -55,15 +52,22 @@ impl Keyboard<'_> {
         }
         .hash(&mut hash);
         host.handle(InputEvent::ModifiersChanged(m))?;
-        let outcome = host.handle(InputEvent::KeyboardInput(KeyEvent {
-            physical_key: KeyCode(hash.finish()),
-            logical_key: key,
-            key_without_modifiers: plain,
-            // Only DOM input owns printable text. Core still sees key bindings.
-            text: None,
-            state: self.state,
-            repeat: self.repeat,
-        }))?;
+        let outcome = host.handle(InputEvent::PlatformKey {
+            code: self.code,
+            text: (self.state == ElementState::Pressed
+                && self.key.chars().count() == 1
+                && !shortcut)
+                .then_some(self.key),
+            event: KeyEvent {
+                physical_key: KeyCode(hash.finish()),
+                logical_key: key,
+                key_without_modifiers: plain,
+                // Only DOM input owns printable text. Core still sees key bindings.
+                text: None,
+                state: self.state,
+                repeat: self.repeat,
+            },
+        })?;
         // Core subscriptions (unlike node handlers) don't mark an event consumed.
         Ok(outcome.prevent_default || (shortcut && matches!(plain, Key::Character("k" | "K"))))
     }
@@ -125,15 +129,23 @@ pub(crate) fn wheel(
     x: f64,
     y: f64,
 ) -> Result<EventOutcome> {
-    if modifiers.control {
-        return Ok(EventOutcome::default());
-    }
     host.handle(InputEvent::ModifiersChanged(modifiers))?;
-    // Wheel has no position in core. Refresh the hit without dispatching a drag move.
-    host.handle(InputEvent::PointerEntered { position })?;
-    host.handle(InputEvent::Wheel {
-        delta: wheel_delta(host.viewport(), mode, x, y, modifiers.shift),
-        phase: WheelPhase::Moved,
+    use glui_runtime_core::{SurfaceWheel, WheelUnit};
+    let view = host.viewport();
+    let (unit, scale) = match mode {
+        1 => (WheelUnit::Line, 1.),
+        2 => (WheelUnit::Page, 1.),
+        _ => (WheelUnit::Pixel, view.scale),
+    };
+    host.handle(InputEvent::PlatformWheel {
+        delta: wheel_delta(view, mode, x, y, modifiers.shift),
+        raw: SurfaceWheel {
+            position,
+            delta: Point::new(-x * scale, -y * scale),
+            unit,
+            phase: WheelPhase::Moved,
+            modifiers,
+        },
     })
 }
 
@@ -326,6 +338,37 @@ mod tests {
         k.modifiers.control = !mac;
         k.modifiers.meta = mac;
         k
+    }
+
+    #[test]
+    fn grid_can_own_clipboard_chords_and_page_wheel() -> Result<()> {
+        use glui_runtime_core::{
+            WheelUnit,
+            app::input::surface_fixture::{Probe, surface_package},
+        };
+        let probe = Probe::default();
+        probe.0.lock().unwrap().interactive = true;
+        let mut host = WebHost::configured(
+            &surface_package().encode()?,
+            viewport(100., 100., 2.)?,
+            false,
+            Default::default(),
+            probe.catalog(),
+        )?;
+        host.paint(Instant::now())?;
+        key("Tab", "Tab").send(&mut host)?;
+        for c in ["c", "x", "v"] {
+            assert!(primary(c, &format!("Key{c}"), false).send(&mut host)?);
+        }
+        let geometry = *probe.0.lock().unwrap().geometry.last().unwrap();
+        let at = geometry.local_to_window * Point::new(12., 12.);
+        assert!(wheel(&mut host, at, Modifiers::default(), 2, 0., 1.)?.prevent_default);
+        let s = probe.0.lock().unwrap();
+        assert_eq!(s.keys.len(), 3);
+        assert_eq!(s.wheels[0].unit, WheelUnit::Page);
+        assert_eq!(s.wheels[0].position, Point::new(12., 12.));
+        assert_eq!(s.wheels[0].delta.y, -1.);
+        Ok(())
     }
 
     #[test]

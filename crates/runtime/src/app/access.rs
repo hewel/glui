@@ -27,6 +27,8 @@ use super::{
 };
 
 mod platform;
+mod surfaces;
+use surfaces::Synthetic;
 pub(super) mod preferences;
 mod text;
 pub(super) use preferences::is_rtl;
@@ -142,6 +144,7 @@ impl Published {
 }
 
 pub(super) struct PendingAction {
+    virtual_target: Option<(crate::MountToken, u64)>,
     request: ActionRequest,
     selection: Option<(usize, usize, String)>,
 }
@@ -167,6 +170,12 @@ impl Bridge {
         };
         bridge.focused(window.has_focus());
         bridge
+    }
+
+    pub(super) fn remount(&mut self) {
+        self.runs.reset();
+        self.published = Published::default();
+        for _ in self.requests.try_iter() {}
     }
 
     pub(super) fn position(&mut self, window: &dyn Window) {
@@ -206,7 +215,7 @@ impl Bridge {
         self.native.update(|| {
             let initial = self.state.swap(ACTIVE, Ordering::Relaxed) == INITIAL;
             self.runs.prune(&app.scene);
-            let snapshot = build(
+            let mut snapshot = build(
                 &app.scene,
                 &app.painter,
                 &app.title,
@@ -220,6 +229,7 @@ impl Bridge {
                 unit,
                 &mut self.runs,
             );
+            self.runs.synthetic.attach(app, &mut snapshot, unit);
             self.published.diff(snapshot, initial, Instant::now())
         });
     }
@@ -240,7 +250,12 @@ impl Bridge {
             } else {
                 None
             };
-            Some(PendingAction { request, selection })
+            let virtual_target = self.runs.synthetic.target(request.target_node);
+            Some(PendingAction {
+                request,
+                selection,
+                virtual_target,
+            })
         })
     }
 }
@@ -254,15 +269,17 @@ fn tree_info() -> TreeInfo {
 
 /// Full logical-pixel tree for a prepared headless frame, without a native bridge.
 pub(super) fn snapshot(app: &App) -> TreeUpdate {
-    let snapshot = build(
+    let mut runs = text::Runs::default();
+    let mut snapshot = build(
         &app.scene,
         &app.painter,
         &app.title,
         app.focused,
         Rect::new(0., 0., app.size.0.into(), app.size.1.into()),
         1.,
-        &mut text::Runs::default(),
+        &mut runs,
     );
+    runs.synthetic.attach(app, &mut snapshot, 1.);
     TreeUpdate {
         nodes: snapshot.nodes,
         tree: Some(tree_info()),
@@ -863,10 +880,30 @@ pub(super) fn apply(
     app: &mut App,
     input: &mut Input,
     window: &dyn Window,
-    PendingAction { request, selection }: PendingAction,
+    PendingAction {
+        request,
+        selection,
+        virtual_target,
+    }: PendingAction,
 ) -> Result<bool> {
-    let id = request.target_node.0;
     if request.target_tree != TreeId::ROOT {
+        return Ok(false);
+    }
+    if let Some((token, local)) = virtual_target {
+        if !input.active || !window.has_focus() {
+            return Ok(false);
+        }
+        return surfaces::perform(
+            app,
+            input,
+            &super::window::adapter::Desktop(window),
+            (token, local),
+            request.action,
+            request.data,
+        );
+    }
+    let id = request.target_node.0;
+    if id > u64::MAX / 2 {
         return Ok(false);
     }
     let Some(view) = action_target(app, id, request.action) else {

@@ -507,6 +507,11 @@ impl Batches {
                 self.push(state, inst, None, self.copies.len());
             }
         }
+        debug_assert_eq!(
+            commands.len(),
+            0,
+            "each tile must consume the full resource projection"
+        );
         debug_assert!(self.stack.is_empty());
     }
 

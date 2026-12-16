@@ -116,6 +116,7 @@ pub enum Kind {
     Button,
     Text,
     Input,
+    Surface,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

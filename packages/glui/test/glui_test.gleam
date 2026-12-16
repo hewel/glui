@@ -485,6 +485,7 @@ fn copy(node: glui.Node(msg)) -> List(#(String, String)) {
     | glui.Handle(child, _, _, _) -> copy(child)
     glui.Column(children) | glui.Row(children) -> list.flat_map(children, copy)
     glui.Keyed(items) -> list.flat_map(items, fn(item) { copy(item.1()) })
+    glui.Surface(_, _, _) -> []
   }
 }
 

@@ -119,7 +119,7 @@ impl<'a> Contract<'a> {
             if work.modules.contains_key("glui/subscription") {
                 verify_abi(work, "glui/subscription", function.location)?;
                 if !effects {
-                    // EventSource and SseEvent also cross the effect ABI.
+                    // Both stream families also cross the effect ABI.
                     verify_abi(work, "glui/effect", function.location)?;
                 }
             }
@@ -197,10 +197,10 @@ fn subscription_parameter(ty: &Type) -> Option<&Arc<Type>> {
         return None;
     };
     let schema = &abi::Subscription::SCHEMA;
-    let [message, source, event] = arguments.as_slice() else {
+    let [message, source, event, host_event] = arguments.as_slice() else {
         return None;
     };
-    // Locale-only subscriptions leave the two unused SSE parameters generic.
+    // Locale-only subscriptions leave unused stream parameters generic.
     let accepts = |actual: &Arc<Type>, expected: &abi::Schema| {
         matches!(actual.as_ref(), Type::Var { .. })
             || matches_type(
@@ -212,7 +212,8 @@ fn subscription_parameter(ty: &Type) -> Option<&Arc<Type>> {
     (module == schema.module
         && name == schema.name
         && accepts(source, &abi::EventSource::SCHEMA)
-        && accepts(event, &abi::SseEvent::SCHEMA))
+        && accepts(event, &abi::SseEvent::SCHEMA)
+        && accepts(host_event, &abi::HostEvent::SCHEMA))
     .then_some(message)
 }
 
@@ -536,6 +537,34 @@ mod tests {
                 .replace("body: String", "body: Int"),
             schema
         ));
+    }
+
+    #[test]
+    fn rejects_host_contract_drift() {
+        let effect = "pub type Effect(msg) { ScrollIntoView(String) HostBytes(String, String, BitArray, fn(Result(BitArray, Error)) -> msg) }\npub type Error { Denied }";
+        let matches = |src: &str| {
+            let ast = compile_module("glui/effect", src, None, vec![]).unwrap();
+            let schema = &abi::Effect::SCHEMA;
+            let tail = abi::Schema {
+                constructors: &schema.constructors[schema.constructors.len() - 2..],
+                ..abi::Effect::SCHEMA
+            };
+            matches_schema(&ast.definitions.custom_types[0], &tail)
+        };
+        assert!(matches(effect));
+        assert!(!matches(&effect.replacen("BitArray", "String", 1)));
+        assert!(!matches(
+            &effect.replace("Result(BitArray", "Result(String")
+        ));
+        assert!(!matches(
+            &effect
+                .replace("ScrollIntoView(String) ", "")
+                .replace("msg) }", "msg) ScrollIntoView(String) }")
+        ));
+
+        let src = "pub type Subscription(m, s, e, h) { Host(String, String, BitArray, fn(h) -> m) }\npub fn invalid(x: Subscription(Int, a, b, String)) { x }";
+        let ast = compile_module("glui/internal/sub", src, None, vec![]).unwrap();
+        assert!(subscription_parameter(&ast.definitions.functions[0].return_type).is_none());
     }
 
     #[test]

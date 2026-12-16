@@ -1,0 +1,295 @@
+use super::*;
+use crate::{
+    CompositionEvent as Ime, WheelDelta,
+    app::input::surface_fixture::{Probe, surface_package},
+    surface::*,
+};
+use glui_vm::Value;
+
+fn start(mut p: Package) -> Result<(Session, Probe)> {
+    let probe = Probe::default();
+    probe.0.lock().unwrap().interactive = true;
+    p.template.styles[1]
+        .property(Default::default(), "translate", [10, 0, 0, 0])
+        .unwrap();
+    let mut s = Session::stage_with_surfaces(p, VIEW, probe.catalog())?;
+    s.activate()?;
+    s.prepare_frame()?;
+    s.drain_actions();
+    s.handle(press(Key::Named("Tab")))?;
+    Ok((s, probe))
+}
+fn key(state: ElementState, repeat: bool) -> InputEvent<'static> {
+    InputEvent::KeyboardInput(KeyEvent {
+        physical_key: KeyCode(7),
+        logical_key: Key::Character("c"),
+        key_without_modifiers: Key::Character("c"),
+        text: Some("c"),
+        repeat,
+        state,
+    })
+}
+#[test]
+fn owner_gets_repeats_and_release_but_replacement_does_not() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    s.handle(InputEvent::ModifiersChanged(Modifiers {
+        control: true,
+        ..Default::default()
+    }))?;
+    for event in [
+        key(ElementState::Pressed, false),
+        key(ElementState::Pressed, true),
+        key(ElementState::Released, false),
+        key(ElementState::Pressed, false),
+    ] {
+        assert!(s.handle(event)?.consumed);
+    }
+    s.app.update(Value::string("replacement"))?;
+    s.prepare_frame()?;
+    s.handle(press(Key::Named("Tab")))?;
+    assert!(s.handle(key(ElementState::Pressed, true))?.consumed);
+    assert!(s.handle(key(ElementState::Released, false))?.consumed);
+    assert_eq!(
+        probe.0.lock().unwrap().keys,
+        [
+            ("c".into(), true, false),
+            ("c".into(), true, true),
+            ("c".into(), false, false),
+            ("c".into(), true, false)
+        ]
+    );
+    Ok(())
+}
+#[test]
+fn repeats_stop_when_focus_moves_to_a_sibling() -> Result<()> {
+    let mut p = surface_package();
+    let mut sibling = p.template.subs[0].sites[0].clone();
+    sibling.parent = Some(0);
+    p.template.subs[0].sites.push(sibling);
+    let (mut s, probe) = start(p)?;
+    s.handle(key(ElementState::Pressed, false))?;
+    let sibling = &mut s.app.scene.nodes[2];
+    sibling.attrs.extra_mut().tab_index = 0;
+    let id = sibling.id;
+    assert!(s.input.access_focus(&mut s.app, id, &s.host)?);
+    assert_eq!(s.app.focused, Some(id));
+    assert_eq!(
+        s.handle(key(ElementState::Pressed, true))?,
+        EventOutcome::new(false, true)
+    );
+    assert!(s.handle(key(ElementState::Released, false))?.consumed);
+    assert_eq!(
+        probe.0.lock().unwrap().keys,
+        [("c".into(), true, false), ("c".into(), false, false)]
+    );
+    Ok(())
+}
+
+fn with_event_handler(mut p: Package, stop: bool) -> Package {
+    p.program.functions.extend([
+        Function {
+            name: "capture".into(),
+            arity: 1,
+            registers: 3,
+            locations: vec![],
+            code: vec![
+                Op::Bool(1, stop),
+                Op::MakeVariant(2, 0, vec![0, 1]),
+                Op::Return(2),
+            ],
+        },
+        Function {
+            name: "callback".into(),
+            arity: 0,
+            registers: 1,
+            locations: vec![],
+            code: vec![Op::Closure(0, 5, vec![]), Op::Return(0)],
+        },
+    ]);
+    p
+}
+
+#[test]
+fn capture_replacing_the_target_never_delivers_to_either_generation() -> Result<()> {
+    for stop in [false, true] {
+        let (mut s, probe) = start(with_event_handler(surface_package(), stop))?;
+        s.app.scene.nodes[0]
+            .attrs
+            .handlers
+            .push(crate::app::events::Handler {
+                name: "key_down:Ctrl+Shift+t".into(),
+                capture: true,
+                callback: s.app.vm.call(6, &[])?,
+            });
+        s.input.press(&mut s.app, "Ctrl+Shift+t")?;
+        assert_eq!(s.app.model.text()?, "Ctrl+Shift+t");
+        assert!(probe.0.lock().unwrap().keys.is_empty());
+    }
+    Ok(())
+}
+#[test]
+fn captured_pointer_uses_content_pixels_until_cancel() -> Result<()> {
+    for reason in ["blur", "unmount", "modal", "occluded", "blocked", "hidden"] {
+        let mut package = with_event_handler(surface_package(), false);
+        let mut sibling = package.template.subs[0].sites[0].clone();
+        sibling.parent = Some(0);
+        package.template.subs[0].sites.push(sibling);
+        let (mut s, probe) = start(package)?;
+        let g = probe.0.lock().unwrap().geometry[0];
+        let position = g.local_to_window * Point::new(8., 7.);
+        s.handle(InputEvent::PointerEntered { position })?;
+        s.handle(InputEvent::Wheel {
+            delta: WheelDelta::LineDelta(1., -2.),
+            phase: WheelPhase::Moved,
+        })?;
+        s.handle(InputEvent::PointerButton {
+            position,
+            kind: PointerKind::Mouse,
+            button: MouseButton::Right,
+            state: ElementState::Pressed,
+        })?;
+        let outside = g.local_to_window * Point::new(170., 7.);
+        s.handle(InputEvent::PointerMoved {
+            position: outside,
+            kind: PointerKind::Mouse,
+        })?;
+        match reason {
+            "blur" => {
+                s.handle(InputEvent::Focused(false))?;
+            }
+            "modal" => {
+                let attrs = &mut s.app.scene.nodes[2].attrs;
+                attrs.id = "dialog".into();
+                attrs.extra_mut().layer = Some(crate::app::events::LayerKind::Modal);
+                attrs.handlers.push(crate::app::events::Handler {
+                    name: "layer_escape".into(),
+                    capture: false,
+                    callback: s.app.vm.call(6, &[])?,
+                });
+                s.app.scene.reindex();
+                s.input.settle(&mut s.app, &s.host)?;
+                s.handle(press(Key::Named("Escape")))?;
+                assert_eq!(s.app.model.text()?, "");
+            }
+            "occluded" => s.set_occluded(true),
+            "blocked" => {
+                s.app.scene.nodes[1].attrs.extra_mut().inert = true;
+                s.app.scene.reindex();
+                s.input.settle(&mut s.app, &s.host)?;
+            }
+            "hidden" => {
+                s.set_viewport(Viewport {
+                    size: (1, 1),
+                    ..VIEW
+                })?;
+                s.prepare_frame()?;
+            }
+            _ => s.app.update(Value::string("gone"))?,
+        }
+        let log = probe.0.lock().unwrap();
+        assert_eq!(log.wheels[0].unit, WheelUnit::Line);
+        assert_eq!(log.wheels[0].delta, Point::new(1., -2.));
+        let down = log
+            .pointers
+            .iter()
+            .find(|p| p.action == PointerAction::Down)
+            .unwrap();
+        assert!(down.button == Some(MouseButton::Right) && down.buttons == 2);
+        assert_eq!(down.position, Point::new(8., 7.));
+        assert!(
+            log.pointers
+                .iter()
+                .any(|p| p.action == PointerAction::Move && p.position == Point::new(170., 7.))
+        );
+        assert_eq!(
+            log.pointers.last().unwrap().action,
+            PointerAction::Cancel,
+            "{reason}"
+        );
+        if reason == "hidden" {
+            // Layout can reveal the focused surface again, but cannot restore its grab.
+            assert!(log.focus.starts_with(&[true, false]));
+        } else {
+            assert_eq!(log.focus, [true, false], "{reason}");
+        }
+        drop(log);
+        assert!(
+            !s.handle(InputEvent::PointerMoved {
+                position,
+                kind: PointerKind::Mouse,
+            })?
+            .consumed,
+            "{reason}"
+        );
+        if reason == "unmount" {
+            let moved = *probe.0.lock().unwrap().pointers.last().unwrap();
+            assert_eq!(moved.action, PointerAction::Move);
+            assert_eq!(moved.buttons, 0);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn text_sync_is_generation_scoped_and_private() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    let g = probe.0.lock().unwrap().geometry[0];
+    let first = s
+        .drain_actions()
+        .into_iter()
+        .find_map(|a| {
+            if let HostAction::SyncTextInput(t) = a {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        first.area,
+        Some(
+            g.local_to_window
+                .transform_rect_bbox(Rect::new(3., 4., 4., 15.))
+        )
+    );
+    let context = first.surrounding.unwrap();
+    assert_eq!(
+        (context.text.as_str(), context.anchor, context.caret),
+        ("a文b", 1, 4)
+    );
+    for edit in [Ime::Enabled, Ime::Preedit("文".into(), Some((1, 2)))] {
+        s.handle(InputEvent::Composition(edit))?;
+    }
+    s.handle(key(ElementState::Pressed, false))?;
+    s.handle(InputEvent::Composition(Ime::Commit("文".into())))?;
+    s.handle(key(ElementState::Released, false))?;
+    assert!(probe.0.lock().unwrap().keys.is_empty());
+    assert_eq!(probe.0.lock().unwrap().commits, ["文"]);
+    s.app.update(Value::string("next"))?;
+    s.prepare_frame()?;
+    let id = s.app.scene.nodes[1].id;
+    s.input.access_focus(&mut s.app, id, &s.host)?;
+    assert!(s.drain_actions().iter().any(|a|matches!(a,HostAction::SyncTextInput(t) if t.client!=first.client && t.surrounding.is_some())));
+    s.handle(InputEvent::Composition(Ime::Enabled))?;
+    s.handle(InputEvent::Composition(Ime::Preedit("draft".into(), None)))?;
+    s.app.scene.nodes[0].attrs.extra_mut().a11y_private = true;
+    s.input.settle(&mut s.app, &s.host)?;
+    assert!(s.drain_actions().iter().any(|a|matches!(a,HostAction::SyncTextInput(t) if t.enable==Some(Mode::Password) && t.surrounding.is_none())));
+    assert_eq!(probe.0.lock().unwrap().cancellations, 1);
+    s.input.access_blur(&mut s.app, id, &s.host)?;
+    assert_eq!(probe.0.lock().unwrap().cancellations, 1);
+    Ok(())
+}
+
+#[test]
+fn editor_mode_change_clears_preedit_without_blurring() -> Result<()> {
+    let mut s = Session::new(editor(false), VIEW)?;
+    s.handle(press(Key::Named("Tab")))?;
+    s.handle(InputEvent::Composition(Ime::Enabled))?;
+    s.handle(InputEvent::Composition(Ime::Preedit("draft".into(), None)))?;
+    assert!(s.app.painter.is_composing());
+    s.app.scene.nodes[1].attrs.extra_mut().mode = "password".into();
+    s.input.settle(&mut s.app, &s.host)?;
+    assert!(!s.app.painter.is_composing());
+    assert_eq!(s.app.focused, Some(s.app.scene.nodes[1].id));
+    Ok(())
+}

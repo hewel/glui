@@ -34,6 +34,8 @@ pub enum HostAction {
 // An enable includes the initial area and all non-sensitive context. Updates
 // contain only changed fields, so moving the caret rectangle needn't copy text.
 pub struct TextInputState {
+    /// Host deltas are valid only for this node and visual generation.
+    pub client: (u64, Option<crate::MountToken>),
     pub enable: Option<Mode>,
     pub area: Option<Rect>,
     pub surrounding: Option<SurroundingText>,
@@ -155,6 +157,16 @@ pub enum InputEvent<'a> {
     Focused(bool),
     ModifiersChanged(Modifiers),
     KeyboardInput(KeyEvent<'a>),
+    /// Raw spelling/text can differ from what the default editor should insert.
+    PlatformKey {
+        event: KeyEvent<'a>,
+        code: &'a str,
+        text: Option<&'a str>,
+    },
+    PlatformWheel {
+        raw: crate::SurfaceWheel,
+        delta: WheelDelta,
+    },
     Composition(CompositionEvent),
     Edit(EditCommand),
     PointerEntered {

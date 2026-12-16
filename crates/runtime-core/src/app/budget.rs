@@ -103,6 +103,7 @@ impl Budget {
 
 pub fn retained_bytes(node: &Node) -> usize {
     node.text.capacity()
+        + node.attrs.surface().map_or(0, |s| s.bytes())
         + node.placeholder.capacity()
         + node.style.text_bytes()
         + attribute_bytes(&node.attrs)

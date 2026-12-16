@@ -64,17 +64,31 @@ impl WebHost {
         mac: bool,
         preferences: SystemPreferences,
     ) -> Result<Self> {
-        let effects = WebEffects::default();
+        Self::configured(bytes, viewport, mac, preferences, Default::default())
+    }
+
+    pub fn configured(
+        bytes: &[u8],
+        viewport: Viewport,
+        mac: bool,
+        preferences: SystemPreferences,
+        catalog: glui_runtime_core::SurfaceCatalog,
+    ) -> Result<Self> {
+        let mut effects = WebEffects::default();
+        effects.catalog = catalog;
+        let mut session = Session::stage_configured(
+            Package::decode(bytes).map_err(Error::msg)?,
+            viewport,
+            true,
+            preferences,
+            mac,
+            effects.clone(),
+            Some(Arc::new(effects.clone())),
+            effects.catalog.clone(),
+        )?;
+        session.activate()?;
         Ok(Self {
-            session: Session::stage_with_backend(
-                Package::decode(bytes).map_err(Error::msg)?,
-                viewport,
-                true,
-                preferences,
-                mac,
-                effects.clone(),
-                Some(Arc::new(effects.clone())),
-            )?,
+            session,
             effects,
             cursor: Cursor::Default,
             text_input: None,
@@ -110,7 +124,7 @@ impl WebHost {
         let effects = self
             .effects
             .replacement(preserve_storage && package.namespace == self.session.namespace());
-        let mut candidate = Session::stage_with_backend(
+        let mut candidate = Session::stage_configured(
             package,
             self.session.viewport(),
             self.active,
@@ -118,14 +132,14 @@ impl WebHost {
             self.mac,
             effects.clone(),
             Some(Arc::new(effects.clone())),
+            effects.catalog.clone(),
         )?;
         self.fonts.apply(&mut candidate);
-        self.session.cancel_pointer()?;
-        self.session = candidate;
+        self.session.replace(candidate, preserve_storage)?;
+        self.epoch += 1;
         self.effects = effects;
         self.text_input = Some(HostAction::DisableTextInput);
         self.cursor = Cursor::Default;
-        self.epoch += 1;
         self.paused = Duration::ZERO;
         self.hidden_since = self.hidden_since.map(|_| Instant::now());
         Ok(())
@@ -146,6 +160,8 @@ impl WebHost {
         let old = self.session.viewport();
         if next.size != old.size || next.scale != old.scale {
             self.session.set_viewport(next)?;
+            self.session
+                .set_occluded(next.size == (0, 0) || self.hidden_since.is_some());
             self.drain_actions();
         }
         Ok(())
@@ -156,6 +172,7 @@ impl WebHost {
     }
 
     pub fn set_visibility(&mut self, visible: bool, now: Instant) {
+        self.session.set_occluded(!visible || self.size() == (0, 0));
         match (visible, self.hidden_since) {
             (false, None) => self.hidden_since = Some(now),
             (true, Some(start)) => {
@@ -248,6 +265,7 @@ fn drain_actions(session: &mut Session, cursor: &mut Cursor, text: &mut Option<H
             HostAction::SyncTextInput(mut next) => {
                 if next.enable.is_none()
                     && let Some(HostAction::SyncTextInput(previous)) = text.take()
+                    && previous.client == next.client
                 {
                     next.enable = previous.enable;
                     next.area = next.area.or(previous.area);
@@ -269,6 +287,63 @@ mod tests {
         AttrSource, Content, Function, Kind, Modifier, Op, Site, Style, abi::Subscription,
     };
     use glui_runtime_core::app::input::editor_package;
+
+    #[test]
+    fn hosted_canvas_repaints_and_replacement_discards_old_wakes() -> Result<()> {
+        use glui_runtime_core::app::input::surface_fixture::{Probe, surface_package};
+        let probe = Probe::default();
+        let bytes = surface_package().encode()?;
+        let mut host = WebHost::configured(
+            &bytes,
+            viewport(96., 96., 1.)?,
+            false,
+            Default::default(),
+            probe.catalog(),
+        )?;
+        let first = host.paint(Instant::now())?.unwrap().to_vec();
+        let port = probe.0.lock().unwrap().ports[0].clone();
+        port.invalidate();
+        assert_ne!(host.paint(Instant::now())?.unwrap(), first);
+        host.set_visibility(false, Instant::now());
+        port.invalidate();
+        assert!(host.paint(Instant::now())?.is_none());
+        host.set_visibility(true, Instant::now());
+        assert!(host.paint(Instant::now())?.is_some());
+        host.replace_package(&bytes)?;
+        host.paint(Instant::now())?;
+        port.invalidate();
+        assert!(host.paint(Instant::now())?.is_none());
+        assert_eq!(probe.0.lock().unwrap().unmounts, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_trusted_compatible_candidates_attach_sessions() -> Result<()> {
+        use glui_runtime_core::app::input::surface_fixture::{Probe, surface_package};
+        let probe = Probe::default();
+        probe.0.lock().unwrap().version = Some(1);
+        let mut p = surface_package();
+        p.program.model_schema = "same".into();
+        let bytes = p.encode()?;
+        let mut host = WebHost::configured(
+            &bytes,
+            viewport(100., 100., 1.)?,
+            false,
+            Default::default(),
+            probe.catalog(),
+        )?;
+        host.paint(Instant::now())?;
+        probe.0.lock().unwrap().commits.push("kept".into());
+        assert!(host.replace_package_with_storage(b"bad", true).is_err());
+        assert_eq!(host.epoch, 0);
+        host.replace_package_with_storage(&bytes, true)?;
+        host.replace_package(&bytes)?;
+        assert_eq!(
+            probe.0.lock().unwrap().restored,
+            [None, Some("kept".into()), None]
+        );
+        Ok(())
+    }
 
     // Run one startup effect. The callback compares text replies in the VM
     // (inspect redacts strings), and distinguishes denials from missing files.
@@ -326,6 +401,77 @@ mod tests {
     fn delivered(host: &mut WebHost, expected: &str) -> Result<()> {
         host.pump(Instant::now())?;
         assert_eq!(host.session.inspect()["model"], expected);
+        Ok(())
+    }
+
+    #[test]
+    fn host_services_check_grants_before_availability_and_discard_old_callbacks() -> Result<()> {
+        for stream in [false, true] {
+            for bytes in [false, true] {
+                let mut p = effect_package(Effect::Read, "demo", None, None);
+                let f = &mut p.program.functions;
+                let data = if bytes || stream {
+                    Op::BitArray(2, vec![])
+                } else {
+                    Op::Text(2, "text".into())
+                };
+                let mut code = vec![Op::Text(0, "demo".into()), Op::Closure(1, 3, vec![]), data];
+                if stream {
+                    p.program.subscriptions = Some(2);
+                    code.extend([
+                        Op::MakeVariant(3, Subscription::Host as u16, vec![0, 0, 2, 1]),
+                        Op::Return(3),
+                    ]);
+                    f[2].code = code;
+                    f[0].code = vec![
+                        Op::Int(0, 0),
+                        Op::MakeVariant(1, 0, vec![]),
+                        Op::MakeVariant(2, 0, vec![0, 1]),
+                        Op::Return(2),
+                    ];
+                } else {
+                    let tag = if bytes {
+                        Effect::HostBytes
+                    } else {
+                        Effect::Host
+                    };
+                    code.extend([
+                        Op::MakeVariant(2, tag as u16, vec![0, 0, 2, 1]),
+                        Op::MakeVariant(3, 0, vec![0, 2]),
+                        Op::Return(3),
+                    ]);
+                    f[0].code = code;
+                }
+                f[3].code = vec![
+                    Op::Field(1, 0, 0),
+                    Op::SwitchTag(
+                        1,
+                        vec![
+                            (ErrorTag::PermissionDenied as u16, 2),
+                            (ErrorTag::Platform as u16, 4),
+                        ],
+                        Some(6),
+                    ),
+                    Op::Int(0, -1),
+                    Op::Return(0),
+                    Op::Int(0, -3),
+                    Op::Return(0),
+                    Op::Int(0, 99),
+                    Op::Return(0),
+                ];
+                let denied = p.encode()?;
+                let mut host = WebHost::new(&denied, 80., 40., 1.)?;
+                delivered(&mut host, "-1")?;
+                p.permissions.push("host".into());
+                host.replace_package(&p.encode()?)?;
+                delivered(&mut host, "-3")?;
+                host.replace_package(&denied)?;
+                host.replace_package(&editor_package().encode()?)?;
+                let initial = host.session.inspect()["model"].clone();
+                host.pump(Instant::now())?;
+                assert_eq!(host.session.inspect()["model"], initial);
+            }
+        }
         Ok(())
     }
 

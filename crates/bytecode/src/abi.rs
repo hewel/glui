@@ -78,6 +78,7 @@ macro_rules! schema {
 use Type::{Function, Named, Parameter, Tuple};
 const MSG: Type = Parameter(0);
 const STR: Type = Named("gleam", "String", &[]);
+const BITS: Type = Named("gleam", "BitArray", &[]);
 const INT: Type = Named("gleam", "Int", &[]);
 const BOOL: Type = Named("gleam", "Bool", &[]);
 const NODE: Type = Named("glui", "Node", &[MSG]);
@@ -87,7 +88,7 @@ const ERROR: Type = Named("glui/effect", "Error", &[]);
 const SUB: Type = Named(
     "glui/internal/sub",
     "Subscription",
-    &[MSG, Parameter(1), Parameter(2)],
+    &[MSG, Parameter(1), Parameter(2), Parameter(3)],
 );
 macro_rules! list {
     ($item:expr) => {
@@ -111,7 +112,8 @@ schema! {
         Input(STR, STR, Function(&[STR], &MSG), MSG),
         Keyed(list!(Tuple(&[STR, Function(&[], &NODE)]))),
         Decorated(NODE, Named("glui", "Attribute", &[])),
-        Handle(NODE, STR, BOOL, Function(&[STR], &Tuple(&[MSG, BOOL])))
+        Handle(NODE, STR, BOOL, Function(&[STR], &Tuple(&[MSG, BOOL]))),
+        Surface(STR, STR, BITS)
     }
     Attribute: "glui", "Attribute", 0 { Attribute(STR, STR) }
     Utility: "glui/style", "Style", 0 {
@@ -144,7 +146,8 @@ schema! {
             STR, BOOL, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG)),
         Upload(Named("glui/effect", "Request", &[]), Named("glui/effect", "RedirectPolicy", &[]),
             STR, Function(&[Named("glui/effect", "TransferEvent", &[])], &MSG)),
-        ScrollTo(STR, INT, INT), ScrollIntoView(STR)
+        ScrollTo(STR, INT, INT), ScrollIntoView(STR),
+        HostBytes(STR, STR, BITS, reply!(BITS))
     }
     RedirectPolicy: "glui/effect", "RedirectPolicy", 0 {
         Manual(), SameOrigin(INT), Follow(INT)
@@ -168,13 +171,14 @@ schema! {
         NotFound(), InvalidPath(), PermissionDenied(), Timeout(), Network(STR), Io(STR),
         Clipboard(STR), InvalidRequest(STR), AlreadyExists(), Database(STR), Platform(STR)
     }
-    Subscription: "glui/internal/sub", "Subscription", 3 {
+    Subscription: "glui/internal/sub", "Subscription", 4 {
         None(), Batch(list!(SUB)), Every(INT, Function(&[INT], &MSG)), File(STR, Function(&[STR], &MSG)),
         Resize(Function(&[INT, INT], &MSG)), Focus(Function(&[BOOL], &MSG)), Key(STR, MSG),
         Keys(Function(&[STR], &MSG)), Background(Function(&[BOOL], &MSG)), Open(MSG), Close(MSG),
         Theme(Function(&[STR], &MSG)), Platform(STR, Function(&[STR], &MSG)), Frame(Function(&[INT], &MSG)),
         Scope(STR, SUB), WindowMessage(STR, Function(&[STR, STR], &MSG)),
-        Sse(STR, Parameter(1), Function(&[Parameter(2)], &MSG))
+        Sse(STR, Parameter(1), Function(&[Parameter(2)], &MSG)),
+        Host(STR, STR, BITS, Function(&[Parameter(3)], &MSG))
     }
     StreamFormat: "glui/effect", "StreamFormat", 0 { Text(), Sse() }
     StreamEvent: "glui/effect", "StreamEvent", 0 {
@@ -193,6 +197,9 @@ schema! {
         SseConnected(@"status" INT, @"headers" HEADERS),
         SseMessage(@"id" STR, @"event" STR, @"data" STR),
         SseReconnecting(@"after_ms" INT, @"error" ERROR), SseStopped(ERROR)
+    }
+    HostEvent: "glui/subscription", "HostEvent", 0 {
+        Ready(), Data(BITS), Gap(INT), End(), Failed(ERROR)
     }
 }
 
@@ -234,6 +241,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 1_627_044_590);
+        assert_eq!(fingerprint(), 2_400_032_840);
     }
 }

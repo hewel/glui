@@ -1320,6 +1320,66 @@ fn changing_and_removing_sources_discards_backlog_and_leaves_short_http_independ
 }
 
 #[test]
+fn host_stream_opens_while_all_eight_sse_connections_are_live() -> Result<()> {
+    let _guard = workers::HTTP_TEST.lock().unwrap();
+    let (mut vm, callback) = runtime();
+    let mut hosts = HostRegistry::default();
+    hosts
+        .register_stream(
+            "local",
+            Default::default(),
+            DeliveryPolicy::Ordered,
+            |_, tx| {
+                tx.try_send(vec![42]).unwrap();
+                tx.end();
+                Ok(Box::new(()))
+            },
+        )
+        .unwrap();
+    let mut effects = Effects::new("stream-isolation")?.with_hosts(hosts);
+    effects.set_permissions(&["network".into(), "host".into()]);
+    let (listener, url) = loopback();
+    let mut subscriptions = (0..8)
+        .map(|n| {
+            value(
+                14,
+                vec![Value::string(n.to_string()), source(&url, &callback)],
+            )
+        })
+        .collect::<Vec<_>>();
+    effects.subscribe(&group(1, subscriptions.clone()))?;
+    let mut sockets = Vec::new();
+    for _ in 0..8 {
+        let (mut socket, _, _) = receive_request(&listener);
+        write!(socket, "{SSE_HEAD}")?;
+        event_fields(
+            &next(&mut effects, &mut vm),
+            abi::SseEvent::SseConnected as u16,
+        );
+        sockets.push(socket);
+    }
+    assert!(stream::claim_slot().is_err());
+    subscriptions.push(value(
+        17,
+        vec![
+            Value::string("key"),
+            Value::string("local"),
+            Value::bit_array(vec![]),
+            callback,
+        ],
+    ));
+    effects.subscribe(&group(1, subscriptions))?;
+    event_fields(&next(&mut effects, &mut vm), abi::HostEvent::Ready as u16);
+    let data = next(&mut effects, &mut vm);
+    let Value::BitArray(bits) = &event_fields(&data, abi::HostEvent::Data as u16)[0] else {
+        panic!()
+    };
+    assert_eq!(bits.bytes(), Some(&[42][..]));
+    drop(effects);
+    Ok(())
+}
+
+#[test]
 fn source_restarts_on_header_redirect_and_retry_changes() -> Result<()> {
     let _guard = workers::HTTP_TEST.lock().unwrap();
     let (mut vm, callback) = runtime();
@@ -1927,6 +1987,297 @@ fn effect_reply(
     fields.push(callback.clone());
     effects.submit(&value(tag, fields)).unwrap();
     next(effects, vm)
+}
+
+fn binary(module: &str, data: Vec<u8>, then: &Value) -> Value {
+    value(
+        abi::Effect::HostBytes as u16,
+        vec![
+            Value::string(module),
+            Value::string("echo"),
+            Value::bit_array(data),
+            then.clone(),
+        ],
+    )
+}
+
+#[test]
+fn host_batch_admission_reserves_exact_replies_before_dispatch() -> Result<()> {
+    let (mut vm, then) = runtime();
+    let mut hosts = HostRegistry::default();
+    let (sent, observed) = std::sync::mpsc::channel();
+    for (module, limit) in [("small", 1024), ("large", glui_vm::JSON_BYTE_LIMIT)] {
+        let sent = sent.clone();
+        hosts
+            .register_bytes(
+                module,
+                "echo",
+                EndpointLimits {
+                    max_reply_bytes: limit,
+                    ..Default::default()
+                },
+                ExecutionPolicy::Service,
+                move |input, _| {
+                    sent.send(module).unwrap();
+                    Ok(input.to_vec())
+                },
+            )
+            .unwrap();
+    }
+    let mut effects = Effects::new("batch-admission")?.with_hosts(hosts);
+    effects.set_permissions(&["host".into()]);
+    let batch = |name, n| {
+        group(
+            1,
+            (0..n)
+                .map(|i| binary(name, vec![0, 255, i], &then))
+                .collect(),
+        )
+    };
+    assert!(effects.submit(&batch("large", 7)).is_err());
+    assert!(effects.is_idle());
+    effects.submit(&batch("small", 16))?;
+    for i in 0..16 {
+        let reply = next(&mut effects, &mut vm);
+        let Value::BitArray(bits) = ok(&reply) else {
+            panic!()
+        };
+        assert_eq!(bits.bytes().unwrap(), &[0, 255, i]);
+    }
+    assert_eq!(observed.try_iter().collect::<Vec<_>>(), vec!["small"; 16]);
+    assert_eq!(effects.pending_bytes, 0);
+    Ok(())
+}
+
+#[test]
+fn host_authority_is_intersected_and_revocation_discards_queued_results() -> Result<()> {
+    let (mut vm, then) = runtime();
+    let mut hosts = HostRegistry::default();
+    hosts
+        .register_bytes(
+            "svc",
+            "echo",
+            Default::default(),
+            ExecutionPolicy::ShortCpu,
+            |data, _| Ok(data.to_vec()),
+        )
+        .unwrap();
+    let mut effects = Effects::new("host-policy")?.with_hosts(hosts);
+    let (wake, woke) = std::sync::mpsc::channel();
+    effects.set_wakeup(move || {
+        let _ = wake.send(());
+    });
+    let call = binary("svc", vec![1], &then);
+    for grants in [
+        vec!["host:svc".into()],
+        vec!["host".into(), "host:other".into()],
+    ] {
+        effects.set_permissions(&grants);
+        effects.submit(&call)?;
+        assert_eq!(error(&next(&mut effects, &mut vm)), 2);
+    }
+    effects.submit(&binary("other", vec![], &then))?;
+    assert_eq!(error(&next(&mut effects, &mut vm)), 0);
+    effects.set_permissions(&["host".into(), "host:svc".into()]);
+    effects.set_host_policy(Some(["svc".to_owned()].into()));
+    effects.submit(&call)?;
+    woke.recv_timeout(Duration::from_secs(2))?;
+    effects.revoke_host("svc");
+    assert!(effects.poll(&mut vm)?.is_none());
+    assert_eq!(effects.pending_bytes, 0);
+    effects.set_permissions(&["host".into()]);
+    effects.submit(&call)?;
+    assert_eq!(error(&next(&mut effects, &mut vm)), 2);
+    effects.set_host_policy(Some(Default::default()));
+    effects.submit(&call)?;
+    assert_eq!(error(&next(&mut effects, &mut vm)), 2);
+    Ok(())
+}
+
+#[test]
+fn host_limits_span_forks_and_blocked_handlers_leave_markdown_live() -> Result<()> {
+    let (mut vm, then) = runtime();
+    let mut hosts = HostRegistry::default();
+    let (started, running) = std::sync::mpsc::channel();
+    let (finished, stopped) = std::sync::mpsc::channel();
+    hosts
+        .register_bytes(
+            "svc",
+            "echo",
+            EndpointLimits {
+                max_in_flight: 1,
+                max_queued_bytes: 2,
+                ..Default::default()
+            },
+            ExecutionPolicy::BoundedWorker,
+            move |data, token| {
+                match data {
+                    [0] => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        started.send(tx).unwrap();
+                        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        finished.send(token.cancelled()).unwrap();
+                    }
+                    [1] => panic!("extension failure"),
+                    _ => (),
+                }
+                Ok(data.to_vec())
+            },
+        )
+        .unwrap();
+    let mut old = Effects::new("host-forks")?.with_hosts(hosts);
+    old.set_permissions(&["host".into()]);
+    let mut fork = old.replacement("host-forks")?;
+    old.submit(&binary("svc", vec![0], &then))?;
+    let release = running.recv_timeout(Duration::from_secs(2))?;
+    fork.submit(&binary("svc", vec![2], &then))?;
+    assert_eq!(error(&next(&mut fork, &mut vm)), 10);
+    fork.submit(&value(
+        abi::Effect::Markdown as u16,
+        vec![Value::string("hello"), then.clone()],
+    ))?;
+    assert!(ok(&next(&mut fork, &mut vm)).text()?.contains("hello"));
+    drop(old);
+    release.send(())?;
+    assert!(stopped.recv_timeout(Duration::from_secs(2))?);
+    for data in [vec![1], vec![2; 3]] {
+        fork.submit(&binary("svc", data, &then))?;
+        assert_eq!(error(&next(&mut fork, &mut vm)), 10);
+    }
+    fork.submit(&binary("svc", vec![2], &then))?;
+    assert!(matches!(ok(&next(&mut fork, &mut vm)), Value::BitArray(_)));
+    Ok(())
+}
+
+#[test]
+fn mailbox_delivery_refunds_and_reserves_control_events() {
+    use HostEvent::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let shared = MailboxBudget::default();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake = backend::Wakeup::default();
+    let count = wakes.clone();
+    wake.install(move || {
+        count.fetch_add(1, Relaxed);
+    });
+    let channel = |policy| {
+        HostStream::channel(
+            MailboxLimits {
+                max_items: 2,
+                max_bytes: 3,
+                max_event_bytes: 3,
+            },
+            policy,
+            shared.clone(),
+            wake.clone(),
+            None,
+        )
+        .unwrap()
+    };
+    let pop = |rx: &HostStream| rx.poll_next(&mut StreamBudget::default());
+    let (tx, rx) = channel(DeliveryPolicy::Ordered);
+    tx.try_send(vec![1, 2]).unwrap();
+    tx.try_send(vec![3]).unwrap();
+    assert_eq!(tx.try_send(vec![4]), Err(vec![4]));
+    tx.end();
+    tx.fail(HostError::Timeout);
+    assert_eq!(wakes.load(Relaxed), 1);
+    assert_eq!(pop(&rx), Some(Ready));
+    assert_eq!(pop(&rx), Some(Data(vec![1, 2])));
+    assert_eq!(shared.used(), 1);
+    assert_eq!(pop(&rx), Some(Data(vec![3])));
+    assert_eq!(pop(&rx), Some(End));
+    assert_eq!(pop(&rx), None);
+    let (tx, rx) = channel(DeliveryPolicy::Latest);
+    tx.try_send(vec![1; 3]).unwrap();
+    tx.try_send(vec![2]).unwrap();
+    assert_eq!(shared.used(), 1);
+    assert_eq!(pop(&rx), Some(Ready));
+    assert_eq!(pop(&rx), Some(Data(vec![2])));
+    let before = wakes.load(Relaxed);
+    tx.try_send(vec![3]).unwrap();
+    assert_eq!(wakes.load(Relaxed), before + 1);
+    drop(rx);
+    assert_eq!(shared.used(), 0);
+    assert!(tx.closed());
+    assert_eq!(tx.try_send(vec![4]), Err(vec![4]));
+    let (tx, rx) = channel(DeliveryPolicy::Lossy);
+    for data in [vec![1; 3], vec![2], vec![3]] {
+        tx.try_send(data).unwrap();
+    }
+    assert_eq!(pop(&rx), Some(Ready));
+    assert_eq!(pop(&rx), Some(Data(vec![1; 3])));
+    tx.try_send(vec![4; 3]).unwrap();
+    tx.try_send(vec![5]).unwrap();
+    drop(tx);
+    assert_eq!(pop(&rx), Some(Gap(2)));
+    assert_eq!(pop(&rx), Some(Data(vec![4; 3])));
+    assert_eq!(pop(&rx), Some(Gap(1)));
+    assert!(matches!(pop(&rx), Some(Failed(HostError::Platform(_)))));
+    assert_eq!(shared.used(), 0);
+}
+
+#[test]
+fn host_stream_reconciles_by_scope_config_and_not_callback() -> Result<()> {
+    let (mut vm, then) = runtime();
+    let (opened, sources) = std::sync::mpsc::channel();
+    let mut hosts = HostRegistry::default();
+    hosts
+        .register_stream(
+            "svc",
+            Default::default(),
+            DeliveryPolicy::Ordered,
+            move |_, tx| {
+                opened.send(tx).unwrap();
+                Ok(Box::new(()))
+            },
+        )
+        .unwrap();
+    let mut effects = Effects::new("host-streams")?.with_hosts(hosts);
+    effects.set_permissions(&["host".into()]);
+    let sub = |byte, handler: &Value| {
+        value(
+            17,
+            vec![
+                Value::string("key"),
+                Value::string("svc"),
+                Value::bit_array(vec![byte]),
+                handler.clone(),
+            ],
+        )
+    };
+    let a = sub(1, &then);
+    effects.stage_subscriptions(&a)?;
+    assert!(sources.try_recv().is_err());
+    effects.submit_startup(vec![])?;
+    let first = sources.try_recv()?;
+    assert!(effects.is_idle());
+    assert!(
+        effects
+            .subscribe(&group(1, vec![a.clone(), a.clone()]))
+            .is_err()
+    );
+    assert!(!first.closed());
+    effects.subscribe(&sub(1, &vm.call(3, &[])?))?;
+    assert_eq!(next(&mut effects, &mut vm).text()?, "updated");
+    assert!(sources.try_recv().is_err());
+    let other = value(14, vec![Value::string("scope"), a.clone()]);
+    effects.subscribe(&group(1, vec![a.clone(), other]))?;
+    let second = sources.try_recv()?;
+    effects.subscribe(&a)?;
+    assert!(second.closed());
+    first.end();
+    assert_eq!(variant(&next(&mut effects, &mut vm))?.0, 3);
+    effects.subscribe(&a)?;
+    assert!(sources.try_recv().is_err());
+    assert!(effects.poll(&mut vm)?.is_none());
+    effects.subscribe(&sub(2, &then))?;
+    let live = sources.try_recv()?;
+    live.try_send(vec![1]).unwrap();
+    effects.revoke_host("svc");
+    assert!(live.closed());
+    assert!(effects.poll(&mut vm)?.is_none());
+    Ok(())
 }
 
 #[test]

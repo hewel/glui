@@ -18,6 +18,11 @@ pub type Node(msg) {
   Keyed(List(#(String, fn() -> Node(msg))))
   Decorated(Node(msg), Attribute)
   Handle(Node(msg), String, Bool, fn(String) -> #(msg, Bool))
+  Surface(String, String, BitArray)
+}
+
+pub fn surface(kind: String, key: String, props: BitArray) -> Node(msg) {
+  Surface(kind, key, props)
 }
 
 pub fn style(node: Node(msg), styles: List(Style)) -> Node(msg) {
@@ -338,6 +343,7 @@ pub fn map(node: Node(a), lift: fn(a) -> b) -> Node(b) {
     Row(nodes) -> Row(list.map(nodes, child))
     Text(value) -> Text(value)
     Button(value) -> Button(value)
+    Surface(kind, key, props) -> Surface(kind, key, props)
     OnClick(n, message) -> OnClick(child(n), lift(message))
     Styled(n, styles) -> Styled(child(n), styles)
     Input(value, hint, change, submit) ->

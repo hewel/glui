@@ -268,6 +268,7 @@ pub(super) trait Target {
         glyphs: impl Iterator<Item = Glyph> + Clone,
     );
     fn line(&mut self, t: Affine, l: Line, width: f64, color: Color);
+    fn image(&mut self, t: Affine, rect: Rect, image: &ImageBrush);
     fn asset(&mut self, asset: &Asset, rect: Rect, t: Affine, ink: Color, scale: f64);
     fn canvas(&mut self, source: &str, rect: Rect, t: Affine, scale: f64);
     fn clip(&mut self, t: Affine, shape: ClipShape);
@@ -395,6 +396,9 @@ impl<S: PaintScene> Target for S {
     }
     fn asset(&mut self, asset: &Asset, rect: Rect, t: Affine, ink: Color, scale: f64) {
         asset.draw(self, rect, t, ink, scale)
+    }
+    fn image(&mut self, t: Affine, rect: Rect, image: &ImageBrush) {
+        assets::draw_image(self, image, rect, t)
     }
     fn canvas(&mut self, source: &str, rect: Rect, t: Affine, scale: f64) {
         canvas::draw(self, source, rect, t, scale)
@@ -532,10 +536,7 @@ impl Target for PaintList {
     }
     fn asset(&mut self, asset: &Asset, rect: Rect, t: Affine, ink: Color, scale: f64) {
         match asset {
-            Asset::Raster(image, _) => {
-                self.push(t, PaintItem::Image(self.images.len()));
-                self.images.push((rect, image.clone()));
-            }
+            Asset::Raster(image, _) => self.image(t, rect, image),
             Asset::Icon(name) => {
                 self.push(t, PaintItem::Vector(self.vectors.len()));
                 self.vectors.push(Vector {
@@ -546,6 +547,10 @@ impl Target for PaintList {
             }
             Asset::Missing => (),
         }
+    }
+    fn image(&mut self, t: Affine, rect: Rect, image: &ImageBrush) {
+        self.push(t, PaintItem::Image(self.images.len()));
+        self.images.push((rect, image.clone()));
     }
     fn canvas(&mut self, source: &str, bounds: Rect, t: Affine, scale: f64) {
         let mut key = DefaultHasher::new();

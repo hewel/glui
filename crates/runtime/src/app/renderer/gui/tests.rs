@@ -745,6 +745,89 @@ fn compare(
 }
 
 #[test]
+fn surface_resources_restart_per_tile_and_replay_without_preparation() -> anyhow::Result<()> {
+    use glui_runtime_core::{
+        Session, Viewport,
+        app::input::surface_fixture::{Probe, surface_package},
+    };
+    let Some((handle, mut pipeline)) = setup() else {
+        return Ok(());
+    };
+    let probe = Probe::default();
+    probe.0.lock().unwrap().draw = true;
+    let mut package = surface_package();
+    package.template.styles[1]
+        .property(Default::default(), "opacity", [80, 0, 0, 0])
+        .unwrap();
+    let mut label = package.template.subs[0].sites[0].clone();
+    label.parent = Some(0);
+    if let glui_bytecode::Content::Element { kind, text, .. } = &mut label.content {
+        *kind = Kind::Text;
+        *text = "ordinary".into();
+    }
+    let mut raster = package.template.subs[0].sites[0].clone();
+    raster.parent = Some(0);
+    let mut style = glui_bytecode::Style::default();
+    for field in ["width", "height"] {
+        style
+            .property(Default::default(), field, [12, 0, 0, 0])
+            .unwrap();
+    }
+    package.template.styles.push(style);
+    if let glui_bytecode::Content::Element { style, .. } = &mut raster.content {
+        *style = 2
+    }
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([20u8, 160, 40, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)?;
+    raster.modifiers.push(glui_bytecode::Modifier::Attr(
+        glui_bytecode::AttrSource::Static {
+            key: "image".into(),
+            value: format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(png.into_inner())
+            ),
+        },
+    ));
+    package.template.subs[0].sites.extend([label, raster]);
+    let mut session = Session::stage_with_surfaces(
+        package,
+        Viewport {
+            size: (96, 96),
+            scale: 1.,
+        },
+        probe.catalog(),
+    )?;
+    session.activate()?;
+    session.drain_actions();
+    let mut list = PaintList::default();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        session.pump(std::time::Instant::now())?;
+        session.prepare_frame()?.record_into(&mut list);
+        if list.census().images == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < limit,
+            "ordinary raster did not load"
+        );
+        std::thread::yield_now();
+    }
+    let frame = session.prepare_frame()?;
+    assert!(list.census().runs >= 2);
+    let full = offscreen(&handle, &mut pipeline, &mut list, (96, 96));
+    pipeline.resources.layers.tile_limit = Some(32);
+    let tiled = offscreen(&handle, &mut pipeline, &mut list, (96, 96));
+    assert!(full == tiled);
+    let mut fallback = VelloCpuImageRenderer::new(96, 96);
+    fallback.render_to_vec(|target| frame.paint_into(target), &mut Vec::new());
+    assert_eq!(probe.0.lock().unwrap().prepares, 1);
+    Ok(())
+}
+
+#[test]
 fn isolated_groups_preserve_overlap_and_parent_clip() {
     let Some((handle, mut pipeline)) = setup() else {
         return;
@@ -1036,10 +1119,7 @@ fn macos_glyph_gamma_enhances_dark_mode_and_preserves_opaque_extremes() {
         );
         label.text = "Plain text 2026".into();
         let mut scene = Scene {
-            nodes: vec![
-                node(1, Kind::Column, None, &[("background", bg)]),
-                label,
-            ],
+            nodes: vec![node(1, Kind::Column, None, &[("background", bg)]), label],
             ..Default::default()
         };
         scene.reindex();
@@ -1053,9 +1133,7 @@ fn macos_glyph_gamma_enhances_dark_mode_and_preserves_opaque_extremes() {
     // Dark mode (#FAFAFA on #0A0A0A): gamma-1.8 boosts AA stroke brightness over raw sRGB.
     let dark_gamma = render(0x0A0A0A, 0xFAFAFA, false);
     let dark_raw = render(0x0A0A0A, 0xFAFAFA, true);
-    let luma_sum = |buf: &[u8]| -> u64 {
-        buf.chunks_exact(4).map(|p| u64::from(p[0])).sum()
-    };
+    let luma_sum = |buf: &[u8]| -> u64 { buf.chunks_exact(4).map(|p| u64::from(p[0])).sum() };
     assert!(
         luma_sum(&dark_gamma) > luma_sum(&dark_raw),
         "expected gamma-1.8 dark mode text to be brighter than raw sRGB"

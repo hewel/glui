@@ -30,6 +30,7 @@ mod render;
 pub mod shape;
 pub use shape::{BoxShape, CornerShape};
 mod store;
+pub(crate) mod surface;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -777,7 +778,10 @@ fn clamp_byte(text: &str, index: usize) -> usize {
 
 pub fn focusable(node: &Node) -> bool {
     !node.attrs.disabled
-        && (node.click.is_some() || node.supports_selection() || !node.attrs.handlers.is_empty())
+        && (node.attrs.surface().is_some_and(|d| d.focusable.get())
+            || node.click.is_some()
+            || node.supports_selection()
+            || !node.attrs.handlers.is_empty())
 }
 
 struct ValueForText<'a> {

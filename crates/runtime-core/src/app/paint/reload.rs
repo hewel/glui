@@ -1,4 +1,36 @@
 use super::fixtures::node;
+
+#[test]
+fn failed_surface_preparation_retires_input_and_ports() -> anyhow::Result<()> {
+    use crate::app::input::surface_fixture::{Probe, surface_package};
+    let probe = Probe::default();
+    probe.0.lock().unwrap().fail = true;
+    let mut s = crate::Session::stage_with_surfaces(
+        surface_package(),
+        crate::Viewport {
+            size: (96, 96),
+            scale: 1.,
+        },
+        probe.catalog(),
+    )?;
+    s.activate()?;
+    s.prepare_frame()?;
+    assert!(
+        s.surface_status("panel", "unsaved")
+            .unwrap()
+            .failure
+            .is_some()
+    );
+    let port = probe.0.lock().unwrap().ports[0].clone();
+    assert!(matches!(
+        port.emit(vec![1]),
+        Err(crate::HostError::NotFound)
+    ));
+    port.invalidate();
+    s.prepare_frame()?;
+    assert_eq!(probe.0.lock().unwrap().prepares, 1);
+    Ok(())
+}
 use super::*;
 #[test]
 fn secondary_painter_tracks_committed_bundle_reloads() -> anyhow::Result<()> {

@@ -3,6 +3,54 @@ use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::app::{NodeId, paint::Painter};
+use crate::{Preedit, Rect, TextClient, TextSnapshot};
+
+/// Borrows only editor and paint state. Publish the resulting edit after dropping this adapter.
+pub(super) struct EditorClient<'a> {
+    pub editor: &'a mut Editor,
+    pub painter: &'a mut Painter,
+    pub id: NodeId,
+    pub mode: Mode,
+    pub changed: bool,
+}
+impl TextClient for EditorClient<'_> {
+    fn snapshot(&self) -> TextSnapshot<'_> {
+        let (anchor, caret) = self.editor.selection();
+        TextSnapshot {
+            mode: self.mode,
+            revision: self.editor.revision(),
+            text: self.editor.text(),
+            anchor,
+            caret,
+            private: self.mode == Mode::Password,
+        }
+    }
+    fn caret_rect(&self) -> Rect {
+        self.painter
+            .caret_rect(self.id)
+            .or_else(|| self.painter.visible_rect(self.id))
+            .unwrap_or(Rect::ZERO)
+    }
+    fn preedit(&mut self, edit: Preedit<'_>) {
+        self.painter.set_preedit(
+            self.id,
+            edit.text.to_owned(),
+            edit.cursor.map(|(_, end)| end),
+        );
+    }
+    fn commit(&mut self, text: &str) {
+        self.cancel_composition();
+        self.changed = self.editor.insert(text, self.mode, Edit::Separate);
+    }
+    fn delete_surrounding(&mut self, before: usize, after: usize) {
+        self.changed = self.editor.delete_surrounding(before, after, self.mode);
+    }
+    fn cancel_composition(&mut self) {
+        self.painter.clear_preedit();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Text,

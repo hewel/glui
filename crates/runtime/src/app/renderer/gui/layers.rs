@@ -8,6 +8,8 @@ use kurbo::Rect;
 const PIXELS: u64 = 64 * 1024 * 1024 / 4;
 #[derive(Default)]
 pub(super) struct Layers {
+    #[cfg(test)]
+    pub tile_limit: Option<u32>,
     pool: Vec<(Surface, u64)>,
     sizes: Vec<[u32; 2]>,
 }
@@ -38,6 +40,8 @@ impl Layers {
             }
         }
         let limit = gpu.device.limits().max_texture_dimension_2d;
+        #[cfg(test)]
+        let limit = self.tile_limit.unwrap_or(limit);
         let mut tile = limit;
         let mut quantum = 64;
         // If the working set exceeds the pool, replay disjoint screen tiles.

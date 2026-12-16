@@ -21,7 +21,7 @@ function success(files, entry = 'main') {
   assert.ok(ok, JSON.stringify(diagnostics))
   assert.ok(bytes instanceof Uint8Array)
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  assert.equal(data.toString('ascii', 0, 5), 'GLUI\x06')
+  assert.equal(data.toString('ascii', 0, 5), 'GLUI\x07')
   assert.equal(data.readUInt32LE(5), crc32(data.subarray(9)))
   return bytes
 }
@@ -35,7 +35,7 @@ function failure(files, phase, path) {
   return error
 }
 
-// GLUI v6: skip the header and CRC, then decode the bincode prefix through the asset map.
+// GLUI v7: skip the header and CRC, then decode the bincode prefix through the asset map.
 function decodeAssets(bytes) {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let offset = 9

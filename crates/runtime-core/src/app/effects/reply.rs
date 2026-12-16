@@ -34,6 +34,7 @@ fn result_value(result: Outcome<HostReply>) -> Result<Value> {
     let reply = match result {
         Ok(HostReply::Unit) => Value::variant(abi::NIL, vec![])?,
         Ok(HostReply::Text(text)) => Value::string(text),
+        Ok(HostReply::Bytes(bytes)) => Value::bit_array(bytes),
         Ok(HostReply::Count(count)) => Value::Int(count),
         Ok(HostReply::Files(entries)) => Value::sequence(
             entries
@@ -73,6 +74,22 @@ fn result_value(result: Outcome<HostReply>) -> Result<Value> {
         Err(error) => return Value::variant(abi::ERROR_RESULT, vec![error_value(error)?]),
     };
     Value::variant(abi::OK, vec![reply])
+}
+
+pub(super) fn host_value(event: super::HostEvent) -> Result<Value> {
+    use super::HostEvent::*;
+    use abi::HostEvent as H;
+    let (tag, fields) = match event {
+        Ready => (H::Ready, vec![]),
+        Data(bytes) => (H::Data, vec![Value::bit_array(bytes)]),
+        Gap(n) => (
+            H::Gap,
+            vec![Value::Int(i64::try_from(n).unwrap_or(i64::MAX))],
+        ),
+        End => (H::End, vec![]),
+        Failed(error) => (H::Failed, vec![error_value(error)?]),
+    };
+    Value::variant(tag as u16, fields)
 }
 
 fn header_value(headers: Vec<(String, String)>) -> Result<Value> {

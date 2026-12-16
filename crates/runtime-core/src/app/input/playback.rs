@@ -37,7 +37,7 @@ impl Input {
     ) -> Result<EventOutcome> {
         self.playback_input();
         match event {
-            InputEvent::KeyboardInput(event) => {
+            InputEvent::KeyboardInput(event) | InputEvent::PlatformKey { event, .. } => {
                 let changed = self.key(app, Some(host), &event)?;
                 if !app.tools.paused() {
                     self.restore_playback(app, host)?;
@@ -125,6 +125,9 @@ impl Input {
             }
         }
         if playback.lost_focus || pointer_moved || playback.buttons_changed {
+            app.effects.surfaces.cancel_capture();
+            self.surface_capture = None;
+            self.held_buttons = 0;
             self.pointer.reset_click();
         }
         self.update_pressed(app);

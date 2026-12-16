@@ -17,7 +17,9 @@ pub type Node {
   Decorated(Node, Int)
   Handle(Node, Int)
   Input(String, String, fn(String) -> Int, Int)
+  Surface(String, String, BitArray)
 }
+pub fn surface(kind, key, props) { Surface(kind, key, props) }
 "#;
 
 fn example(source: &str) -> Module {
@@ -112,6 +114,30 @@ pub fn id(node: Node, _: String) {{ node }}
     let sdk = module("glui", &ui, vec![]);
     let entry = module("example", source, vec![("glui", "glui", &ui)]);
     lower_modules(&[&entry, &sdk], true)
+}
+
+#[test]
+fn surfaces_keep_fragment_boundaries_and_keyed_row_inputs() {
+    let (_, report) = keyed_example(
+        r#"
+import glui
+pub fn view(m: String) {
+  glui.Column([
+    glui.Text(m),
+    glui.surface("pixel", m, <<>>) |> glui.id("preview"),
+    glui.keyed_list_by([m], fn(k) { k }, fn(k) { glui.Surface("grid", k, <<>>) }),
+  ])
+}"#,
+    );
+    assert_eq!(report["summary"]["fragments"], 2);
+    assert_eq!(report["summary"]["keyed_sites"], 1);
+    assert_eq!(report["slots"][1]["site"], 2);
+    assert_eq!(report["slots"][1]["kind"], "fragment");
+    assert_eq!(report["slots"][3]["kind"], "fragment");
+    assert_eq!(
+        report["slots"][3]["inputs"],
+        json!([{"Param":{"owner":1,"index":0}}])
+    );
 }
 
 #[test]

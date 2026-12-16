@@ -3,9 +3,15 @@
 pub mod app;
 pub mod resources;
 mod session;
+pub mod surface;
 pub mod time;
+pub use surface::*;
 
 pub use app::effects::backend;
+pub use app::effects::{
+    DeliveryPolicy, EndpointLimits, EndpointSpec, ExecutionPolicy, HostCancellation, HostError,
+    HostEvent, HostSender, HostStream, MailboxBudget, MailboxLimits, PayloadKind, StreamLease,
+};
 pub use app::input::{Mode, protocol::*};
 pub use app::paint::list::PaintList;
 pub use backend::{EffectBackend, Wakeup};

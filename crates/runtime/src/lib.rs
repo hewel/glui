@@ -7,6 +7,11 @@ use anyhow::{Context, Result, bail, ensure};
 pub use app::effects::{HostCancellation, HostError, HostRegistry};
 pub use glui_bytecode::Package;
 use glui_bytecode::{Content, FragmentShape, SlotKind};
+pub use glui_runtime_core::{
+    DeliveryPolicy, EndpointLimits, EndpointSpec, ExecutionPolicy, HostEvent, HostSender,
+    HostStream, MailboxBudget, MailboxLimits, PayloadKind, StreamLease,
+};
+pub use glui_runtime_core::{surface, surface::*};
 
 mod app;
 mod dev;
@@ -28,7 +33,7 @@ fn dump(package: &Package) {
         .filter(|s| s.kind == SlotKind::Derived)
         .count();
     print!(
-        "GLUI v6: {} ({}×{}), {} sites, {} styles, {} bindings",
+        "GLUI v7: {} ({}×{}), {} sites, {} styles, {} bindings",
         window.title,
         window.width,
         window.height,

@@ -51,8 +51,8 @@ def compile_examples():
             project = Path(example['project'])
             subprocess.run([sdk, '--sdk', 'build', '--project', project, '--entry', entry], check=True)
         package = (work / 'native' / f'{entry}.glui').read_bytes()
-        if not package.startswith(b'GLUI\x06') or len(package) <= 5:
-            raise ValueError(f'{name}: expected GLUI v6 package')
+        if not package.startswith(b'GLUI\x07') or len(package) <= 5:
+            raise ValueError(f'{name}: expected GLUI v7 package')
         sources = {}
         for file in example['files']:
             path = Path(file)

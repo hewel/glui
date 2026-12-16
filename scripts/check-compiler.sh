@@ -214,6 +214,8 @@ jq -e '.summary.handler_slots == 9 and .summary.dynamic_attr_slots == 4
     and any(.slots[]; .site == 3 and .kind == "attr" and .reads == [0])' \
     "$work/modifiers-template/report.json" >/dev/null
 GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --lib compiled_view_ -- --ignored --nocapture
+compile_pair extensions scripts/differential/extensions.gleam
+GLUI_DIFFERENTIAL="$work" cargo test --locked -q -p glui --test extensions -- --ignored
 # Unsafe lexical prefixes must execute in source order, even for unused lets.
 trap_pair() {
     for mode in template fragment; do

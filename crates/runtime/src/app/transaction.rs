@@ -4,6 +4,48 @@ use glui_bytecode::{
     abi::{Attribute, Subscription, TUPLE},
 };
 
+#[test]
+fn visual_replacement_only_transfers_compatible_session_data() -> Result<()> {
+    use input::surface_fixture::{Probe, surface_package};
+    let dir = tempfile::tempdir()?;
+    let probe = Probe::default();
+    probe.0.lock().unwrap().version = Some(1);
+    let mut hosts = crate::HostRegistry::default();
+    hosts.register_surface("panel", probe.clone()).unwrap();
+    let mut p = surface_package();
+    p.program.model_schema = "same".into();
+    let effects = Effects::at(&p.namespace, dir.path())?.with_hosts(hosts);
+    let mut app = App::new(p.clone(), None, 1, effects, "main", None)?;
+    while app.effects.take_window().is_some() {}
+    let generation = app.surface_status("panel", "unsaved").unwrap().generation;
+    probe.0.lock().unwrap().commits.push("saved".into());
+    let mut bad = p.clone();
+    bad.permissions.clear();
+    assert!(app.reload(bad).is_err());
+    assert_eq!(
+        app.surface_status("panel", "unsaved").unwrap().generation,
+        generation
+    );
+    assert_eq!(probe.0.lock().unwrap().unmounts, 0);
+    app.reload(p.clone())?;
+    assert!(app.surface_status("panel", "unsaved").unwrap().generation > generation);
+    assert_eq!(
+        probe.0.lock().unwrap().restored,
+        [None, Some("saved".into())]
+    );
+    probe.0.lock().unwrap().version = Some(2);
+    app.reload(p.clone())?;
+    p.program.model_schema = "different".into();
+    app.reload(p.clone())?;
+    assert_eq!(probe.0.lock().unwrap().restored[2..], [None, None]);
+    app.effects.set_host_policy(Some(Default::default()));
+    assert!(app.surface_status("panel", "unsaved").is_none());
+    app.effects.set_host_policy(None);
+    app.reload(p)?;
+    assert!(probe.0.lock().unwrap().restored.last().unwrap().is_none());
+    Ok(())
+}
+
 fn variant(tag: u16, fields: Vec<Value>) -> Value {
     Value::variant(tag, fields).unwrap()
 }

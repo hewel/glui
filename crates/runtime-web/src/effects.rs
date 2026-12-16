@@ -21,6 +21,7 @@ impl Default for WebCapabilities {
 
 #[derive(Clone, Default)]
 pub struct WebEffects {
+    pub(crate) catalog: glui_runtime_core::SurfaceCatalog,
     storage: Arc<MemoryStorage>,
     capabilities: Arc<RwLock<WebCapabilities>>,
     wakeup: Wakeup,
@@ -32,6 +33,7 @@ impl WebEffects {
             storage,
             capabilities: Arc::new(RwLock::new(capabilities)),
             wakeup: Wakeup::default(),
+            catalog: Default::default(),
         }
     }
 
@@ -45,7 +47,10 @@ impl WebEffects {
         } else {
             Arc::default()
         };
-        Self::new(storage, *self.capabilities.read().unwrap())
+        Self {
+            catalog: self.catalog.clone(),
+            ..Self::new(storage, *self.capabilities.read().unwrap())
+        }
     }
 
     pub(crate) fn reset_storage(&self) {
@@ -82,6 +87,22 @@ impl EffectBackend for WebEffects {
         true
     }
 
+    fn host_endpoint(
+        &self,
+        _: &str,
+        _: &str,
+        _: glui_runtime_core::PayloadKind,
+    ) -> Outcome<glui_runtime_core::EndpointSpec> {
+        Err(Error::Platform("host unavailable on the web".into()))
+    }
+    fn host_stream(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: Option<&Arc<Cancellation>>,
+    ) -> Outcome<glui_runtime_core::HostStream> {
+        Err(Error::Platform("host unavailable on the web".into()))
+    }
     fn post(
         &mut self,
         request: HostRequest,
@@ -103,6 +124,7 @@ impl EffectBackend for WebEffects {
             HostRequest::Database(_)
             | HostRequest::Platform(_)
             | HostRequest::Host(..)
+            | HostRequest::HostBytes(..)
             | HostRequest::Sidecar(_) => {
                 return Err(Error::Platform(format!(
                     "{} unavailable on the web",

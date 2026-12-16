@@ -49,7 +49,8 @@ If `pub const permissions` is **omitted**, the compiler applies the legacy defau
 | `"tray"` | System tray icons and menus (`window.set_tray`, `clear_tray`, tray events) |
 | `"global-shortcut"` | System-wide hotkeys (`window.register_shortcut`, `unregister_shortcut`, shortcut events) |
 | `"file_drop"` | OS file drag-and-drop events onto the window |
-| `"host"` | Calling statically registered Rust host operations via `effect.host` |
+| `"host"` | Registered operations (`effect.host`, `effect.host_bytes`) and streams (`subscription.host`) |
+| `"host:<namespace>"` | Restrict `"host"` to the listed module or source names. Does not grant access by itself. |
 | `"sidecar"` | Executing trusted native helper binaries in `GLUI_SIDECAR_DIR` via `effect.sidecar` |
 
 ### Storage Partitioning
@@ -76,7 +77,9 @@ glui::run(package, hosts)?;
 
 - Pass `HostRegistry` to `glui::run`, `glui::run_with_options`, `glui::smoke`, or `glui::cli`.
 - The standard `glui` binary registers **no** built-in host operations; unregistered `(module, operation)` pairs return `Error::NotFound`.
-- Handlers run on the bounded CPU worker pool (`glui-cpu`) wrapped in `catch_unwind` (panics become `Error::Platform`).
+- `register` uses a separate bounded worker pool. `register_with_limits` and `register_bytes` accept `EndpointLimits` and an `ExecutionPolicy`: `BoundedWorker`, `ShortCpu` for short computations only, or `Service` for serialized operations in a module. Panics and overload return `Error::Platform`.
+- Pass whole bytes to `effect.host_bytes` and `subscription.host`. A `register_stream` factory receives the config and a `HostSender` and returns a nonblocking lease. `Ordered` returns unsent data on backpressure, `Latest` replaces pending data, and `Lossy` reports drops with `Gap`. Remove the subscription or change its config to close the lease.
+- For example, `pub const permissions = ["host", "host:math"]` allows only `math`. Names use 1–64 ASCII letters, digits, hyphens or underscores.
 
 ### 2. Sidecar Executables (`"sidecar"`)
 

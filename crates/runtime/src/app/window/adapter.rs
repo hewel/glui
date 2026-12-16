@@ -166,6 +166,7 @@ pub(super) fn event(
     window: &dyn Window,
     event: WindowEvent,
 ) -> Result<EventOutcome> {
+    let code;
     let event = match event {
         WindowEvent::SurfaceResized(size) => InputEvent::SurfaceResized((size.width, size.height)),
         WindowEvent::ScaleFactorChanged { .. } => InputEvent::ScaleFactorChanged,
@@ -184,14 +185,29 @@ pub(super) fn event(
             ref event,
             is_synthetic: false,
             ..
-        } => InputEvent::KeyboardInput(KeyEvent {
-            physical_key: physical(event.physical_key),
-            logical_key: key(&event.logical_key),
-            key_without_modifiers: key(&event.key_without_modifiers),
-            text: event.text.as_deref(),
-            state: state(event.state),
-            repeat: event.repeat,
-        }),
+        } => {
+            let raw = KeyEvent {
+                physical_key: physical(event.physical_key),
+                logical_key: key(&event.logical_key),
+                key_without_modifiers: key(&event.key_without_modifiers),
+                text: event.text.as_deref(),
+                state: state(event.state),
+                repeat: event.repeat,
+            };
+            if app.scene.surface_indices.is_empty() {
+                InputEvent::KeyboardInput(raw)
+            } else {
+                code = match event.physical_key {
+                    PhysicalKey::Code(key) => format!("{key:?}"),
+                    PhysicalKey::Unidentified(key) => format!("{key:?}"),
+                };
+                InputEvent::PlatformKey {
+                    code: &code,
+                    text: raw.text,
+                    event: raw,
+                }
+            }
+        }
         WindowEvent::Ime(ime) => InputEvent::Composition(match ime {
             Ime::Enabled => CompositionEvent::Enabled,
             Ime::Disabled => CompositionEvent::Disabled,
@@ -250,6 +266,9 @@ pub(super) fn event(
             let button = match button.mouse_button() {
                 Some(event::MouseButton::Left) => MouseButton::Left,
                 Some(event::MouseButton::Right) => MouseButton::Right,
+                Some(event::MouseButton::Middle) => MouseButton::Other(1),
+                Some(event::MouseButton::Back) => MouseButton::Other(3),
+                Some(event::MouseButton::Forward) => MouseButton::Other(4),
                 Some(other) => MouseButton::Other(other as u8),
                 None => return Ok(EventOutcome::default()),
             };

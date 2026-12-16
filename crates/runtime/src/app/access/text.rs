@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use accesskit::{Node, NodeId, Role, TextDirection, TextPosition, TextSelection};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{ROOT, SemanticId};
+use super::SemanticId;
 use crate::app::{NodeId as ViewId, Scene};
 
 /// Stable per-line/chunk IDs live at the opposite end of the runtime ID space.
@@ -11,14 +11,14 @@ use crate::app::{NodeId as ViewId, Scene};
 /// an unrelated editor.
 pub(super) struct Runs {
     ids: HashMap<ViewId, Vec<NodeId>>,
-    next_id: u64,
+    pub(super) synthetic: super::Synthetic,
 }
 
 impl Default for Runs {
     fn default() -> Self {
         Self {
             ids: HashMap::new(),
-            next_id: ROOT.0 - 1,
+            synthetic: super::Synthetic::default(),
         }
     }
 }
@@ -26,6 +26,7 @@ impl Default for Runs {
 impl Runs {
     pub(super) fn reset(&mut self) {
         self.ids.clear();
+        self.synthetic.clear();
     }
 
     pub(super) fn prune(&mut self, scene: &Scene) {
@@ -46,7 +47,7 @@ impl Runs {
         direction: TextDirection,
     ) {
         let ids = self.ids.entry(nodes[parent].0.0).or_default();
-        let next_id = &mut self.next_id;
+        let synthetic = &mut self.synthetic;
         let mut previous = None::<(usize, bool)>;
         let mut ordinal = 0;
         let mut anchor = None;
@@ -54,8 +55,7 @@ impl Runs {
         let selection = selection.unwrap_or((text.len(), text.len()));
         for_each_run(text, |run| {
             let id = ids.get(ordinal).copied().unwrap_or_else(|| {
-                let id = NodeId(*next_id);
-                *next_id -= 1;
+                let id = synthetic.allocate();
                 ids.push(id);
                 id
             });

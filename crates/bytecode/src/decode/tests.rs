@@ -155,13 +155,13 @@ fn failure(result: bincode::Result<Package>) -> String {
 }
 
 #[test]
-fn representative_package_round_trips_with_strict_v6_framing() {
+fn representative_package_round_trips_with_strict_v7_framing() {
     let mut encoded = fixture().encode().unwrap();
     let start = HEADER.len() + 4;
-    assert!(encoded.starts_with(b"GLUI\x06"));
+    assert!(encoded.starts_with(b"GLUI\x07"));
     assert_eq!(
-        Package::decode(b"GLUI\x05").err().unwrap(),
-        "expected GLUI v6; rebuild the application"
+        Package::decode(b"GLUI\x06").err().unwrap(),
+        "expected GLUI v7; rebuild the application"
     );
     let decoded = Package::decode(&encoded).unwrap();
     assert_eq!(decoded.window.title, "日本語");
@@ -224,7 +224,7 @@ fn oversized_subscription_index_cannot_wrap_to_function_zero() {
 }
 
 #[test]
-fn frozen_v6_slot_and_template_layout() {
+fn frozen_v7_slot_and_template_layout() {
     let mut package = fixture();
     package.program.slots[0].kind = SlotKind::Derived;
     package.program.slots.push(Slot {

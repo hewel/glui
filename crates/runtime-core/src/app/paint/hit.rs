@@ -189,6 +189,17 @@ impl Painter {
         positive(rect).then_some(rect)
     }
 
+    pub(in crate::app) fn surface_hit(&self, id: NodeId, point: Point) -> bool {
+        self.surface_geometry(id, false).is_some_and(|g| {
+            if !g.visible || !g.visible_clip.contains(point) {
+                return false;
+            }
+            let local = g.local_to_window.inverse() * point;
+            let (w, h) = g.content_size_px;
+            Rect::new(0., 0., w.into(), h.into()).contains(local)
+        })
+    }
+
     pub fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
         let item = self.nodes.get(&id)?;
         let point = self.world_transform(item).inverse() * Point::new(x, y);

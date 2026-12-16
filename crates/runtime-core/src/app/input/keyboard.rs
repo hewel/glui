@@ -3,12 +3,22 @@ use super::focus;
 use super::pointer::{context_menu, pointer_data};
 use super::state::Position;
 use super::{EditCommand, ElementState, EventOutcome, Host, Key, KeyCode, KeyEvent, Modifiers};
-use super::{Input, activate, has_handler, has_handler_for, prepare_pointer};
+use super::{Input, activate, has_handler_for, prepare_pointer};
 use crate::app::AppBackend;
 use crate::app::events::DispatchOutcome;
 use crate::app::{App, NodeId, Scene};
+use crate::{MountToken, SurfaceKey};
 use anyhow::Result;
 use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+pub(super) enum Owner {
+    Runtime,
+    Ime,
+    Modal,
+    App(Option<NodeId>, Option<MountToken>),
+    Surface(MountToken),
+}
 
 macro_rules! recognize_names {
      ($($name:ident)*) => {
@@ -147,6 +157,17 @@ impl Input {
         host: Option<&dyn Host>,
         event: &KeyEvent,
     ) -> Result<EventOutcome> {
+        self.route_key(app, host, event, None, event.text)
+    }
+
+    pub(super) fn route_key(
+        &mut self,
+        app: &mut App<impl AppBackend>,
+        host: Option<&dyn Host>,
+        event: &KeyEvent,
+        code: Option<&str>,
+        text: Option<&str>,
+    ) -> Result<EventOutcome> {
         let (active, modifiers) = self
             .playback
             .as_ref()
@@ -157,37 +178,76 @@ impl Input {
             return Ok(EventOutcome::default());
         }
         let pressed = event.state == ElementState::Pressed;
-        if let Some(index) = self
-            .intercepted
-            .iter()
-            .position(|key| *key == event.physical_key)
-        {
-            if !pressed {
-                self.intercepted.swap_remove(index);
-            }
-            return Ok(EventOutcome::new(false, true));
-        }
         let paused = app.tools.paused();
-        if !pressed {
-            if !paused
-                && let Some(id) = app.focused.or_else(|| key_target(&app.scene))
-                && has_handler(&app.scene, id, "key_up")
-            {
-                let chord = chord(event.key_without_modifiers, modifiers);
-                if has_handler_for(&app.scene, id, "key_up", Some(&chord)) {
-                    app.dispatch(id, "key_up", &chord)?;
-                    return Ok(EventOutcome::new(true, true));
+        let raw = SurfaceKey {
+            physical_key: event.physical_key,
+            logical_key: event.logical_key,
+            code,
+            text,
+            modifiers,
+            repeat: event.repeat,
+            state: event.state,
+        };
+        let index = self
+            .owners
+            .iter()
+            .position(|(key, _)| *key == event.physical_key);
+        let target = app.focused.or_else(|| key_target(&app.scene));
+        let token = target.and_then(|id| app.surface_token(id));
+        if !pressed || event.repeat {
+            let Some(i) = index else {
+                return Ok(EventOutcome::new(false, true));
+            };
+            let owner = if pressed {
+                self.owners[i].1
+            } else {
+                self.owners.swap_remove(i).1
+            };
+            match owner {
+                Owner::Surface(t) if !paused => {
+                    // The initial press owns the sequence even if its target is gone.
+                    return Ok(EventOutcome::new(app.surface_key(t, raw), true));
                 }
+                Owner::App(id, original)
+                    if !paused
+                        && original == id.and_then(|id| app.surface_token(id))
+                        && id.is_none_or(|id| {
+                            !app.scene.blocked(id) && !app.painter.is_overlay_hidden(id)
+                        }) =>
+                {
+                    if !pressed {
+                        let chord = chord(event.key_without_modifiers, modifiers);
+                        if let Some(id) = id
+                            && has_handler_for(&app.scene, id, "key_up", Some(&chord))
+                        {
+                            app.dispatch(id, "key_up", &chord)?;
+                            return Ok(EventOutcome::new(true, true));
+                        }
+                        return Ok(EventOutcome::default());
+                    }
+                    if target != id {
+                        return Ok(EventOutcome::new(false, true));
+                    }
+                }
+                Owner::Ime => return Ok(EventOutcome::default()),
+                _ => return Ok(EventOutcome::new(false, true)),
             }
-            return Ok(EventOutcome::default());
         }
         let chord = chord(event.key_without_modifiers, modifiers);
         if !event.repeat {
+            if let Some(i) = index {
+                self.owners.swap_remove(i);
+            }
+            self.owners.push((event.physical_key, Owner::Runtime));
+            if chord == "Escape" {
+                self.sync_surface_capture(app);
+            }
             if chord == "Escape"
                 && !paused
-                && (self.scrollbar_drag.is_some() || !self.pointer.pressed.is_empty())
+                && (self.scrollbar_drag.is_some()
+                    || !self.pointer.pressed.is_empty()
+                    || self.surface_capture.is_some())
             {
-                self.intercepted.push(event.physical_key);
                 self.cancel_pointer(app, host.map_or(1.0, Host::scale_factor))?;
                 return Ok(EventOutcome::new(true, true));
             }
@@ -196,38 +256,60 @@ impl Input {
                 "F12" | "F11" | "F10" | "F9" | "F8" | "F7" | "F6" | "Escape"
             ) && app.debug_key(&chord)?
             {
-                self.intercepted.push(event.physical_key);
                 return Ok(EventOutcome::new(true, true));
             }
-        }
-        if paused {
-            self.intercepted.push(event.physical_key);
-            return Ok(EventOutcome::default());
-        }
-        if app.painter.is_composing() {
-            return Ok(EventOutcome::new(false, false));
+            if paused {
+                return Ok(EventOutcome::default());
+            }
+            let owner = &mut self.owners.last_mut().unwrap().1;
+            if app.painter.is_composing() || self.ime.composing {
+                *owner = Owner::Ime;
+                return Ok(EventOutcome::default());
+            }
+            if chord == "Escape"
+                && let Some(layer) = app.scene.top_layer(&app.painter)
+            {
+                *owner = Owner::Modal;
+                app.dispatch(app.scene.nodes[layer.root].id, "layer_escape", "")?;
+                return Ok(EventOutcome::new(true, true));
+            }
+            *owner = Owner::App(target, token);
         }
         app.painter.set_focus_visible(true);
-        if chord == "Escape"
-            && let Some(layer) = app.scene.top_layer(&app.painter)
-        {
-            if !event.repeat {
-                self.intercepted.push(event.physical_key);
-                app.dispatch(app.scene.nodes[layer.root].id, "layer_escape", "")?;
-            }
-            return Ok(EventOutcome::new(!event.repeat, true));
-        }
         let tab = event.logical_key == Key::Named("Tab")
             && !modifiers.control
             && !modifiers.alt
             && !modifiers.meta;
         let mut removed = None;
-        if let Some(id) = app.focused.or_else(|| key_target(&app.scene)) {
+        if let Some(id) = target {
             let origin = (tab
                 && app.focused.is_some()
                 && has_handler_for(&app.scene, id, "key_down", Some(&chord)))
             .then(|| focus::TabOrigin::capture(&app.scene, id));
-            match app.dispatch_outcome(id, "key_down", &chord)? {
+            let focused = app.focused;
+            match app.dispatch_between(id, "key_down", &chord, |app, captured| {
+                if event.repeat || focused != Some(id) || token.is_none() {
+                    return Ok(false);
+                }
+                if captured || app.painter.visible_rect(id).is_none() {
+                    prepare_pointer(app, host, self.active);
+                    if self.settle_focus(app, host)? {
+                        prepare_pointer(app, host, self.active);
+                    }
+                }
+                // Capture may have published an entirely different scene at the same ID.
+                if app.focused != Some(id) || app.surface_token(id) != token || app.tools.paused() {
+                    return Ok(true);
+                }
+                if let Some((current, _)) = app.interactive_surface(id)
+                    && focus::can_focus(&app.scene, &app.painter, id)
+                    && app.surface_key(current, raw)
+                {
+                    self.owners.last_mut().unwrap().1 = Owner::Surface(current);
+                    return Ok(true);
+                }
+                Ok(false)
+            })? {
                 DispatchOutcome::Continue => {
                     if event.repeat && app.dispatch(id, "key_repeat", &chord)? {
                         return Ok(EventOutcome::new(true, true));

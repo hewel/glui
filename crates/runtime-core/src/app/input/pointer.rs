@@ -9,8 +9,18 @@ use crate::app::AppBackend;
 use crate::app::paint::ScrollbarHit;
 use crate::app::{App, Node, NodeId, Scene};
 use crate::time::Instant;
+use crate::{Point, PointerAction, SurfacePointer, SurfaceWheel, WheelUnit};
 use anyhow::{Result, ensure};
 use kurbo::Vec2;
+
+fn button_bit(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Other(1) => 4,
+        MouseButton::Other(n) => 1u32.checked_shl(n.max(3).into()).unwrap_or(0),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct ScrollbarDrag {
@@ -19,22 +29,84 @@ pub struct ScrollbarDrag {
 }
 
 impl Input {
+    pub(super) fn sync_surface_capture(&mut self, app: &App<impl AppBackend>) {
+        if self.surface_capture.is_some_and(|t| !app.captured(t)) {
+            self.surface_capture = None;
+            self.held_buttons = 0;
+        }
+    }
+
+    fn hosted_pointer(
+        &mut self,
+        app: &mut App<impl AppBackend>,
+        position: Position,
+        finger: Option<PointerId>,
+        button: Option<MouseButton>,
+        action: PointerAction,
+    ) -> bool {
+        if !self.active || app.scene.surface_indices.is_empty() && self.surface_capture.is_none() {
+            return false;
+        }
+        let hit = if action == PointerAction::Leave {
+            None
+        } else {
+            Self::raw_target(app, position)
+        };
+        if let Some(b) = button {
+            let bit = button_bit(b);
+            if action == PointerAction::Down {
+                self.held_buttons |= bit;
+            } else {
+                if self.held_buttons & bit == 0 {
+                    return false;
+                }
+                self.held_buttons &= !bit;
+            }
+        }
+        let event = SurfacePointer {
+            pointer: finger.map_or(PointerKind::Mouse, PointerKind::Touch),
+            position,
+            button,
+            buttons: self.held_buttons,
+            modifiers: self.modifiers,
+            action,
+        };
+        let result = app.surface_pointer(hit, self.surface_capture, event);
+        if self.held_buttons == 0 {
+            self.surface_capture = None;
+        }
+        if let Some((token, id)) = result {
+            if action == PointerAction::Down {
+                self.surface_capture = Some(token);
+                self.pointer.reset_click();
+                if focus::can_focus(&app.scene, &app.painter, id) {
+                    self.request_focus(app, Some(id));
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn pointer_event(
         &mut self,
         app: &mut App<impl AppBackend>,
         host: &dyn Host,
         event: InputEvent<'_>,
     ) -> Result<EventOutcome> {
+        self.sync_surface_capture(app);
         let mut consumed = false;
         let changed = match event {
             InputEvent::PointerEntered { position, .. } => {
                 prepare(app, host, self.active);
+                self.hosted_pointer(app, position, None, None, PointerAction::Enter);
                 self.update_hover(app, Some(position), host.scale_factor())?
             }
             InputEvent::PointerMoved { position, kind, .. } => {
                 prepare(app, host, self.active);
                 let finger = kind.finger();
-                consumed = self.scrollbar_drag.is_some()
+                consumed = self.surface_capture.is_some()
+                    || self.scrollbar_drag.is_some()
                     || self.pointer.consumed.iter().any(|&(_, f)| f == finger)
                     || self.pointer.pressed.iter().any(|p| p.finger == finger);
                 let changed = self.pointer_move(app, position, host.scale_factor(), finger)?;
@@ -61,7 +133,8 @@ impl Input {
                     app.painter.set_focus_visible(false);
                 }
                 prepare(app, host, self.active);
-                let captured = self.scrollbar_drag.is_some()
+                let captured = self.surface_capture.is_some()
+                    || self.scrollbar_drag.is_some()
                     || self.pointer.consumed.contains(&(button, finger))
                     || self
                         .pointer
@@ -71,6 +144,7 @@ impl Input {
                 let changed =
                     self.pointer_button(app, Some(host), button, position, state, finger)?;
                 consumed = captured
+                    || self.surface_capture.is_some()
                     || self.pointer.consumed.contains(&(button, finger))
                     || self.scrollbar_drag.is_some()
                     || self
@@ -79,6 +153,12 @@ impl Input {
                         .iter()
                         .any(|p| p.is_button(button, finger));
                 changed
+            }
+            InputEvent::PlatformWheel { raw, delta } => {
+                prepare(app, host, self.active);
+                let outcome =
+                    self.route_wheel(app, delta, raw.phase, host.scale_factor(), Some(raw))?;
+                return self.finish_event(app, host, outcome);
             }
             // All sources, including OS momentum, already carry the movement to apply.
             InputEvent::Wheel { delta, phase, .. } => {
@@ -121,6 +201,13 @@ impl Input {
         kind: PointerKind,
         scale: f64,
     ) -> Result<bool> {
+        if let Some(point) = position.or(self.pointer.position) {
+            self.hosted_pointer(app, point, kind.finger(), None, PointerAction::Leave);
+        }
+        if kind.finger().is_some() && self.surface_capture.take().is_some() {
+            app.effects.surfaces.cancel_capture();
+            self.held_buttons = 0;
+        }
         let mut changed = self.update_hover(app, None, scale)?;
         if let PointerKind::Touch(finger) = kind {
             // Normal touch release precedes PointerLeft. A remaining grab was cancelled.
@@ -180,7 +267,10 @@ impl Input {
         // Use the control's own origin, not the origin of that incidental child.
         focus::ancestors(scene, id)
             .find(|node| {
-                node.click.is_some() || node.supports_selection() || !node.attrs.handlers.is_empty()
+                node.attrs.surface().is_some_and(|d| d.focusable.get())
+                    || node.click.is_some()
+                    || node.supports_selection()
+                    || !node.attrs.handlers.is_empty()
             })
             .map_or(id, |node| node.id)
     }
@@ -282,6 +372,9 @@ impl Input {
         }
         let mut changed = self.update_hover(app, Some(position), scale)?;
         if self.pointer.pressed.is_empty() {
+            if self.hosted_pointer(app, position, finger, None, PointerAction::Move) {
+                return Ok(true);
+            }
             if let Some(id) = self.pointer.hover
                 && has_handler(&app.scene, id, "pointer_move")
             {
@@ -450,6 +543,14 @@ impl Input {
             return Ok(true);
         }
         let mut changed = self.update_hover(app, Some(position), scale)? || notified;
+        let action = if state == ElementState::Pressed {
+            PointerAction::Down
+        } else {
+            PointerAction::Up
+        };
+        if self.hosted_pointer(app, position, finger, Some(physical_button), action) {
+            return Ok(true);
+        }
         let previous = (app.pressed, app.focused);
         let hit = self.pointer.hover;
         if state == ElementState::Pressed {
@@ -631,6 +732,7 @@ impl Input {
         scale: f64,
     ) -> Result<bool> {
         let mut changed = false;
+        self.sync_surface_capture(app);
         self.pointer.prune(&app.scene);
         self.scrollbar_hover = self
             .scrollbar_hover
@@ -660,6 +762,9 @@ impl Input {
     }
 
     pub fn cancel_pointer(&mut self, app: &mut App<impl AppBackend>, scale: f64) -> Result<()> {
+        app.effects.surfaces.cancel_capture();
+        self.surface_capture = None;
+        self.held_buttons = 0;
         self.clear_drag(app);
         self.pointer.consumed.clear();
         self.pointer.wheel = None;
@@ -698,13 +803,25 @@ impl Input {
         phase: WheelPhase,
         scale: f64,
     ) -> Result<EventOutcome> {
+        self.route_wheel(app, delta, phase, scale, None)
+    }
+
+    fn route_wheel(
+        &mut self,
+        app: &mut App<impl AppBackend>,
+        delta: WheelDelta,
+        phase: WheelPhase,
+        scale: f64,
+        raw: Option<SurfaceWheel>,
+    ) -> Result<EventOutcome> {
         let previous = self.pointer.wheel.take();
         if phase == WheelPhase::Cancelled {
             return Ok(EventOutcome::default());
         }
-        let Some(point) = self.pointer.position else {
+        let Some(point) = raw.map(|w| w.position).or(self.pointer.position) else {
             return Ok(EventOutcome::default());
         };
+        let browser_zoom = raw.is_some_and(|w| w.modifiers.control);
         let (logical, mut physical) = match delta {
             WheelDelta::LineDelta(x, y) => {
                 let logical = Vec2::new(-f64::from(x), -f64::from(y)) * 40.0;
@@ -718,9 +835,32 @@ impl Input {
         if !logical.is_finite() || !physical.is_finite() {
             return Ok(EventOutcome::default());
         }
-        let Some(id) = Self::pointer_target(app, point) else {
+        let Some(hit) = Self::raw_target(app, point) else {
             return Ok(EventOutcome::default());
         };
+        let raw = raw.unwrap_or_else(|| {
+            let (delta, unit) = match delta {
+                WheelDelta::LineDelta(x, y) => (Point::new(x.into(), y.into()), WheelUnit::Line),
+                WheelDelta::PixelDelta(p) => (p, WheelUnit::Pixel),
+            };
+            SurfaceWheel {
+                position: point,
+                delta,
+                unit,
+                phase,
+                modifiers: self.modifiers,
+            }
+        });
+        if app.surface_token(hit).is_some()
+            && app.painter.surface_hit(hit, point)
+            && app.surface_wheel(hit, raw)
+        {
+            return Ok(EventOutcome::new(true, true));
+        }
+        if browser_zoom {
+            return Ok(EventOutcome::default());
+        }
+        let id = Self::event_target(&app.scene, hit);
         let mut dispatched = false;
         if has_handler(&app.scene, id, "wheel") {
             let mut wheel = previous

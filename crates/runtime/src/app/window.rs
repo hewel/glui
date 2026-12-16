@@ -331,7 +331,9 @@ impl ApplicationHandler for Driver {
                 }
                 return;
             }
-            if surface.presentation.retry_due(Instant::now()) {
+            if surface.presentation.retry_due(Instant::now())
+                || surface.app.drain_surface_wakes(Instant::now())
+            {
                 surface.redraw();
             }
             let result = surface.tick(&mut self.native, wayland, until);
@@ -806,6 +808,12 @@ impl Surface {
             return Ok(());
         }
         let window = self.handle.as_ref().as_ref();
+        if let WindowEvent::Occluded(hidden) = event {
+            self.app.set_occluded(hidden);
+            if !hidden {
+                self.redraw();
+            }
+        }
         if let WindowEvent::Focused(active) = event {
             self.access.focused(active);
         }
@@ -1145,6 +1153,7 @@ impl Surface {
         let remount = self.app.remount.take();
         let reopened = matches!(remount, Some(super::Remount::Reopen));
         if let Some(reason) = remount {
+            self.access.remount();
             self.input.remount(
                 &mut self.app,
                 &Desktop(window),
@@ -1309,6 +1318,52 @@ pub(super) mod tests {
     use crate::app::Effects;
     use glui_bytecode::Op;
     pub(in crate::app) use input::editor_package;
+
+    #[test]
+    fn reload_retires_host_leases_only_after_successful_staging() -> Result<()> {
+        use crate::{DeliveryPolicy, HostRegistry, HostSender};
+        use std::sync::{Arc, Mutex};
+        let active = Arc::new(Mutex::new(Vec::<HostSender>::new()));
+        let opened = active.clone();
+        let mut hosts = HostRegistry::default();
+        hosts
+            .register_stream(
+                "updates",
+                Default::default(),
+                DeliveryPolicy::Ordered,
+                move |_, sender| {
+                    let mut all = opened.lock().unwrap();
+                    assert!(all.iter().all(HostSender::closed));
+                    all.push(sender);
+                    Ok(Box::new(()))
+                },
+            )
+            .unwrap();
+        let package = || {
+            let mut p = editor_package();
+            p.permissions.push("host".into());
+            p.program.functions[2].code = vec![
+                Op::Text(0, "updates".into()),
+                Op::BitArray(1, vec![]),
+                Op::Closure(2, 3, vec![]),
+                Op::MakeVariant(3, 17, vec![0, 0, 1, 2]),
+                Op::Return(3),
+            ];
+            p
+        };
+        let dir = tempfile::tempdir()?;
+        let effects = Effects::at("isolation", dir.path())?.with_hosts(hosts);
+        let mut app = App::new(package(), None, 1, effects, "main", None)?;
+        let mut bad = package();
+        bad.program.functions[0].code = vec![Op::Return(99)];
+        assert!(app.reload(bad).is_err());
+        assert!(!active.lock().unwrap()[0].closed());
+        app.reload(package())?;
+        let all = active.lock().unwrap();
+        assert!(all[0].closed());
+        assert!(!all[1].closed());
+        Ok(())
+    }
 
     #[test]
     fn window_order_rotates_and_survives_removals() {

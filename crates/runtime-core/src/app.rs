@@ -31,6 +31,7 @@ pub mod paint;
 pub mod profile;
 pub mod scope;
 pub mod style;
+pub mod surfaces;
 #[cfg(test)]
 #[path = "../../test_seed.rs"]
 mod test_seed;
@@ -102,6 +103,10 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
             let has_parent = inherited[sub] || site.parent.is_some();
             match &site.content {
                 Content::Element {
+                    kind: Kind::Surface,
+                    ..
+                } => anyhow::bail!("surface requires a runtime descriptor"),
+                Content::Element {
                     kind, click, input, ..
                 } => compose::element_slots(
                     *kind,
@@ -127,6 +132,9 @@ pub use access::SystemPreferences;
 use effects::{Effects, WindowMessage, backend::EffectBackend};
 
 pub trait AppBackend: EffectBackend + Sized {
+    fn surface_catalog(&self) -> crate::SurfaceCatalog {
+        Default::default()
+    }
     fn replacement(&self, namespace: &str) -> Result<Self>;
     fn files(&self) -> Option<Arc<dyn crate::resources::FileReader>>;
     fn preferences() -> SystemPreferences;
@@ -213,6 +221,7 @@ pub const TURN_BUDGET: Duration = Duration::from_millis(8);
 pub struct Scene {
     pub bytes: usize,
     pub nodes: Vec<Node>,
+    pub surface_indices: Vec<usize>,
     pub index: FastMap<NodeId, usize>,
     pub scopes: Vec<Option<ScopeState>>,
     pub modifiers: HashMap<SiteRef, Vec<Value>>,
@@ -459,12 +468,16 @@ impl Scene {
     pub fn reindex(&mut self) {
         self.index.clear();
         self.index.reserve(self.nodes.len());
+        self.surface_indices.clear();
         self.modal = None;
         self.has_anchors = false;
         let mut has_layers = false;
         let mut has_inert = false;
         for (index, node) in self.nodes.iter().enumerate() {
             self.index.insert(node.id, index);
+            if node.kind == Kind::Surface {
+                self.surface_indices.push(index);
+            }
             self.has_anchors |= node.attrs.anchor.is_some();
             has_layers |= node.attrs.layer.is_some();
             has_inert |= node.attrs.inert;
@@ -944,15 +957,18 @@ impl<B: AppBackend> App<B> {
         let assets = std::mem::take(&mut package.assets);
         let mut app = Self::stage(package, preserved, next_id, effects, key, slot_trace, group)?;
         app.commit_startup()?;
-        // Publish to existing windows only after the replacement has succeeded.
-        let files = app
+        app.publish_resources(assets);
+        Ok(app)
+    }
+
+    pub(crate) fn publish_resources(&self, assets: std::collections::BTreeMap<String, Vec<u8>>) {
+        let files = self
             .permissions
             .iter()
             .any(|p| p == "filesystem")
-            .then(|| app.effects.backend().files())
+            .then(|| self.effects.backend().files())
             .flatten();
-        app.resources.replace(assets, files);
-        Ok(app)
+        self.resources.replace(assets, files);
     }
 
     pub fn stage(
@@ -973,6 +989,12 @@ impl<B: AppBackend> App<B> {
             "window exceeds surface budget"
         );
         effects.set_permissions(&package.permissions);
+        effects.surfaces.configure(
+            &package.namespace,
+            key,
+            effects.backend().surface_catalog(),
+            effects.backend().wakeup().clone(),
+        );
         let mut vm = Vm::new(package.program)?;
         let plan = vm.verify_execution_plan(&package.template)?;
         verify_runtime_support(&package.template)?;
@@ -1099,13 +1121,27 @@ impl<B: AppBackend> App<B> {
 
     // Rejected reloads and failed native windows must never issue startup writes.
     pub fn commit_startup(&mut self) -> Result<()> {
-        let startup = self.startup.take().expect("staging initialization");
-        self.effects.submit_startup(startup)?;
+        self.preflight_startup()?;
+        self.start();
+        Ok(())
+    }
+
+    pub(super) fn preflight_startup(&self) -> Result<()> {
+        self.effects.preflight_startup(
+            self.startup
+                .as_deref()
+                .context("startup already committed")?,
+        )
+    }
+
+    pub(crate) fn start(&mut self) {
+        let startup = self.startup.take().expect("preflighted startup");
+        self.activate_surfaces();
+        self.effects.start(startup);
         if let Some(trace) = &mut self.slot_trace {
             trace.commit_startup();
         }
         self.apply_focus();
-        Ok(())
     }
 
     pub fn secondary<T>(
@@ -1203,6 +1239,9 @@ impl<B: AppBackend> App<B> {
             Mount::Replay => None,
         };
 
+        if work.is_some() {
+            self.preflight_surfaces(&scene, &[])?;
+        }
         self.deps.install(&mut scene);
         self.publish_mount(model, scene, next_id, work);
         Ok(())
@@ -1224,6 +1263,9 @@ impl<B: AppBackend> App<B> {
         self.scene_revision += 1;
         if let Some(work) = work {
             self.publish_work(work);
+            if self.startup.is_none() {
+                self.activate_surfaces();
+            }
         }
     }
 
@@ -1299,11 +1341,15 @@ impl<B: AppBackend> App<B> {
             let transition = app.vm.call(app.vm.program().update, &[&app.model, &msg])?;
             let (next, command) = split_transition(&app.vm, transition)?;
             let (plan, subscriptions) = app.plan(&next, true, observer)?;
+            app.preflight_surfaces(&app.scene, &app.pending)?;
             let work = app.prepare_work(command.as_ref(), subscriptions.as_ref())?;
             let event = start.map(|_| app.describe_event(&msg, command.as_ref()));
             let commit = observer.turn().map(|_| Instant::now());
             app.publish(next, plan, observer);
             app.publish_work(work);
+            if app.startup.is_none() {
+                app.activate_surfaces();
+            }
             if let Some(start) = commit {
                 observer.turn().unwrap().commit_us = start.elapsed().as_micros() as u64;
             }
@@ -1755,6 +1801,7 @@ impl<B: AppBackend> App<B> {
             .deadline()
             .into_iter()
             .chain(self.painter.asset_deadline())
+            .chain(self.effects.surfaces.deadline())
             .min()
     }
 
@@ -1805,14 +1852,15 @@ impl<B: AppBackend> App<B> {
         Ok(changed)
     }
 
-    pub fn reload(&mut self, package: Package) -> Result<()> {
+    pub(crate) fn same_authority(&self, namespace: &str, permissions: &[String]) -> bool {
+        self.namespace == namespace
+            && self.permissions.iter().all(|p| permissions.contains(p))
+            && permissions.iter().all(|p| self.permissions.contains(p))
+    }
+
+    pub fn reload(&mut self, mut package: Package) -> Result<()> {
         let schema = &self.vm.program().model_schema;
-        let same_authority = package.namespace == self.namespace
-            && package.permissions.len() == self.permissions.len()
-            && self
-                .permissions
-                .iter()
-                .all(|p| package.permissions.contains(p));
+        let same_authority = self.same_authority(&package.namespace, &package.permissions);
         ensure!(
             same_authority || Rc::strong_count(&self.windows) == 1,
             "Close secondary windows before reloading a change to application identity or permissions."
@@ -1829,7 +1877,8 @@ impl<B: AppBackend> App<B> {
         let previous = compatible.then(|| self.model.clone());
         let effects = self.effects.replacement(&package.namespace)?;
         let trace = self.slot_trace.as_ref().map(|trace| trace.window("main"));
-        let mut next = Self::new_in(
+        let assets = std::mem::take(&mut package.assets);
+        let mut next = Self::stage(
             package,
             previous,
             self.next_id,
@@ -1865,7 +1914,11 @@ impl<B: AppBackend> App<B> {
         }
         next.vm_incarnation = self.vm_incarnation + 1;
         next.scene_revision += self.scene_revision;
+        next.preflight_replacement(self, compatible)?;
+        // Drop the outgoing jobs and leases before claiming replacement slots.
         *self = next;
+        self.publish_resources(assets);
+        self.start();
         eprintln!(
             "Glui: reloaded ({})",
             if compatible {

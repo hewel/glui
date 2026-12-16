@@ -1,4 +1,6 @@
 use super::*;
+mod interactive;
+mod surfaces;
 use crate::{
     EditCommand, ElementState, Key, KeyCode, KeyEvent, Modifiers, app::input::editor_package,
 };

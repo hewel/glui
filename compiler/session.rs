@@ -534,7 +534,7 @@ mod tests {
                 "GLUI counter with cached dependencies: {:?}",
                 start.elapsed()
             );
-            assert!(bytes.starts_with(b"GLUI\x06"));
+            assert!(bytes.starts_with(b"GLUI\x07"));
             assert_eq!(
                 Package::decode(&bytes).unwrap().symbols.messages,
                 ["Decrement", "Increment", "Reset"]

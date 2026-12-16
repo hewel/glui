@@ -362,6 +362,7 @@ impl<'a> Composer<'a> {
             Some(StyleLayer::Static(base)) if transient => apply_row_styles(base, outer, budget)?,
             base => apply_styles(base.into_iter().chain(outer), budget)?,
         };
+        let mut attrs = self.attrs;
         let (text, placeholder, input, submit) = match body {
             Body::Element {
                 text,
@@ -378,9 +379,13 @@ impl<'a> Composer<'a> {
                 ),
                 Kind::Text | Kind::Button => (args[0].text()?, Ok(""), None, None),
                 Kind::Column | Kind::Row => ("", Ok(""), None, None),
+                Kind::Surface => {
+                    attrs.set_surface(super::surfaces::SurfaceDescriptor::decode(args, budget)?);
+                    ("", Ok(""), None, None)
+                }
             },
         };
-        validate_text(kind, text, &self.attrs)?;
+        validate_text(kind, text, &attrs)?;
         let click = if kind == Kind::Input {
             validate_input(input.as_ref())?;
             ensure!(submit.is_some(), "input requires a submit handler");
@@ -399,7 +404,7 @@ impl<'a> Composer<'a> {
             style,
             text: text.to_owned(),
             placeholder: placeholder.to_owned(),
-            attrs: self.attrs,
+            attrs,
             click,
             input,
         })
@@ -440,6 +445,7 @@ pub(super) fn fragment<'a>(
         ViewTag::Text => Kind::Text,
         ViewTag::Button => Kind::Button,
         ViewTag::Input => Kind::Input,
+        ViewTag::Surface => Kind::Surface,
         _ => unreachable!(),
     };
     composer.layers.reverse();

@@ -13,7 +13,8 @@ pub fn can_activate(node: &Node) -> bool {
 }
 
 fn focusable(node: &Node) -> bool {
-    node.supports_selection()
+    node.attrs.surface().is_some_and(|d| d.focusable.get())
+        || node.supports_selection()
         || can_activate(node)
         || node.attrs.tab_index != i32::MIN
         || node.attrs.focus

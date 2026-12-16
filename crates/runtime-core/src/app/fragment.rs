@@ -203,6 +203,11 @@ struct Reconciler<'a> {
 }
 
 impl Fragment {
+    pub(super) fn retained_nodes<'a>(&'a self, scene: &'a Scene) -> impl Iterator<Item = &'a Node> {
+        self.retained
+            .iter()
+            .flat_map(|r| &scene.nodes[r.old.clone()])
+    }
     pub(super) fn activate(
         vm: &mut Vm,
         next_id: &mut NodeId,

@@ -1,4 +1,4 @@
-use super::Permissions;
+use super::{EndpointSpec, HostStream, PayloadKind, Permissions};
 use crate::time::{Duration, Instant, SystemTime};
 pub use EffectError as Error;
 use glui_bytecode::abi::StreamFormat;
@@ -22,6 +22,22 @@ pub trait EffectBackend {
         request: HostRequest,
         scope: Option<&Arc<Cancellation>>,
     ) -> Outcome<RequestId>;
+    fn host_endpoint(
+        &self,
+        _module: &str,
+        _operation: &str,
+        _kind: PayloadKind,
+    ) -> Outcome<EndpointSpec> {
+        Err(Error::Platform("host commands unavailable".into()))
+    }
+    fn host_stream(
+        &self,
+        _source: &str,
+        _config: &[u8],
+        _scope: Option<&Arc<Cancellation>>,
+    ) -> Outcome<HostStream> {
+        Err(Error::Platform("host streams unavailable".into()))
+    }
     fn network_available(&self) -> bool;
     fn http(
         &self,
@@ -102,10 +118,32 @@ pub enum EffectError {
 
 pub type Outcome<T> = Result<T, EffectError>;
 
+impl EffectError {
+    pub fn detail_bytes(&self) -> usize {
+        match self {
+            Self::Network(s)
+            | Self::Io(s)
+            | Self::Clipboard(s)
+            | Self::InvalidRequest(s)
+            | Self::Database(s)
+            | Self::Platform(s) => s.len(),
+            _ => 0,
+        }
+    }
+    pub(super) fn bounded(self) -> Self {
+        if self.detail_bytes() > super::MAX_EVENT_DATA {
+            Self::InvalidRequest("host error exceeds size limit".into())
+        } else {
+            self
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum HostReply {
     Unit,
     Text(String),
+    Bytes(Vec<u8>),
     Http(Response),
     Files(Vec<FileEntry>),
     Count(i64),
@@ -165,6 +203,7 @@ pub enum HostRequest {
     Platform(PlatformCommand),
     Compute(Module),
     Host(String, String, String),
+    HostBytes(String, String, Vec<u8>),
     Sidecar(SidecarRequest),
 }
 
@@ -175,7 +214,7 @@ impl HostRequest {
             Self::ReadClipboard => MAX_CLIPBOARD,
             Self::ListFiles(_) => 1024 * 1024,
             Self::Compute(module) => module.reply_bytes,
-            Self::Host(..) | Self::Sidecar(_) => glui_vm::JSON_BYTE_LIMIT,
+            Self::Sidecar(_) => glui_vm::JSON_BYTE_LIMIT,
             Self::Database(command) if !matches!(command.operation, Operation::Execute) => {
                 MAX_RESULT_BYTES
             }
@@ -198,7 +237,7 @@ impl HostRequest {
             Self::Platform(PlatformCommand::Notify(..)) => "notifications",
             Self::Platform(PlatformCommand::PickFile) => "file_picker",
             Self::Platform(PlatformCommand::OpenLink(_)) => "open_links",
-            Self::Host(..) => "host",
+            Self::Host(..) | Self::HostBytes(..) => "host",
             Self::Sidecar(_) => "sidecar",
             Self::Compute(_) => return None,
         })
@@ -419,6 +458,17 @@ impl StreamEvent {
 pub struct StreamBudget {
     pub delivered: bool,
     pub bytes: usize,
+}
+impl StreamBudget {
+    /// Only an indivisible event can exceed a whole fresh turn.
+    pub fn admit(&mut self, bytes: usize) -> bool {
+        if self.delivered && self.bytes + bytes > DELIVERY_BYTES {
+            return false;
+        }
+        self.delivered = true;
+        self.bytes += bytes;
+        true
+    }
 }
 pub const TEMP_PREFIX: &str = ".glui-tmp-";
 #[derive(Debug)]

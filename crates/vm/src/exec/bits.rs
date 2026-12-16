@@ -39,6 +39,16 @@ impl BitArray {
         self.len == 0
     }
 
+    pub fn to_bytes_bounded(&self, max_bytes: usize) -> Option<Vec<u8>> {
+        if self.len() % 8 != 0 || self.len() / 8 > max_bytes {
+            return None;
+        }
+        Some(match self.bytes() {
+            Some(bytes) => bytes.to_vec(),
+            None => (0..self.len()).step_by(8).map(|i| self.byte(i)).collect(),
+        })
+    }
+
     pub fn bytes(&self) -> Option<&[u8]> {
         if self.len == 0 {
             return Some(&[]);
@@ -72,6 +82,19 @@ impl BitArray {
         } else {
             (first << shift) | (self.storage[index / 8 + 1] >> (8 - shift))
         }
+    }
+}
+
+#[test]
+fn bounded_byte_slices() {
+    let bits = BitArray::from_bytes(vec![0xab, 0xcd]);
+    assert_eq!(bits.to_bytes_bounded(2), Some(vec![0xab, 0xcd]));
+    assert_eq!(bits.to_bytes_bounded(1), None);
+    for (len, expected) in [(0, Some(vec![])), (7, None), (8, Some(vec![0xbc]))] {
+        let Value::BitArray(slice) = bits.slice(4, len) else {
+            unreachable!()
+        };
+        assert_eq!(slice.to_bytes_bounded(len / 8), expected);
     }
 }
 

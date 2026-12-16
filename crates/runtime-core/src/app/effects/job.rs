@@ -15,7 +15,7 @@ use super::backend::{
     SidecarRequest, SqlCommand, SqlValue, StreamBudget, StreamEvent, StreamRx, Transfer,
 };
 use super::{
-    Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, Permissions, ScopePath, TaskIdentity,
+    Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, PayloadKind, ScopePath, TaskIdentity,
     WORKER_POLL, markdown, saturating_add, variant,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -27,6 +27,10 @@ pub(super) struct Budget {
 }
 
 impl Budget {
+    pub(super) fn reserve(&self, bytes: usize) -> Result<()> {
+        self.charge(bytes)
+            .map_err(|_| anyhow::anyhow!("effect payload budget exceeded"))
+    }
     fn charge(&self, bytes: usize) -> Outcome<()> {
         let remaining = self
             .bytes
@@ -56,6 +60,7 @@ pub enum Job {
     Send(Value),
     After(Duration, Value),
     Timer(Instant, Value),
+    Host(String, Box<Job>),
     Post(HostRequest, Value),
     Waiting(RequestId, Value),
     Request(Request, Value, Option<Instant>),
@@ -68,9 +73,10 @@ impl Job {
         value: &Value,
         depth: usize,
         budget: &Budget,
-        permissions: Permissions,
+        actions: &Actions<impl EffectBackend>,
         owners: &mut ScopePath,
     ) -> Result<Self> {
+        let permissions = actions.permissions;
         let nodes = budget.nodes.get();
         ensure!(
             depth < MAX_DEPTH && nodes != 0,
@@ -131,14 +137,14 @@ impl Job {
             (Effect::Batch, [children]) => Self::Batch {
                 children: children
                     .list_iter()?
-                    .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
+                    .map(|child| Self::decode(child, depth + 1, budget, actions, owners))
                     .collect::<Result<_>>()?,
                 next: 0,
             },
             (Effect::Sequence, [children]) => Self::Sequence(
                 children
                     .list_iter()?
-                    .map(|child| Self::decode(child, depth + 1, budget, permissions, owners))
+                    .map(|child| Self::decode(child, depth + 1, budget, actions, owners))
                     .collect::<Result<_>>()?,
             ),
             (Effect::Named, [key, child]) => Self::Owned(
@@ -146,7 +152,7 @@ impl Job {
                     path: owners.clone(),
                     key: Some(text(key)?),
                 },
-                Box::new(Self::decode(child, depth + 1, budget, permissions, owners)?),
+                Box::new(Self::decode(child, depth + 1, budget, actions, owners)?),
             ),
             (Effect::Cancel, [key]) => Self::Cancel(TaskIdentity {
                 path: owners.clone(),
@@ -158,7 +164,7 @@ impl Job {
                     path: owners.clone(),
                     key: None,
                 };
-                let child = Self::decode(child, depth + 1, budget, permissions, owners)?;
+                let child = Self::decode(child, depth + 1, budget, actions, owners)?;
                 owners.pop();
                 Self::Owned(id, Box::new(child))
             }
@@ -316,19 +322,64 @@ impl Job {
                 }),
                 then,
             )?,
-            (Effect::Host, [module, operation, payload, then]) => post(
-                (|| {
-                    if !permissions.allows("host") {
-                        return Err(Error::PermissionDenied);
+            (Effect::Host | Effect::HostBytes, [module, operation, payload, then]) => {
+                let then = callback(then)?;
+                let retained = then
+                    .retained_bytes(budget.bytes.get(), 100_000)
+                    .ok_or_else(|| anyhow::anyhow!("host callback exceeds effect budget"))?;
+                budget.reserve(retained + 2 * size_of::<Job>())?;
+                let module = module.text()?;
+                if !actions.hosts.allows(module) {
+                    return Ok(Self::Respond(Err(Error::PermissionDenied), then));
+                }
+                let operation = operation.text()?;
+                let kind = if tag == Effect::Host {
+                    PayloadKind::Text
+                } else {
+                    PayloadKind::Bytes
+                };
+                let invalid = || Error::InvalidRequest("invalid host payload or size".into());
+                let spec = if module.len().max(operation.len()) > MAX_EVENT_DATA {
+                    Err(invalid())
+                } else {
+                    actions
+                        .backend
+                        .host_endpoint(module, operation, kind)
+                        .and_then(|spec| {
+                            spec.limits.validate()?;
+                            if spec.payload != kind {
+                                return Err(Error::NotFound);
+                            }
+                            Ok(spec)
+                        })
+                };
+                let Ok(spec) = spec else {
+                    return Ok(Self::Respond(Err(spec.unwrap_err().bounded()), then));
+                };
+                let len = match (kind, payload) {
+                    (PayloadKind::Text, text) => text.text()?.len(),
+                    (PayloadKind::Bytes, Value::BitArray(bits)) if bits.len() % 8 == 0 => {
+                        bits.len() / 8
                     }
-                    Ok(HostRequest::Host(
-                        input(module, MAX_EVENT_DATA)?,
-                        input(operation, MAX_EVENT_DATA)?,
-                        input(payload, glui_vm::JSON_BYTE_LIMIT)?,
-                    ))
-                })(),
-                then,
-            )?,
+                    _ => return Ok(Self::Respond(Err(invalid()), then)),
+                };
+                if len > spec.limits.max_request_bytes {
+                    return Ok(Self::Respond(Err(invalid()), then));
+                }
+                // Aggregate exhaustion aborts the entire tree, unlike a recoverable endpoint error.
+                budget.reserve(
+                    2 * module.len() + operation.len() + len + spec.limits.max_reply_bytes,
+                )?;
+                let request = match payload {
+                    Value::BitArray(bits) => HostRequest::HostBytes(
+                        module.into(),
+                        operation.into(),
+                        bits.to_bytes_bounded(len).unwrap(),
+                    ),
+                    text => HostRequest::Host(module.into(), operation.into(), text.text()?.into()),
+                };
+                Self::Host(module.into(), Box::new(Self::Post(request, then)))
+            }
             (Effect::Sidecar, [helper, body, ms, then]) => {
                 if !permissions.allows("sidecar") {
                     return Ok(Self::Respond(Err(Error::PermissionDenied), callback(then)?));
@@ -401,9 +452,20 @@ impl Job {
         }
     }
 
+    pub(super) fn revoke(&mut self, access: &super::host::HostAccess) {
+        match self {
+            Self::Host(name, _) if !access.allows(name) => *self = Self::Done,
+            Self::Batch { children, .. } => children.iter_mut().for_each(|c| c.revoke(access)),
+            Self::Sequence(children) => children.iter_mut().for_each(|c| c.revoke(access)),
+            Self::Scoped(_, child) | Self::Owned(_, child) => child.revoke(access),
+            _ => (),
+        }
+    }
+
     pub(super) fn done(&self) -> bool {
         match self {
             Self::Done => true,
+            Self::Host(_, child) => child.done(),
             Self::Scoped(scope, child) => scope.cancelled() || child.done(),
             Self::Batch { children, .. } => children.iter().all(Self::done),
             Self::Stream(rx, _) => rx.cancelled(),
@@ -415,6 +477,7 @@ impl Job {
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
         match self {
             Self::Done => None,
+            Self::Host(_, child) => child.deadline(now),
             Self::Batch { children, .. } => {
                 children.iter().filter_map(|job| job.deadline(now)).min()
             }
@@ -476,6 +539,14 @@ impl Job {
                         break;
                     }
                     children.pop_front();
+                }
+                return;
+            }
+            Self::Host(name, child) => {
+                if actions.hosts.allows(name) {
+                    child.prepare(actions, now, scope);
+                } else {
+                    *self = Self::Done;
                 }
                 return;
             }
@@ -596,6 +667,7 @@ impl Job {
                 return None;
             }
             Self::Sequence(children) => return children.front_mut()?.take(now, budget),
+            Self::Host(_, child) => return child.take(now, budget),
             Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now, budget),
             Self::Stream(rx, deliver) => {
                 let item = rx.poll_next(budget)?;

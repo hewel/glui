@@ -204,7 +204,7 @@ fn positive(value: &str) -> Result<Option<usize>> {
 pub struct Attributes {
     pub id: String,
     pub handlers: Vec<Handler>,
-    extra: Option<Box<ExtraAttributes>>,
+    extra: Option<Box<NodeExtras>>,
     pub disabled: bool,
     pub selected: bool,
     pub checked: bool,
@@ -291,6 +291,14 @@ pub struct ExtraAttributes {
     pub prevent_close: bool,
 }
 
+// Keep UI-thread-only data out of the shared empty attributes and avoid
+// increasing the size of every ordinary node.
+#[derive(Default)]
+struct NodeExtras {
+    attrs: ExtraAttributes,
+    surface: Option<std::rc::Rc<super::surfaces::SurfaceDescriptor>>,
+}
+
 static DEFAULT_EXTRA: ExtraAttributes = ExtraAttributes::empty();
 
 impl ExtraAttributes {
@@ -363,7 +371,7 @@ impl std::ops::Deref for Attributes {
     type Target = ExtraAttributes;
 
     fn deref(&self) -> &Self::Target {
-        self.extra.as_deref().unwrap_or(&DEFAULT_EXTRA)
+        self.extra().unwrap_or(&DEFAULT_EXTRA)
     }
 }
 
@@ -378,6 +386,7 @@ impl PartialEq for Attributes {
             && self.modal == other.modal
             && self.selectable == other.selectable
             && self.focus == other.focus
+            && self.surface() == other.surface()
             && ((self.extra.is_none() && other.extra.is_none()) || **self == **other)
     }
 }
@@ -387,11 +396,19 @@ impl Eq for Attributes {}
 
 impl Attributes {
     pub fn extra(&self) -> Option<&ExtraAttributes> {
-        self.extra.as_deref()
+        self.extra.as_ref().map(|e| &e.attrs)
     }
 
     pub fn extra_mut(&mut self) -> &mut ExtraAttributes {
-        self.extra.get_or_insert_with(Box::default)
+        &mut self.extra.get_or_insert_with(Box::default).attrs
+    }
+
+    pub(super) fn surface(&self) -> Option<&std::rc::Rc<super::surfaces::SurfaceDescriptor>> {
+        self.extra.as_ref()?.surface.as_ref()
+    }
+
+    pub(super) fn set_surface(&mut self, surface: std::rc::Rc<super::surfaces::SurfaceDescriptor>) {
+        self.extra.get_or_insert_with(Box::default).surface = Some(surface);
     }
 
     pub(super) fn layer_changed(&self, other: &Self) -> bool {
@@ -409,6 +426,7 @@ impl Attributes {
             return false;
         }
         self.image != other.image
+            || self.surface() != other.surface()
             || self.canvas != other.canvas
             || self.font != other.font
             || self.direction != other.direction
@@ -893,6 +911,16 @@ impl<B: crate::app::AppBackend> App<B> {
         name: &str,
         data: &str,
     ) -> Result<DispatchOutcome> {
+        self.dispatch_between(id, name, data, |_, _| Ok(false))
+    }
+
+    pub(in crate::app) fn dispatch_between(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        data: &str,
+        between: impl FnOnce(&mut Self, bool) -> Result<bool>,
+    ) -> Result<DispatchOutcome> {
         if self.tools.paused() {
             return Ok(DispatchOutcome::Prevented);
         }
@@ -937,19 +965,35 @@ impl<B: crate::app::AppBackend> App<B> {
                 break;
             }
         }
-        if capture.is_empty() && bubble.is_empty() {
-            return Ok(DispatchOutcome::Continue);
-        }
-        self.vm.begin();
-        let payload = Value::string(data);
-        for callback in capture.iter().rev().chain(&bubble) {
-            let result = self.vm.apply(callback, &[&payload])?;
-            let Value::Bool(stop) = result.field(1)? else {
-                bail!("event handler returned an invalid stop flag")
-            };
-            self.update(result.field(0)?.clone())?;
-            if *stop {
-                return Ok(DispatchOutcome::Prevented);
+        let payload = (!capture.is_empty() || !bubble.is_empty()).then(|| {
+            self.vm.begin();
+            Value::string(data)
+        });
+        capture.reverse();
+        let mut between = Some(between);
+        for listeners in [&capture, &bubble] {
+            for callback in listeners {
+                let result = self.vm.apply(callback, &[payload.as_ref().unwrap()])?;
+                let Value::Bool(stop) = result.field(1)? else {
+                    bail!("event handler returned an invalid stop flag")
+                };
+                self.update(result.field(0)?.clone())?;
+                if *stop {
+                    return Ok(DispatchOutcome::Prevented);
+                }
+            }
+            if let Some(run) = between.take() {
+                if !directed && !cleanup && !capture.is_empty() {
+                    if self.scene.node(id).is_none() {
+                        return Ok(DispatchOutcome::TargetGone);
+                    }
+                    if self.scene.blocked(id) {
+                        return Ok(DispatchOutcome::Prevented);
+                    }
+                }
+                if run(self, !capture.is_empty())? {
+                    return Ok(DispatchOutcome::Prevented);
+                }
             }
         }
         // Closing or making the layer inert isn't preventDefault.

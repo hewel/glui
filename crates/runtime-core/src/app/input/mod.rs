@@ -25,6 +25,8 @@ pub mod ime;
 pub mod keyboard;
 mod playback;
 mod pointer;
+#[cfg(any(test, feature = "test-support"))]
+pub mod surface_fixture;
 
 use ime::ImeState;
 use playback::PlaybackInput;
@@ -51,7 +53,9 @@ pub struct Input {
     pub scrollbar_drag: Option<ScrollbarDrag>,
     pub cursor: Cursor,
     pub modifiers: Modifiers,
-    intercepted: Vec<KeyCode>,
+    owners: Vec<(KeyCode, keyboard::Owner)>,
+    surface_capture: Option<crate::MountToken>,
+    held_buttons: u32,
     pub focus: Focus,
     pub announced_focus: Option<NodeId>,
     outside_press: Option<NodeId>,
@@ -92,6 +96,9 @@ impl Input {
         // Node IDs belong to the old VM. A preserved model must not receive
         // synthetic focus or hover messages just because the view recompiled.
         self.ime.reset(app, host);
+        self.owners.clear();
+        self.surface_capture = None;
+        self.held_buttons = 0;
         self.clear_scrollbar(app);
         self.pointer.pressed.clear();
         self.pointer.consumed.clear();
@@ -160,6 +167,10 @@ impl Input {
                 self.modifiers = modifiers;
                 false
             }
+            InputEvent::PlatformKey { event, code, text } => {
+                let outcome = self.route_key(app, Some(host), &event, Some(code), text)?;
+                return self.finish_event(app, host, outcome);
+            }
             InputEvent::KeyboardInput(event) => {
                 let outcome = self.key(app, Some(host), &event)?;
                 return self.finish_event(app, host, outcome);
@@ -205,7 +216,7 @@ impl Input {
                 playback.position = None;
                 playback.modifiers = Modifiers::default();
                 self.pointer.wheel = None;
-                self.intercepted.clear();
+                self.owners.clear();
             }
             return Ok(true);
         }
@@ -227,7 +238,7 @@ impl Input {
             self.cancel_pointer(app, scale)?;
             self.update_hover(app, None, scale)?;
             self.modifiers = Modifiers::default();
-            self.intercepted.clear();
+            self.owners.clear();
         }
         app.event("focus", if active { "true" } else { "false" })?;
         Ok(true)
@@ -283,6 +294,7 @@ impl Input {
         }
         self.sync_drag(app);
         self.sync_cursor(app, host);
+        app.prepare_surfaces(crate::Instant::now());
         self.sync_ime(app, host);
         Ok(())
     }
@@ -303,6 +315,15 @@ impl Input {
         }
         self.restore_playback(app, host)?;
         let changed = self.settle_focus(app, Some(host))?;
+        if app
+            .focused
+            .and_then(|id| app.scene.node(id))
+            .is_some_and(|n| n.input.is_some() || n.kind == Kind::Surface)
+        {
+            prepare(app, host, self.active);
+            app.reconcile_surfaces(self.active);
+            self.sync_surface_capture(app);
+        }
         self.sync_ime(app, host);
         Ok(changed)
     }
@@ -399,6 +420,8 @@ impl Input {
         } else if let Some(id) = app.focused {
             self.sync_editor(app, id);
         }
+        app.reconcile_surfaces(self.active);
+        self.sync_surface_capture(app);
         let previous_press = app.pressed;
         self.update_pressed(app);
         Ok(cancelled || previous != self.announced_focus || previous_press != app.pressed)

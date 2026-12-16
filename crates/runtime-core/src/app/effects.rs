@@ -7,6 +7,12 @@ use anyhow::{Result, bail, ensure};
 use glui_vm::{Value, Vm};
 
 pub mod backend;
+mod host;
+mod mailbox;
+pub use host::{EndpointLimits, EndpointSpec, ExecutionPolicy, PayloadKind};
+pub use mailbox::{
+    DeliveryPolicy, HostEvent, HostSender, HostStream, MailboxBudget, MailboxLimits, StreamLease,
+};
 mod job;
 mod markdown;
 mod reply;
@@ -92,6 +98,7 @@ impl Permissions {
 pub struct Prepared(pub Job, pub usize);
 
 pub struct Effects<B> {
+    pub(super) surfaces: super::surfaces::SurfaceRegistry,
     pub jobs: VecDeque<Prepared>,
     pub pending_bytes: usize,
     pub actions: Actions<B>,
@@ -186,12 +193,14 @@ pub struct Actions<B> {
     windows: VecDeque<WindowCommand>,
     window_errors: VecDeque<ScopedMessage<WindowFailure>>,
     permissions: Permissions,
+    hosts: host::HostAccess,
 }
 
 impl<B: super::AppBackend> Effects<B> {
     pub fn replacement(&self, namespace: &str) -> Result<Self> {
         let mut next = Self::with_backend(self.backend().replacement(namespace)?);
         next.actions.permissions = self.actions.permissions;
+        next.actions.hosts = self.actions.hosts.clone();
         Ok(next)
     }
 }
@@ -209,6 +218,7 @@ impl<B: EffectBackend> Effects<B> {
 
     pub fn with_backend(backend: B) -> Self {
         Self {
+            surfaces: Default::default(),
             jobs: VecDeque::new(),
             pending_bytes: 0,
             actions: Actions {
@@ -220,6 +230,7 @@ impl<B: EffectBackend> Effects<B> {
                 windows: VecDeque::new(),
                 window_errors: VecDeque::new(),
                 permissions: Permissions::LEGACY,
+                hosts: Default::default(),
             },
             subscriptions: Subscriptions::default(),
             prefer_subscription: false,
@@ -234,12 +245,39 @@ impl<B: EffectBackend> Effects<B> {
                 .iter()
                 .fold(0, |bits, name| bits | Permissions::bit(name)),
         );
+        self.actions.hosts.set_package(permissions);
+        self.enforce_hosts();
         if !self.actions.permissions.allows("network") {
             self.subscriptions.revoke_network();
         }
         if !self.actions.permissions.allows("filesystem") {
             self.subscriptions.drop_files();
         }
+    }
+
+    /// Intersect the package grants with an optional embedding allowlist.
+    pub fn set_host_policy(&mut self, namespaces: Option<HashSet<String>>) {
+        self.actions.hosts.set_policy(namespaces);
+        self.enforce_hosts();
+    }
+
+    pub(super) fn allows_surface(&self, kind: &str) -> bool {
+        self.actions.hosts.allows(kind)
+    }
+
+    pub fn revoke_host(&mut self, namespace: &str) {
+        self.actions.hosts.revoke(namespace);
+        self.enforce_hosts();
+    }
+
+    fn enforce_hosts(&mut self) {
+        self.surfaces
+            .retain_allowed(|kind| self.actions.hosts.allows(kind));
+        for Prepared(job, _) in &mut self.jobs {
+            job.revoke(&self.actions.hosts);
+        }
+        self.prune_finished();
+        self.subscriptions.revoke_hosts(&self.actions.hosts);
     }
 
     fn prune_finished(&mut self) {
@@ -258,13 +296,7 @@ impl<B: EffectBackend> Effects<B> {
             nodes: Cell::new(MAX_EFFECTS),
             bytes: Cell::new(MAX_PENDING_BYTES),
         };
-        let job = Job::decode(
-            effect,
-            0,
-            &budget,
-            self.actions.permissions,
-            &mut Vec::new(),
-        )?;
+        let job = Job::decode(effect, 0, &budget, &self.actions, &mut Vec::new())?;
         let bytes = MAX_PENDING_BYTES - budget.bytes.get();
         if !self.has_room(bytes) {
             // Evaluate only commands that run before this update would wait.
@@ -306,16 +338,24 @@ impl<B: EffectBackend> Effects<B> {
 
     /// Publish staged startup work only after its aggregate admission succeeds.
     pub fn submit_startup(&mut self, staged: Vec<Prepared>) -> Result<()> {
+        self.preflight_startup(&staged)?;
+        self.start(staged);
+        Ok(())
+    }
+
+    pub(super) fn preflight_startup(&self, staged: &[Prepared]) -> Result<()> {
         ensure!(
             self.jobs.is_empty(),
             "startup effects must precede pending work"
         );
-        Self::validate_startup(staged.iter())?;
+        Self::validate_startup(staged.iter())
+    }
+
+    pub(super) fn start(&mut self, staged: Vec<Prepared>) {
         self.subscriptions.start_watches(&mut self.actions.backend);
         for prepared in staged {
             self.enqueue(prepared, Instant::now());
         }
-        Ok(())
     }
 
     /// Bound staged startup work without publishing any of its effects.
@@ -350,7 +390,8 @@ impl<B: EffectBackend> Effects<B> {
         Subscriptions::prepare_subscriptions(value, Instant::now(), self.actions.permissions)
     }
 
-    pub fn commit_subscriptions(&mut self, prepared: PreparedSubscriptions, startup: bool) {
+    pub fn commit_subscriptions(&mut self, mut prepared: PreparedSubscriptions, startup: bool) {
+        prepared.authorize(&self.actions.hosts);
         self.subscriptions
             .commit_subscriptions(prepared, (!startup).then_some(&mut self.actions.backend));
     }

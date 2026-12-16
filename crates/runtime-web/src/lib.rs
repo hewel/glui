@@ -51,6 +51,17 @@ mod browser {
         }
     }
 
+    // Moving focus off the textarea can synchronously finish its old composition.
+    // Those events belong to the client being detached, not the incoming client.
+    fn dispatch_ime(app: &WeakApp, action: impl FnOnce(&mut Browser) -> Result<(), JsValue>) {
+        if let Some(app) = app.upgrade()
+            && let Ok(mut browser) = app.try_borrow_mut()
+            && let Err(err) = action(&mut browser)
+        {
+            console::error_1(&err);
+        }
+    }
+
     struct Listener {
         target: EventTarget,
         name: &'static str,
@@ -156,7 +167,10 @@ mod browser {
     impl Browser {
         fn connect_effects(host: &WebHost, app: WeakApp) {
             let epoch = host.epoch;
+            let queued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let pending = queued.clone();
             let callback = Closure::<dyn Fn()>::own_aborting(move || {
+                pending.store(false, std::sync::atomic::Ordering::Release);
                 dispatch(&app, |b| {
                     if epoch != b.host.epoch {
                         return Ok(());
@@ -168,8 +182,9 @@ mod browser {
             // Wakeup requires Send + Sync; keep the Rc on the browser side.
             let callback: js_sys::Function = callback.into_js_value().unchecked_into();
             host.effects.wakeup().install(move || {
-                if let Err(err) = callback.call0(&JsValue::UNDEFINED) {
-                    console::error_1(&err);
+                // Mount and prepare may wake while Browser is already borrowed.
+                if !queued.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    web_sys::window().unwrap().queue_microtask(&callback);
                 }
             });
         }
@@ -215,8 +230,12 @@ mod browser {
                 match action {
                     HostAction::SyncTextInput(state) => {
                         let enable = state.enable.is_some();
-                        self.proxy
-                            .sync(&self.canvas, self.host.viewport().scale, state)?;
+                        self.proxy.sync(
+                            &self.canvas,
+                            &self.document,
+                            self.host.viewport().scale,
+                            state,
+                        )?;
                         if enable {
                             self.host
                                 .handle(InputEvent::Composition(CompositionEvent::Enabled))
@@ -268,7 +287,7 @@ mod browser {
             }
             result.map_err(error)?;
             self.schedule()?;
-            if active && self.proxy.enabled {
+            if active && self.proxy.enabled() {
                 self.proxy.transfer(&self.canvas, &self.document)?;
             }
             Ok(())
@@ -345,13 +364,19 @@ mod browser {
         }
 
         fn dom_input(&mut self, before: bool, event: &web_sys::InputEvent) -> Result<(), JsValue> {
-            if !self.proxy.enabled
+            if !self.proxy.enabled()
                 || event.is_composing()
                 || self.proxy.phase == ime::Phase::Composing
             {
                 return Ok(());
             }
             let kind = event.input_type();
+            if before && self.proxy.phase.suppress_beforeinput(&kind) {
+                if event.cancelable() {
+                    event.prevent_default();
+                }
+                return Ok(());
+            }
             // Mobile keyboards can send editing operations with no usable keydown.
             let key = match kind.as_str() {
                 "deleteContentBackward" => Some("Backspace"),
@@ -591,8 +616,8 @@ mod browser {
                     let weak = Rc::downgrade(&app);
                     browser.listeners.push(Listener::new(&node, name, move |e| {
                         let event: &web_sys::CompositionEvent = e.unchecked_ref();
-                        dispatch(&weak, |b| {
-                            if !b.proxy.enabled {
+                        dispatch_ime(&weak, |b| {
+                            if !b.proxy.enabled() {
                                 return Ok(());
                             }
                             let edit = b
@@ -621,7 +646,7 @@ mod browser {
                 for (name, before) in [("beforeinput", true), ("input", false)] {
                     let weak = Rc::downgrade(&app);
                     browser.listeners.push(Listener::new(&node, name, move |e| {
-                        dispatch(&weak, |b| b.dom_input(before, e.unchecked_ref()));
+                        dispatch_ime(&weak, |b| b.dom_input(before, e.unchecked_ref()));
                     })?);
                 }
                 for (name, active) in [("focus", true), ("blur", false)] {

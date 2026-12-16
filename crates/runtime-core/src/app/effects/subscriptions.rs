@@ -13,6 +13,7 @@ use super::backend::{
     file_path,
 };
 use super::{Delivery, MAX_DEPTH, WORKER_POLL, platform_event_name, saturating_add, variant};
+use super::{HostEvent, HostStream, host::HostAccess};
 use super::{Permissions, ScopePath, StreamBudget, WindowMessage, job, reply};
 
 const FILE_POLL: Duration = Duration::from_millis(250);
@@ -28,6 +29,16 @@ pub struct Subscriptions {
 
 pub struct PreparedSubscriptions(Vec<Entry>);
 
+impl PreparedSubscriptions {
+    pub(super) fn authorize(&mut self, access: &HostAccess) {
+        for entry in &mut self.0 {
+            if let Source::Host(_, source) = &mut entry.source {
+                source.allowed = access.allows(source.authority());
+            }
+        }
+    }
+}
+
 struct Entry {
     scope: ScopePath,
     source: Source,
@@ -35,6 +46,7 @@ struct Entry {
 }
 
 enum Source {
+    Host(Arc<str>, Box<HostSource>),
     Sse(Arc<str>, Box<EventSource>),
     Every(Duration, Instant),
     File(Arc<str>, Watch),
@@ -60,6 +72,54 @@ enum Key {
 enum Progress {
     Every(Instant),
     File(Watch),
+}
+
+struct HostSource {
+    generation: Option<u64>,
+    name: String,
+    config: Vec<u8>,
+    allowed: bool,
+    state: HostState,
+}
+
+enum HostState {
+    Staged,
+    Live(HostStream),
+    Failed(Error),
+    Stopped,
+}
+
+impl HostSource {
+    fn authority(&self) -> &str {
+        self.name.strip_prefix("surface:").unwrap_or(&self.name)
+    }
+    fn start(&mut self, backend: &dyn EffectBackend) {
+        if !matches!(self.state, HostState::Staged) {
+            return;
+        }
+        self.state = if !self.allowed {
+            HostState::Failed(Error::PermissionDenied)
+        } else if self.name.starts_with("surface:") {
+            HostState::Staged
+        } else {
+            match backend.host_stream(&self.name, &self.config, None) {
+                Ok(stream) => HostState::Live(stream),
+                Err(error) => HostState::Failed(error.bounded()),
+            }
+        };
+    }
+
+    fn poll(&mut self, budget: &mut StreamBudget) -> Option<HostEvent> {
+        let event = match &self.state {
+            HostState::Live(stream) => stream.poll_next(budget)?,
+            HostState::Failed(error) => HostEvent::Failed(error.clone()),
+            _ => return None,
+        };
+        if matches!(event, HostEvent::End | HostEvent::Failed(_)) {
+            self.state = HostState::Stopped;
+        }
+        Some(event)
+    }
 }
 
 struct EventSource {
@@ -196,9 +256,15 @@ impl Subscriptions {
         // watches, an EventSource has exactly one owner, never an occurrence.
         let mut keys = HashSet::new();
         for entry in &entries {
+            if let Source::Host(key, _) = &entry.source {
+                ensure!(
+                    keys.insert((&entry.scope, key, Subscription::Host as u16)),
+                    "duplicate host subscription key: {key}"
+                );
+            }
             if let Source::Sse(key, _) = &entry.source {
                 ensure!(
-                    keys.insert((&entry.scope, key)),
+                    keys.insert((&entry.scope, key, Subscription::Sse as u16)),
                     "duplicate SSE subscription key: {key}"
                 );
             }
@@ -224,8 +290,13 @@ impl Subscriptions {
         // new model, but re-rendering must not keep resetting the timer or baseline.
         let mut previous = HashMap::<(ScopePath, Key), VecDeque<Progress>>::new();
         let mut sources = HashMap::new();
+        let mut hosts = HashMap::new();
         for entry in self.entries.drain(..) {
             let (key, progress) = match entry.source {
+                Source::Host(key, source) => {
+                    hosts.insert((entry.scope, key), source);
+                    continue;
+                }
                 Source::Sse(key, source) => {
                     sources.insert((entry.scope, key), source);
                     continue;
@@ -241,6 +312,15 @@ impl Subscriptions {
         }
         for entry in &mut entries {
             match &mut entry.source {
+                Source::Host(key, source) => {
+                    if let Some(old) = hosts.remove(&(entry.scope.clone(), key.clone()))
+                        && old.name == source.name
+                        && old.config == source.config
+                        && old.allowed == source.allowed
+                    {
+                        *source = old;
+                    }
+                }
                 Source::Sse(key, source) => {
                     if let Some(old) = sources.remove(&(entry.scope.clone(), key.clone()))
                         && old.config == source.config
@@ -271,8 +351,12 @@ impl Subscriptions {
         }
         // Return all replaced/removed slots before claiming any new ones.
         drop(sources);
+        drop(hosts);
         if let Some(backend) = backend {
             for entry in &mut entries {
+                if let Source::Host(_, source) = &mut entry.source {
+                    source.start(backend);
+                }
                 if let Source::Sse(_, source) = &mut entry.source
                     && matches!(source.state, Connection::Staged)
                 {
@@ -289,12 +373,50 @@ impl Subscriptions {
     pub fn start_watches(&mut self, backend: &mut dyn EffectBackend) {
         let now = Instant::now();
         for entry in &mut self.entries {
+            if let Source::Host(_, source) = &mut entry.source {
+                source.start(backend);
+            }
             if let Source::Sse(_, source) = &mut entry.source {
                 source.start(backend);
             }
             if let Source::File(path, watch) = &mut entry.source {
                 self.monitor.get_or_insert_with(|| Monitor::start(backend));
                 watch.start(backend, path, now);
+            }
+        }
+    }
+
+    pub(in crate::app) fn bind_surfaces(
+        &mut self,
+        registry: &crate::app::surfaces::SurfaceRegistry,
+    ) {
+        for entry in &mut self.entries {
+            if let Source::Host(key, source) = &mut entry.source
+                && source.allowed
+                && let Some(kind) = source.name.strip_prefix("surface:")
+            {
+                match registry.route(kind, key, source.generation) {
+                    Some((generation, Some(stream))) => {
+                        source.generation = Some(generation);
+                        source.state = HostState::Live(stream);
+                    }
+                    Some((_, None)) => (),
+                    None => {
+                        source.generation = None;
+                        source.state = HostState::Staged;
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn revoke_hosts(&mut self, access: &HostAccess) {
+        for entry in &mut self.entries {
+            if let Source::Host(_, source) = &mut entry.source
+                && source.allowed
+                && !access.allows(source.authority())
+            {
+                source.allowed = false;
+                source.state = HostState::Stopped;
             }
         }
     }
@@ -380,6 +502,16 @@ impl Subscriptions {
         for index in (self.poll_start..count).chain(0..self.poll_start) {
             let entry = &mut self.entries[index];
             let data = match &mut entry.source {
+                Source::Host(_, source) => {
+                    let Some(item) = source.poll(budget) else {
+                        continue;
+                    };
+                    self.poll_start = (index + 1) % count;
+                    return Some(Delivery::Response(
+                        entry.handler.clone(),
+                        reply::host_value(item),
+                    ));
+                }
                 Source::Sse(_, source) => {
                     let Some(item) = source.poll(backend, now, budget) else {
                         continue;
@@ -422,6 +554,11 @@ impl Subscriptions {
         self.entries
             .iter()
             .filter_map(|entry| match &entry.source {
+                Source::Host(_, source) => match &source.state {
+                    HostState::Live(stream) => stream.deadline(now),
+                    HostState::Failed(_) => Some(now),
+                    _ => None,
+                },
                 Source::Sse(_, source) => source.deadline(now),
                 Source::Every(_, next) => Some(*next),
                 Source::File(_, watch) if watch.rx.is_some() => Some(now + WORKER_POLL),
@@ -633,6 +770,34 @@ fn flatten(
                 flatten(child, now, entries, depth + 1, budget, permissions, scope)?;
             }
             return Ok(());
+        }
+        (Subscription::Host, [key, name, Value::BitArray(bits), then]) => {
+            let (key, name) = (key.text()?, name.text()?);
+            ensure!(
+                key.len().max(name.len()) <= super::MAX_EVENT_DATA,
+                "host key or source exceeds the size limit"
+            );
+            budget.reserve(key.len() + name.len() + bits.len() / 8)?;
+            let config = bits
+                .to_bytes_bounded(glui_vm::JSON_BYTE_LIMIT)
+                .context("expected bounded whole bytes for host config")?;
+            ensure!(
+                !name.starts_with("surface:") || config.is_empty(),
+                "surface subscription config must be empty"
+            );
+            (
+                Source::Host(
+                    key.into(),
+                    Box::new(HostSource {
+                        generation: None,
+                        name: name.into(),
+                        config,
+                        allowed: false,
+                        state: HostState::Staged,
+                    }),
+                ),
+                callback(then)?,
+            )
         }
         (Subscription::Sse, [key, source, then]) => {
             let key = key.text()?;

@@ -732,7 +732,9 @@ impl Painter {
         item.interactive = !blocked
             && !inert
             && !outside_modal
-            && (focusable(node) || (anchored && node.attrs.role == "tooltip"));
+            && (node.kind == Kind::Surface
+                || focusable(node)
+                || (anchored && node.attrs.role == "tooltip"));
         item.selectable = node.selectable();
         item.stacking = stacking;
         drop(styling);

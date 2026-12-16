@@ -6,9 +6,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 
+#[cfg(test)]
+use super::backend::DELIVERY_BYTES;
 use super::backend::{
-    Cancellation, DELIVERY_BYTES, Error, EventStream, Interrupt, Outcome, StreamBudget,
-    StreamEvent, Wakeup,
+    Cancellation, Error, EventStream, Interrupt, Outcome, StreamBudget, StreamEvent, Wakeup,
 };
 use super::platform::Slot;
 use super::workers::{self, Workers};
@@ -258,12 +259,9 @@ impl EventStream for StreamRx {
             return queue.terminal.take().map(StreamEvent::Terminal);
         };
         let bytes = front.bytes();
-        // Only an indivisible event can exceed a whole fresh turn.
-        if budget.delivered && budget.bytes + bytes > DELIVERY_BYTES {
+        if !budget.admit(bytes) {
             return None;
         }
-        budget.delivered = true;
-        budget.bytes += bytes;
         queue.bytes -= bytes;
         self.0.refund(&mut process, bytes);
         queue.items.pop_front()

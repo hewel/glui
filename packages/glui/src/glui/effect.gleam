@@ -124,6 +124,7 @@ pub opaque type Effect(msg) {
   Upload(Request, RedirectPolicy, String, fn(TransferEvent) -> msg)
   ScrollTo(String, Int, Int)
   ScrollIntoView(String)
+  HostBytes(String, String, BitArray, fn(Result(BitArray, Error)) -> msg)
 }
 
 pub fn none() -> Effect(msg) {
@@ -425,6 +426,16 @@ pub fn host(
   Host(module, operation, payload, on_result)
 }
 
+/// Call a registered binary operation with a whole number of bytes.
+pub fn host_bytes(
+  module: String,
+  operation: String,
+  payload: BitArray,
+  on_result: fn(Result(BitArray, Error)) -> msg,
+) -> Effect(msg) {
+  HostBytes(module, operation, payload, on_result)
+}
+
 /// Run a trusted helper from GLUI_SIDECAR_DIR. Requires explicit `sidecar`.
 /// Use 1–64 ASCII letters, digits, underscores or hyphens and 1–120000 ms.
 /// Input and output are UTF-8 on stdin and stdout, up to 10 MiB each.
@@ -504,6 +515,10 @@ pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {
     OpenLink(url, then) -> OpenLink(url, fn(result) { transform(then(result)) })
     Markdown(source, then) ->
       Markdown(source, fn(result) { transform(then(result)) })
+    HostBytes(module, operation, payload, then) ->
+      HostBytes(module, operation, payload, fn(result) {
+        transform(then(result))
+      })
     Host(module, operation, payload, then) ->
       Host(module, operation, payload, fn(result) { transform(then(result)) })
     Sidecar(helper, input, timeout_ms, then) ->

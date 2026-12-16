@@ -265,6 +265,8 @@ impl<B: crate::app::AppBackend> App<B> {
             return Ok(());
         }
         self.vm.begin();
+        // Historical scenes have no live bindings. Keep the registry attached
+        // to the saved scene; neither seek path publishes subscriptions.
         if self.tools.live.is_none() {
             self.mount(&self.template.clone(), next, super::Mount::Replay)?;
         } else {

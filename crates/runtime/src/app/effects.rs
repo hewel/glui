@@ -10,6 +10,7 @@ pub use glui_runtime_core::app::effects::{HostCancellation, HostError};
 use glui_vm::{Value, Vm};
 #[cfg(test)]
 use std::sync::Arc;
+mod dispatch;
 mod host;
 pub use host::HostRegistry;
 mod database;

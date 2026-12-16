@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Build native desktop applications in [Gleam](https://gleam.run/) with an Elm-style architecture, compile-time reactivity, and a Rust runtime.
 
-A patched Gleam compiler (`gluic`) lowers type-checked Gleam modules directly into compact `GLUI v6` bytecode, static UI templates, and bundled assets. On desktop, the Rust runtime (`glui`) handles events, layout, text shaping, GPU/CPU rendering, accessibility, and sandboxed platform services with no browser, JavaScript engine, Erlang, or BEAM required. The same core runtime also targets WebAssembly (`glui-runtime-web`) for the browser showcase and live playground.
+A patched Gleam compiler (`gluic`) lowers type-checked Gleam modules directly into compact `GLUI v7` bytecode, static UI templates, and bundled assets. On desktop, the Rust runtime (`glui`) handles events, layout, text shaping, GPU/CPU rendering, accessibility, and sandboxed platform services with no browser, JavaScript engine, Erlang, or BEAM required. The same core runtime also targets WebAssembly (`glui-runtime-web`) for the browser showcase and live playground.
 
 > **Security note:** `.glui` packages are executable programs, not a safe data-interchange format. Run only trusted builds. See [Effects, Permissions & Extensions](docs/effects-and-security.md) and [SECURITY.md](SECURITY.md).
 
@@ -128,7 +128,7 @@ The SDK has three layers in two packages. [Core](packages/glui/src/) provides no
 
 | Guide | Covers |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Compilation pipeline (`GLUI v6`), workspace crates, compiler patch, local verification & upstream Gleam upgrades |
+| [Architecture](docs/architecture.md) | Compilation pipeline (`GLUI v7`), workspace crates, compiler patch, local verification & upstream Gleam upgrades |
 | [Components](docs/components.md) | Package setup, state ownership, custom visuals, keyed rows, and migration |
 | [Compile-Time Reactivity](docs/reactivity.md) | Templates, `SubTemplate`, `Derived` slots, `Branch`/`Keyed`, read summaries, runtime scheduling, and `glui dump` |
 | [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effects & subscriptions, the 13 capabilities, sandbox storage, `HostRegistry`, `sidecar`, and custom runtime modules |

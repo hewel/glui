@@ -82,8 +82,32 @@ impl PreparedFrame<'_> {
 }
 
 impl Session {
+    /// Stage with a Rust surface catalog and no ambient platform services.
+    pub fn stage_with_surfaces(
+        package: Package,
+        viewport: Viewport,
+        catalog: crate::SurfaceCatalog,
+    ) -> Result<Self> {
+        Self::mount(
+            package,
+            viewport,
+            true,
+            SystemPreferences::default(),
+            false,
+            Portable {
+                catalog,
+                ..Default::default()
+            },
+        )
+    }
+    pub fn set_wakeup(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.app.effects.set_wakeup(wake)
+    }
     pub fn new(package: Package, viewport: Viewport) -> Result<Self> {
-        Self::stage(package, viewport, true, SystemPreferences::default(), false)
+        let mut session =
+            Self::stage(package, viewport, true, SystemPreferences::default(), false)?;
+        session.activate()?;
+        Ok(session)
     }
 
     /// Build and open a candidate independently, so a failed mount never
@@ -116,16 +140,75 @@ impl Session {
         backend: impl EffectBackend + 'static,
         files: Option<Arc<dyn crate::FileReader>>,
     ) -> Result<Self> {
+        Self::stage_configured(
+            package,
+            viewport,
+            active,
+            preferences,
+            mac,
+            backend,
+            files,
+            Default::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_configured(
+        package: Package,
+        viewport: Viewport,
+        active: bool,
+        preferences: SystemPreferences,
+        mac: bool,
+        backend: impl EffectBackend + 'static,
+        files: Option<Arc<dyn crate::FileReader>>,
+        catalog: crate::SurfaceCatalog,
+    ) -> Result<Self> {
         let services = Portable {
             wakeup: backend.wakeup().clone(),
+            catalog,
             backend: Some(Box::new(backend)),
             files,
         };
         Self::mount(package, viewport, active, preferences, mac, services)
     }
 
+    /// Replace with a staged candidate. Only a trusted, compatible project can inherit sessions.
+    pub fn replace(&mut self, mut candidate: Self, trusted: bool) -> Result<()> {
+        let old = &mut self.app;
+        let next = &mut candidate.app;
+        let schema = &old.vm.program().model_schema;
+        let compatible = trusted
+            && old.same_authority(&next.namespace, &next.permissions)
+            && !schema.is_empty()
+            && schema == &next.vm.program().model_schema
+            && !old.model.contains_closure()
+            && old.effects.is_idle();
+        if compatible {
+            next.effects.inherit_lifecycle(&old.effects);
+            if let Some(node) = old.focused.and_then(|id| old.scene.node(id))
+                && !node.attrs.id.is_empty()
+            {
+                next.focused = next
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|n| n.attrs.id == node.attrs.id)
+                    .map(|n| n.id);
+            }
+        }
+        next.preflight_replacement(old, compatible)?;
+        *self = candidate;
+        self.app.start();
+        Ok(())
+    }
+
+    /// Commit a successfully staged session after retiring its predecessor.
+    pub fn activate(&mut self) -> Result<()> {
+        self.app.commit_startup()
+    }
+
     fn mount(
-        package: Package,
+        mut package: Package,
         viewport: Viewport,
         active: bool,
         preferences: SystemPreferences,
@@ -134,7 +217,8 @@ impl Session {
     ) -> Result<Self> {
         validate(viewport)?;
         let origin = Instant::now();
-        let mut app = App::new_in(
+        let assets = std::mem::take(&mut package.assets);
+        let mut app = App::stage(
             package,
             None,
             1,
@@ -146,6 +230,7 @@ impl Session {
                 resources: crate::resources::ProjectResources::empty(),
             },
         )?;
+        app.publish_resources(assets);
         let mut input = Input::host_managed(mac);
         let host = Surface {
             viewport,
@@ -161,6 +246,17 @@ impl Session {
         })
     }
 
+    pub fn set_occluded(&mut self, hidden: bool) {
+        self.app.set_occluded(hidden);
+        self.dirty |= !hidden;
+    }
+    pub fn surface_status(
+        &self,
+        kind: &str,
+        key: &str,
+    ) -> Option<crate::app::surfaces::SurfaceStatus> {
+        self.app.surface_status(kind, key)
+    }
     pub fn namespace(&self) -> &str {
         &self.app.namespace
     }
@@ -218,6 +314,7 @@ impl Session {
     /// Service timers, completed work and drag scrolling, without advancing animation.
     pub fn pump(&mut self, now: Instant) -> Result<WakePlan> {
         self.dirty |= self.app.painter.poll_assets();
+        self.dirty |= self.app.drain_surface_wakes(now);
         self.dirty |= self
             .app
             .poll_effects_at(now, Instant::now() + TURN_BUDGET)?;
@@ -251,7 +348,7 @@ impl Session {
 
     pub fn wake_plan(&self, now: Instant) -> WakePlan {
         WakePlan {
-            redraw: self.dirty || self.app.effects.has_scrolls(),
+            redraw: self.dirty || self.app.effects.has_scrolls() || self.app.surface_due(now),
             wants_frame: self.app.wants_frame(),
             deadline: self
                 .app
@@ -293,6 +390,7 @@ fn validate(viewport: Viewport) -> Result<()> {
 /// Portable sessions run pure computation but grant no ambient OS capabilities.
 #[derive(Default)]
 pub(crate) struct Portable {
+    catalog: crate::SurfaceCatalog,
     wakeup: Wakeup,
     backend: Option<Box<dyn EffectBackend>>,
     files: Option<Arc<dyn crate::FileReader>>,
@@ -309,6 +407,28 @@ impl EffectBackend for Portable {
     }
     fn pending_io(&self) -> bool {
         self.backend.as_ref().is_some_and(|b| b.pending_io())
+    }
+    fn host_endpoint(
+        &self,
+        module: &str,
+        operation: &str,
+        kind: crate::PayloadKind,
+    ) -> Outcome<crate::EndpointSpec> {
+        self.backend
+            .as_ref()
+            .ok_or_else(|| Error::Platform("host commands unavailable".into()))?
+            .host_endpoint(module, operation, kind)
+    }
+    fn host_stream(
+        &self,
+        source: &str,
+        config: &[u8],
+        scope: Option<&Arc<Cancellation>>,
+    ) -> Outcome<crate::HostStream> {
+        self.backend
+            .as_ref()
+            .ok_or_else(|| Error::Platform("host streams unavailable".into()))?
+            .host_stream(source, config, scope)
     }
     fn network_available(&self) -> bool {
         self.backend.as_ref().is_some_and(|b| b.network_available())
@@ -362,8 +482,15 @@ impl Portable {
     }
 }
 impl AppBackend for Portable {
+    fn surface_catalog(&self) -> crate::SurfaceCatalog {
+        self.catalog.clone()
+    }
     fn replacement(&self, _: &str) -> Result<Self> {
-        Ok(Self::default())
+        Ok(Self {
+            catalog: self.catalog.clone(),
+            wakeup: self.wakeup.clone(),
+            ..Self::default()
+        })
     }
     fn files(&self) -> Option<Arc<dyn crate::resources::FileReader>> {
         self.files.clone()

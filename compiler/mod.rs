@@ -262,6 +262,27 @@ mod tests {
     }
 
     #[test]
+    fn host_grants_are_exact_and_unique() {
+        let parse = |names: &str| {
+            let source = format!("pub const permissions = [{names}]");
+            bundle::permissions(&module("main", &source, vec![]))
+        };
+        assert_eq!(
+            parse("\"host\", \"host:my_service-1\"").unwrap(),
+            ["host", "host:my_service-1"]
+        );
+        for names in [
+            "\"host:\"",
+            "\"host:a:b\"",
+            "\"host:a/b\"",
+            "\"host:a\", \"host:a\"",
+            "\"host:a b\"",
+        ] {
+            assert!(parse(names).is_err());
+        }
+    }
+
+    #[test]
     fn diagnostic_output_is_versioned_ndjson() {
         use std::{env, fs, process::Command};
         const CHILD: &str = "GLUI_TEST_DIAGNOSTIC_CHILD";
@@ -346,7 +367,7 @@ pub fn view(_model: Int) { glui.Column([glui.Text("ready")]) }"#,
         let options = LowerOptions::default();
         let output = lower(&mut assets, &options).unwrap();
         assert!(output.report.is_none());
-        assert!(output.bytes.starts_with(b"GLUI\x06"));
+        assert!(output.bytes.starts_with(b"GLUI\x07"));
         assert_eq!(assets["img/icon.bin"].as_ptr(), original);
         assert_eq!(assets["img/icon.bin"], [0, 128, 255]);
         assert_eq!(Package::decode(&output.bytes).unwrap().assets, assets);

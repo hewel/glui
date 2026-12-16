@@ -15,6 +15,17 @@ use super::{
 
 mod fixture;
 
+pub(super) struct SmokeHost(pub(super) (u32, u32));
+impl super::input::Host for SmokeHost {
+    fn viewport(&self) -> super::input::Viewport {
+        super::input::Viewport {
+            size: self.0,
+            scale: 1.,
+        }
+    }
+    fn emit(&self, _: super::input::HostAction) {}
+}
+
 // Only explicit redraws and waits for visible state advance virtual time.
 // Settling I/O or awaiting idle must not drive a perpetual animation.
 const FRAME_STEP: Duration = Duration::from_millis(16);
@@ -29,6 +40,7 @@ fn step_frame(app: &mut App, elapsed: &mut Duration) -> Result<()> {
 
 fn paint(app: &mut App, renderer: &mut VelloCpuImageRenderer, pixels: &mut Vec<u8>) {
     let start = Instant::now();
+    app.prepare_surfaces(Instant::now());
     let present = app.painter.profile().enter(Stage::CpuPresent);
     renderer.reset();
     renderer.render_to_vec(
@@ -199,6 +211,7 @@ fn wait_until(
         if app.tick(input)? {
             app.painter.prepare(&app.scene, app.size, 1.0);
         }
+        app.prepare_surfaces(Instant::now());
         if ready(app) {
             break;
         }
@@ -399,6 +412,88 @@ pub(super) fn run(
                         .any(|n| n.text == arg && !access::is_private(&app.scene, n.id))
                 })?,
                 "await_idle" => settled(&mut app, &mut input, true)?,
+                "reload" => {
+                    app.reload(crate::application(package)?)?;
+                    let reason = app.remount.take().unwrap();
+                    let host = SmokeHost(app.size);
+                    input.remount(&mut app, &host, reason, None);
+                    app.painter.prepare(&app.scene, app.size, 1.);
+                }
+                "ime_commit" | "wheel_at" => {
+                    use super::input::{CompositionEvent, InputEvent, WheelDelta, WheelPhase};
+                    let (name, value) = arg.split_once(" | ").context("expected ID | value")?;
+                    let id = named(&app, name)?;
+                    let host = SmokeHost(app.size);
+                    if action == "ime_commit" {
+                        input.access_focus(&mut app, id, &host)?;
+                        for e in [
+                            CompositionEvent::Enabled,
+                            CompositionEvent::Preedit(value.into(), None),
+                            CompositionEvent::Commit(value.into()),
+                        ] {
+                            input.event(&mut app, &host, InputEvent::Composition(e))?;
+                        }
+                    } else {
+                        let (x, y) = app.painter.center(id);
+                        let (dx, dy) = value.split_once(',').context("expected dx,dy")?;
+                        input.event(
+                            &mut app,
+                            &host,
+                            InputEvent::PointerEntered {
+                                position: kurbo::Point::new(x, y),
+                            },
+                        )?;
+                        input.event(
+                            &mut app,
+                            &host,
+                            InputEvent::Wheel {
+                                delta: WheelDelta::PixelDelta(kurbo::Point::new(
+                                    -dx.parse::<f64>()?,
+                                    -dy.parse::<f64>()?,
+                                )),
+                                phase: WheelPhase::Moved,
+                            },
+                        )?;
+                    }
+                }
+                "await_surface_ready" | "await_surface_revision" => {
+                    let mut args = arg.split_whitespace();
+                    let kind = args.next().context("expected surface kind")?;
+                    let key = args.next().context("expected surface key")?;
+                    let minimum = if action == "await_surface_revision" {
+                        args.next()
+                            .context("expected minimum revision")?
+                            .parse::<u64>()?
+                    } else {
+                        0
+                    };
+                    ensure!(args.next().is_none(), "unexpected surface wait argument");
+                    let limit = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        app.tick(&mut input)?;
+                        input.settle_headless(&mut app)?;
+                        app.painter.prepare(&app.scene, app.size, 1.);
+                        let now = Instant::now();
+                        app.prepare_surfaces(now);
+                        let status = app.surface_status(kind, key);
+                        if status
+                            .as_ref()
+                            .is_some_and(|s| s.revision.is_some_and(|r| r >= minimum))
+                        {
+                            break;
+                        }
+                        ensure!(
+                            now < limit && status.as_ref().is_none_or(|s| s.failure.is_none()),
+                            "waiting for surface {kind}:{key} revision >= {minimum}: {status:?}"
+                        );
+                        let next = app
+                            .deadline()
+                            .unwrap_or(limit)
+                            .min(limit)
+                            .min(now + FRAME_STEP);
+                        std::thread::park_timeout(next.saturating_duration_since(Instant::now()));
+                    }
+                }
                 "http_fixture" => return Ok(()),
                 "frame" => {
                     let (w, h) = arg.split_once('x').context("expected WIDTHxHEIGHT")?;
