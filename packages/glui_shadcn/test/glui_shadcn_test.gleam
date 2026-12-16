@@ -6,6 +6,7 @@ import glui/theme as core
 import glui_shadcn/internal/control
 import glui_shadcn/theme
 import glui_shadcn/tokens as t
+import presentation_test
 
 pub fn main() {
   scales()
@@ -13,6 +14,7 @@ pub fn main() {
   palettes()
   cascade()
   base_test.run()
+  presentation_test.run()
 }
 
 fn scales() {
