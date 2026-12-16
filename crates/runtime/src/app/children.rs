@@ -571,7 +571,8 @@ fn compiled_gallery_notice_skips_shell_slots() -> Result<()> {
             .find(|node| node.attrs.id == name)
             .map(|node| node.id)
     };
-    app.activate(named(&app, "nav-feedback").unwrap())?;
+    let nav = named(&app, "nav-feedback").unwrap();
+    input::activate(&mut app, nav, "click", "")?;
     let shell = app.scene.nodes[1].id;
     let selector = app.template.subs[0]
         .sites
@@ -588,7 +589,8 @@ fn compiled_gallery_notice_skips_shell_slots() -> Result<()> {
     assert!(selector > 0);
     let file = app.attach_trace()?;
     assert!(named(&app, "dismiss-notice").is_none());
-    app.activate(named(&app, "feedback-notice").unwrap())?;
+    let trigger = named(&app, "feedback-notice").unwrap();
+    input::activate(&mut app, trigger, "click", "")?;
     assert_eq!(app.scene.nodes[1].id, shell);
     app.dispatch(named(&app, "dismiss-notice").unwrap(), "click", "")?;
     assert_eq!(app.scene.nodes[1].id, shell);
