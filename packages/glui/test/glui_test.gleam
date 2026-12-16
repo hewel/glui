@@ -19,6 +19,7 @@ import glui/overlay
 import glui/overlay/choices
 import glui/theme
 import glui/window
+import headless_test
 import i18n_test
 
 fn menu_bar() {
@@ -475,6 +476,7 @@ fn control_semantics() {
 }
 
 pub fn main() {
+  headless_test.run()
   i18n_test.run()
   menu_bar()
   markdown()
