@@ -1,4 +1,5 @@
-use super::presentation::PresentationOverride;
+use super::lifecycle::ExitTicket;
+use super::presentation::{PresentationOverride, Presented};
 use super::sampling::{Sample, color, premultiply};
 use crate::Duration;
 use crate::app::style::ResolvedKeyValue;
@@ -102,6 +103,7 @@ pub(super) struct ActiveTrack {
     pub start_at: Duration,
     pub end_at: Duration,
     pub entering: bool,
+    pub exit: Option<ExitTicket>,
     timing: TimingSpec,
     first: Segment,
     sides: Option<Box<[Segment; 3]>>,
@@ -121,6 +123,7 @@ impl ActiveTrack {
         let initial = previous.is_none();
         let mut track = previous.unwrap_or_else(|| Self {
             entering: false,
+            exit: None,
             start_at,
             end_at,
             timing,
@@ -160,6 +163,7 @@ impl ActiveTrack {
             }
         }
         track.entering = false;
+        track.exit = None;
         track.start_at = start_at;
         track.end_at = end_at;
         track.timing = timing;
@@ -180,6 +184,51 @@ impl ActiveTrack {
         };
         Self {
             entering: true,
+            exit: None,
+            start_at: now,
+            end_at: now.saturating_add(Duration::from_millis(timing.duration_ms().into())),
+            timing,
+            first: segment(0),
+            sides: matches!(property, BorderColor | InnerBorderColor)
+                .then(|| Box::new(std::array::from_fn(|i| segment(i + 1)))),
+        }
+    }
+
+    // Read the visible value, including a held endpoint or a keyframe sample.
+    pub fn lifecycle(
+        property: MotionProperty,
+        current: Presented<'_>,
+        style: &Resolved,
+        exit: Option<(ExitTicket, ResolvedKeyValue)>,
+        timing: TimingSpec,
+        now: Duration,
+    ) -> Self {
+        let segment = |side| {
+            let from = match property {
+                Opacity => ResolvedKeyValue::Scalar(current.opacity().unwrap_or(1.)).channels(),
+                Translate => {
+                    let (x, y) = current.translate();
+                    ResolvedKeyValue::Translation(x, y).channels()
+                }
+                Rotate => ResolvedKeyValue::Scalar(current.rotate()).channels(),
+                Scale => ResolvedKeyValue::Scalar(current.scale().unwrap_or(1.)).channels(),
+                Background => premultiply(current.bg()),
+                TextColor => premultiply(current.ink_override().or(current.style.ink)),
+                BorderColor => premultiply(current.border_colors()[side]),
+                InnerBorderColor => premultiply(current.inner_border_colors()[side]),
+            };
+            Segment {
+                from,
+                to: exit.map_or_else(
+                    || Segment::target(style, property, side),
+                    |(_, v)| v.channels(),
+                ),
+                ..Default::default()
+            }
+        };
+        Self {
+            entering: exit.is_none(),
+            exit: exit.map(|(ticket, _)| ticket),
             start_at: now,
             end_at: now.saturating_add(Duration::from_millis(timing.duration_ms().into())),
             timing,

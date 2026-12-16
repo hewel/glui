@@ -437,8 +437,8 @@ impl Input {
     pub fn settle_headless(&mut self, app: &mut App<impl AppBackend>) -> Result<()> {
         if !app.tools.paused() {
             self.settle_focus(app, None)?;
+            prepare_pointer(app, None, self.active);
             if self.reveal || app.effects.has_scrolls() {
-                prepare_pointer(app, None, true);
                 if self.post_layout(app) {
                     self.hit_hover(app, self.pointer.position);
                     if app.scene.has_anchors {

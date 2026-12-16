@@ -314,6 +314,7 @@ fn frozen_v8_slot_and_template_layout() {
             Modifier::Handler(HandlerSource::Dynamic(4)),
             Modifier::Style(StyleSource::Static(0)),
             Modifier::Style(StyleSource::Dynamic(5)),
+            Modifier::Lifecycle(6),
         ],
     };
     package.template = Template {
@@ -357,10 +358,11 @@ fn frozen_v8_slot_and_template_layout() {
             2, 0, 0, 1, 1, 0, 0, 0, // slots, derived
             2, 1, 1, 1, 3, 4, 2, 0, 0, 1, 5, 6, // binding with derived and parameter inputs
             0, 1, 2, 4, // styles, subs, params, sites
-            1, 3, 0, 1, 4, 1, b'e', 1, b'f', 1, 1, 1, 2, 1, 3, 7, 0, 0, 1, b'a', 1, b'b', 0, 1, 1,
+            1, 3, 0, 1, 4, 1, b'e', 1, b'f', 1, 1, 1, 2, 1, 3, 8, 0, 0, 1, b'a', 1, b'b', 0, 1, 1,
             b'c', 1, 0, 2, 2, // attributes
             1, 0, 1, b'd', 1, 3, 1, 1, 4, // handlers
             2, 0, 0, 2, 1, 5, // styles
+            3, 6, // lifecycle
             0, 1, 6, 1, 0, // fragment
             0, 2, 7, 0, 2, 9, 8, 0, // branch
             1, 1, 3, 10, 11, 0, // keyed

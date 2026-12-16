@@ -369,7 +369,7 @@ impl Session {
         self.dirty = true;
         self.app.settle_frame(|app| {
             self.input.settle(app, &self.host)?;
-            Ok(())
+            self.input.prepare_frame(app, &self.host)
         })
     }
 

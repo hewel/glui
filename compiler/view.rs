@@ -122,6 +122,7 @@ pub(super) enum TaskKind<'a> {
     Style,
     Attr,
     Handler,
+    Lifecycle,
     Fragment(Fallback<'a>),
 }
 
@@ -839,9 +840,10 @@ impl<'a> RootIds<'_, '_, 'a> {
                     (
                         "glui",
                         "style" | "Styled" | "on_click" | "OnClick" | "listen" | "Handle" | "on"
-                        | "map" | "prevent_close" | "disabled" | "role" | "label" | "mode"
-                        | "scope" | "tab_index" | "modal" | "focus" | "selectable" | "checked"
-                        | "selected" | "invalid" | "a11y_live" | "a11y_atomic",
+                        | "lifecycle" | "WithLifecycle" | "map" | "prevent_close" | "disabled"
+                        | "role" | "label" | "mode" | "scope" | "tab_index" | "modal" | "focus"
+                        | "selectable" | "checked" | "selected" | "invalid" | "a11y_live"
+                        | "a11y_atomic",
                         [n, ..],
                     ) => self.expr_root_id(input(n), env, depth),
                     ("gleam/list", "append", [a, b]) => self
@@ -954,6 +956,7 @@ enum Layer<'a> {
     StaticStyle(Style),
     StyleRun(usize, &'a [Expr]),
     Click(usize, &'a Expr),
+    Lifecycle(usize, &'a Expr),
     Attribute(String, String),
     Fixed(usize, String, &'a Expr, Output<'a>),
     Dynamic(usize, &'a Expr, &'a Expr),
@@ -990,6 +993,7 @@ impl<'a> Layers<'a> {
         };
         let layer = match (name, args) {
             ("style" | "Styled", [styles]) => Layer::Style(scope, &styles.value),
+            ("lifecycle" | "WithLifecycle", [binding]) => Layer::Lifecycle(scope, &binding.value),
             ("on_click" | "OnClick", [message]) if !self.has_click => {
                 self.has_click = true;
                 Layer::Click(scope, &message.value)
@@ -2446,6 +2450,10 @@ impl<'m, 'a> View<'m, 'a> {
                             target.push(d.rule, d.value);
                         }
                     }
+                }
+                Layer::Lifecycle(frame, binding) => {
+                    let slot = self.bind(index, frame, binding, TaskKind::Lifecycle);
+                    modifiers.push(Modifier::Lifecycle(slot));
                 }
                 Layer::Click(frame, message) => {
                     let slot = self.bind(index, frame, message, TaskKind::Click);

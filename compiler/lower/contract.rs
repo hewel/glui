@@ -261,7 +261,7 @@ fn verify_abi(work: &Worklist<'_>, module: &str, location: SrcSpan) -> Result<()
                         "Incompatible glui/style.Style or Origin ABI: check constructors, labels and field types."
                     }
                     _ => {
-                        "Incompatible glui.Node or Attribute ABI: check constructors, labels and field types."
+                        "Incompatible glui.Node, Attribute, Lifecycle or MotionPreference ABI: check constructors, labels and field types."
                     }
                 },
             ));

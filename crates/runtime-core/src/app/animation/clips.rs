@@ -134,6 +134,9 @@ impl AnimationRuntime {
     }
 
     pub fn attach_clip(&mut self, node: NodeId, style: &Resolved, profile: &FrameProfile) {
+        if self.force_reduced(node) {
+            return;
+        }
         let Some((_, mode)) = style.motion.as_ref().and_then(|m| m.animation.as_ref()) else {
             return;
         };
@@ -149,6 +152,7 @@ impl AnimationRuntime {
             return;
         }
         clip.invalidate(node, &mut self.dirty);
+        self.lifecycle.mask_exit_channels(node, &mut clip);
         self.clips.insert(node, clip);
         profile.count(|c| {
             c.animation_tracks_started += 1;

@@ -408,6 +408,7 @@ fn template_requires_one_target_per_binding_and_valid_styles_and_roots() {
             }),
             Modifier::Handler(HandlerSource::Dynamic(slot)),
             Modifier::Style(StyleSource::Dynamic(slot)),
+            Modifier::Lifecycle(slot),
         ] {
             let result = check(element(0, None, vec![modifier]));
             assert_eq!(result.is_ok(), slot == 1, "{result:?}");

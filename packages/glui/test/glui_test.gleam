@@ -359,7 +359,24 @@ fn native_assets() {
   expect_copy(decorative, "label", [""])
 }
 
+fn lifecycle() {
+  let node = glui.OnClick(glui.Button("Close"), 1)
+  let shown = glui.lifecycle(node, glui.Shown(0, glui.RespectSystem))
+  let assert glui.WithLifecycle(
+    glui.OnClick(_, Some(1)),
+    glui.Shown(0, glui.RespectSystem),
+  ) = glui.map(shown, Some)
+  let leaving =
+    glui.lifecycle(node, glui.Leaving(3, glui.ForceReduced, fn(g) { g + 10 }))
+  let assert glui.WithLifecycle(
+    glui.OnClick(_, Some(1)),
+    glui.Leaving(3, glui.ForceReduced, done),
+  ) = glui.map(leaving, Some)
+  assert done(7) == Some(17)
+}
+
 pub fn main() {
+  lifecycle()
   let curve = m.CubicBezier(0.25, 0.1, 0.25, 1.0)
   assert m.ease(curve, 0.0) == 0.0
   assert m.ease(curve, 1.0) == 1.0
@@ -511,6 +528,7 @@ fn copy(node: glui.Node(msg)) -> List(#(String, String)) {
       ..copy(child)
     ]
     glui.Styled(child, _)
+    | glui.WithLifecycle(child, _)
     | glui.OnClick(child, _)
     | glui.Handle(child, _, _, _) -> copy(child)
     glui.Column(children) | glui.Row(children) -> list.flat_map(children, copy)

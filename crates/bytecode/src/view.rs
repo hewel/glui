@@ -88,6 +88,7 @@ pub enum Modifier {
     Attr(AttrSource),
     Handler(HandlerSource),
     Style(StyleSource),
+    Lifecycle(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

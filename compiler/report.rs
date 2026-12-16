@@ -131,6 +131,7 @@ impl<'a> Report<'a> {
                 TaskKind::Label => ("label", None),
                 TaskKind::Input => ("input", None),
                 TaskKind::Click => ("click", None),
+                TaskKind::Lifecycle => ("lifecycle", None),
                 TaskKind::Style => {
                     dynamic_style_slots += 1;
                     ("style", None)

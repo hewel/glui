@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{
     AttrSource, HandlerSource, Kind, Modifier, StyleSource, Template,
-    abi::{Attribute, ViewTag},
+    abi::{Attribute, LifecycleTag, MotionPreferenceTag, ViewTag},
 };
 use glui_vm::Value;
 
@@ -104,6 +104,7 @@ pub(super) fn dynamic_slot(modifier: &Modifier) -> Option<usize> {
             }
             | HandlerSource::Dynamic(value),
         )
+        | Modifier::Lifecycle(value)
         | Modifier::Style(StyleSource::Dynamic(value)) => Some(value),
     }
 }
@@ -253,6 +254,7 @@ impl<'a> Composer<'a> {
                 self.attribute(key, dynamic(*value)?.text()?, budget)?
             }
             Modifier::Attr(AttrSource::Dynamic(slot)) => self.decorated(dynamic(*slot)?, budget)?,
+            Modifier::Lifecycle(slot) => self.lifecycle(dynamic(*slot)?)?,
             Modifier::Handler(HandlerSource::Fixed {
                 name,
                 capture,
@@ -288,6 +290,31 @@ impl<'a> Composer<'a> {
 
     pub fn attribute(&mut self, key: &str, value: &str, budget: &mut Budget) -> Result<()> {
         self.attrs.set(key, value, budget)
+    }
+
+    fn lifecycle(&mut self, value: &Value) -> Result<()> {
+        let Value::Variant(binding) = value else {
+            bail!("expected glui.Lifecycle")
+        };
+        let tag = LifecycleTag::decode(binding.tag, binding.fields.len())
+            .context("invalid glui.Lifecycle")?;
+        let Value::Variant(pref) = &binding.fields[1] else {
+            bail!("expected glui.MotionPreference")
+        };
+        let preference = MotionPreferenceTag::decode(pref.tag, pref.fields.len())
+            .context("invalid glui.MotionPreference")?;
+        let callback = binding.fields.get(2);
+        ensure!(
+            matches!(callback, None | Some(Value::Closure(_))),
+            "expected lifecycle completion callback"
+        );
+        self.attrs.set_lifecycle(super::events::NodeLifecycle {
+            leaving: tag == LifecycleTag::Leaving,
+            generation: binding.fields[0].int()?,
+            force_reduced: preference == MotionPreferenceTag::ForceReduced,
+            on_complete: callback.cloned(),
+        });
+        Ok(())
     }
 
     fn decorated(&mut self, value: &Value, budget: &mut Budget) -> Result<()> {
@@ -433,7 +460,9 @@ pub(super) fn fragment<'a>(
                     composer.layers.push(outer);
                 }
             }
-            ViewTag::Handle | ViewTag::Decorated => decorations.push((tag, v.fields.as_slice())),
+            ViewTag::Handle | ViewTag::Decorated | ViewTag::WithLifecycle => {
+                decorations.push((tag, v.fields.as_slice()))
+            }
             ViewTag::OnClick => composer.on_click(v.fields[1].clone())?,
             _ => break (tag, v.fields.as_slice()),
         }
@@ -452,6 +481,8 @@ pub(super) fn fragment<'a>(
     for (tag, fields) in decorations.into_iter().rev() {
         if tag == ViewTag::Handle {
             composer.decoded_handle(&fields[1..], budget)?;
+        } else if tag == ViewTag::WithLifecycle {
+            composer.lifecycle(&fields[1])?;
         } else {
             composer.decorated(&fields[1], budget)?;
         }

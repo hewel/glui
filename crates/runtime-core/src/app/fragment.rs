@@ -305,6 +305,11 @@ impl Fragment {
                 || old.placeholder != node.placeholder
                 || old.style != node.style
                 || old.attrs != node.attrs
+                || binding_changed(
+                    vm,
+                    old.attrs.lifecycle().and_then(|l| l.on_complete.as_ref()),
+                    node.attrs.lifecycle().and_then(|l| l.on_complete.as_ref()),
+                )
                 || binding_changed(vm, old.click.as_ref(), node.click.as_ref())
                 || binding_changed(vm, old.input.as_ref(), node.input.as_ref())
                 // Handler equality deliberately ignores callbacks for paint.

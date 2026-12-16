@@ -117,6 +117,79 @@ pub fn id(node: Node, _: String) {{ node }}
 }
 
 #[test]
+fn lifecycle_is_a_binding_on_the_element_or_fragment_root() {
+    let ui = r#"
+pub type MotionPreference { RespectSystem ForceReduced }
+pub type Lifecycle { Shown(Int, MotionPreference) Leaving(Int, MotionPreference, fn(Int) -> Int) }
+pub type Node { Column(List(Node)) Surface(String, String, BitArray) WithLifecycle(Node, Lifecycle) }
+pub fn lifecycle(node, binding) { WithLifecycle(node, binding) }
+"#;
+    let entry = module(
+        "example",
+        r#"
+import glui
+pub fn view(g: Int) {
+  glui.lifecycle(
+    glui.Column([
+      glui.WithLifecycle(glui.Surface("grid", "key", <<>>), glui.Shown(g, glui.RespectSystem)),
+    ]),
+    glui.Leaving(g, glui.ForceReduced, fn(token) { token + 1 }),
+  )
+}"#,
+        vec![("glui", "glui", ui)],
+    );
+    let view = find_function(&entry, "view").unwrap();
+    let (template, tasks) = View::analyze(&entry, view, false, &[&entry])
+        .unwrap()
+        .emit(None);
+    let sites = &template.subs[0].sites;
+    assert_eq!(sites.len(), 2);
+    assert!(matches!(
+        sites[0].content,
+        glui_bytecode::Content::Element { .. }
+    ));
+    assert!(matches!(
+        sites[1].content,
+        glui_bytecode::Content::Fragment { .. }
+    ));
+    for site in sites {
+        let [glui_bytecode::Modifier::Lifecycle(slot)] = site.modifiers.as_slice() else {
+            panic!("missing lifecycle binding");
+        };
+        assert!(matches!(
+            tasks[*slot].kind,
+            super::super::view::TaskKind::Lifecycle
+        ));
+    }
+    let (_, report) = lower(&entry, false);
+    assert_eq!(report["summary"]["fragments"], 1);
+
+    // In a forced fragment the helper and the direct constructor must both
+    // survive as wrappers, with the same generation and captured callback.
+    let sdk = module("glui", ui, vec![]);
+    let modules = [&entry, &sdk];
+    let (_, tasks) = View::analyze(&entry, view, true, &modules)
+        .unwrap()
+        .emit(None);
+    let mut source = &entry;
+    let (functions, _) = emit_jobs(
+        Worklist::new(&modules),
+        view,
+        &tasks,
+        Projection::Unproven,
+        &mut source,
+        None,
+    )
+    .unwrap();
+    let wrappers = functions
+        .iter()
+        .flat_map(|f| &f.code)
+        .filter(|op| matches!(op, Op::MakeVariant(_, 2, fields) if fields.len() == 2))
+        .count();
+    assert_eq!(wrappers, 2);
+}
+
+#[test]
 fn surfaces_keep_fragment_boundaries_and_keyed_row_inputs() {
     let (_, report) = keyed_example(
         r#"

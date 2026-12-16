@@ -1,6 +1,8 @@
 mod clips;
 mod clock;
 use clips::ActiveClip;
+mod lifecycle;
+pub(crate) use lifecycle::LifecycleCompletion;
 mod presentation;
 mod sampling;
 mod tracks;
@@ -32,8 +34,7 @@ pub(crate) struct AnimationRuntime {
     clips: FastMap<NodeId, ActiveClip>,
     presentation: FastMap<NodeId, PresentationOverride>,
     pub dirty: FastMap<NodeId, Dirty>,
-    #[cfg(test)]
-    pub completions: usize,
+    lifecycle: lifecycle::Lifecycles,
 }
 
 fn mark(dirty: &mut FastMap<NodeId, Dirty>, key: TrackKey) {
@@ -93,11 +94,15 @@ impl AnimationRuntime {
     }
 
     pub fn is_animating(&self) -> bool {
-        !self.clips.is_empty() || self.tracks.values().any(|track| self.now >= track.start_at)
+        self.lifecycle.deferred
+            || !self.clips.is_empty()
+            || self.tracks.values().any(|track| self.now >= track.start_at)
     }
 
     pub fn has_finite_motion(&self) -> bool {
-        !self.tracks.is_empty() || self.clips.values().any(|clip| !clip.looping)
+        self.lifecycle.deferred
+            || !self.tracks.is_empty()
+            || self.clips.values().any(|clip| !clip.looping)
     }
 
     pub fn next_deadline(&self) -> Option<Duration> {
@@ -112,15 +117,23 @@ impl AnimationRuntime {
         self.reduced = reduced;
         if reduced {
             profile.count(|c| c.animation_tracks_cancelled += self.tracks.len() as u64);
-            for key in self.tracks.keys() {
-                mark(&mut self.dirty, *key);
+            for (key, track) in self.tracks.drain() {
+                mark(&mut self.dirty, key);
+                if track.exit.is_some() {
+                    track.present(
+                        track.end_at,
+                        key.property,
+                        self.presentation.get_mut(&key.node).unwrap(),
+                    );
+                } else {
+                    remove_override(&mut self.presentation, key);
+                }
             }
             for (node, clip) in self.clips.drain() {
                 clip.invalidate(node, &mut self.dirty);
                 profile.count(|c| c.animation_tracks_cancelled += 1);
             }
-            self.tracks.clear();
-            self.presentation.clear();
+            self.lifecycle.snap(self.now);
         }
     }
 
@@ -140,12 +153,24 @@ impl AnimationRuntime {
             }
             live
         });
+        self.lifecycle.retain_scene(scene);
+        self.presentation
+            .retain(|node, _| scene.index.contains_key(node));
         self.dirty.retain(|node, _| scene.index.contains_key(node));
     }
 
     pub fn mount(&mut self, node: NodeId, style: &Resolved, profile: &FrameProfile) {
         let Some(motion) = &style.motion else { return };
-        if self.reduced {
+        if self.reduced || self.force_reduced(node) {
+            return;
+        }
+        self.attach_clip(node, style, profile);
+        if self
+            .lifecycle
+            .members
+            .get(&node)
+            .is_some_and(|scope| scope.leaving || scope.generation == 0)
+        {
             return;
         }
         for property in PROPERTIES {
@@ -167,7 +192,6 @@ impl AnimationRuntime {
                 c.animation_tracks_sampled += 1;
             });
         }
-        self.attach_clip(node, style, profile);
     }
 
     pub fn reconcile(
@@ -177,7 +201,10 @@ impl AnimationRuntime {
         new: &Resolved,
         profile: &FrameProfile,
     ) {
-        if self.reduced || (old.motion.is_none() && new.motion.is_none()) {
+        if self.reduced
+            || self.force_reduced(node)
+            || (old.motion.is_none() && new.motion.is_none())
+        {
             return;
         }
         let before = old.motion.as_ref().and_then(|m| m.animation.as_ref());
@@ -196,8 +223,14 @@ impl AnimationRuntime {
             clip.resolve(new, self.now);
             clip.invalidate(node, &mut self.dirty);
         }
+        if let Some(clip) = self.clips.get_mut(&node) {
+            self.lifecycle.mask_exit_channels(node, clip);
+        }
         for property in PROPERTIES {
             let key = TrackKey { node, property };
+            if self.lifecycle.exits.contains_key(&key) {
+                continue;
+            }
             let timing = new
                 .timing(property)
                 .filter(|&t| t.duration_ms() != 0 || new.delay_ms(property) != 0);
@@ -247,6 +280,9 @@ impl AnimationRuntime {
                 profile.count(|c| c.animation_completed += 1);
                 return false;
             }
+            if !self.lifecycle.exits.is_empty() {
+                self.lifecycle.mask_exit_channels(node, clip);
+            }
             true
         });
         self.tracks.retain(|&key, track| {
@@ -257,8 +293,17 @@ impl AnimationRuntime {
             mark(&mut self.dirty, key);
             profile.count(|c| c.animation_tracks_sampled += 1);
             if self.now >= track.end_at {
-                // Removing the sample exposes the exact target, including None.
-                remove_override(&mut self.presentation, key);
+                if let Some(ticket) = track.exit {
+                    track.present(
+                        track.end_at,
+                        key.property,
+                        self.presentation.get_mut(&key.node).unwrap(),
+                    );
+                    self.lifecycle.completed(ticket, track.end_at);
+                } else {
+                    // Removing the sample exposes the exact target, including None.
+                    remove_override(&mut self.presentation, key);
+                }
                 profile.count(|c| c.animation_completed += 1);
                 return false;
             }
@@ -269,15 +314,6 @@ impl AnimationRuntime {
             );
             true
         });
-    }
-
-    fn finish(&mut self) -> bool {
-        #[cfg(test)]
-        if self.completions > 0 {
-            self.completions -= 1;
-            return true;
-        }
-        false
     }
 }
 
@@ -366,18 +402,25 @@ impl<B: AppBackend> App<B> {
         }
         self.animation_wake_pending = false;
         let time = self.clock.resolve_at_frame_time();
-        for _ in 0..MAX_SETTLE_PASSES {
+        for pass in 0..MAX_SETTLE_PASSES {
             self.painter.advance(time);
-            let result = resolve(self);
-            let completed = self.painter.animations.finish();
-            if completed || self.is_animating() {
+            resolve(self)?;
+            let completions = self.painter.animations.finish(&self.scene);
+            if !completions.is_empty() || self.is_animating() {
                 self.painter
                     .profile()
                     .count(|c| c.animation_settle_passes += 1);
             }
-            result?;
-            if !completed {
+            if completions.is_empty() {
                 break;
+            }
+            if pass + 1 == MAX_SETTLE_PASSES {
+                self.painter.animations.lifecycle.deferred = true;
+                break;
+            }
+            for completion in completions {
+                self.painter.animations.lifecycle.deliver(completion.ticket);
+                self.dispatch_lifecycle_completion(completion)?;
             }
         }
         Ok(())
@@ -527,33 +570,4 @@ mod tests {
         runtime.reconcile(1, &b, &translated(15, Spring(0)), &profile);
         assert!(!runtime.has_presentation());
     }
-}
-
-#[test]
-fn completion_settling_is_bounded_and_reuses_one_frame() -> Result<()> {
-    let effects = super::Effects::with_backend(crate::session::Portable::default());
-    let mut app = App::new(
-        super::input::editor_package(),
-        None,
-        1,
-        effects,
-        "main",
-        None,
-    )?;
-    app.tick_clock(Duration::from_millis(50))?;
-    let frame = app.clock.resolve_at_frame_time();
-    app.painter.animations.completions = MAX_SETTLE_PASSES + 1;
-    let mut passes = 0;
-    app.settle_frame(|app| {
-        assert_eq!(app.clock.resolve_at_frame_time(), frame);
-        passes += 1;
-        Ok(())
-    })?;
-    assert_eq!(passes, MAX_SETTLE_PASSES);
-    app.settle_frame(|_| {
-        passes += 1;
-        Ok(())
-    })?;
-    assert_eq!(passes, MAX_SETTLE_PASSES + 2);
-    Ok(())
 }

@@ -7,6 +7,20 @@ pub type Attribute {
   Attribute(String, String)
 }
 
+pub type MotionPreference {
+  RespectSystem
+  ForceReduced
+}
+
+pub type Lifecycle(msg) {
+  Shown(generation: Int, preference: MotionPreference)
+  Leaving(
+    generation: Int,
+    preference: MotionPreference,
+    on_complete: fn(Int) -> msg,
+  )
+}
+
 pub type Node(msg) {
   Column(List(Node(msg)))
   Row(List(Node(msg)))
@@ -19,6 +33,11 @@ pub type Node(msg) {
   Decorated(Node(msg), Attribute)
   Handle(Node(msg), String, Bool, fn(String) -> #(msg, Bool))
   Surface(String, String, BitArray)
+  WithLifecycle(Node(msg), Lifecycle(msg))
+}
+
+pub fn lifecycle(node: Node(msg), binding: Lifecycle(msg)) -> Node(msg) {
+  WithLifecycle(node, binding)
 }
 
 pub fn surface(kind: String, key: String, props: BitArray) -> Node(msg) {
@@ -344,6 +363,12 @@ pub fn map(node: Node(a), lift: fn(a) -> b) -> Node(b) {
     Text(value) -> Text(value)
     Button(value) -> Button(value)
     Surface(kind, key, props) -> Surface(kind, key, props)
+    WithLifecycle(inner, Shown(g, pref)) ->
+      WithLifecycle(child(inner), Shown(g, pref))
+    WithLifecycle(inner, Leaving(g, pref, complete)) ->
+      WithLifecycle(child(inner), Leaving(g, pref, fn(token) {
+        lift(complete(token))
+      }))
     OnClick(n, message) -> OnClick(child(n), lift(message))
     Styled(n, styles) -> Styled(child(n), styles)
     Input(value, hint, change, submit) ->

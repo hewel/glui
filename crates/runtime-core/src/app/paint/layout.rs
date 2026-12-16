@@ -541,6 +541,9 @@ impl Painter {
         let old = self.nodes.get_slot(slot, node.id);
         let parent = node.parent.map(|i| &self.nodes[self.order_slots[i]]);
         let parent_style = parent.map(|item| item.style.as_ref());
+        let scope_changed = self
+            .animations
+            .sync_scope(node, node.parent.map(|i| scene.nodes[i].id));
         let stacking = parent_style.is_some_and(|style| style.stack);
         let inert = scene.layers.inert(index);
         let outside_modal = scene.layers.outside_modal(index);
@@ -604,6 +607,7 @@ impl Painter {
         let asset_completed = old.asset.as_ref().is_some_and(|slot| slot.completed());
         let root_resized = node.id == pass.root && pass.viewport_changed;
         if !resolve
+            && !scope_changed
             && pass.scroll_scale.is_none()
             && !root_resized
             && old.stacking == stacking
@@ -669,7 +673,14 @@ impl Painter {
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
         let style_changed = is_new || (!Rc::ptr_eq(&item.style, style) && **style != *item.style);
-        if is_new {
+        if scope_changed {
+            self.animations.change_scope(
+                node.id,
+                (!is_new).then_some(&item.style),
+                style,
+                &profile,
+            );
+        } else if is_new {
             self.animations.mount(node.id, style, &profile);
         } else if style_changed {
             self.animations
@@ -920,7 +931,7 @@ impl Painter {
         if !pass.layout_changed && (item.eager_fit() || (needs_rebuild && positive(item.clip))) {
             item.fit_label(&mut self.shaper, self.viewport.unwrap().1);
         }
-        let propagate = item.inherited_changed || stack_changed;
+        let propagate = scope_changed || item.inherited_changed || stack_changed;
         if !is_new && (style_written || intrinsic_changed) {
             self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
             if !style_written {

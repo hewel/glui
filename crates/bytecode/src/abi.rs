@@ -88,6 +88,7 @@ const MOTION_PROPERTY: Type = Named("glui/motion", "Property", &[]);
 const VALUE: Type = Named("glui/motion", "Value", &[]);
 const BOOL: Type = Named("gleam", "Bool", &[]);
 const NODE: Type = Named("glui", "Node", &[MSG]);
+const MOTION_PREFERENCE: Type = Named("glui", "MotionPreference", &[]);
 const STYLE: Type = Named("glui/style", "Style", &[]);
 const EFFECT: Type = Named("glui/effect", "Effect", &[MSG]);
 const ERROR: Type = Named("glui/effect", "Error", &[]);
@@ -119,7 +120,13 @@ schema! {
         Keyed(list!(Tuple(&[STR, Function(&[], &NODE)]))),
         Decorated(NODE, Named("glui", "Attribute", &[])),
         Handle(NODE, STR, BOOL, Function(&[STR], &Tuple(&[MSG, BOOL]))),
-        Surface(STR, STR, BITS)
+        Surface(STR, STR, BITS),
+        WithLifecycle(NODE, Named("glui", "Lifecycle", &[MSG]))
+    }
+    MotionPreferenceTag: "glui", "MotionPreference", 0 { RespectSystem(), ForceReduced() }
+    LifecycleTag: "glui", "Lifecycle", 1 {
+        Shown(@"generation" INT, @"preference" MOTION_PREFERENCE),
+        Leaving(@"generation" INT, @"preference" MOTION_PREFERENCE, @"on_complete" Function(&[INT], &MSG))
     }
     Attribute: "glui", "Attribute", 0 { Attribute(STR, STR) }
     Utility: "glui/style", "Style", 0 {
@@ -279,6 +286,7 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 4_251_325_542);
+        assert_eq!(ViewTag::WithLifecycle as u16, 11);
+        assert_eq!(fingerprint(), 2_756_945_270);
     }
 }

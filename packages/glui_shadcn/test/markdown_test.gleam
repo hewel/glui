@@ -114,6 +114,7 @@ fn copy(node: glui.Node(msg)) -> List(#(String, String)) {
       ..copy(child)
     ]
     glui.Styled(child, _)
+    | glui.WithLifecycle(child, _)
     | glui.OnClick(child, _)
     | glui.Handle(child, _, _, _) -> copy(child)
     glui.Column(children) | glui.Row(children) -> list.flat_map(children, copy)

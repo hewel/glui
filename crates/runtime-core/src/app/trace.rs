@@ -88,6 +88,11 @@ impl Turn {
                 let changed = old.text != next.text
                     || old.style != next.style
                     || old.attrs != next.attrs
+                    || binding_changed(
+                        vm,
+                        old.attrs.lifecycle().and_then(|l| l.on_complete.as_ref()),
+                        next.attrs.lifecycle().and_then(|l| l.on_complete.as_ref()),
+                    )
                     || binding_changed(vm, old.click.as_ref(), next.click.as_ref())
                     || binding_changed(vm, old.input.as_ref(), next.input.as_ref())
                     || old

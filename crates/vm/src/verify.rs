@@ -296,7 +296,8 @@ impl super::Vm {
                             HandlerSource::Fixed { callback: slot, .. }
                             | HandlerSource::Dynamic(slot),
                         )
-                        | Modifier::Style(StyleSource::Dynamic(slot)) => bind(*slot)?,
+                        | Modifier::Style(StyleSource::Dynamic(slot))
+                        | Modifier::Lifecycle(slot) => bind(*slot)?,
                     }
                 }
             }

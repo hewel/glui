@@ -902,6 +902,7 @@ pub struct App<B> {
     pub(crate) clock: AnimationClock,
     host_paused: bool,
     animation_wake_pending: bool,
+    mount_epoch: u64,
     system_reduced_motion: bool,
     pub theme: Option<bool>,
     pub window_theme: Option<bool>,
@@ -1029,6 +1030,7 @@ impl<B: AppBackend> App<B> {
             clock: AnimationClock::new(Instant::now()),
             host_paused: false,
             animation_wake_pending: false,
+            mount_epoch: 0,
             system_reduced_motion: windows.borrow().reduced_motion,
             windows: Rc::clone(&windows),
             theme: None,
@@ -1270,6 +1272,8 @@ impl<B: AppBackend> App<B> {
         if work.is_none() {
             self.save_live(previous);
         }
+        self.mount_epoch += 1;
+        self.painter.animations.remount(self.mount_epoch);
         self.scene = scene;
         self.next_id = next_id;
         self.scene_revision += 1;
@@ -1945,6 +1949,8 @@ impl<B: AppBackend> App<B> {
             }
         }
         next.vm_incarnation = self.vm_incarnation + 1;
+        next.mount_epoch = self.mount_epoch + 1;
+        next.painter.animations.remount(next.mount_epoch);
         next.scene_revision += self.scene_revision;
         next.preflight_replacement(self, compatible)?;
         next.clock = self.clock;

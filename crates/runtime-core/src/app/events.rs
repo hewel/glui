@@ -293,8 +293,25 @@ pub struct ExtraAttributes {
 
 // Keep UI-thread-only data out of the shared empty attributes and avoid
 // increasing the size of every ordinary node.
+pub(crate) struct NodeLifecycle {
+    pub leaving: bool,
+    pub generation: i64,
+    pub force_reduced: bool,
+    pub on_complete: Option<Value>,
+}
+
+// Like handlers, a replacement callback is published without restyling.
+impl PartialEq for NodeLifecycle {
+    fn eq(&self, other: &Self) -> bool {
+        self.leaving == other.leaving
+            && self.generation == other.generation
+            && self.force_reduced == other.force_reduced
+    }
+}
+
 #[derive(Default)]
 struct NodeExtras {
+    lifecycle: Option<NodeLifecycle>,
     attrs: ExtraAttributes,
     surface: Option<std::rc::Rc<super::surfaces::SurfaceDescriptor>>,
 }
@@ -387,6 +404,7 @@ impl PartialEq for Attributes {
             && self.selectable == other.selectable
             && self.focus == other.focus
             && self.surface() == other.surface()
+            && self.lifecycle() == other.lifecycle()
             && ((self.extra.is_none() && other.extra.is_none()) || **self == **other)
     }
 }
@@ -395,6 +413,14 @@ impl PartialEq for Attributes {
 impl Eq for Attributes {}
 
 impl Attributes {
+    pub(crate) fn lifecycle(&self) -> Option<&NodeLifecycle> {
+        self.extra.as_ref()?.lifecycle.as_ref()
+    }
+
+    pub(super) fn set_lifecycle(&mut self, binding: NodeLifecycle) {
+        self.extra.get_or_insert_with(Box::default).lifecycle = Some(binding);
+    }
+
     pub fn extra(&self) -> Option<&ExtraAttributes> {
         self.extra.as_ref().map(|e| &e.attrs)
     }
@@ -901,6 +927,28 @@ pub(crate) enum DispatchOutcome {
 }
 
 impl<B: crate::app::AppBackend> App<B> {
+    // A lifecycle receipt is not an input event. Inert exits must still unmount.
+    pub(super) fn dispatch_lifecycle_completion(
+        &mut self,
+        completion: super::animation::LifecycleCompletion,
+    ) -> Result<()> {
+        let ticket = completion.ticket;
+        if self.mount_epoch == ticket.mount_epoch
+            && let Some(binding) = self
+                .scene
+                .node(ticket.owner)
+                .and_then(|n| n.attrs.lifecycle())
+            && binding.leaving
+            && binding.generation == ticket.generation
+            && let Some(callback) = &binding.on_complete
+        {
+            self.vm.begin();
+            let msg = self.vm.apply(callback, &[&Value::Int(ticket.generation)])?;
+            self.update(msg)?;
+        }
+        Ok(())
+    }
+
     pub fn dispatch(&mut self, id: NodeId, name: &str, data: &str) -> Result<bool> {
         Ok(self.dispatch_outcome(id, name, data)? != DispatchOutcome::Continue)
     }
