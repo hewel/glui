@@ -1,0 +1,59 @@
+see SR-000001
+absent SR-100000
+max_nodes 190
+wheel data-grid-rows | 0,200
+absent SR-000001
+see SR-000006
+max_nodes 190
+key data-grid-rows | End
+see SR-100000
+max_nodes 190
+key data-grid-rows | Home
+click_id data-grid-row-SR-000001
+see 1 selected
+click_id data-grid-sort-id
+see ID descending
+see SR-100000
+absent SR-000001
+click_id data-grid-sort-title
+see Survey ascending
+see SR-000006
+absent SR-000002
+click_id data-grid-sort-id
+see ID ascending
+dispatch data-grid-resize-id | pointer_down | 0,20
+dispatch data-grid-resize-id | drag | 32,20,32,0,0,20
+dispatch data-grid-resize-id | pointer_up | 32,20
+see Column width: 176 px
+key data-grid-resize-id | ArrowLeft
+see Column width: 160 px
+click_id data-table-view
+see Rows 1–8 of 100,000
+click_id data-page-next
+see SR-000009
+absent SR-000001
+click_id data-page-last
+see SR-100000
+max_nodes 190
+input_at data-search | RIVER
+see Rows 1–8 of 20,000
+see River survey
+absent Bridge inspection
+input_at data-search | Missing
+see 0 rows
+input_at data-search | 
+click_id data-list-view
+key data-list | Home
+click_id data-list-row-SR-000001
+see 0 selected
+wheel data-list | 0,120
+absent SR-000001
+see SR-000004
+max_nodes 190
+click_id data-tree-view
+absent SR-000001 · Bridge inspection
+key data-tree-item-North | ArrowRight
+see SR-000001 · Bridge inspection
+key data-tree-item-North | ArrowLeft
+absent SR-000001 · Bridge inspection
+max_nodes 190

@@ -1,0 +1,37 @@
+focused editor-body
+input_at editor-body | # Field notes
+wait Field notes
+see Unsaved
+input_at editor-body | ## North pier
+wait North pier
+absent Field notes
+key editor-body | Shift+ArrowLeft
+selection editor-body | 13..12
+click_id editor-theme
+see Light mode
+focused editor-body
+selection editor-body | 13..12
+see ## North pier
+click_id editor-theme
+see Dark mode
+focused editor-body
+selection editor-body | 13..12
+event key | Ctrl+s
+await_idle
+see Saved
+click_id editor-preview-only
+see North pier
+absent ## North pier
+click_id editor-split
+focused editor-body
+restart
+wait North pier
+see ## North pier
+see Saved
+input_at editor-body | Temporary draft
+click_id editor-reload
+see Discard and reload
+click_id editor-reload
+await_idle
+see ## North pier
+absent Temporary draft

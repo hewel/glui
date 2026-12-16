@@ -1,0 +1,33 @@
+platform motion | full
+see At rest
+click_id canvas-rise
+see Animating
+click_id canvas-peak
+wait At rest
+changed
+click_id curve-tab-tween
+see Tween eases into place in 480 ms.
+click_id canvas-wave
+see Animating
+click_id canvas-reduced
+see At rest
+click_id canvas-rise
+see At rest
+key canvas-radius | ArrowRight
+see 13 px
+dispatch canvas-board | drag_start | 150,120,0,0,150,120
+dispatch canvas-board | drag | 180,100,30,-20,150,120
+see Offset: 30, -20
+dispatch canvas-board | drag_end | 198,90,48,-30,150,120
+see Offset: 48, -30
+wheel canvas-board | 0,-120
+see 120%
+changed
+key canvas-board | Home
+see Offset: 0, 0
+see 100%
+click_id canvas-reduced
+click_id curve-tab-spring
+click_id canvas-peak
+platform motion | reduced
+see At rest
