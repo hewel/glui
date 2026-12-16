@@ -294,7 +294,12 @@ impl Painter {
         for &slot in &self.order_slots {
             let item = &self.nodes[slot];
             let blocked = item.disabled || modal.as_ref().is_some_and(|r| !r.contains(&item.index));
-            if item.dirty || item.parent_changed || item.blocked != blocked {
+            if item.dirty
+                || item.parent_changed
+                || item.blocked != blocked
+                || item.inert != scene.layers.inert(item.index)
+                || item.outside_modal != scene.layers.outside_modal(item.index)
+            {
                 self.invalidated.push(item.index);
             }
         }
@@ -513,6 +518,8 @@ impl Painter {
         let parent = node.parent.map(|i| &self.nodes[self.order_slots[i]]);
         let parent_style = parent.map(|item| item.style.as_ref());
         let stacking = parent_style.is_some_and(|style| style.stack);
+        let inert = scene.layers.inert(index);
+        let outside_modal = scene.layers.outside_modal(index);
         let (disabled, blocked) = if pass.refresh_sources {
             let disabled = node.attrs.disabled || parent.is_some_and(|item| item.disabled);
             let blocked = disabled
@@ -553,7 +560,7 @@ impl Painter {
         let states = if state_mask == 0 {
             0
         } else {
-            (if blocked {
+            (if blocked || inert || outside_modal {
                 0
             } else {
                 self.interaction.states(node.id)
@@ -578,6 +585,8 @@ impl Painter {
             && old.stacking == stacking
             && old.disabled == disabled
             && old.blocked == blocked
+            && old.inert == inert
+            && old.outside_modal == outside_modal
             && old.asset_completed == asset_completed
         {
             if old.inherited_changed {
@@ -692,8 +701,12 @@ impl Painter {
                 || item.style.scale != style.scale);
         item.disabled = disabled;
         item.blocked = blocked;
-        item.interactive =
-            !blocked && (focusable(node) || (anchored && node.attrs.role == "tooltip"));
+        item.inert = inert;
+        item.outside_modal = outside_modal;
+        item.interactive = !blocked
+            && !inert
+            && !outside_modal
+            && (focusable(node) || (anchored && node.attrs.role == "tooltip"));
         item.selectable = node.selectable();
         item.stacking = stacking;
         drop(styling);

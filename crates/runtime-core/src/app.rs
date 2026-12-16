@@ -219,7 +219,154 @@ pub struct Scene {
     pub keyed_lists: HashMap<SiteRef, Value>,
     pub derived: Vec<Option<Value>>,
     pub modal: Option<usize>,
+    pub layers: LayerIndex,
     pub has_anchors: bool,
+}
+
+#[derive(Default)]
+pub struct LayerIndex {
+    ordered: Vec<Layer>,
+    nodes: Vec<LayerState>,
+    modal: Option<usize>,
+    trap: Option<usize>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LayerState {
+    layer: Option<usize>,
+    inert: bool,
+    inside_modal: bool,
+    inside_trap: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Layer {
+    root: usize,
+    parent: Option<usize>,
+    trigger: Option<usize>,
+    outside: events::OutsidePointer,
+    restore: bool,
+}
+
+impl LayerIndex {
+    fn rebuild(&mut self, nodes: &[Node], legacy: &mut Option<usize>, has_layers: bool) {
+        use events::{FocusPolicy, LayerKind, OutsidePointer};
+        self.ordered.clear();
+        self.nodes.clear();
+        self.modal = None;
+        self.trap = None;
+        let mut names = HashMap::new();
+        *legacy = None;
+        for (i, node) in nodes.iter().enumerate() {
+            let inert = node.attrs.inert || node.parent.is_some_and(|p| self.nodes[p].inert);
+            self.nodes.push(LayerState {
+                inert,
+                ..Default::default()
+            });
+            if inert {
+                continue;
+            }
+            if node.attrs.modal {
+                *legacy = Some(i);
+            }
+            if has_layers && !node.attrs.id.is_empty() {
+                names
+                    .entry(node.attrs.id.as_str())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(i));
+            }
+        }
+        if !has_layers {
+            return;
+        }
+        let unique = |name: &str| names.get(name).copied().flatten();
+        // Walk parent links iteratively. A visited but unresolved node is either
+        // on this path (cycle) or already rejected; reject the entire path.
+        let mut visited = vec![false; nodes.len()];
+        let mut path = Vec::new();
+        for (start, node) in nodes.iter().enumerate() {
+            if node.attrs.layer.is_none() || visited[start] {
+                continue;
+            }
+            path.clear();
+            let mut i = start;
+            let parent = loop {
+                if visited[i] {
+                    break self.nodes[i].layer.map(Some);
+                }
+                visited[i] = true;
+                let attrs = &nodes[i].attrs;
+                if attrs.layer.is_none() || unique(&attrs.id) != Some(i) {
+                    break None;
+                }
+                path.push(i);
+                if attrs.layer_parent.is_empty() {
+                    break Some(None);
+                }
+                let Some(next) = unique(&attrs.layer_parent) else {
+                    break None;
+                };
+                i = next;
+            };
+            let Some(mut parent) = parent else { continue };
+            for &root in path.iter().rev() {
+                let attrs = &nodes[root].attrs;
+                let modal = attrs.layer == Some(LayerKind::Modal);
+                let index = self.ordered.len();
+                if modal {
+                    self.modal = Some(root);
+                }
+                if modal || attrs.focus_policy == Some(FocusPolicy::TrapRestore) {
+                    self.trap = Some(root);
+                }
+                self.ordered.push(Layer {
+                    root,
+                    parent,
+                    trigger: unique(&attrs.layer_trigger),
+                    outside: attrs.outside_pointer.unwrap_or(if modal {
+                        OutsidePointer::Block
+                    } else {
+                        OutsidePointer::Pass
+                    }),
+                    restore: attrs.focus_policy != Some(FocusPolicy::None),
+                });
+                self.nodes[root].layer = Some(index);
+                parent = Some(index);
+            }
+        }
+        // Seed each boundary with its logical descendants, then include their
+        // physical subtrees. A trigger is inside for dismissal, not a focus stop
+        // in a trapped dialog's background.
+        if self.trap.is_none() {
+            return;
+        }
+        for layer in &self.ordered {
+            let parent = layer.parent.map(|p| self.nodes[self.ordered[p].root]);
+            self.nodes[layer.root].inside_modal =
+                self.modal == Some(layer.root) || parent.is_some_and(|p| p.inside_modal);
+            self.nodes[layer.root].inside_trap =
+                self.trap == Some(layer.root) || parent.is_some_and(|p| p.inside_trap);
+        }
+        for (i, node) in nodes.iter().enumerate() {
+            if let Some(parent) = node.parent {
+                let parent = self.nodes[parent];
+                self.nodes[i].inside_modal |= parent.inside_modal;
+                self.nodes[i].inside_trap |= parent.inside_trap;
+            }
+        }
+    }
+
+    fn inert(&self, index: usize) -> bool {
+        self.nodes.get(index).is_some_and(|s| s.inert)
+    }
+
+    pub fn outside_modal(&self, index: usize) -> bool {
+        self.modal.is_some() && !self.nodes[index].inside_modal
+    }
+
+    fn allows_focus(&self, index: usize) -> bool {
+        self.trap.is_none() || self.nodes[index].inside_trap
+    }
 }
 
 pub struct Node {
@@ -279,17 +426,57 @@ impl Scene {
         self.index.get(&id).map(|&i| &self.nodes[i])
     }
 
+    fn top_layer(&self, painter: &paint::Painter) -> Option<Layer> {
+        self.layers.ordered.iter().rev().copied().find(|layer| {
+            let id = self.nodes[layer.root].id;
+            !self.blocked(id) && !painter.is_overlay_hidden(id)
+        })
+    }
+
+    fn layer_contains(&self, layer: Layer, id: NodeId) -> bool {
+        let Some(&target) = self.index.get(&id) else {
+            return false;
+        };
+        if self.layers.inert(target) {
+            return false;
+        }
+        for i in std::iter::successors(Some(target), |&i| self.nodes[i].parent) {
+            if i == layer.root || Some(i) == layer.trigger {
+                return true;
+            }
+            let mut parent = self.layers.nodes[i].layer;
+            while let Some(index) = parent {
+                let ancestor = self.layers.ordered[index];
+                if ancestor.root == layer.root {
+                    return true;
+                }
+                parent = ancestor.parent;
+            }
+        }
+        false
+    }
+
     pub fn reindex(&mut self) {
         self.index.clear();
         self.index.reserve(self.nodes.len());
         self.modal = None;
         self.has_anchors = false;
+        let mut has_layers = false;
+        let mut has_inert = false;
         for (index, node) in self.nodes.iter().enumerate() {
             self.index.insert(node.id, index);
             self.has_anchors |= node.attrs.anchor.is_some();
+            has_layers |= node.attrs.layer.is_some();
+            has_inert |= node.attrs.inert;
             if node.attrs.modal {
                 self.modal = Some(index);
             }
+        }
+        if has_layers || has_inert {
+            self.layers
+                .rebuild(&self.nodes, &mut self.modal, has_layers);
+        } else {
+            self.layers = LayerIndex::default();
         }
     }
 }
@@ -1394,7 +1581,7 @@ impl<B: AppBackend> App<B> {
                         continue;
                     }
                     structural |=
-                        old.modal != new.modal || old.anchor.is_some() != new.anchor.is_some();
+                        old.layer_changed(new) || old.anchor.is_some() != new.anchor.is_some();
                     interaction |= old.disabled != new.disabled || old.anchor != new.anchor;
                     let content = node.text != candidate.text || old.content_changed(new);
                     if content || old != new || node.style != candidate.style {

@@ -121,12 +121,13 @@ pub struct Pointer {
     pub hit: Option<NodeId>,
     pub hover: Option<NodeId>,
     pub pressed: Vec<Press>,
+    pub(super) consumed: Vec<(MouseButton, Option<PointerId>)>,
     last_click: Option<(NodeId, Position, Instant)>,
 }
 
 impl Pointer {
     pub fn prune(&mut self, scene: &Scene) {
-        let live = |id: &NodeId| scene.index.contains_key(id);
+        let live = |id: &NodeId| scene.index.get(id).is_some_and(|&i| !scene.layers.inert(i));
         self.hit = self.hit.filter(live);
         self.hover = self.hover.filter(live);
         self.wheel = self.wheel.take().filter(|wheel| live(&wheel.target));

@@ -35,6 +35,7 @@ impl Input {
                 prepare(app, host, self.active);
                 let finger = kind.finger();
                 consumed = self.scrollbar_drag.is_some()
+                    || self.pointer.consumed.iter().any(|&(_, f)| f == finger)
                     || self.pointer.pressed.iter().any(|p| p.finger == finger);
                 let changed = self.pointer_move(app, position, host.scale_factor(), finger)?;
                 // No handlers ran and no button capture needs reconciliation. In
@@ -61,6 +62,7 @@ impl Input {
                 }
                 prepare(app, host, self.active);
                 let captured = self.scrollbar_drag.is_some()
+                    || self.pointer.consumed.contains(&(button, finger))
                     || self
                         .pointer
                         .pressed
@@ -69,6 +71,7 @@ impl Input {
                 let changed =
                     self.pointer_button(app, Some(host), button, position, state, finger)?;
                 consumed = captured
+                    || self.pointer.consumed.contains(&(button, finger))
                     || self.scrollbar_drag.is_some()
                     || self
                         .pointer
@@ -121,6 +124,7 @@ impl Input {
         let mut changed = self.update_hover(app, None, scale)?;
         if let PointerKind::Touch(finger) = kind {
             // Normal touch release precedes PointerLeft. A remaining grab was cancelled.
+            self.pointer.consumed.retain(|&(_, f)| f != Some(finger));
             if self
                 .scrollbar_drag
                 .is_some_and(|d| d.finger == Some(finger))
@@ -258,6 +262,16 @@ impl Input {
         scale: f64,
         finger: Option<PointerId>,
     ) -> Result<bool> {
+        if self.pointer.consumed.iter().any(|&(_, f)| f == finger)
+            && !self
+                .pointer
+                .pressed
+                .iter()
+                .any(|press| press.finger == finger)
+        {
+            self.pointer.position = Some(position);
+            return Ok(true);
+        }
         if let Some(drag) = self.scrollbar_drag {
             if drag.finger == finger {
                 self.pointer.position = Some(position);
@@ -341,6 +355,43 @@ impl Input {
         } else {
             button
         };
+        let gesture = (physical_button, finger);
+        if let Some(i) = self.pointer.consumed.iter().position(|&g| g == gesture) {
+            self.pointer.consumed.swap_remove(i);
+            if state == ElementState::Released {
+                return Ok(true);
+            }
+        }
+        let mut notified = false;
+        if state == ElementState::Pressed
+            && let Some(layer) = app.scene.top_layer(&app.painter)
+        {
+            use crate::app::events::OutsidePointer;
+            let mut raw = app.painter.hit_node(position.x, position.y);
+            let outside = !raw.is_some_and(|id| app.scene.layer_contains(layer, id));
+            let mut consume = false;
+            if outside && layer.outside != OutsidePointer::Ignore {
+                let root = app.scene.nodes[layer.root].id;
+                let data = pointer_data(app, root, position, scale);
+                let prevented = app.dispatch(root, "pointer_down_outside", &data)?;
+                self.outside_press = Some(root);
+                notified = true;
+                consume = prevented || layer.outside == OutsidePointer::Block;
+                if !consume {
+                    // A dismissal can replace the entire hit stack, including scrollbars.
+                    prepare_pointer(app, host, self.active);
+                    raw = app.painter.hit_node(position.x, position.y);
+                }
+            }
+            if consume
+                || (app.scene.layers.modal.is_some()
+                    && raw.is_none_or(|id| app.scene.layers.outside_modal(app.scene.index[&id])))
+            {
+                self.pointer.consumed.push(gesture);
+                self.pointer.reset_click();
+                return Ok(true);
+            }
+        }
         if physical_button == MouseButton::Left
             && state == ElementState::Released
             && self.scrollbar_drag.is_some_and(|d| d.finger == finger)
@@ -364,7 +415,7 @@ impl Input {
             self.update_hover(app, Some(position), scale)?;
             return Ok(true);
         }
-        let mut changed = self.update_hover(app, Some(position), scale)?;
+        let mut changed = self.update_hover(app, Some(position), scale)? || notified;
         let previous = (app.pressed, app.focused);
         let hit = self.pointer.hover;
         if state == ElementState::Pressed {
@@ -424,6 +475,7 @@ impl Input {
                         } else if !focus::ancestors(&app.scene, target).any(|node| {
                             (node.attrs.tab_index < 0 && node.attrs.tab_index != i32::MIN)
                                 || node.attrs.modal
+                                || app.scene.layers.trap == Some(app.scene.index[&node.id])
                         }) {
                             self.request_focus(app, None);
                         }
@@ -432,6 +484,7 @@ impl Input {
                 }
             } else if button == MouseButton::Left
                 && app.scene.modal.is_none()
+                && app.scene.layers.trap.is_none()
                 && app.painter.hit_node(position.x, position.y).is_none()
             {
                 self.request_focus(app, None);
@@ -512,7 +565,7 @@ impl Input {
         self.pointer.prune(&app.scene);
         self.scrollbar_hover = self
             .scrollbar_hover
-            .filter(|(id, _)| app.scene.index.contains_key(id));
+            .filter(|(id, _)| !app.scene.blocked(*id));
         if self.scrollbar_drag.is_some_and(|d| {
             app.scene.blocked(d.hit.node) || app.painter.is_overlay_hidden(d.hit.node)
         }) {
@@ -539,6 +592,7 @@ impl Input {
 
     pub fn cancel_pointer(&mut self, app: &mut App<impl AppBackend>, scale: f64) -> Result<()> {
         self.clear_drag(app);
+        self.pointer.consumed.clear();
         self.pointer.wheel = None;
         self.clear_scrollbar(app);
         let mut pressed = std::mem::take(&mut self.pointer.pressed);

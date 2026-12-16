@@ -327,7 +327,8 @@ fn build(
     for (index, view) in scene.nodes.iter().enumerate() {
         let mut context = view.parent.map_or(base, |i| ancestry[i]);
         let attrs = &view.attrs;
-        context.hidden |= context.password || omitted(view) || painter.is_overlay_hidden(view.id);
+        context.hidden |=
+            context.password || attrs.inert || omitted(view) || painter.is_overlay_hidden(view.id);
         context.password = is_password(view);
         context.disabled |= attrs.disabled;
         let entering_modal = scene.modal == Some(index);
@@ -343,7 +344,7 @@ fn build(
             _ if has_locale => is_rtl(context.locale),
             _ => context.rtl,
         };
-        if !context.hidden && context.in_modal {
+        if !context.hidden && context.in_modal && !scene.layers.outside_modal(index) {
             let id = SemanticId(view.id);
             let parent = if entering_modal { 0 } else { context.parent };
             let duplicate_label = view.kind == Kind::Text
@@ -560,7 +561,9 @@ pub(super) fn role(view: &Node, scrollable: bool) -> Role {
         "tree" => Role::Tree,
         "treegrid" => Role::TreeGrid,
         "treeitem" => Role::TreeItem,
-        _ if attrs.modal => Role::Dialog,
+        _ if attrs.modal || attrs.layer == Some(crate::app::events::LayerKind::Modal) => {
+            Role::Dialog
+        }
         _ => match view.kind {
             Kind::Text => Role::Label,
             Kind::Button => Role::Button,
@@ -661,7 +664,7 @@ fn properties(view: &Node, role: Role) -> Semantic {
     if attrs.invalid {
         node.set_invalid(Invalid::True);
     }
-    if attrs.modal {
+    if attrs.modal || attrs.layer == Some(crate::app::events::LayerKind::Modal) {
         node.set_modal();
     }
     if matches!(

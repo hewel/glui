@@ -437,3 +437,378 @@ fn parent_popup_escapes_clip_and_scroll_updates_every_consumer() -> Result<()> {
     assert_eq!(app.painter.layout_runs, runs);
     Ok(())
 }
+
+fn attr(app: &mut App, index: usize, key: &str, value: &str) -> Result<()> {
+    let node = &mut app.scene.nodes[index];
+    let mut budget = Budget::new(1, crate::app::budget::retained_bytes(node))?;
+    node.attrs.set(key, value, &mut budget)
+}
+
+fn commit_scene(app: &mut App) {
+    app.scene.bytes = app
+        .scene
+        .nodes
+        .iter()
+        .map(crate::app::budget::retained_bytes)
+        .sum();
+    app.scene.reindex();
+    app.painter.structure_changed(&app.scene);
+    prepare_pointer(app, None, true);
+}
+
+fn listen(app: &mut App, index: usize, name: &str, function: u16) -> Result<()> {
+    app.scene.nodes[index]
+        .attrs
+        .handlers
+        .push(crate::app::events::Handler {
+            name: name.into(),
+            capture: false,
+            callback: app.vm.call(function, &[])?,
+        });
+    Ok(())
+}
+
+fn button(input: &mut Input, app: &mut App, point: Position, state: ElementState) -> Result<()> {
+    input.pointer_button(app, None, MouseButton::Left, point, state, None)?;
+    input.settle_headless(app)
+}
+
+// A fragment update both closes the surface and replaces the button under the pointer.
+fn dismissing_app(path: &std::path::Path, event: &str, kind: &str) -> Result<App> {
+    use glui_bytecode::{Function, Op};
+    let mut package = list_package(false, &["A", "B", "popup"], &["C", "B", "D"]);
+    let sites = &mut package.template.subs[0].sites;
+    sites[0].parent = Some(0);
+    sites.insert(0, editor_package().template.subs[0].sites.remove(0));
+    package.program.functions.extend([
+        Function {
+            name: "dismiss".into(),
+            arity: 1,
+            registers: 3,
+            code: vec![
+                Op::Text(0, "move".into()),
+                Op::Bool(1, false),
+                Op::MakeVariant(2, 0, vec![0, 1]),
+                Op::Return(2),
+            ],
+            locations: vec![],
+        },
+        Function {
+            name: "listener".into(),
+            arity: 0,
+            registers: 1,
+            code: vec![Op::Closure(0, 5, vec![]), Op::Return(0)],
+            locations: vec![],
+        },
+        Function {
+            name: "parent".into(),
+            arity: 1,
+            registers: 3,
+            code: vec![
+                Op::Text(0, "parent".into()),
+                Op::Bool(1, false),
+                Op::MakeVariant(2, 0, vec![0, 1]),
+                Op::Return(2),
+            ],
+            locations: vec![],
+        },
+        Function {
+            name: "parent_listener".into(),
+            arity: 0,
+            registers: 1,
+            code: vec![Op::Closure(0, 7, vec![]), Op::Return(0)],
+            locations: vec![],
+        },
+    ]);
+    let effects = crate::app::Effects::at(&package.namespace, path)?;
+    let mut app = App::new(package, None, 1, effects, "test", None)?;
+    attr(&mut app, 4, "layer", kind)?;
+    listen(&mut app, 4, event, 6)?;
+    commit_scene(&mut app);
+    Ok(app)
+}
+
+fn surfaces(path: &std::path::Path, stop: bool) -> Result<App> {
+    let mut app = scroll_app(path, stop)?;
+    app.size = (300, 240);
+    let control = |id, parent, left, color| {
+        let mut item = node(
+            id,
+            Kind::Button,
+            Some(parent),
+            &[
+                ("position", 1),
+                ("left", left),
+                ("top", 0),
+                ("width", 50),
+                ("height", 50),
+                ("background", color),
+            ],
+        );
+        item.click = Some(glui_vm::Value::string("clicked"));
+        item
+    };
+    app.scene.nodes = vec![
+        node(0, Kind::Column, None, &[]),
+        control(1, 0, 0, 0x0000ff),
+        control(2, 0, 60, 0x0000ff),
+        node(
+            3,
+            Kind::Column,
+            Some(0),
+            &[
+                ("position", 1),
+                ("left", 60),
+                ("top", 0),
+                ("width", 50),
+                ("height", 50),
+            ],
+        ),
+        control(4, 3, 0, 0xff0000),
+        control(5, 0, 120, 0x00ff00),
+    ];
+    for (index, name) in ["base", "trigger", "behind", "panel", "item", "other"]
+        .iter()
+        .enumerate()
+    {
+        attr(&mut app, index, "id", name)?;
+    }
+    attr(&mut app, 3, "layer", "non_modal")?;
+    attr(&mut app, 3, "layer_trigger", "trigger")?;
+    Ok(app)
+}
+
+#[test]
+fn nested_layer_escape_closes_only_top_layer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = dismissing_app(dir.path(), "layer_escape", "non_modal")?;
+    attr(&mut app, 0, "id", "parent")?;
+    attr(&mut app, 0, "layer", "non_modal")?;
+    attr(&mut app, 4, "layer_parent", "parent")?;
+    listen(&mut app, 0, "layer_escape", 8)?;
+    commit_scene(&mut app);
+    let popup = app.scene.nodes[4].id;
+    let parent = app.scene.nodes[0].id;
+    let mut input = Input::headless();
+    let mut escape = KeyEvent {
+        physical_key: KeyCode(1),
+        logical_key: Key::Named("Escape"),
+        key_without_modifiers: Key::Named("Escape"),
+        text: None,
+        state: ElementState::Pressed,
+        repeat: false,
+    };
+    input.key(&mut app, None, &escape)?;
+    input.settle_headless(&mut app)?;
+    escape.repeat = true;
+    input.key(&mut app, None, &escape)?;
+    escape.state = ElementState::Released;
+    input.key(&mut app, None, &escape)?;
+    assert!(app.scene.node(popup).is_none());
+    assert!(app.scene.node(parent).unwrap().attrs.layer.is_some());
+    assert_eq!(app.model.text()?, "move");
+    input.press(&mut app, "Escape")?;
+    assert_eq!(app.model.text()?, "parent");
+    Ok(())
+}
+
+#[test]
+fn child_layer_counts_as_inside_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = surfaces(dir.path(), false)?;
+    attr(&mut app, 5, "layer", "non_modal")?;
+    attr(&mut app, 5, "layer_parent", "panel")?;
+    attr(&mut app, 5, "layer_trigger", "item")?;
+    listen(&mut app, 3, "pointer_down_outside", 3)?;
+    listen(&mut app, 5, "pointer_down_outside", 3)?;
+    commit_scene(&mut app);
+    let mut input = Input::headless();
+    for x in [130., 70.] {
+        button(
+            &mut input,
+            &mut app,
+            Position::new(x, 10.),
+            ElementState::Pressed,
+        )?;
+        assert!(matches!(app.model, glui_vm::Value::Int(0)));
+        input.cancel_pointer(&mut app, 1.)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn outside_pointer_pass_retargets_after_close() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = dismissing_app(dir.path(), "pointer_down_outside", "non_modal")?;
+    let before = app.scene.nodes[2].id;
+    let point = app.painter.visible_rect(before).unwrap().center();
+    let mut input = Input::headless();
+    button(&mut input, &mut app, point, ElementState::Pressed)?;
+    let after = app.scene.nodes[2].id;
+    assert_ne!(after, before);
+    assert_eq!(app.focused, Some(after));
+    assert_eq!(input.pointer.pressed[0].target, after);
+    button(&mut input, &mut app, point, ElementState::Released)?;
+    assert_eq!(app.focused, Some(after));
+    Ok(())
+}
+
+#[test]
+fn outside_pointer_block_never_clicks_through() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = dismissing_app(dir.path(), "pointer_down_outside", "modal")?;
+    let point = app
+        .painter
+        .visible_rect(app.scene.nodes[2].id)
+        .unwrap()
+        .center();
+    let mut input = Input::headless();
+    button(&mut input, &mut app, point, ElementState::Pressed)?;
+    assert_eq!(app.model.text()?, "move");
+    assert!(input.pointer.pressed.is_empty());
+    app.scene.nodes[2].kind = Kind::Button;
+    app.scene.nodes[2].click = Some(glui_vm::Value::string("clicked"));
+    button(&mut input, &mut app, point, ElementState::Released)?;
+    assert_eq!(app.model.text()?, "move");
+
+    for (kind, policy) in [("non_modal", "pass"), ("modal", "ignore")] {
+        let mut app = surfaces(dir.path(), true)?;
+        attr(&mut app, 3, "layer", kind)?;
+        attr(&mut app, 3, "outside_pointer", policy)?;
+        listen(&mut app, 3, "pointer_down_outside", 3)?;
+        commit_scene(&mut app);
+        let mut input = Input::headless();
+        for state in [ElementState::Pressed, ElementState::Released] {
+            button(&mut input, &mut app, Position::new(130., 10.), state)?;
+        }
+        if policy == "pass" {
+            assert_eq!(app.model.text()?, "70,10");
+        } else {
+            assert!(matches!(app.model, glui_vm::Value::Int(0)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn outside_focus_preserves_destination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for stop in [false, true] {
+        let mut app = surfaces(dir.path(), stop)?;
+        listen(&mut app, 3, "focus_outside", 3)?;
+        commit_scene(&mut app);
+        let mut input = Input::headless();
+        input.focus_headless(&mut app, Some(4))?;
+        input.press(&mut app, "Tab")?;
+        assert_eq!(app.model.text()?, "other");
+        assert_eq!(app.focused, Some(if stop { 4 } else { 5 }));
+        if !stop {
+            attr(&mut app, 3, "inert", "true")?;
+            commit_scene(&mut app);
+            input.settle_headless(&mut app)?;
+            assert_eq!(app.focused, Some(5));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn non_modal_unmount_restores_trigger() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = surfaces(dir.path(), false)?;
+    commit_scene(&mut app);
+    let mut input = Input::headless();
+    input.focus_headless(&mut app, Some(4))?;
+    app.scene.nodes.truncate(3);
+    commit_scene(&mut app);
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, Some(1));
+    Ok(())
+}
+
+#[test]
+fn modal_traps_focus_across_logical_child_layers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = surfaces(dir.path(), false)?;
+    attr(&mut app, 3, "layer", "modal")?;
+    attr(&mut app, 5, "layer", "non_modal")?;
+    attr(&mut app, 5, "layer_parent", "panel")?;
+    commit_scene(&mut app);
+    let mut input = Input::headless();
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, Some(4));
+    for id in [5, 4] {
+        input.press(&mut app, "Tab")?;
+        assert_eq!(app.focused, Some(id));
+    }
+    let tree = access::snapshot(&app);
+    assert!(tree.nodes.iter().any(|(key, _)| key.0 == 5));
+    assert!(!tree.nodes.iter().any(|(key, _)| key.0 == 2));
+    Ok(())
+}
+
+#[test]
+fn inert_exit_surface_paints_without_interception() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = surfaces(dir.path(), false)?;
+    attr(&mut app, 3, "inert", "true")?;
+    commit_scene(&mut app);
+    assert_eq!(sample(&mut app, 70, 10), [255, 0, 0]);
+    assert_eq!(app.painter.hit_node(70., 10.), Some(2));
+    assert_eq!(
+        focus::tab(&app.scene, &app.painter, Some(2), false),
+        Some(5)
+    );
+    assert!(
+        !access::snapshot(&app)
+            .nodes
+            .iter()
+            .any(|(key, _)| matches!(key.0, 3 | 4))
+    );
+    Ok(())
+}
+
+#[test]
+fn inert_cancels_existing_pointer_capture() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = surfaces(dir.path(), false)?;
+    listen(&mut app, 4, "pointer_cancel", 3)?;
+    commit_scene(&mut app);
+    let mut input = Input::headless();
+    let point = Position::new(70., 10.);
+    button(&mut input, &mut app, point, ElementState::Pressed)?;
+    assert_eq!(input.pointer.pressed[0].target, 4);
+    attr(&mut app, 3, "inert", "true")?;
+    commit_scene(&mut app);
+    input.settle_headless(&mut app)?;
+    assert!(input.pointer.pressed.is_empty());
+    assert_eq!(app.model.text()?, "10,10");
+    button(&mut input, &mut app, point, ElementState::Released)?;
+    assert_eq!(app.model.text()?, "10,10");
+    Ok(())
+}
+
+#[test]
+fn invalid_layer_graph_cannot_escape_modal_boundary() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (name, parent) in [
+        ("behind", "panel"),
+        ("other", "missing"),
+        ("other", "other"),
+        ("", "panel"),
+    ] {
+        let mut app = surfaces(dir.path(), false)?;
+        attr(&mut app, 3, "layer", "modal")?;
+        attr(&mut app, 5, "id", name)?;
+        attr(&mut app, 5, "layer", "non_modal")?;
+        attr(&mut app, 5, "layer_parent", parent)?;
+        commit_scene(&mut app);
+        assert!(app.scene.blocked(5));
+        assert_eq!(
+            focus::tab(&app.scene, &app.painter, Some(4), false),
+            Some(4)
+        );
+        assert!(access::action_target(&app, 5, accesskit::Action::Click).is_none());
+    }
+    Ok(())
+}

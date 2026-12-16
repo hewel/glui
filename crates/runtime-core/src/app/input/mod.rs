@@ -41,6 +41,7 @@ pub struct Input {
     intercepted: Vec<KeyCode>,
     pub focus: Focus,
     pub announced_focus: Option<NodeId>,
+    outside_press: Option<NodeId>,
     pub reveal: bool,
     pub ime: ImeState,
     pub editors: HashMap<NodeId, Editor>,
@@ -79,6 +80,8 @@ impl Input {
         self.ime.reset(app, host);
         self.clear_scrollbar(app);
         self.pointer.pressed.clear();
+        self.pointer.consumed.clear();
+        self.outside_press = None;
         self.clear_drag(app);
         self.pointer.wheel = None;
         self.pointer.reset_click();
@@ -297,6 +300,10 @@ impl Input {
     ) -> Result<bool> {
         let previous = self.announced_focus;
         let mut visited = Vec::new();
+        let mut outside_sent = false;
+        // A passing press may have already closed the top layer. Its default
+        // focus change must not dismiss the newly exposed parent too.
+        let outside_press = self.outside_press.take();
         let mut cancelled = false;
         let scale = host.map_or(1.0, |w| w.scale_factor());
         loop {
@@ -319,6 +326,27 @@ impl Input {
             let next = next.filter(|_| self.active);
             if next == self.announced_focus {
                 break;
+            }
+            if !outside_sent
+                && self.active
+                && let Some(old) = self.announced_focus
+                && let Some(layer) = app.scene.top_layer(&app.painter)
+                && outside_press.is_none_or(|root| root == app.scene.nodes[layer.root].id)
+                && app.scene.layer_contains(layer, old)
+                && !next.is_some_and(|id| app.scene.layer_contains(layer, id))
+            {
+                outside_sent = true;
+                let root = app.scene.nodes[layer.root].id;
+                let destination = next
+                    .and_then(|id| app.scene.node(id))
+                    .map(|node| node.attrs.id.clone())
+                    .unwrap_or_default();
+                if app.dispatch(root, "focus_outside", &destination)?
+                    && focus::can_focus(&app.scene, &app.painter, old)
+                {
+                    self.request_focus(app, Some(old));
+                }
+                continue;
             }
             if let Some(old) = self.announced_focus.take() {
                 if let Some(editor) = self.editors.get_mut(&old) {
@@ -418,7 +446,7 @@ impl Input {
     }
 
     fn request_focus(&mut self, app: &mut App<impl AppBackend>, target: Option<NodeId>) {
-        self.focus.set(&app.scene, &app.painter, target);
+        self.focus.request(&app.scene, &app.painter, target);
         app.focused = self.focus.current;
     }
 

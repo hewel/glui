@@ -32,6 +32,9 @@ impl Painter {
         let mut moved = false;
         loop {
             let item = self.nodes.get_mut(&id).unwrap();
+            if item.inert || item.outside_modal {
+                return moved;
+            }
             if item.kind == Some(Kind::Input) && item.multiline && delta.y != 0.0 {
                 let content = content_rect(item, self.viewport.unwrap().1);
                 if let Some(label) = item.label.realize() {
@@ -70,7 +73,11 @@ impl Painter {
     }
 
     pub fn scroll_to(&mut self, id: NodeId, x: i64, y: i64) -> bool {
-        let Some(item) = self.nodes.get_mut(&id).filter(|item| item.scroll_enabled) else {
+        let Some(item) = self
+            .nodes
+            .get_mut(&id)
+            .filter(|item| item.scroll_enabled && !item.inert)
+        else {
             return false;
         };
         let scale = self.viewport.unwrap().1;
@@ -87,7 +94,7 @@ impl Painter {
         let Some(item) = self.nodes.get_mut(&id) else {
             return false;
         };
-        if !item.scroll_by(delta) {
+        if item.inert || !item.scroll_by(delta) {
             return false;
         }
         self.update_visible(None);
@@ -95,7 +102,7 @@ impl Painter {
     }
 
     pub fn reveal(&mut self, id: NodeId) {
-        if self.is_overlay_hidden(id) {
+        if self.is_overlay_hidden(id) || self.nodes.get(&id).is_some_and(|item| item.inert) {
             return;
         }
         let mut parent = self
@@ -128,7 +135,10 @@ impl Painter {
     }
 
     pub fn drag_scroll_velocity(&self, id: NodeId, point: Point, wheel: bool) -> Option<Vec2> {
-        let item = self.nodes.get(&id)?;
+        let item = self
+            .nodes
+            .get(&id)
+            .filter(|item| !item.inert && !item.outside_modal)?;
         let virtualized = wheel && item.style.overflow == crate::app::style::Overflow::Clip;
         if !virtualized && !(item.scroll_enabled && item.scroll_min != item.scroll_max) {
             return None;
@@ -255,7 +265,10 @@ impl Painter {
         let scale = self.viewport.map_or(1.0, |(_, scale)| scale);
         for &entry in self.visible.iter().rev() {
             let item = self.nodes.get_slot(entry.slot, entry.id);
-            if (!interactive || item.interactive) && self.contains_item(item, point, scale) {
+            if !item.inert
+                && (!interactive || item.interactive)
+                && self.contains_item(item, point, scale)
+            {
                 return Some(entry.id);
             }
         }

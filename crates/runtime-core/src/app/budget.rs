@@ -120,6 +120,8 @@ fn attribute_bytes(attrs: &Attributes) -> usize {
         return hot;
     };
     hot + [
+        &extra.layer_parent,
+        &extra.layer_trigger,
         &extra.role,
         &extra.label,
         &extra.mode,
@@ -252,6 +254,8 @@ mod tests {
         for (key, value) in [
             ("id", "id"),
             ("role", "button"),
+            ("layer_parent", "outer"),
+            ("layer_trigger", "open"),
             ("label", "label"),
             ("mode", "password"),
             ("spans", "v1;1,b"),

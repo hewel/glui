@@ -201,6 +201,15 @@ impl Input {
             return Ok(EventOutcome::new(false, false));
         }
         app.painter.set_focus_visible(true);
+        if chord == "Escape"
+            && let Some(layer) = app.scene.top_layer(&app.painter)
+        {
+            if !event.repeat {
+                self.intercepted.push(event.physical_key);
+                app.dispatch(app.scene.nodes[layer.root].id, "layer_escape", "")?;
+            }
+            return Ok(EventOutcome::new(!event.repeat, true));
+        }
         let tab = event.logical_key == Key::Named("Tab")
             && !modifiers.control
             && !modifiers.alt
@@ -488,9 +497,12 @@ pub fn editor<'a>(
 
 fn key_target(scene: &Scene) -> Option<NodeId> {
     scene
-        .modal
+        .layers
+        .trap
+        .or(scene.modal)
         .or_else(|| (!scene.nodes.is_empty()).then_some(0))
         .map(|index| scene.nodes[index].id)
+        .filter(|&id| !scene.blocked(id))
 }
 
 fn chord(key: Key<'_>, modifiers: Modifiers) -> String {

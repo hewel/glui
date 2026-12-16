@@ -30,7 +30,7 @@ pub fn ancestors(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node> {
 }
 
 pub fn can_focus(scene: &Scene, painter: &Painter, id: NodeId) -> bool {
-    scene.node(id).is_some_and(focusable) && !scene.blocked(id) && !painter.is_overlay_hidden(id)
+    scene.node(id).is_some_and(focusable) && eligible(scene, painter, id, None)
 }
 
 pub fn pointer_focus(scene: &Scene, painter: &Painter, id: NodeId) -> Option<NodeId> {
@@ -38,8 +38,7 @@ pub fn pointer_focus(scene: &Scene, painter: &Painter, id: NodeId) -> Option<Nod
         .find(|node| focusable(node))
         .filter(|node| {
             (node.attrs.tab_index >= 0 || node.attrs.tab_index == i32::MIN)
-                && !scene.blocked(node.id)
-                && !painter.is_overlay_hidden(node.id)
+                && eligible(scene, painter, node.id, None)
         })
         .map(|node| node.id)
 }
@@ -65,6 +64,7 @@ fn tab_stop(node: &Node) -> bool {
 
 fn eligible(scene: &Scene, painter: &Painter, id: NodeId, scoped: Option<&str>) -> bool {
     !scene.blocked(id)
+        && scene.layers.allows_focus(scene.index[&id])
         && !painter.is_overlay_hidden(id)
         && scoped.is_none_or(|name| scope(scene, id).is_some_and(|root| root.attrs.scope == name))
 }
@@ -178,11 +178,20 @@ struct Modal {
     opener: Option<(NodeId, Location)>,
 }
 
+struct MountedLayer {
+    restore: bool,
+    opener: Option<(NodeId, Location)>,
+    trigger: Option<NodeId>,
+    inside: bool,
+    order: usize,
+}
+
 #[derive(Default)]
 pub struct Focus {
     pub current: Option<NodeId>,
     location: Option<Location>,
     modals: Vec<Modal>,
+    layers: crate::app::FastMap<NodeId, MountedLayer>,
     autofocus: HashSet<NodeId>,
 }
 
@@ -196,6 +205,59 @@ impl Focus {
                 scope(scene, id).map(|node| node.id),
             )
         });
+    }
+
+    // Record membership while the old scene is still available. Physical
+    // ancestors seed the set; reverse order propagates it to logical parents.
+    fn remember_layers(&mut self, scene: &Scene) {
+        if self.layers.is_empty() {
+            return;
+        }
+        for mounted in self.layers.values_mut() {
+            mounted.inside = false;
+        }
+        if let Some(id) = self.current {
+            for node in ancestors(scene, id) {
+                if let Some(layer) = self.layers.get_mut(&node.id) {
+                    layer.inside = true;
+                }
+            }
+        }
+        for layer in scene.layers.ordered.iter().rev() {
+            if let Some(p) = layer.parent
+                && self
+                    .layers
+                    .get(&scene.nodes[layer.root].id)
+                    .is_some_and(|m| m.inside)
+                && let Some(parent) = self
+                    .layers
+                    .get_mut(&scene.nodes[scene.layers.ordered[p].root].id)
+            {
+                parent.inside = true;
+            }
+        }
+    }
+
+    fn mount_layers(&mut self, scene: &Scene, opener: Option<(NodeId, Location)>) {
+        for (order, layer) in scene.layers.ordered.iter().enumerate() {
+            let root = scene.nodes[layer.root].id;
+            let mounted = self.layers.entry(root).or_insert(MountedLayer {
+                opener,
+                trigger: None,
+                inside: false,
+                restore: layer.restore,
+                order,
+            });
+            mounted.order = order;
+            mounted.restore = layer.restore;
+            mounted.trigger = layer.trigger.map(|i| scene.nodes[i].id);
+        }
+    }
+
+    pub(super) fn request(&mut self, scene: &Scene, painter: &Painter, target: Option<NodeId>) {
+        self.mount_layers(scene, self.current.zip(self.location));
+        self.set(scene, painter, target);
+        self.remember_layers(scene);
     }
 
     pub fn reconcile(
@@ -225,6 +287,31 @@ impl Focus {
             entered = true;
         }
 
+        let mut closing = None;
+        self.layers.retain(|id, mounted| {
+            let live = scene
+                .index
+                .get(id)
+                .and_then(|&i| scene.layers.nodes.get(i))
+                .is_some_and(|s| s.layer.is_some());
+            if !live
+                && mounted.restore
+                && mounted.inside
+                && closing.is_none_or(|(order, _, _)| mounted.order < order)
+            {
+                closing = Some((mounted.order, mounted.trigger, mounted.opener));
+            }
+            live
+        });
+        let mut trigger = None;
+        if let Some((_, target, opener)) = closing {
+            trigger = target;
+            restore = opener;
+        }
+        self.mount_layers(scene, restore.or(self.current.zip(self.location)));
+        entered |= scene.layers.trap.is_some()
+            && self.current.is_none_or(|id| !can_focus(scene, painter, id));
+
         self.autofocus
             .retain(|&id| scene.node(id).is_some_and(|node| node.attrs.focus));
         let mut declarative = None;
@@ -239,6 +326,7 @@ impl Focus {
             .filter(valid);
         let next = explicit
             .or(declarative)
+            .or(trigger.filter(valid))
             .or(restore.map(|(opener, _)| opener).filter(valid))
             .or(self.current.filter(valid))
             .or_else(|| {
@@ -274,6 +362,7 @@ impl Focus {
                 recover(scoped).or_else(|| scoped.and_then(|_| recover(None)))
             });
         self.set(scene, painter, next);
+        self.remember_layers(scene);
         self.current
     }
 }

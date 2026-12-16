@@ -198,8 +198,34 @@ pub struct Attributes {
     pub focus: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    NonModal,
+    Modal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OutsidePointer {
+    Pass,
+    Block,
+    Ignore,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FocusPolicy {
+    None,
+    Restore,
+    TrapRestore,
+}
+
 #[derive(PartialEq)]
 pub struct ExtraAttributes {
+    pub layer: Option<LayerKind>,
+    pub layer_parent: String,
+    pub layer_trigger: String,
+    pub outside_pointer: Option<OutsidePointer>,
+    pub focus_policy: Option<FocusPolicy>,
+    pub inert: bool,
     pub anchor: Option<(Anchor, Placement)>,
     pub anchor_backdrop: bool,
     pub anchor_width: AnchorWidth,
@@ -253,6 +279,12 @@ static DEFAULT_EXTRA: ExtraAttributes = ExtraAttributes::empty();
 impl ExtraAttributes {
     const fn empty() -> Self {
         Self {
+            layer: None,
+            layer_parent: String::new(),
+            layer_trigger: String::new(),
+            outside_pointer: None,
+            focus_policy: None,
+            inert: false,
             anchor: None,
             anchor_backdrop: false,
             anchor_width: AnchorWidth::Intrinsic,
@@ -342,6 +374,16 @@ impl Attributes {
 
     pub fn extra_mut(&mut self) -> &mut ExtraAttributes {
         self.extra.get_or_insert_with(Box::default)
+    }
+
+    pub(super) fn layer_changed(&self, other: &Self) -> bool {
+        self.modal != other.modal
+            || self.inert != other.inert
+            || self.layer != other.layer
+            || self.layer_parent != other.layer_parent
+            || self.layer_trigger != other.layer_trigger
+            || self.focus_policy != other.focus_policy
+            || self.outside_pointer != other.outside_pointer
     }
 
     pub fn content_changed(&self, other: &Self) -> bool {
@@ -528,6 +570,38 @@ impl Attributes {
             ),
             "invalid" => self.invalid = value.parse()?,
             "modal" => self.modal = value.parse()?,
+            "layer" => set_extra!(
+                layer,
+                match value {
+                    "" => None,
+                    "modal" => Some(LayerKind::Modal),
+                    "non_modal" => Some(LayerKind::NonModal),
+                    _ => bail!("invalid layer"),
+                }
+            ),
+            "layer_parent" => text!(layer_parent),
+            "layer_trigger" => text!(layer_trigger),
+            "outside_pointer" => set_extra!(
+                outside_pointer,
+                match value {
+                    "" => None,
+                    "pass" => Some(OutsidePointer::Pass),
+                    "block" => Some(OutsidePointer::Block),
+                    "ignore" => Some(OutsidePointer::Ignore),
+                    _ => bail!("invalid outside pointer policy"),
+                }
+            ),
+            "focus_policy" => set_extra!(
+                focus_policy,
+                match value {
+                    "" => None,
+                    "none" => Some(FocusPolicy::None),
+                    "restore" => Some(FocusPolicy::Restore),
+                    "trap_restore" => Some(FocusPolicy::TrapRestore),
+                    _ => bail!("invalid focus policy"),
+                }
+            ),
+            "inert" => set_extra!(inert, value.parse()?),
             "prevent_close" => set_extra!(prevent_close, value.parse()?),
             "focus" => self.focus = value.parse()?,
             _ => bail!("unknown UI attribute {key:?}"),
@@ -661,6 +735,11 @@ mod tests {
         assert!(attrs != absent);
         attrs.set("decorations", "true", &mut budget)?;
         for (key, value) in [
+            ("layer", "modal"),
+            ("layer_parent", "outer"),
+            ("layer_trigger", "open"),
+            ("outside_pointer", "ignore"),
+            ("focus_policy", "none"),
             ("a11y_labelled_by", "a b"),
             ("a11y_described_by", "b"),
             ("a11y_controls", "c"),
@@ -756,6 +835,14 @@ impl Scene {
     }
 
     pub fn blocked(&self, id: NodeId) -> bool {
+        if !self.layers.nodes.is_empty()
+            && self
+                .index
+                .get(&id)
+                .is_some_and(|&i| self.layers.inert(i) || self.layers.outside_modal(i))
+        {
+            return true;
+        }
         let mut inside = self.modal.is_none();
         let mut found = false;
         for index in self.ancestry(id) {
@@ -797,6 +884,10 @@ impl<B: crate::app::AppBackend> App<B> {
         if self.scene.blocked(id) && (!cleanup || self.scene.node(id).is_none()) {
             return Ok(DispatchOutcome::Prevented);
         }
+        let directed = matches!(
+            name,
+            "pointer_down_outside" | "focus_outside" | "layer_escape"
+        );
         // Snapshot only matching listeners before any handler can reorder the tree.
         let mut capture = Vec::new();
         let mut bubble = Vec::new();
@@ -812,7 +903,12 @@ impl<B: crate::app::AppBackend> App<B> {
             for handler in handlers.iter().filter(|h| !h.capture && h.name == name) {
                 bubble.push(handler.callback.clone());
             }
-            if Some(i) == self.scene.modal
+            if directed
+                || Some(i) == self.scene.modal
+                || self.scene.layers.modal.is_some()
+                    && self.scene.nodes[i]
+                        .parent
+                        .is_none_or(|p| self.scene.layers.outside_modal(p))
                 || (self.scene.nodes[i].attrs.gesture_scope
                     && matches!(name, "drag_start" | "drag" | "drag_end" | "drag_cancel"))
             {
@@ -834,7 +930,10 @@ impl<B: crate::app::AppBackend> App<B> {
                 return Ok(DispatchOutcome::Prevented);
             }
         }
-        Ok(if self.scene.node(id).is_none() {
+        // Closing or making the layer inert isn't preventDefault.
+        Ok(if directed {
+            DispatchOutcome::Continue
+        } else if self.scene.node(id).is_none() {
             DispatchOutcome::TargetGone
         } else if self.scene.blocked(id) {
             DispatchOutcome::Prevented

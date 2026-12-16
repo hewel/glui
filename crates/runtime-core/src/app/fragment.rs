@@ -350,7 +350,8 @@ impl Fragment {
         // Commits run right-to-left, so the old ID index is still valid here.
         for node in &self.placed {
             if let Some(old) = scene.node(node.id) {
-                interaction_changed |= old.attrs.modal != node.attrs.modal
+                interaction_changed |= old.attrs.layer_changed(&node.attrs)
+                    || old.attrs.id != node.attrs.id
                     || old.attrs.disabled != node.attrs.disabled
                     || old.attrs.anchor.is_some() != node.attrs.anchor.is_some();
                 let content_changed = old.text != node.text
