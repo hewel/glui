@@ -2,12 +2,12 @@
 //! projections cross the bounded bridge; App never leaves the event loop.
 use super::{App, window::perf::Metrics};
 use crate::InspectorConfig;
+use crate::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io,
     sync::{Weak, mpsc},
-    time::{Duration, Instant},
 };
 
 mod projection;

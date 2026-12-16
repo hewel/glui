@@ -1,8 +1,5 @@
-use std::{
-    fmt::Write as _,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use crate::time::{Duration, Instant};
+use std::{fmt::Write as _, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};

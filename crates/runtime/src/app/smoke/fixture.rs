@@ -1,4 +1,5 @@
 //! Explicit opt-in local peer for transport tests. Never started by an app.
+use crate::time::Duration;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -7,7 +8,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 pub(super) struct Server {

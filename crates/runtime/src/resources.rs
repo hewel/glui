@@ -1,59 +1,58 @@
-//! Each native event loop runs one project. Workers receive immutable handles;
-//! replacing a bundle never changes an in-flight decode's input bytes.
+//! Windows share a project's bundle. Decode jobs capture their inputs before
+//! dispatch, so a reload cannot redirect work already in flight.
 use crate::app::effects::storage::Storage;
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, RwLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-#[derive(Default)]
-struct Assets {
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+struct Bundle {
     generation: u64,
-    files: Weak<Storage>,
+    files: Option<Weak<Storage>>,
     bytes: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
-thread_local! {
-    static ACTIVE: RefCell<Assets> = RefCell::default();
-}
+pub(crate) struct ProjectResources(RwLock<Bundle>);
 
-pub(crate) fn storage() -> Option<Arc<Storage>> {
-    ACTIVE.with_borrow(|a| a.files.upgrade())
-}
+impl ProjectResources {
+    pub(crate) fn empty() -> Arc<Self> {
+        Arc::new(Self(RwLock::new(Bundle {
+            generation: next_generation(),
+            files: None,
+            bytes: BTreeMap::new(),
+        })))
+    }
 
-pub(crate) fn install(bundle: BTreeMap<String, Vec<u8>>, files: Option<Arc<Storage>>) {
-    // Never hold the app's storage lease open after the last window closes.
-    let files = files.as_ref().map(Arc::downgrade).unwrap_or_default();
-    ACTIVE.with_borrow_mut(|active| {
-        if active.files.ptr_eq(&files)
-            && bundle.len() == active.bytes.len()
-            && bundle
-                .iter()
-                .all(|(k, v)| active.bytes.get(k).is_some_and(|b| b.as_ref() == v))
-        {
-            return;
-        }
-        active.generation += 1;
-        active.files = files;
-        active.bytes = bundle
-            .into_iter()
-            .map(|(key, value)| (key, Arc::new(value)))
-            .collect();
-    });
-}
+    pub(crate) fn replace(&self, assets: BTreeMap<String, Vec<u8>>, files: Option<Arc<Storage>>) {
+        let bytes = assets.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+        *self.0.write().unwrap() = Bundle {
+            generation: next_generation(),
+            files: files.as_ref().map(Arc::downgrade),
+            bytes,
+        };
+    }
 
-pub(crate) fn generation() -> u64 {
-    ACTIVE.with_borrow(|a| a.generation)
-}
+    pub(crate) fn generation(&self) -> u64 {
+        self.0.read().unwrap().generation
+    }
 
-pub(crate) fn get(name: &str) -> Option<Arc<Vec<u8>>> {
-    ACTIVE.with_borrow(|a| a.bytes.get(name).cloned())
-}
+    pub(crate) fn bytes(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        self.0.read().unwrap().bytes.get(key).cloned()
+    }
 
-pub(crate) fn fonts() -> Vec<Arc<Vec<u8>>> {
-    ACTIVE.with_borrow(|a| {
-        a.bytes
+    pub(crate) fn fonts(&self) -> Vec<Arc<Vec<u8>>> {
+        self.0
+            .read()
+            .unwrap()
+            .bytes
             .iter()
             .filter_map(|(key, bytes)| {
                 let (_, ext) = key.rsplit_once('.')?;
@@ -61,5 +60,41 @@ pub(crate) fn fonts() -> Vec<Arc<Vec<u8>>> {
                     .then(|| bytes.clone())
             })
             .collect()
-    })
+    }
+
+    /// Capture the current sandbox now, but defer disk I/O to the decode worker.
+    pub(crate) fn read_file(&self, path: &Arc<str>) -> Option<FileRead> {
+        Some(FileRead {
+            storage: self.0.read().unwrap().files.as_ref()?.upgrade()?,
+            path: Arc::clone(path),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FileRead {
+    storage: Arc<Storage>,
+    path: Arc<str>,
+}
+
+impl FileRead {
+    pub(crate) fn read(&self, limit: usize) -> Option<Vec<u8>> {
+        self.storage.read_image(&self.path, limit).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_do_not_alias_empty_or_conflicting_bundles() {
+        let a = ProjectResources::empty();
+        let b = ProjectResources::empty();
+        assert_ne!(a.generation(), b.generation());
+        a.replace([("logo.png".into(), vec![1])].into(), None);
+        b.replace([("logo.png".into(), vec![2])].into(), None);
+        assert_eq!(a.bytes("logo.png").unwrap().as_slice(), &[1]);
+        assert_eq!(b.bytes("logo.png").unwrap().as_slice(), &[2]);
+    }
 }

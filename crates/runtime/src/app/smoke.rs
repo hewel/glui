@@ -1,7 +1,5 @@
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use crate::time::{Duration, Instant};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use anyrender::ImageRenderer;

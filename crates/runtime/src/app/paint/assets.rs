@@ -5,7 +5,6 @@ use std::{
     path::Path,
     rc::{Rc, Weak},
     sync::{Arc, mpsc},
-    time::{Duration, Instant},
 };
 
 use anyrender::PaintScene;
@@ -16,7 +15,8 @@ use peniko::{Blob, Color, Fill, ImageAlphaType, ImageBrush, ImageData};
 use taffy::geometry::Size;
 
 use super::AA;
-use crate::app::effects::storage::Storage;
+use crate::resources::{FileRead, ProjectResources};
+use crate::time::{Duration, Instant};
 
 const MAX_SOURCE: usize = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 8;
@@ -109,7 +109,7 @@ impl AssetSlot {
 enum ImageInput {
     Bundled(Arc<Vec<u8>>),
     DataUri,
-    Local(Arc<Storage>),
+    Local(FileRead),
 }
 
 struct Job {
@@ -148,8 +148,8 @@ impl Worker {
 /// Window-local cache: package names cannot alias another window's asset bytes.
 /// Completed entries stay reusable after the last node releases them, within the
 /// inactive cache budget. Requests for the same key share one in-flight decode.
-#[derive(Default)]
 pub(super) struct AssetCache {
+    resources: Arc<ProjectResources>,
     entries: HashMap<Arc<str>, Rc<AssetSlot>>,
     queued: VecDeque<(Weak<AssetSlot>, ImageInput)>,
     worker: Option<Worker>,
@@ -159,6 +159,18 @@ pub(super) struct AssetCache {
 }
 
 impl AssetCache {
+    pub(super) fn new(resources: Arc<ProjectResources>) -> Self {
+        Self {
+            resources,
+            entries: HashMap::new(),
+            queued: VecDeque::new(),
+            worker: None,
+            serial: 0,
+            in_flight: 0,
+            svg_fonts: None,
+        }
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.queued.clear();
@@ -181,11 +193,11 @@ impl AssetCache {
         let input = if icon.is_some() {
             None
         } else if let Some(path) = name.strip_prefix("asset:") {
-            crate::resources::get(path).map(ImageInput::Bundled)
+            self.resources.bytes(path).map(ImageInput::Bundled)
         } else if name.starts_with("data:") {
             Some(ImageInput::DataUri)
         } else {
-            crate::resources::storage().map(ImageInput::Local)
+            self.resources.read_file(&source).map(ImageInput::Local)
         };
         let slot = Rc::new(AssetSlot {
             source: source.clone(),
@@ -281,7 +293,7 @@ impl AssetCache {
             }
             let svg_fonts = slot.svg_input.is_some().then(|| {
                 self.svg_fonts
-                    .get_or_insert_with(|| crate::resources::fonts().into())
+                    .get_or_insert_with(|| self.resources.fonts().into())
                     .clone()
             });
             if self.worker.as_ref().is_some_and(|worker| {
@@ -403,8 +415,8 @@ fn load_image(job: &Job, svg: &mut Option<SvgContext>) -> Option<Asset> {
             owned = STANDARD.decode(payload).ok()?;
             (owned.as_slice(), Some(mime))
         }
-        ImageInput::Local(storage) => {
-            owned = storage.read_image(&job.source, MAX_SOURCE).ok()?;
+        ImageInput::Local(file) => {
+            owned = file.read(MAX_SOURCE)?;
             (owned.as_slice(), None)
         }
     };

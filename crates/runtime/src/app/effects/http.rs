@@ -1,6 +1,6 @@
+use crate::time::{Duration, Instant};
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use ureq::http::{Method, header};
 use url::Url;

@@ -1,8 +1,8 @@
+use crate::time::Instant;
 use std::{
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Instant,
 };
 
 use anyrender_vello::wgpu;

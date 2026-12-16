@@ -1,7 +1,9 @@
+use crate::resources::ProjectResources;
+use crate::time::Instant;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Instant,
+    sync::Arc,
 };
 
 use anyrender::{AntiAliasing, Scene as PaintFragment};
@@ -252,6 +254,7 @@ pub(crate) struct Painter {
     pub(super) layout_runs: usize,
     layers: Vec<(usize, NodeId)>,
     assets: AssetCache,
+    resources: Arc<ProjectResources>,
     resource_generation: Option<u64>,
     viewport: Option<((u32, u32), f64)>,
     bounds: Rect,
@@ -277,8 +280,14 @@ pub(crate) struct Painter {
 
 impl Default for Painter {
     fn default() -> Self {
+        Self::new(ProjectResources::empty())
+    }
+}
+
+impl Painter {
+    pub(super) fn new(resources: Arc<ProjectResources>) -> Self {
         Self {
-            shaper: Shaper::default(),
+            shaper: Shaper::new(Arc::clone(&resources)),
             child_slots: Vec::new(),
             next_child_slots: Vec::new(),
             nodes: PaintedNodes::default(),
@@ -295,7 +304,8 @@ impl Default for Painter {
             #[cfg(test)]
             layout_runs: 0,
             layers: Vec::new(),
-            assets: AssetCache::default(),
+            assets: AssetCache::new(Arc::clone(&resources)),
+            resources,
             resource_generation: None,
             viewport: None,
             bounds: Rect::ZERO,
@@ -379,7 +389,7 @@ impl Painter {
             || !self.invalidated.is_empty()
             || self.viewport.is_none()
             || self.interaction != self.styled_interaction
-            || self.resource_generation != Some(crate::resources::generation())
+            || self.resource_generation != Some(self.resources.generation())
             || self.nodes.get(&id).is_none_or(|item| {
                 !item.blocked && item.state_mask & glui_bytecode::StyleRule::HOVER != 0
             })
@@ -525,7 +535,7 @@ impl Painter {
 
     pub(super) fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
         let _prep = self.profile().enter(super::Stage::PaintPrep);
-        let generation = crate::resources::generation();
+        let generation = self.resources.generation();
         if self.resource_generation != Some(generation) {
             self.resource_generation = Some(generation);
             self.assets.clear();

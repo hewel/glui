@@ -4,6 +4,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
+    sync::Arc,
 };
 
 use anyrender::{Glyph, PaintScene, Scene};
@@ -20,6 +21,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Label, Resolved, ValueForText, contrast, list::Target};
 use crate::app::style::{Dimension, TextAlign, TextStyle, TextWrap};
+use crate::resources::ProjectResources;
 use anyhow::{Result, bail, ensure};
 
 #[derive(Clone, Default, PartialEq)]
@@ -99,8 +101,8 @@ fn decode_spans(
     Ok(())
 }
 
-#[derive(Default)]
 pub(super) struct Shaper {
+    resources: Arc<ProjectResources>,
     pub(super) profile: crate::app::FrameProfile,
     fonts: FontContext,
     ascii_families: super::FastMap<(u32, bool), Option<Box<str>>>,
@@ -199,7 +201,31 @@ impl LabelCache {
     }
 }
 
+#[cfg(test)]
+impl Default for Shaper {
+    fn default() -> Self {
+        Self::new(ProjectResources::empty())
+    }
+}
+
 impl Shaper {
+    pub(super) fn new(resources: Arc<ProjectResources>) -> Self {
+        Self {
+            resources,
+            profile: Default::default(),
+            fonts: FontContext::default(),
+            ascii_families: Default::default(),
+            #[cfg(target_os = "linux")]
+            latin_fallback_cached: false,
+            faces: HashMap::new(),
+            families: Vec::new(),
+            context: LayoutContext::default(),
+            scratch: String::new(),
+            boundaries: Vec::new(),
+            labels: LabelCache::default(),
+        }
+    }
+
     pub fn refresh_fonts(&mut self) {
         self.labels = LabelCache::default();
         self.ascii_families.clear();
@@ -220,7 +246,7 @@ impl Shaper {
         }
         let id = self.families.len();
         let family = if let Some(path) = name.strip_prefix("asset:") {
-            crate::resources::get(path).and_then(|bytes| {
+            self.resources.bytes(path).and_then(|bytes| {
                 if bytes.len() > 16 * 1024 * 1024 {
                     return None;
                 }
@@ -1838,8 +1864,9 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/priv/assets/glui-grid.ttf"
         ));
-        crate::resources::install([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
-        let mut shaper = Shaper::default();
+        let resources = ProjectResources::empty();
+        resources.replace([("test-grid.ttf".into(), bytes.to_vec())].into(), None);
+        let mut shaper = Shaper::new(resources);
         shaper.shape(
             &mut Layout::default(),
             "ASCII",

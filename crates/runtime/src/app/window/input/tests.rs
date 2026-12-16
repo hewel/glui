@@ -171,7 +171,7 @@ fn profile_counts_keyed_work_and_only_shapes_invalidated_text() -> Result<()> {
     let initial = profile.take();
     assert_eq!((initial.nodes_styled, initial.text_shaped), (5, 2));
 
-    let start = std::time::Instant::now();
+    let start = crate::time::Instant::now();
     app.update(glui_vm::Value::string("move"))?;
     app.painter.prepare(&app.scene, app.size, 1.);
     let work = profile.take();

@@ -14,6 +14,7 @@ mod diagnostics;
 mod distribution;
 mod resources;
 mod staging;
+mod time;
 
 fn dump(package: &Package) {
     let Package {

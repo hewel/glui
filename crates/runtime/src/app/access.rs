@@ -1,3 +1,4 @@
+use crate::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     sync::{
@@ -5,7 +6,6 @@ use std::{
         atomic::{AtomicU8, Ordering},
         mpsc::{self, Receiver, Sender},
     },
-    time::{Duration, Instant},
 };
 
 use accesskit::{

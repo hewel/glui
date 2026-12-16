@@ -115,7 +115,7 @@ impl Storage {
     }
 
     /// Read a bounded regular image from this app's `files` sandbox.
-    pub(in crate::app) fn read_image(&self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_image(&self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
         (|| {
             let _lease = self.claim()?;
             let (dir, name) = self.parent(false, path, false)?;

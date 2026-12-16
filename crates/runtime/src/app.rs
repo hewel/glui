@@ -1,10 +1,12 @@
+use crate::resources::ProjectResources;
+use crate::time::{Duration, Instant};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     hash::{BuildHasherDefault, Hasher},
     path::Path,
     rc::Rc,
-    time::{Duration, Instant},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -612,7 +614,22 @@ struct ScrollDiagnostic {
     reason: ScrollFailure,
 }
 
+struct WindowGroup {
+    windows: Rc<RefCell<SystemPreferences>>,
+    resources: Arc<ProjectResources>,
+}
+
+impl Default for WindowGroup {
+    fn default() -> Self {
+        Self {
+            windows: Rc::default(),
+            resources: ProjectResources::empty(),
+        }
+    }
+}
+
 struct App {
+    resources: Arc<ProjectResources>,
     vm_incarnation: u64,
     scene_revision: u64,
     namespace: String,
@@ -704,7 +721,7 @@ impl App {
             effects,
             key,
             slot_trace,
-            Rc::default(),
+            WindowGroup::default(),
         )
     }
 
@@ -715,22 +732,18 @@ impl App {
         effects: Effects,
         key: &str,
         slot_trace: Option<SlotTrace>,
-        windows: Rc<RefCell<SystemPreferences>>,
+        group: WindowGroup,
     ) -> Result<Self> {
         let assets = std::mem::take(&mut package.assets);
-        let mut app = Self::stage(
-            package, preserved, next_id, effects, key, slot_trace, windows,
-        )?;
+        let mut app = Self::stage(package, preserved, next_id, effects, key, slot_trace, group)?;
         app.commit_startup()?;
-        if key == "main" {
-            crate::resources::install(
-                assets,
-                app.permissions
-                    .iter()
-                    .any(|p| p == "filesystem")
-                    .then(|| app.effects.storage()),
-            );
-        }
+        // Publish to existing windows only after the replacement has succeeded.
+        let files = app
+            .permissions
+            .iter()
+            .any(|p| p == "filesystem")
+            .then(|| app.effects.storage());
+        app.resources.replace(assets, files);
         Ok(app)
     }
 
@@ -741,7 +754,7 @@ impl App {
         mut effects: Effects,
         key: &str,
         slot_trace: Option<SlotTrace>,
-        windows: Rc<RefCell<SystemPreferences>>,
+        WindowGroup { windows, resources }: WindowGroup,
     ) -> Result<Self> {
         let width = u32::from(package.window.width);
         let height = u32::from(package.window.height);
@@ -795,7 +808,8 @@ impl App {
             pending: Vec::new(),
             startup: Some(Vec::new()),
             scene: Scene::default(),
-            painter: paint::Painter::default(),
+            painter: paint::Painter::new(Arc::clone(&resources)),
+            resources,
             scroll_diagnostics: Vec::new(),
             hovered: None,
             focused: None,
@@ -916,7 +930,10 @@ impl App {
             self.effects.replacement(&self.namespace)?,
             key,
             self.slot_trace.as_ref().map(|trace| trace.window(key)),
-            Rc::clone(&self.windows),
+            WindowGroup {
+                windows: Rc::clone(&self.windows),
+                resources: Arc::clone(&self.resources),
+            },
         )?;
         let window = create(&child)?;
         child.commit_startup()?;
@@ -1605,7 +1622,10 @@ impl App {
             effects,
             "main",
             trace,
-            Rc::clone(&self.windows),
+            WindowGroup {
+                windows: Rc::clone(&self.windows),
+                resources: Arc::clone(&self.resources),
+            },
         )?;
         next.painter.set_profile(self.painter.profile().clone());
         next.enable_tools();

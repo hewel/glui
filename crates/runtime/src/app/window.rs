@@ -1,7 +1,7 @@
+use crate::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
-    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -1340,7 +1340,10 @@ pub(super) mod tests {
             effects,
             "main",
             None,
-            std::rc::Rc::new(std::cell::RefCell::new(initial)),
+            crate::app::WindowGroup {
+                windows: std::rc::Rc::new(std::cell::RefCell::new(initial)),
+                ..Default::default()
+            },
         )
     }
 

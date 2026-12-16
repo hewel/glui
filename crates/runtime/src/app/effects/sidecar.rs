@@ -1,9 +1,9 @@
+use crate::time::{Duration, Instant};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
 };
 
 use super::workers::{Cancellation, Error, Outcome};

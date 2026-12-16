@@ -1,6 +1,6 @@
 //! Opt-in, per-window timings. The endpoint is the native renderer returning,
 //! not compositor scanout. Keep only the oldest pending input in each frame.
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use winit::{event::WindowEvent, window::WindowId};
 

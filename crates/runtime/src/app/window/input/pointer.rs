@@ -4,9 +4,9 @@ use super::keyboard::editor;
 use super::{Input, activate, has_handler, prepare, prepare_pointer};
 use crate::app::paint::ScrollbarHit;
 use crate::app::{App, NodeId, Scene};
+use crate::time::Instant;
 use anyhow::{Result, ensure};
 use kurbo::Vec2;
-use std::time::Instant;
 use winit::cursor::CursorIcon;
 use winit::event::{
     ButtonSource, ElementState, FingerId, MouseButton, MouseScrollDelta, PointerKind,

@@ -1,6 +1,7 @@
 //! Development only. History contains models, not actions to replay. Stepping
 //! through it must never rerun a subscription, storage write or HTTP request.
-use std::{collections::VecDeque, fmt::Write as _, time::Duration};
+use crate::time::Duration;
+use std::{collections::VecDeque, fmt::Write as _};
 
 use anyhow::{Context, Result, ensure};
 use anyrender::{AntiAliasing, PaintScene};

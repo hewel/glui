@@ -3,6 +3,7 @@ use super::unix as local;
 #[cfg(windows)]
 use super::windows as local;
 use super::{COMMANDS, Command, InspectorConfig, MAX_CLIENTS, Reply, Request};
+use crate::time::{Duration, Instant};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -10,7 +11,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
-    time::{Duration, Instant},
 };
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;

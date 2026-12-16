@@ -635,9 +635,9 @@ fn rounded_raster_and_svg() {
         scene.reindex();
         let mut painter = Painter::default();
         painter.prepare(&scene, (64, 64), 1.);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = crate::time::Instant::now() + crate::time::Duration::from_secs(5);
         while painter.asset_deadline().is_some() {
-            assert!(std::time::Instant::now() < deadline);
+            assert!(crate::time::Instant::now() < deadline);
             painter.poll_assets();
             std::thread::yield_now();
         }

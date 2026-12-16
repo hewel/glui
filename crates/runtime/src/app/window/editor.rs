@@ -1,9 +1,5 @@
-use std::{
-    borrow::Cow,
-    ops::Range,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use crate::time::{Duration, Instant};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 

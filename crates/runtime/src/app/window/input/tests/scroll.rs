@@ -104,7 +104,7 @@ fn startup_and_update_scroll_in_their_first_layout() -> Result<()> {
     assert!(!app.effects.is_idle());
     assert!(
         app.deadline()
-            .is_some_and(|at| at <= std::time::Instant::now())
+            .is_some_and(|at| at <= crate::time::Instant::now())
     );
     assert!(app.tick(&mut input)?);
     assert_eq!(offset(&app, 0), Vec2::new(0., 20.));

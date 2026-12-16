@@ -1,5 +1,5 @@
+use crate::time::Duration;
 use std::io::Read;
-use std::time::Duration;
 
 use glui_bytecode::abi::StreamFormat;
 

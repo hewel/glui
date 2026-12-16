@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::{access, events::Handler, paint::tests::node};
+use crate::time::Duration;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::Vec2;
-use std::time::Duration;
 use winit::event::{FingerId, PointerKind};
 
 const BOTTOM: Position = Position::new(50., 98.);

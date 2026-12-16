@@ -1,5 +1,5 @@
+use crate::time::{Duration, Instant};
 use std::io::{self, Read, Write};
-use std::time::{Duration, Instant};
 
 use super::stream::{StreamItem, StreamTx};
 use super::workers::{Cancellation, Error, Outcome, Request, disconnected};

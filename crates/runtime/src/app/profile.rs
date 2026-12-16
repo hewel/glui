@@ -1,11 +1,8 @@
 //! Per-window, UI-thread-only attribution. A nested scope pauses its caller,
 //! including when input or scene recording re-enters layout. No clock reads,
 //! storage allocation or reference counting for a disabled profile.
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use crate::time::{Duration, Instant};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {

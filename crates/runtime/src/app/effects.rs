@@ -1,8 +1,8 @@
+use crate::time::{Duration, Instant};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
 use glui_vm::{Value, Vm};

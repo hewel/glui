@@ -1,10 +1,10 @@
 //! Worker-side stream primitives. Protocol adapters own the slot for the
 //! connection lifetime and translate deliveries on the VM thread.
 
+use crate::time::Instant;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
 
 use super::platform::Slot;
 use super::workers::{self, Cancellation, Error, Outcome, Wakeup, Workers};
@@ -310,7 +310,8 @@ impl Drop for StreamRx {
 mod tests {
     use super::StreamItem::*;
     use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
+    use crate::time::Duration;
+    use std::{sync::mpsc, thread};
 
     fn event(bytes: usize) -> StreamItem {
         Event {

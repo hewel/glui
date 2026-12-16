@@ -1,3 +1,4 @@
+use crate::time::{Duration, Instant};
 use std::{
     cell::Cell,
     collections::{HashSet, VecDeque},
@@ -5,7 +6,6 @@ use std::{
         Arc,
         mpsc::{Receiver, TryRecvError},
     },
-    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail, ensure};

@@ -1,9 +1,9 @@
+use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use notify::{RecommendedWatcher, Watcher};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::abi::Subscription;

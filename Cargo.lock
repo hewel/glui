@@ -1413,6 +1413,7 @@ dependencies = [
  "ureq",
  "url",
  "vello",
+ "web-time",
  "wgpu_context",
  "winit",
 ]
