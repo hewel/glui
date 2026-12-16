@@ -137,7 +137,10 @@ impl super::Vm {
             .collect::<Result<Vec<_>>>()?;
         for declaration in template.styles.iter().flat_map(|s| &s.declarations) {
             match &declaration.value {
-                StyleValue::Transition(_, timing) | StyleValue::Flip(timing) => {
+                StyleValue::Transition(_, timing)
+                | StyleValue::Flip(timing)
+                | StyleValue::Reveal(_, _, timing)
+                | StyleValue::Collapse(_, timing) => {
                     ensure!(timing.valid(), "invalid transition curve")
                 }
                 StyleValue::TransitionDelay(..) | StyleValue::TransformOrigin(_) => (),
@@ -164,6 +167,8 @@ impl super::Vm {
                                 | StyleField::ExitTo
                                 | StyleField::Animation
                                 | StyleField::Flip
+                                | StyleField::Reveal
+                                | StyleField::Collapse
                         )
                     ),
                     "invalid transition payload"

@@ -145,6 +145,26 @@ pub(super) fn flex_like(a: &Resolved, b: &Resolved) -> bool {
         && (a.text.wrap == TextWrap::Truncate) == (b.text.wrap == TextWrap::Truncate)
 }
 
+pub(super) fn pin_height(flex: &mut FlexStyle, style: &Resolved, h: f32, zoom: f32) {
+    let height = h * zoom;
+    flex.size.height = length(height);
+    flex.min_size.height = length(0.);
+    flex.max_size.height = length(height);
+    flex.overflow.y = FlexOverflow::Hidden;
+    // Taffy floors the border box at the sum of its padding and borders.
+    let [top, _, bottom, _] = style.border_px(zoom);
+    let mut remaining = height;
+    let mut inset = |px: f32| {
+        let used = px.min(remaining);
+        remaining -= used;
+        used
+    };
+    flex.border.top = length(inset(top));
+    flex.border.bottom = length(inset(bottom));
+    flex.padding.top = length(inset(style.padding.top * zoom));
+    flex.padding.bottom = length(inset(style.padding.bottom * zoom));
+}
+
 pub(super) fn flex_style(
     node: &Node,
     style: &Resolved,

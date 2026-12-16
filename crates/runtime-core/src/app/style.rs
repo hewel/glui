@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{
-    ClipRef, KeyValueSpec, KeyframeClip, MotionProperty, OriginSpec, PlaybackSpec, StyleField,
-    StyleRule, StyleValue, TimingSpec, TransitionSetting, Utility,
+    ClipRef, KeyValueSpec, KeyframeClip, MotionProperty, OriginSpec, PlaybackSpec, RevealAxisSpec,
+    StyleField, StyleRule, StyleValue, TimingSpec, TransitionSetting, Utility,
 };
 use glui_vm::{SequenceWeak, Value};
 use peniko::Color;
@@ -194,6 +194,8 @@ pub fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
             StyleValue::Animation(ClipRef::Static(_), _) => unreachable!("unlinked clip"),
             StyleValue::TransformOrigin(_)
             | StyleValue::Flip(_)
+            | StyleValue::Reveal(..)
+            | StyleValue::Collapse(..)
             | StyleValue::Number(..)
             | StyleValue::Layer(..)
             | StyleValue::Corners(_)
@@ -365,6 +367,8 @@ fn apply(
                 | Utility::ExitTo
                 | Utility::Animate
                 | Utility::Flip
+                | Utility::Reveal
+                | Utility::Collapse
         ) {
             // Inserting a declaration can scan and move existing declarations.
             budget.charge_style_work(style.declarations.len())?;
@@ -388,7 +392,9 @@ fn apply(
             | Utility::EnterFrom
             | Utility::ExitTo
             | Utility::Animate
-            | Utility::Flip => {
+            | Utility::Flip
+            | Utility::Reveal
+            | Utility::Collapse => {
                 style
                     .push_motion(rule, utility, f, |work, bytes| {
                         budget
@@ -615,6 +621,8 @@ pub struct ResolvedMotion {
     pub exit_to: [Option<(ResolvedKeyValue, TimingSpec)>; MotionProperty::COUNT],
     pub animation: Option<(Arc<KeyframeClip>, PlaybackSpec)>,
     pub flip: Option<TimingSpec>,
+    pub reveal: Option<(bool, RevealAxisSpec, TimingSpec)>,
+    pub collapse: Option<(bool, TimingSpec)>,
 }
 
 impl FocusRing {
@@ -708,6 +716,14 @@ impl Resolved {
         self.motion
             .as_ref()
             .map_or(OriginSpec::default(), |m| m.transform_origin)
+    }
+
+    pub fn reveal(&self) -> Option<(bool, RevealAxisSpec, TimingSpec)> {
+        self.motion.as_ref()?.reveal
+    }
+
+    pub fn collapse(&self) -> Option<(bool, TimingSpec)> {
+        self.motion.as_ref()?.collapse
     }
 
     pub fn flip(&self) -> Option<TimingSpec> {
@@ -1090,6 +1106,16 @@ impl Style {
                     }
                     continue;
                 }
+                StyleValue::Reveal(open, axis, timing) => {
+                    result.motion.get_or_insert_with(Default::default).reveal =
+                        Some((*open, *axis, *timing));
+                    continue;
+                }
+                StyleValue::Collapse(open, timing) => {
+                    result.motion.get_or_insert_with(Default::default).collapse =
+                        Some((*open, *timing));
+                    continue;
+                }
                 StyleValue::Flip(timing) => {
                     result.motion.get_or_insert_with(Default::default).flip = Some(*timing);
                     continue;
@@ -1292,8 +1318,8 @@ impl Style {
                 }
                 Translate => result.translate = (n, b as f32),
                 TranslateInline => result.translate_inline = n,
-                Transition | TransitionDelay | Animation | Flip | EnterFrom | ExitTo
-                | TransformOrigin => (),
+                Transition | TransitionDelay | Animation | Flip | Reveal | Collapse | EnterFrom
+                | ExitTo | TransformOrigin => (),
                 Rotate => result.rotate = n,
                 Scale => result.scale = Some(n / 100.0),
                 Theme => (),

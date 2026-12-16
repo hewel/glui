@@ -1,5 +1,7 @@
 use super::*;
-use crate::abi::{MotionClipTag, MotionPlaybackTag, MotionStepTag, MotionValueTag, OriginTag};
+use crate::abi::{
+    MotionClipTag, MotionPlaybackTag, MotionStepTag, MotionValueTag, OriginTag, RevealAxisTag,
+};
 use std::sync::Arc;
 
 const INVALID: &str = "Invalid motion declaration.";
@@ -223,6 +225,21 @@ impl Style {
                 return Ok(());
             }
             (Utility::Flip, [timing]) => StyleValue::Flip(TimingSpec::decode(timing)?),
+            (Utility::Reveal, [open, axis, timing]) => {
+                let (tag, fields) = axis.record().ok_or(INVALID)?;
+                let axis = match RevealAxisTag::decode(tag, fields.len()).ok_or(INVALID)? {
+                    RevealAxisTag::Vertical => RevealAxisSpec::Vertical,
+                    RevealAxisTag::Horizontal => RevealAxisSpec::Horizontal,
+                };
+                StyleValue::Reveal(
+                    open.boolean().ok_or(INVALID)?,
+                    axis,
+                    TimingSpec::decode(timing)?,
+                )
+            }
+            (Utility::Collapse, [open, timing]) => {
+                StyleValue::Collapse(open.boolean().ok_or(INVALID)?, TimingSpec::decode(timing)?)
+            }
             (Utility::Animate, [clip, mode]) => {
                 let (tag, f) = mode.record().ok_or(INVALID)?;
                 let mode = match MotionPlaybackTag::decode(tag, f.len()).ok_or(INVALID)? {

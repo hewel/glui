@@ -356,16 +356,19 @@ impl Painter {
     }
 
     fn contains_item(&self, item: &PaintedNode, point: Point, scale: f64) -> bool {
-        if !positive(item.visual_rect)
-            || !item.clip.contains(point)
-            || !hit_shape(item, point, scale)
-        {
+        let inside = |item: &PaintedNode| {
+            hit_shape(item, point, scale)
+                && self
+                    .motion_clip(item)
+                    .is_none_or(|r| r.contains(item.inverse * point))
+        };
+        if !positive(item.visual_rect) || !item.clip.contains(point) || !inside(item) {
             return false;
         }
         let mut cursor = item.clip_parent;
         while let Some(parent) = cursor {
             let item = &self.nodes[&parent];
-            if !hit_shape(item, point, scale) {
+            if !inside(item) {
                 return false;
             }
             cursor = item.clip_parent;

@@ -7,6 +7,7 @@ pub(crate) struct PresentationOverride {
     pub opacity: Option<f32>,
     pub translate: Option<(f32, f32)>,
     pub flip: Option<(f32, f32)>,
+    pub reveal: Option<(glui_bytecode::RevealAxisSpec, f32)>,
     pub rotate: Option<f32>,
     pub scale: Option<f32>,
     pub background: Option<Color>,

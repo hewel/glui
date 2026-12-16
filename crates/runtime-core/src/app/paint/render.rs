@@ -175,6 +175,10 @@ impl Painter {
             if let Some(opacity) = opacity {
                 target.opacity(opacity, self.opacity_bounds(item, scale));
             }
+            let motion_clip = self.motion_clip(item);
+            if let Some(rect) = motion_clip {
+                target.clip(item.transform, ClipShape::Rect(rect));
+            }
             let ink = if item.paint_bounds.get() == item.rect {
                 item.visual_rect
             } else {
@@ -200,6 +204,7 @@ impl Painter {
                 }
             }
             if clip
+                || motion_clip.is_some()
                 || item.has_scrollbars()
                 || opacity.is_some()
                 || item.style.has_inner_border()
@@ -249,6 +254,9 @@ impl Painter {
         target.node(Some(id), self);
         if let Some(opacity) = self.presented(item).opacity() {
             target.opacity(opacity, self.bounds);
+        }
+        if let Some(rect) = self.motion_clip(item) {
+            target.clip(transform, ClipShape::Rect(rect));
         }
         self.paint_layer(node, item, target, scale, transform);
         let clipped = item.clips && item.child_len != 0;

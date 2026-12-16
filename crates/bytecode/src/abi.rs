@@ -90,6 +90,7 @@ const BOOL: Type = Named("gleam", "Bool", &[]);
 const NODE: Type = Named("glui", "Node", &[MSG]);
 const MOTION_PREFERENCE: Type = Named("glui", "MotionPreference", &[]);
 const STYLE: Type = Named("glui/style", "Style", &[]);
+const REVEAL_AXIS: Type = Named("glui/style", "RevealAxis", &[]);
 const EFFECT: Type = Named("glui/effect", "Effect", &[MSG]);
 const ERROR: Type = Named("glui/effect", "Error", &[]);
 const SUB: Type = Named(
@@ -140,7 +141,10 @@ schema! {
         TransformOrigin(Named("glui/style", "Origin", &[])),
         EnterFrom(list!(VALUE), TIMING), ExitTo(list!(VALUE), TIMING),
         Animate(Named("glui/motion", "Clip", &[]), Named("glui/motion", "Playback", &[])),
-        Flip(TIMING)
+        Flip(TIMING), Reveal(BOOL, REVEAL_AXIS, TIMING), Collapse(BOOL, TIMING)
+    }
+    RevealAxisTag: "glui/style", "RevealAxis", 0 {
+        Vertical(), Horizontal()
     }
     OriginTag: "glui/style", "Origin", 0 {
         OriginPercent(@"x" INT, @"y" INT), OriginPx(@"x" INT, @"y" INT), AnchorOrigin()
@@ -288,6 +292,9 @@ mod tests {
     #[test]
     fn stable_schema() {
         assert_eq!(ViewTag::WithLifecycle as u16, 11);
-        assert_eq!(fingerprint(), 1_274_556_385);
+        assert_eq!(Utility::Flip as u16, 25);
+        assert_eq!(Utility::Reveal as u16, 26);
+        assert_eq!(Utility::Collapse as u16, 27);
+        assert_eq!(fingerprint(), 3_129_555_647);
     }
 }

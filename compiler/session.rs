@@ -573,9 +573,14 @@ pub fn view(_model: Int) {
   glui.column([
     glui.column([]) |> glui.style([s.animate(spin(), playback: m.Once(2))]),
     glui.keyed_list([1, 2], fn(id) { id }, fn(_) { glui.text("row") })
-      |> glui.style([s.flip(over: m.Spring(220))]),
+      |> glui.style([
+        s.flip(over: m.Spring(220)),
+        s.reveal(open: True, axis: s.Horizontal, over: m.Spring(120)),
+      ]),
   ]) |> glui.style([
     s.transform_origin(s.AnchorOrigin),
+    s.reveal(open: False, axis: s.Vertical, over: m.Spring(100)),
+    s.collapse(open: True, over: m.Spring(130)),
     s.enter_from([m.opacity(0), m.scale(80)], over: m.Spring(90)),
     s.exit_to([m.bg_token("panel")], over: m.Spring(70)),
     s.animate(spin(), playback: m.DecorativeLoop),
@@ -604,6 +609,17 @@ pub fn view(_model: Int) {
                 Animation(ClipRef::Static(0), PlaybackSpec::Once(2)),
                 Animation(ClipRef::Static(0), PlaybackSpec::DecorativeLoop),
                 Flip(TimingSpec::Spring(220)),
+                Reveal(
+                    true,
+                    glui_bytecode::RevealAxisSpec::Horizontal,
+                    TimingSpec::Spring(120),
+                ),
+                Reveal(
+                    false,
+                    glui_bytecode::RevealAxisSpec::Vertical,
+                    TimingSpec::Spring(100),
+                ),
+                Collapse(true, TimingSpec::Spring(130)),
             ] {
                 assert!(
                     values.contains(&&expected),

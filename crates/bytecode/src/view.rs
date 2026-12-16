@@ -258,6 +258,8 @@ pub enum StyleField {
     ExitTo,
     Animation,
     Flip,
+    Reveal,
+    Collapse,
 }
 
 impl MotionProperty {
@@ -350,6 +352,7 @@ pub enum TimingSpec {
 
 /// The compiler and VM expose the same borrowed constructor representation.
 pub trait MotionValue: Sized {
+    fn boolean(&self) -> Option<bool>;
     fn record(&self) -> Option<(u16, &[Self])>;
     fn integer(&self) -> Option<i64>;
     fn name(&self) -> Option<&str>;
@@ -424,6 +427,12 @@ impl TimingSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RevealAxisSpec {
+    Vertical,
+    Horizontal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StyleValue {
     Number(StyleField, [i32; 4]),
@@ -440,6 +449,8 @@ pub enum StyleValue {
     ExitTo(KeyValueSpec, TimingSpec),
     Animation(ClipRef, PlaybackSpec),
     Flip(TimingSpec),
+    Reveal(bool, RevealAxisSpec, TimingSpec),
+    Collapse(bool, TimingSpec),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -469,6 +480,8 @@ impl StyleValue {
             Self::ExitTo(..) => Some(StyleField::ExitTo),
             Self::Animation(..) => Some(StyleField::Animation),
             Self::Flip(_) => Some(StyleField::Flip),
+            Self::Reveal(..) => Some(StyleField::Reveal),
+            Self::Collapse(..) => Some(StyleField::Collapse),
             Self::Number(field, ..)
             | Self::ColorToken(field, ..)
             | Self::Tint(field, ..)

@@ -417,6 +417,9 @@ impl Painter {
                 pass.geometry_changed = true;
             }
         }
+        let motion_layout = self.animations.needs_layout();
+        pass.layout_changed |= motion_layout;
+        pass.allow_sparse &= !motion_layout;
         if !pass.layout_changed {
             if pass.geometry_changed {
                 self.update_visible(Some(scene));
@@ -444,6 +447,45 @@ impl Painter {
             );
             self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
             self.shaper.profile.count(|c| c.styles_written += 1);
+        }
+        if motion_layout {
+            let mut measure = false;
+            for (&id, dirty) in &self.animations.dirty {
+                if !dirty.layout {
+                    continue;
+                }
+                let slot = self.nodes.slot(&id).unwrap();
+                let item = &mut self.nodes[slot];
+                let height = self.animations.collapse_height(id, &item.style);
+                if let Some(h) = height.filter(|_| !dirty.measure) {
+                    style::pin_height(Rc::make_mut(&mut item.flex), &item.style, h, zoom);
+                } else {
+                    measure |= dirty.measure;
+                    *Rc::make_mut(&mut item.flex) = flex_style(
+                        &scene.nodes[item.index],
+                        &item.style,
+                        zoom,
+                        (id == root).then_some(viewport),
+                        item.stacking,
+                    );
+                }
+                self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
+                self.shaper.profile.count(|c| c.styles_written += 1);
+            }
+            if measure {
+                // Batch all opening panels into one private auto-height solve.
+                // Only the second, pinned solve is projected into paint geometry.
+                self.measure_tree(scene, viewport, zoom, None);
+                self.animations.measure_opening(|id, h| {
+                    let slot = self.nodes.slot(&id).unwrap();
+                    let item = &mut self.nodes[slot];
+                    let natural = item.solver.final_layout.size.height / zoom;
+                    style::pin_height(Rc::make_mut(&mut item.flex), &item.style, h, zoom);
+                    self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
+                    self.shaper.profile.count(|c| c.styles_written += 1);
+                    natural
+                });
+            }
         }
         drop(constraints);
         let candidate = pass
@@ -708,6 +750,17 @@ impl Painter {
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
         let style_changed = is_new || (!Rc::ptr_eq(&item.style, style) && **style != *item.style);
+        if (style_changed || scope_changed)
+            && (style.motion.is_some() || item.style.motion.is_some())
+        {
+            self.animations.sync_layout_motion(
+                node.id,
+                (!is_new).then_some(&item.style),
+                style,
+                (item.rect.height() * pass.scroll_scale.unwrap_or(1.)) as f32 / pass.zoom,
+                &profile,
+            );
+        }
         if scope_changed {
             self.animations.change_scope(
                 node.id,
@@ -925,6 +978,13 @@ impl Painter {
         let mut style_written = false;
         if needs_flex {
             let _style = self.shaper.profile.enter(Stage::Style);
+            if self
+                .animations
+                .collapse_height(node.id, &item.style)
+                .is_some()
+            {
+                self.animations.dirty.entry(node.id).or_default().layout = true;
+            }
             let build = || {
                 flex_style(
                     node,

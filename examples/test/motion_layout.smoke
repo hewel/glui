@@ -1,0 +1,39 @@
+platform motion | full
+initial
+click_id cover
+tick 0
+initial
+tick 120
+changed
+await_motion
+changed
+click_id cover
+tick 120
+changed
+await_motion
+initial
+click_id notes
+tick 0
+initial
+tick 120
+changed
+await_motion
+changed
+click_id notes
+tick 120
+changed
+await_motion
+initial
+platform motion | reduced
+click_id cover
+tick 0
+changed
+click_id cover
+tick 0
+initial
+click_id notes
+tick 0
+changed
+click_id notes
+tick 0
+initial

@@ -657,7 +657,9 @@ impl Painter {
                 }
             }
         }
-        self.apply_presentation();
+        if !self.animations.needs_layout() {
+            self.apply_presentation();
+        }
     }
 
     fn presented<'a>(&'a self, item: &'a PaintedNode) -> Presented<'a> {
@@ -678,6 +680,7 @@ impl Painter {
             || !self.invalidated.is_empty()
             || self.viewport != Some((size, scale))
             || self.interaction != self.styled_interaction
+            || self.animations.needs_layout()
         {
             let _layout = self.profile().enter(super::Stage::Layout);
             self.layout(scene, size, scale);

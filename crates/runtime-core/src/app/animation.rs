@@ -1,6 +1,7 @@
 mod clips;
 mod clock;
 mod flip;
+mod layout_motion;
 use clips::ActiveClip;
 mod lifecycle;
 pub(crate) use lifecycle::LifecycleCompletion;
@@ -25,6 +26,8 @@ pub const MAX_SETTLE_PASSES: usize = 3;
 pub(crate) struct Dirty {
     pub paint: bool,
     pub geometry: bool,
+    pub layout: bool,
+    pub measure: bool,
 }
 
 #[derive(Default)]
@@ -33,6 +36,8 @@ pub(crate) struct AnimationRuntime {
     reduced: bool,
     tracks: FastMap<TrackKey, ActiveTrack>,
     flip_tracks: FastMap<NodeId, flip::FlipTrack>,
+    reveals: FastMap<NodeId, (glui_bytecode::RevealAxisSpec, layout_motion::Scalar)>,
+    collapses: FastMap<NodeId, layout_motion::Scalar>,
     clips: FastMap<NodeId, ActiveClip>,
     presentation: FastMap<NodeId, PresentationOverride>,
     pub dirty: FastMap<NodeId, Dirty>,
@@ -40,11 +45,16 @@ pub(crate) struct AnimationRuntime {
 }
 
 fn mark(dirty: &mut FastMap<NodeId, Dirty>, key: TrackKey) {
-    let entry = dirty.entry(key.node).or_default();
-    match key.invalidation() {
-        InvalidationKind::Paint => entry.paint = true,
-        InvalidationKind::Geometry => entry.geometry = true,
-        InvalidationKind::Layout => unreachable!(),
+    dirty.entry(key.node).or_default().mark(key.invalidation());
+}
+
+impl Dirty {
+    fn mark(&mut self, kind: InvalidationKind) {
+        match kind {
+            InvalidationKind::Paint => self.paint = true,
+            InvalidationKind::Geometry => self.geometry = true,
+            InvalidationKind::Layout => self.layout = true,
+        }
     }
 }
 
@@ -96,8 +106,14 @@ impl AnimationRuntime {
         !self.presentation.is_empty() || !self.clips.is_empty()
     }
 
+    pub fn needs_layout(&self) -> bool {
+        !self.dirty.is_empty() && self.dirty.values().any(|dirty| dirty.layout)
+    }
+
     pub fn is_animating(&self) -> bool {
         self.lifecycle.deferred
+            || !self.reveals.is_empty()
+            || !self.collapses.is_empty()
             || !self.flip_tracks.is_empty()
             || !self.clips.is_empty()
             || self.tracks.values().any(|track| self.now >= track.start_at)
@@ -105,6 +121,8 @@ impl AnimationRuntime {
 
     pub fn has_finite_motion(&self) -> bool {
         self.lifecycle.deferred
+            || !self.reveals.is_empty()
+            || !self.collapses.is_empty()
             || !self.flip_tracks.is_empty()
             || !self.tracks.is_empty()
             || self.clips.values().any(|clip| !clip.looping)
@@ -122,6 +140,7 @@ impl AnimationRuntime {
         self.reduced = reduced;
         if reduced {
             self.retain_flips(|_| None, profile);
+            self.advance_layout_motion(profile);
             profile.count(|c| c.animation_tracks_cancelled += self.tracks.len() as u64);
             for (key, track) in self.tracks.drain() {
                 mark(&mut self.dirty, key);
@@ -165,6 +184,13 @@ impl AnimationRuntime {
                 profile.count(|c| c.animation_tracks_cancelled += 1);
             }
             live
+        });
+        let count = self.reveals.len() + self.collapses.len();
+        self.reveals.retain(|id, _| scene.index.contains_key(id));
+        self.collapses.retain(|id, _| scene.index.contains_key(id));
+        profile.count(|c| {
+            c.animation_tracks_cancelled +=
+                (count - self.reveals.len() - self.collapses.len()) as u64
         });
         self.lifecycle.retain_scene(scene);
         self.presentation
@@ -287,6 +313,7 @@ impl AnimationRuntime {
         }
         self.now = time.elapsed;
         self.advance_flips(profile);
+        self.advance_layout_motion(profile);
         self.clips.retain(|&node, clip| {
             clip.invalidate(node, &mut self.dirty);
             profile.count(|c| c.animation_tracks_sampled += 1);

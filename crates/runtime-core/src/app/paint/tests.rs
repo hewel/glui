@@ -22,6 +22,8 @@ mod transitions {
         }
     }
 
+    mod layout_motion;
+
     fn rows(keyed: bool, timing: TimingSpec) -> Scene {
         let mut list = node(1, Kind::Column, None, &[]);
         list.keyed_container = keyed;

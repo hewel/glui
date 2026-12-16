@@ -541,6 +541,9 @@ impl Painter {
             let width = if style.high_contrast { 3. } else { 2. };
             target.ring(transform, shape, width * scale, color, scale);
         }
+        if self.motion_clip(item).is_some() {
+            target.pop_clip();
+        }
         if self.presented(item).opacity().is_some() {
             target.pop_opacity();
         }

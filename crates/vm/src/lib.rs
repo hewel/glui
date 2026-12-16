@@ -29,6 +29,10 @@ pub enum Value {
 }
 
 impl glui_bytecode::MotionValue for Value {
+    fn boolean(&self) -> Option<bool> {
+        self.bool().ok()
+    }
+
     fn record(&self) -> Option<(u16, &[Self])> {
         match self {
             Self::Variant(v) => Some((v.tag, &v.fields)),

@@ -43,6 +43,27 @@ pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: 
 }
 
 impl Painter {
+    pub(in crate::app::paint) fn motion_clip(&self, item: &PaintedNode) -> Option<Rect> {
+        use glui_bytecode::RevealAxisSpec::*;
+        let motion = item.style.motion.as_ref()?;
+        let rect = item.rect;
+        if motion.reveal.is_some()
+            && let Some((axis, fraction)) = self.presented(item).overrides.and_then(|p| p.reveal)
+            && fraction < 1.
+        {
+            let f = f64::from(fraction);
+            let (w, h) = (rect.width(), rect.height());
+            return Some(match axis {
+                Vertical => Rect::new(0., 0., w, h * f),
+                Horizontal if item.style.rtl => Rect::new(w * (1. - f), 0., w, h),
+                Horizontal => Rect::new(0., 0., w * f, h),
+            });
+        }
+        self.animations
+            .collapse_height(self.order[item.index], &item.style)
+            .map(|_| rect)
+    }
+
     pub(in crate::app::paint) fn apply_presentation(&mut self) {
         if self.animations.dirty.is_empty() {
             return;
@@ -223,7 +244,12 @@ impl Painter {
                                 cached_parent,
                             )
                         } else {
-                            (base, parent.clip, parent.clip_parent)
+                            let chain = if self.motion_clip(parent).is_some() {
+                                cached_parent
+                            } else {
+                                parent.clip_parent
+                            };
+                            (base, parent.clip, chain)
                         }
                     } else {
                         (Affine::IDENTITY, self.bounds, None)
@@ -241,6 +267,14 @@ impl Painter {
                 continue;
             }
             let transform = base * self.local_transform(current, scale);
+            let mut clip = clip;
+            if let Some(local) = self.motion_clip(current) {
+                clip = clip.intersect(transform.transform_rect_bbox(local));
+                if !positive(local) || !positive(clip) {
+                    index = current.subtree_end;
+                    continue;
+                }
+            }
             let Some(inverse) = try_inverse(transform) else {
                 index = current.subtree_end;
                 continue;
@@ -271,6 +305,7 @@ impl Painter {
                 scope = &self.nodes[&parent];
                 if scope.anchor_attr.is_some()
                     || scope.clips
+                    || self.motion_clip(scope).is_some()
                     || self.presented(scope).opacity().is_some()
                     || scope.stacking
                 {

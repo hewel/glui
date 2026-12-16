@@ -6,6 +6,11 @@ pub type Origin {
   AnchorOrigin
 }
 
+pub type RevealAxis {
+  Vertical
+  Horizontal
+}
+
 pub type Style {
   Padding(Int)
   Gap(Int)
@@ -33,6 +38,8 @@ pub type Style {
   ExitTo(List(m.Value), m.Timing)
   Animate(m.Clip, m.Playback)
   Flip(m.Timing)
+  Reveal(Bool, RevealAxis, m.Timing)
+  Collapse(Bool, m.Timing)
 }
 
 pub fn transform_origin(origin: Origin) -> Style {
@@ -58,6 +65,21 @@ pub fn animate(clip: m.Clip, playback mode: m.Playback) -> Style {
 /// position changes within the list container.
 pub fn flip(over timing: m.Timing) -> Style {
   Flip(timing)
+}
+
+/// Clip-reveal or hide content along an axis without reflowing siblings.
+pub fn reveal(
+  open open: Bool,
+  axis axis: RevealAxis,
+  over timing: m.Timing,
+) -> Style {
+  Reveal(open, axis, timing)
+}
+
+/// Animate a vertical container's layout height between zero and its
+/// natural height, moving siblings and restoring auto height at rest.
+pub fn collapse(open open: Bool, over timing: m.Timing) -> Style {
+  Collapse(open, timing)
 }
 
 fn value(property: String, n: Int) -> Style {

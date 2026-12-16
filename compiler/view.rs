@@ -2993,6 +2993,7 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                         && !(module == "gleam/int" && name == "max")
                         && !value_or_list(expr, "glui/style", "Style")
                         && !value_or_list(expr, "glui/style", "Origin")
+                        && !value_or_list(expr, "glui/style", "RevealAxis")
                         && !["Value", "Step", "Clip", "Playback", "Timing", "Easing"]
                             .iter()
                             .any(|ty| value_or_list(expr, "glui/motion", ty))
@@ -3086,6 +3087,13 @@ impl<'m, 'a> Evaluator<'m, 'a> {
 }
 
 impl glui_bytecode::MotionValue for Static {
+    fn boolean(&self) -> Option<bool> {
+        match self {
+            Self::Bool(open) => Some(*open),
+            _ => None,
+        }
+    }
+
     fn record(&self) -> Option<(u16, &[Self])> {
         match self {
             Self::Motion(tag, fields) => Some((*tag, fields)),
@@ -3129,7 +3137,7 @@ impl Static {
             ("glui/style", "Style") => {
                 Some(Self::Style(Utility::decode(tag, fields.len())?, fields))
             }
-            ("glui/style", "Origin")
+            ("glui/style", "Origin" | "RevealAxis")
             | (
                 "glui/motion",
                 "Easing" | "Timing" | "Property" | "Value" | "Step" | "Clip" | "Playback",
@@ -3338,7 +3346,9 @@ fn apply_items(
                 | Utility::EnterFrom
                 | Utility::ExitTo
                 | Utility::Animate
-                | Utility::Flip),
+                | Utility::Flip
+                | Utility::Reveal
+                | Utility::Collapse),
                 fields,
             ) => {
                 style.push_motion(rule, kind, fields, |work, _| {

@@ -28,7 +28,6 @@ pub(super) struct TrackKey {
 pub(crate) enum InvalidationKind {
     Paint,
     Geometry,
-    #[allow(dead_code)]
     Layout,
 }
 
