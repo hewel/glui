@@ -2,6 +2,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import glui
 import glui/anchor
+import glui/assets
 import glui/components/inputs
 import glui/components/primitives.{control, focus_ring, selection_style}
 import glui/components/slider
@@ -388,11 +389,11 @@ pub fn spinner(title: String, phase: Int) -> glui.Node(msg) {
 }
 
 pub fn image(source: String, description: String) -> glui.Node(msg) {
-  primitives.image(source, description)
+  assets.image_source(source, description)
 }
 
 pub fn icon(name: String, description: String) -> glui.Node(msg) {
-  primitives.icon(name, description)
+  assets.icon_by_name(name, description)
 }
 
 pub fn avatar(initials: String, name: String) -> glui.Node(msg) {

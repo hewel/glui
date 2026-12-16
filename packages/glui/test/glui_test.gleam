@@ -3,21 +3,28 @@ import gleam/option.{None, Some}
 import gleam/string
 import glui
 import glui/anchor
+import glui/assets
+import glui/color
 import glui/components as c
 import glui/data
+import glui/date
 import glui/effect
 import glui/forms
 import glui/gestures
-import glui/legacy/disclosure
-import glui/legacy/menu
-import glui/legacy/select
 import glui/i18n
 import glui/internal/sub
 import glui/json
+import glui/legacy/disclosure
+import glui/legacy/menu
+import glui/legacy/select
 import glui/markdown as md
 import glui/overlay
 import glui/overlay/choices
+import glui/rows
+import glui/style as s
 import glui/theme
+import glui/time
+import glui/validation
 import glui/window
 import headless_test
 import i18n_test
@@ -437,11 +444,12 @@ fn control_semantics() {
   let assert glui.Handle(_, "key_down:ArrowLeft|Home", False, handle) =
     glui.listen_keys(node, ["ArrowLeft", "", "Home"], stop)
   assert handle("Home") == #("Home", True)
-  assert copy(node |> glui.roving(True) |> glui.inert(False)) == [
-    #("inert", "false"),
-    #("roving", "true"),
-    #("button", "Pick"),
-  ]
+  assert copy(node |> glui.roving(True) |> glui.inert(False))
+    == [
+      #("inert", "false"),
+      #("roving", "true"),
+      #("button", "Pick"),
+    ]
   let control =
     node
     |> glui.labelled_by(["title", "name"])
@@ -475,7 +483,105 @@ fn control_semantics() {
     == glui.attr(node, "a11y_has_popup", "none")
 }
 
+fn form_values() {
+  let issues =
+    validation.validate(" \t", [
+      validation.Rule("name", fn(text) { validation.required(text, "Required") }),
+      validation.Rule("other", fn(_) { None }),
+      validation.Rule("name", fn(_) { Some("Too short") }),
+    ])
+  assert issues
+    == [
+      validation.Issue("name", "Required"),
+      validation.Issue("name", "Too short"),
+    ]
+  assert validation.error_for(issues, "name") == Some("Required")
+  assert validation.error_for(issues, "other") == None
+  assert validation.required(" a ", "Required") == None
+
+  let initial = rows.new(["A", "B"])
+  let #(edited, key) = rows.append(rows.remove(initial, 0), "C")
+  assert key == 2
+  assert rows.set(edited, 0, "stale") == edited
+  let edited = rows.set(edited, 1, "updated")
+  assert rows.items(edited) == [rows.Row(1, "updated"), rows.Row(2, "C")]
+  assert keys(forms.repeat(edited, fn(row) { glui.text(row.value) }))
+    == ["1", "2"]
+}
+
+fn calendar_values() {
+  let assert Ok(first) = date.parse("0001-01-01")
+  let assert Ok(last) = date.parse("9999-12-31")
+  assert date.weekday(first) == 0
+  assert date.shift_day(first, -7) == first
+  assert date.shift_day(last, 7) == last
+  assert date.shift_month(first, -1) == first
+  assert date.shift_month(last, 1) == last
+  let assert Ok(leap) = date.new(2000, 2, 29)
+  assert date.days_in_month(leap) == 29
+  assert date.to_string(leap) == "2000-02-29"
+  assert date.parse(date.to_string(leap)) == Ok(leap)
+  assert date.to_string(date.shift_month(leap, 12)) == "2001-02-28"
+  let march = date.shift_day(leap, 1)
+  assert date.to_string(march) == "2000-03-01"
+  assert date.shift_day(march, -1) == leap
+  list.each(
+    ["1900-02-29", "2024-04-31", "2024-2-09", "0000-01-01", "10000-01-01"],
+    fn(text) {
+      assert date.parse(text) == Error(Nil)
+    },
+  )
+}
+
+fn clock_and_color_values() {
+  let assert Ok(midnight) = time.parse("00:00")
+  let assert Ok(late) = time.new(23, 59)
+  assert time.shift_minutes(late, 1) == midnight
+  assert time.shift_minutes(midnight, -1441) == late
+  assert time.to_string(late) == "23:59"
+  assert time.parse_clock(time.clock(late)) == Ok(late)
+  assert time.parse_clock(time.Clock("", "30")) == Error(Nil)
+  list.each(["24:00", "00:60", "9:05", "12:3"], fn(text) {
+    assert time.parse(text) == Error(Nil)
+  })
+
+  list.each([0, 0x00ab0f, 0xffffff], fn(rgb) {
+    let assert Ok(value) = color.new(rgb)
+    assert color.parse(color.to_string(value)) == Ok(value)
+  })
+  let assert Ok(value) = color.parse("#00aB0f")
+  assert color.to_string(value) == "#00AB0F"
+  assert color.rgb(color.from_rgb(-5, 171, 300)) == 0x00abff
+  assert color.new(-1) == Error(Nil)
+  assert color.new(0x1000000) == Error(Nil)
+  list.each(["abcdef", "#abc", "#00112233", "#00GG00", "#123456 "], fn(text) {
+    assert color.parse(text) == Error(Nil)
+  })
+}
+
+fn native_assets() {
+  let assert glui.Styled(image, styles) = assets.image("art/a.png", "Cover")
+  expect_copy(copy(image), "image", ["asset:art/a.png"])
+  expect_copy(copy(image), "role", ["img"])
+  expect_copy(copy(image), "label", ["Cover"])
+  assert list.contains(styles, s.w_percent(100))
+  assert list.contains(styles, s.aspect(30, 13))
+  let assert glui.Styled(icon, styles) =
+    assets.icon(assets.ExternalLink, "Open")
+  expect_copy(copy(icon), "image", ["icon:external_link"])
+  expect_copy(copy(icon), "role", ["img"])
+  expect_copy(copy(icon), "label", ["Open"])
+  assert list.contains(styles, s.w(5)) && list.contains(styles, s.h(5))
+  let decorative = copy(assets.icon(assets.CheckSmall, ""))
+  expect_copy(decorative, "role", ["presentation"])
+  expect_copy(decorative, "label", [""])
+}
+
 pub fn main() {
+  form_values()
+  calendar_values()
+  clock_and_color_values()
+  native_assets()
   headless_test.run()
   i18n_test.run()
   menu_bar()
@@ -683,7 +789,7 @@ fn localization() {
     },
   )
   expect_copy(
-    copy(forms.repeat(forms.rows(["Item"]), fn(row) { glui.text(row.value) })),
+    copy(forms.repeat(rows.new(["Item"]), fn(row) { glui.text(row.value) })),
     "text",
     ["Item"],
   )

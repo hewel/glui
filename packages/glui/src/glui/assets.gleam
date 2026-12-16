@@ -1,9 +1,25 @@
 import glui
-import glui/components
+import glui/style as s
 
 /// Outlined icons drawn by the runtime. They inherit the node's text color.
 pub type Icon {
   Check
+  CheckSmall
+  ChevronUp
+  ChevronLeft
+  ArrowUp
+  ArrowDown
+  MoreHorizontal
+  Settings
+  Sliders
+  Calendar
+  Clock
+  Palette
+  Sparkles
+  Copy
+  Trash
+  Edit
+  ExternalLink
   Plus
   Close
   Search
@@ -31,19 +47,61 @@ pub fn path(relative_path: String) -> String {
 /// A PNG, JPEG, WebP or SVG from `priv/`. Loading is asynchronous and repeated
 /// requests share a decoded asset. Keep the description short and meaningful.
 pub fn image(relative_path: String, description: String) -> glui.Node(msg) {
-  components.image(path(relative_path), description)
+  image_source(path(relative_path), description)
+}
+
+/// Render an already resolved image locator, such as the result of `path`.
+pub fn image_source(source: String, description: String) -> glui.Node(msg) {
+  glui.column([])
+  |> glui.role("img")
+  |> glui.label(description)
+  |> glui.attr("image", source)
+  |> glui.style([
+    s.w_percent(100),
+    s.aspect(30, 13),
+    s.rounded_px(8),
+    s.border_px_token(1, "border_subtle"),
+  ])
 }
 
 /// Draw a built-in icon. Pass an empty description for a decorative icon next
 /// to an existing label; otherwise the description is its accessible name.
 pub fn icon(symbol: Icon, description: String) -> glui.Node(msg) {
-  components.icon(icon_name(symbol), description)
+  icon_by_name(icon_name(symbol), description)
 }
 
-/// Return a name accepted by `glui/components.icon` and `icon_button`.
+/// Draw a built-in icon using its runtime name.
+pub fn icon_by_name(name: String, description: String) -> glui.Node(msg) {
+  glui.column([])
+  |> glui.role(case description {
+    "" -> "presentation"
+    _ -> "img"
+  })
+  |> glui.label(description)
+  |> glui.attr("image", "icon:" <> name)
+  |> glui.style([s.w(5), s.h(5)])
+}
+
+/// Return the runtime name of a built-in icon.
 pub fn icon_name(symbol: Icon) -> String {
   case symbol {
     Check -> "check"
+    CheckSmall -> "check_small"
+    ChevronUp -> "chevron_up"
+    ChevronLeft -> "chevron_left"
+    ArrowUp -> "arrow_up"
+    ArrowDown -> "arrow_down"
+    MoreHorizontal -> "more_horizontal"
+    Settings -> "settings"
+    Sliders -> "sliders"
+    Calendar -> "calendar"
+    Clock -> "clock"
+    Palette -> "palette"
+    Sparkles -> "sparkles"
+    Copy -> "copy"
+    Trash -> "trash"
+    Edit -> "edit"
+    ExternalLink -> "external_link"
     Plus -> "plus"
     Close -> "close"
     Search -> "search"

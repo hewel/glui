@@ -1,50 +1,14 @@
-//// Controlled lookup editors, field validation, and stable repeatable fields.
+//// Controlled lookup editors and styled form fields.
 
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/string
 import glui
 import glui/components as c
 import glui/legacy/disclosure
 import glui/overlay/choices
+import glui/rows.{type Row, type Rows}
 import glui/style as s
-
-/// A validation rule names the control to focus when its check fails.
-pub type Rule(model) {
-  Rule(field: String, check: fn(model) -> Option(String))
-}
-
-/// A single field issue. The field is the rendered control's ID.
-pub type Issue {
-  Issue(field: String, message: String)
-}
-
-/// Evaluate all rules in order. A rule can skip fields not currently applicable.
-pub fn validate(model: model, rules: List(Rule(model))) -> List(Issue) {
-  list.filter_map(rules, fn(rule) {
-    case rule.check(model) {
-      Some(message) -> Ok(Issue(rule.field, message))
-      None -> Error(Nil)
-    }
-  })
-}
-
-/// Return the first message attached to a control, if any.
-pub fn error_for(issues: List(Issue), id: String) -> Option(String) {
-  case list.find(issues, fn(issue) { issue.field == id }) {
-    Ok(issue) -> Some(issue.message)
-    Error(_) -> None
-  }
-}
-
-/// Require non-whitespace text and return the supplied message on failure.
-pub fn required(value: String, message: String) -> Option(String) {
-  case string.trim(value) {
-    "" -> Some(message)
-    _ -> None
-  }
-}
 
 /// Present the label and either the field's error or its supporting hint.
 /// Pass the same ID to validation and the editor; this sets its invalid state.
@@ -70,59 +34,16 @@ pub fn field(
   |> glui.style([s.gap(1)])
 }
 
-/// A repeatable field keeps its key when siblings are added or removed.
-pub type Row(value) {
-  Row(key: Int, value: value)
-}
-
-/// Ordered repeatable fields, with keys allocated monotonically within the form.
-pub opaque type Rows(value) {
-  Rows(items: List(Row(value)), next: Int)
-}
-
-/// Give initial fields stable keys in display order.
-pub fn rows(initial: List(value)) -> Rows(value) {
-  Rows(
-    list.index_map(initial, fn(value, key) { Row(key, value) }),
-    list.length(initial),
-  )
-}
-
-/// Read the rows in display order.
-pub fn items(rows: Rows(value)) -> List(Row(value)) {
-  rows.items
-}
-
-/// Append one field and return its key, for example to focus a new editor.
-pub fn append(rows: Rows(value), value: value) -> #(Rows(value), Int) {
-  let key = rows.next
-  #(Rows(list.append(rows.items, [Row(key, value)]), key + 1), key)
-}
-
-/// Set the value of an existing row. A stale key leaves the form unchanged.
-pub fn set(rows: Rows(value), key: Int, value: value) -> Rows(value) {
-  Rows(
-    ..rows,
-    items: list.map(rows.items, fn(row) {
-      case row.key == key {
-        True -> Row(key, value)
-        False -> row
-      }
-    }),
-  )
-}
-
-/// Remove a row by key without renumbering any of its siblings.
-pub fn remove(rows: Rows(value), key: Int) -> Rows(value) {
-  Rows(..rows, items: list.filter(rows.items, fn(row) { row.key != key }))
-}
-
 /// Render each row with its stable reconciliation key.
 pub fn repeat(
   rows: Rows(value),
   render: fn(Row(value)) -> glui.Node(msg),
 ) -> glui.Node(msg) {
-  glui.keyed_list(items: rows.items, key: fn(row) { row.key }, render: render)
+  glui.keyed_list(
+    items: rows.items(rows),
+    key: fn(row) { row.key },
+    render: render,
+  )
   |> glui.style([s.stretch(), s.start(), s.gap(2)])
 }
 

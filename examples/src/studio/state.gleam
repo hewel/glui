@@ -2,11 +2,16 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import glui/color
 import glui/components as c
+import glui/date
 import glui/effect
 import glui/forms
 import glui/forms/pickers as p
 import glui/overlay as o
+import glui/rows
+import glui/time
+import glui/validation
 
 /// The studio's mutually exclusive floating surfaces.
 pub type Panel {
@@ -43,12 +48,12 @@ pub type Draft {
     owner: Option(String),
     owner_lookup: forms.Lookup,
     venue: forms.Lookup,
-    date: p.Date,
-    time: p.Time,
-    color: p.Color,
+    date: date.Date,
+    time: time.Time,
+    color: color.Color,
     remote: Bool,
     link: String,
-    agenda: forms.Rows(String),
+    agenda: rows.Rows(String),
     pinned: Bool,
   )
 }
@@ -64,8 +69,8 @@ pub type Model {
     draft: Draft,
     viewport: o.Viewport,
     layer: Option(Layer),
-    date_cursor: p.Date,
-    clock: p.Clock,
+    date_cursor: date.Date,
+    clock: time.Clock,
     color: String,
     query: forms.Lookup,
     attempted: Bool,
@@ -91,9 +96,9 @@ pub type Msg {
   Link(String)
   EditAgenda(Int, String)
   RemoveAgenda(Int)
-  BrowseDate(p.Date, Bool)
-  SelectDate(p.Date)
-  EditClock(p.Clock)
+  BrowseDate(date.Date, Bool)
+  SelectDate(date.Date)
+  EditClock(time.Clock)
   AcceptClock
   EditColor(String)
   AcceptColor
@@ -113,8 +118,8 @@ pub fn init(viewport: o.Viewport) -> #(Model, effect.Effect(Msg)) {
       viewport: viewport,
       layer: None,
       date_cursor: draft.date,
-      clock: p.clock(draft.time),
-      color: p.color_text(draft.color),
+      clock: time.clock(draft.time),
+      color: color.to_string(draft.color),
       query: forms.lookup("", True),
       attempted: False,
       status: "尚未应用计划",
@@ -125,9 +130,9 @@ pub fn init(viewport: o.Viewport) -> #(Model, effect.Effect(Msg)) {
 }
 
 fn default_draft() -> Draft {
-  let assert Ok(date) = p.date(2028, 2, 28)
-  let assert Ok(time) = p.time(9, 30)
-  let assert Ok(color) = p.color(0x235c50)
+  let assert Ok(date) = date.new(2028, 2, 28)
+  let assert Ok(time) = time.new(9, 30)
+  let assert Ok(color) = color.new(0x235c50)
   Draft(
     title: "春季展览发布",
     owner: None,
@@ -138,7 +143,7 @@ fn default_draft() -> Draft {
     color: color,
     remote: False,
     link: "",
-    agenda: forms.rows(["核对展签与入口动线"]),
+    agenda: rows.new(["核对展签与入口动线"]),
     pinned: False,
   )
 }
@@ -180,14 +185,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
     ShowRemote(remote) -> editing(model, Draft(..draft, remote: remote))
     Link(link) -> editing(model, Draft(..draft, link: link))
     EditAgenda(key, title) ->
-      editing(
-        model,
-        Draft(..draft, agenda: forms.set(draft.agenda, key, title)),
-      )
+      editing(model, Draft(..draft, agenda: rows.set(draft.agenda, key, title)))
     RemoveAgenda(key) -> #(
       Model(
         ..model,
-        draft: Draft(..draft, agenda: forms.remove(draft.agenda, key)),
+        draft: Draft(..draft, agenda: rows.remove(draft.agenda, key)),
       ),
       effect.focus("studio-add-agenda"),
     )
@@ -198,7 +200,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
     SelectDate(date) -> close(Model(..model, draft: Draft(..draft, date: date)))
     EditClock(clock) -> unchanged(Model(..model, clock: clock))
     AcceptClock ->
-      case p.parse_clock(model.clock) {
+      case time.parse_clock(model.clock) {
         Ok(time) -> close(Model(..model, draft: Draft(..draft, time: time)))
         Error(_) -> {
           let id = case int.parse(model.clock.hour) {
@@ -210,7 +212,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
       }
     EditColor(color) -> unchanged(Model(..model, color: color))
     AcceptColor ->
-      case p.parse_color(model.color) {
+      case color.parse(model.color) {
         Ok(color) -> close(Model(..model, draft: Draft(..draft, color: color)))
         Error(_) -> #(model, effect.focus("studio-color-value"))
       }
@@ -261,8 +263,8 @@ fn open(
   let draft = model.draft
   let model = case panel {
     Calendar -> Model(..model, date_cursor: draft.date)
-    Clock -> Model(..model, clock: p.clock(draft.time))
-    Accent -> Model(..model, color: p.color_text(draft.color))
+    Clock -> Model(..model, clock: time.clock(draft.time))
+    Accent -> Model(..model, color: color.to_string(draft.color))
     Command -> Model(..model, query: forms.lookup("", True))
     _ -> model
   }
@@ -307,7 +309,7 @@ fn run(model: Model, action: Action) -> #(Model, effect.Effect(Msg)) {
       )
     }
     AddAgenda -> {
-      let #(agenda, key) = forms.append(draft.agenda, "")
+      let #(agenda, key) = rows.append(draft.agenda, "")
       #(
         Model(..model, draft: Draft(..draft, agenda: agenda), layer: None),
         effect.focus(agenda_id(key)),
@@ -334,7 +336,7 @@ fn confirm(model: Model) -> #(Model, effect.Effect(Msg)) {
     Published(
       string.trim(draft.title),
       schedule(draft),
-      list.length(forms.items(draft.agenda)),
+      list.length(rows.items(draft.agenda)),
     )
   close(
     Model(
@@ -347,35 +349,35 @@ fn confirm(model: Model) -> #(Model, effect.Effect(Msg)) {
 }
 
 /// Validate visible fields in focus order. Hidden remote details do not block submission.
-pub fn issues(draft: Draft) -> List(forms.Issue) {
+pub fn issues(draft: Draft) -> List(validation.Issue) {
   let base =
-    forms.validate(draft, [
-      forms.Rule("studio-title", fn(draft: Draft) {
-        forms.required(draft.title, "请输入计划名称。")
+    validation.validate(draft, [
+      validation.Rule("studio-title", fn(draft: Draft) {
+        validation.required(draft.title, "请输入计划名称。")
       }),
-      forms.Rule("studio-owner", fn(draft: Draft) {
+      validation.Rule("studio-owner", fn(draft: Draft) {
         case draft.owner {
           None -> Some("请选择一位负责人。")
           Some(_) -> None
         }
       }),
-      forms.Rule("studio-remote-link", fn(draft: Draft) {
+      validation.Rule("studio-remote-link", fn(draft: Draft) {
         case draft.remote && !meeting_link(draft.link) {
           True -> Some("请输入以 https:// 开头的会议链接。")
           False -> None
         }
       }),
-      forms.Rule("studio-add-agenda", fn(draft: Draft) {
-        case forms.items(draft.agenda) {
+      validation.Rule("studio-add-agenda", fn(draft: Draft) {
+        case rows.items(draft.agenda) {
           [] -> Some("请添加至少一项议程。")
           _ -> None
         }
       }),
     ])
   let agenda =
-    list.filter_map(forms.items(draft.agenda), fn(row) {
-      case forms.required(row.value, "请输入议程内容，或移除此项。") {
-        Some(error) -> Ok(forms.Issue(agenda_id(row.key), error))
+    list.filter_map(rows.items(draft.agenda), fn(row) {
+      case validation.required(row.value, "请输入议程内容，或移除此项。") {
+        Some(error) -> Ok(validation.Issue(agenda_id(row.key), error))
         None -> Error(Nil)
       }
     })
@@ -403,7 +405,7 @@ pub fn agenda_id(key: Int) -> String {
 
 /// The selected local release date and time, formatted as a concise summary.
 pub fn schedule(draft: Draft) -> String {
-  p.date_text(draft.date) <> " · " <> p.time_text(draft.time)
+  date.to_string(draft.date) <> " · " <> time.to_string(draft.time)
 }
 
 /// Owners correspond to enabled, identifiable members of the example team.

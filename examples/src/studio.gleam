@@ -3,13 +3,18 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
+import glui/color
 import glui/components as c
+import glui/date
 import glui/effect
 import glui/forms
 import glui/forms/pickers as p
 import glui/overlay as o
+import glui/rows
 import glui/style as s
 import glui/subscription
+import glui/time
+import glui/validation
 import lui_theme
 import studio/state.{
   Accent, Calendar, Clock, Command, Context, Drawer, Help, Menu, Reset, Review,
@@ -151,9 +156,9 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
         change: state.Title,
         submit: state.Apply,
       ),
-      forms.error_for(issues, "studio-title"),
+      validation.error_for(issues, "studio-title"),
     )
-  let owner_error = forms.error_for(issues, "studio-owner")
+  let owner_error = validation.error_for(issues, "studio-owner")
   let owner =
     forms.field(
       "负责人",
@@ -213,7 +218,7 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
           change: state.Link,
           submit: state.Apply,
         ),
-        forms.error_for(issues, "studio-remote-link"),
+        validation.error_for(issues, "studio-remote-link"),
       ),
     ]
     False -> []
@@ -236,14 +241,19 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
 
 fn picker_triggers(draft: state.Draft) -> glui.Node(state.Msg) {
   let date =
-    picker_button("studio-date", "日期", p.date_text(draft.date), state.Calendar)
+    picker_button(
+      "studio-date",
+      "日期",
+      date.to_string(draft.date),
+      state.Calendar,
+    )
   let time =
-    picker_button("studio-clock", "时间", p.time_text(draft.time), state.Clock)
+    picker_button("studio-clock", "时间", time.to_string(draft.time), state.Clock)
   let color =
     picker_button(
       "studio-accent",
       "主题色",
-      p.color_text(draft.color),
+      color.to_string(draft.color),
       state.Accent,
     )
   c.grid(3, [date, time, color])
@@ -268,7 +278,7 @@ fn picker_button(
 
 fn agenda(
   draft: state.Draft,
-  issues: List(forms.Issue),
+  issues: List(validation.Issue),
 ) -> glui.Node(state.Msg) {
   let add =
     c.compact_button(
@@ -281,7 +291,7 @@ fn agenda(
   c.column([
     c.row([c.heading("现场议程", 3), c.spacer(), add])
       |> glui.style([s.wrap(), s.gap(2)]),
-    case forms.error_for(issues, "studio-add-agenda") {
+    case validation.error_for(issues, "studio-add-agenda") {
       Some(message) ->
         c.text(message)
         |> glui.role("status")
@@ -293,11 +303,11 @@ fn agenda(
 }
 
 fn agenda_row(
-  row: forms.Row(String),
-  issues: List(forms.Issue),
+  row: rows.Row(String),
+  issues: List(validation.Issue),
 ) -> glui.Node(state.Msg) {
   let id = state.agenda_id(row.key)
-  let error = forms.error_for(issues, id)
+  let error = validation.error_for(issues, id)
   let input =
     c.input(
       id,
@@ -363,7 +373,7 @@ fn preview(model: state.Model) -> glui.Node(state.Msg) {
             s.w(12),
             s.h(1),
             s.rounded_px(2),
-            s.bg(p.rgb(draft.color)),
+            s.bg(color.rgb(draft.color)),
           ]),
         c.heading(title, 2) |> glui.style([s.text_wrap()]),
         c.label(state.schedule(draft)) |> glui.style([s.tabular_nums()]),
@@ -474,7 +484,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         facts(model.draft),
         c.divider(),
         c.label("现场议程"),
-        ..list.map(forms.items(model.draft.agenda), fn(row) { muted(row.value) })
+        ..list.map(rows.items(model.draft.agenda), fn(row) { muted(row.value) })
       ])
     Command ->
       o.command_palette(
@@ -578,10 +588,10 @@ fn dialog_actions(
   |> glui.style([s.end()])
 }
 
-fn times() -> List(c.Choice(p.Time)) {
-  let assert Ok(morning) = p.time(9, 30)
-  let assert Ok(afternoon) = p.time(14, 0)
-  let assert Ok(evening) = p.time(18, 30)
+fn times() -> List(c.Choice(time.Time)) {
+  let assert Ok(morning) = time.new(9, 30)
+  let assert Ok(afternoon) = time.new(14, 0)
+  let assert Ok(evening) = time.new(18, 30)
   [
     c.Choice("morning", morning, "09:30", False),
     c.Choice("afternoon", afternoon, "14:00", False),
@@ -589,10 +599,10 @@ fn times() -> List(c.Choice(p.Time)) {
   ]
 }
 
-fn swatches() -> List(c.Choice(p.Color)) {
-  let assert Ok(teal) = p.color(0x235c50)
-  let assert Ok(blue) = p.color(0x355b87)
-  let assert Ok(clay) = p.color(0x9e4e3c)
+fn swatches() -> List(c.Choice(color.Color)) {
+  let assert Ok(teal) = color.new(0x235c50)
+  let assert Ok(blue) = color.new(0x355b87)
+  let assert Ok(clay) = color.new(0x9e4e3c)
   [
     c.Choice("teal", teal, "松绿", False),
     c.Choice("blue", blue, "海蓝", False),
