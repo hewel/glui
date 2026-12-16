@@ -232,6 +232,14 @@ pub enum StyleField {
     Contact,
     InnerShadow,
     CornerShape,
+    InnerBorderTop,
+    InnerBorderRight,
+    InnerBorderBottom,
+    InnerBorderLeft,
+    InnerTopColor,
+    InnerRightColor,
+    InnerBottomColor,
+    InnerLeftColor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -289,6 +297,13 @@ const SIDES: [(StyleField, StyleField); 4] = [
     (StyleField::BorderLeft, StyleField::LeftColor),
 ];
 
+const INNER_SIDES: [(StyleField, StyleField); 4] = [
+    (StyleField::InnerBorderTop, StyleField::InnerTopColor),
+    (StyleField::InnerBorderRight, StyleField::InnerRightColor),
+    (StyleField::InnerBorderBottom, StyleField::InnerBottomColor),
+    (StyleField::InnerBorderLeft, StyleField::InnerLeftColor),
+];
+
 fn sides(role: &str) -> Option<&'static [(StyleField, StyleField)]> {
     Some(match role {
         "border" => &SIDES,
@@ -296,6 +311,11 @@ fn sides(role: &str) -> Option<&'static [(StyleField, StyleField)]> {
         "border_right" => &SIDES[1..2],
         "border_bottom" => &SIDES[2..3],
         "border_left" => &SIDES[3..],
+        "inner_border" => &INNER_SIDES,
+        "inner_border_top" => &INNER_SIDES[..1],
+        "inner_border_right" => &INNER_SIDES[1..2],
+        "inner_border_bottom" => &INNER_SIDES[2..3],
+        "inner_border_left" => &INNER_SIDES[3..],
         _ => return None,
     })
 }

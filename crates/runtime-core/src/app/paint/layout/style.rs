@@ -326,4 +326,28 @@ mod tests {
             assert_eq!(content, Rect::new((3. * scale).floor().max(1.), 0., 40., 29.));
         }
     }
+
+    #[test]
+    fn inner_border_does_not_affect_flex_layout_or_content_rect() {
+        let mut raw = glui_bytecode::Style::default();
+        let base = StyleRule::default();
+        let hover = base.and("hover", 0).unwrap();
+        raw.tint(hover, "inner_border", "danger", 100, 1, 0)
+            .unwrap();
+        raw.property(hover, "inner_border_left", [3, 0x2563EB, 0, 0])
+            .unwrap();
+        let style = crate::app::style::Style::from(raw);
+        let resting = style.resolve(None, 0, 400.0, false);
+        let hovered = style.resolve(None, StyleRule::HOVER, 400.0, false);
+        assert!(!resting.has_inner_border());
+        assert_eq!(resting.inner_border_widths(), [0.0; 4]);
+        assert_eq!(hovered.inner_border_widths(), [1.0, 1.0, 1.0, 3.0]);
+        assert!(flex_like(&resting, &hovered));
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            assert_eq!(
+                content_rect_parts(Rect::new(0., 0., 40., 30.), &resting, scale),
+                content_rect_parts(Rect::new(0., 0., 40., 30.), &hovered, scale),
+            );
+        }
+    }
 }

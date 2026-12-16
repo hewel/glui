@@ -284,6 +284,132 @@ pub fn border_left_token_alpha(px: Int, name: String, percent: Int) -> Style {
   Tint("border_left", name, percent, px, 0)
 }
 
+/// Paint-only inner borders render inside the box perimeter without affecting
+/// layout dimensions or content insets.
+pub fn inner_border(px: Int, rgb: Int) -> Style {
+  Property("inner_border", px, rgb, 0, 0)
+}
+
+pub fn inner_hairline(rgb: Int) -> Style {
+  inner_border(-1, rgb)
+}
+
+pub fn inner_border_rgba(px: Int, r: Int, g: Int, b: Int, a: Int) -> Style {
+  Property("inner_border", px, rgba(r, g, b, a), 1, 0)
+}
+
+pub fn inner_border_color(rgb: Int) -> Style {
+  inner_border(-2, rgb)
+}
+
+pub fn inner_border_color_rgba(color: Int) -> Style {
+  Property("inner_border", -2, color, 1, 0)
+}
+
+pub fn inner_border_token(name: String) -> Style {
+  ColorToken("inner_border", name)
+}
+
+pub fn inner_border_token_alpha(name: String, percent: Int) -> Style {
+  Tint("inner_border", name, percent, -2, 0)
+}
+
+pub fn inner_border_px_token(px: Int, name: String) -> Style {
+  Tint("inner_border", name, 100, px, 0)
+}
+
+pub fn inner_border_px_token_alpha(
+  px: Int,
+  name: String,
+  percent: Int,
+) -> Style {
+  Tint("inner_border", name, percent, px, 0)
+}
+
+pub fn inner_hairline_token(name: String) -> Style {
+  inner_border_px_token(-1, name)
+}
+
+pub fn inner_border_top(px: Int, rgb: Int) -> Style {
+  Property("inner_border_top", px, rgb, 0, 0)
+}
+
+pub fn inner_border_right(px: Int, rgb: Int) -> Style {
+  Property("inner_border_right", px, rgb, 0, 0)
+}
+
+pub fn inner_border_bottom(px: Int, rgb: Int) -> Style {
+  Property("inner_border_bottom", px, rgb, 0, 0)
+}
+
+pub fn inner_border_left(px: Int, rgb: Int) -> Style {
+  Property("inner_border_left", px, rgb, 0, 0)
+}
+
+pub fn inner_border_top_rgba(px: Int, color: Int) -> Style {
+  Property("inner_border_top", px, color, 1, 0)
+}
+
+pub fn inner_border_right_rgba(px: Int, color: Int) -> Style {
+  Property("inner_border_right", px, color, 1, 0)
+}
+
+pub fn inner_border_bottom_rgba(px: Int, color: Int) -> Style {
+  Property("inner_border_bottom", px, color, 1, 0)
+}
+
+pub fn inner_border_left_rgba(px: Int, color: Int) -> Style {
+  Property("inner_border_left", px, color, 1, 0)
+}
+
+pub fn inner_border_top_token(px: Int, name: String) -> Style {
+  Tint("inner_border_top", name, 100, px, 0)
+}
+
+pub fn inner_border_right_token(px: Int, name: String) -> Style {
+  Tint("inner_border_right", name, 100, px, 0)
+}
+
+pub fn inner_border_bottom_token(px: Int, name: String) -> Style {
+  Tint("inner_border_bottom", name, 100, px, 0)
+}
+
+pub fn inner_border_left_token(px: Int, name: String) -> Style {
+  Tint("inner_border_left", name, 100, px, 0)
+}
+
+pub fn inner_border_top_token_alpha(
+  px: Int,
+  name: String,
+  percent: Int,
+) -> Style {
+  Tint("inner_border_top", name, percent, px, 0)
+}
+
+pub fn inner_border_right_token_alpha(
+  px: Int,
+  name: String,
+  percent: Int,
+) -> Style {
+  Tint("inner_border_right", name, percent, px, 0)
+}
+
+pub fn inner_border_bottom_token_alpha(
+  px: Int,
+  name: String,
+  percent: Int,
+) -> Style {
+  Tint("inner_border_bottom", name, percent, px, 0)
+}
+
+pub fn inner_border_left_token_alpha(
+  px: Int,
+  name: String,
+  percent: Int,
+) -> Style {
+  Tint("inner_border_left", name, percent, px, 0)
+}
+
 /// The color is packed RGBA. Rings do not reserve layout space.
 pub fn ring(width: Int, offset: Int, color: Int) -> Style {
   Property("ring", width, offset, color, 0)

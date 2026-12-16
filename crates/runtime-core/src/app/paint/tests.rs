@@ -816,7 +816,7 @@ fn m0_type_sizes() {
         ("Label", size_of::<Label>(), 16),
         ("TextBlock", size_of::<TextBlock>(), 328),
         ("TextLayout", text::TEXT_LAYOUT_BYTES, 16),
-        ("Resolved", size_of::<Resolved>(), 584),
+        ("Resolved", size_of::<Resolved>(), 592),
         ("InheritedKey", size_of::<InheritedKey>(), 112),
         (
             "parley::Layout<Option<Color>>",
@@ -3393,4 +3393,57 @@ fn multiline_selection_emits_rounded_lines_and_concave_fillets_with_parity() {
         assert!(c.rounded >= 2, "expected rounded selection lines at {scale}x: {c:?}");
         assert!(c.fillets >= 2, "expected concave fillets at {scale}x: {c:?}");
     }
+}
+
+#[test]
+fn hover_inner_border_keeps_button_size_skips_reflow_and_coexists_with_focus_ring() {
+    let mut raw = glui_bytecode::Style::default();
+    let base = StyleRule::default();
+    raw.property(base, "padding", [8, 0, 0, 0]).unwrap();
+    raw.property(base, "radius", [6, 0, 0, 0]).unwrap();
+    raw.property(base, "corner_shape", [1, 0, 0, 0]).unwrap();
+    raw.color_token(base, "background", "danger_surface")
+        .unwrap();
+    let hover = base.and("hover", 0).unwrap();
+    raw.tint(hover, "inner_border", "danger", 100, 1, 0)
+        .unwrap();
+    let focus = base.and("focus_visible", 0).unwrap();
+    raw.tint(focus, "ring", "focus_ring", 100, 2, 2).unwrap();
+
+    let mut btn = node(2, Kind::Button, Some(0), &[]);
+    btn.style = raw.into();
+    let mut label = node(3, Kind::Text, Some(1), &[("text_size", 14)]);
+    label.text = "Destructive".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), btn, label],
+        ..Default::default()
+    };
+    scene.reindex();
+
+    let mut painter = Painter::default();
+    painter.set_focus_visible(true);
+    let resting = parity(&mut painter, &scene, (240, 100), 1.75, Some(2), None);
+    let resting_rect = painter.nodes[&2].rect;
+    let resting_layouts = painter.layout_runs;
+    assert_eq!(resting.census().borders, 0);
+    assert_eq!(resting.census().rings, 1);
+
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+    let mut renderer = VelloCpuImageRenderer::new(240, 100);
+    let mut direct = Vec::new();
+    let mut lowered = Vec::new();
+    let mut hovered = PaintList::default();
+    painter.paint_list(&scene, &mut hovered, (240, 100), 1.75, Some(2), Some(2), None);
+    renderer.render_to_vec(
+        |target| painter.paint(&scene, target, (240, 100), 1.75, Some(2), Some(2), None),
+        &mut direct,
+    );
+    renderer.reset();
+    renderer.render_to_vec(|target| hovered.lower_to(target), &mut lowered);
+    assert_eq!(direct, lowered);
+    assert_eq!(painter.nodes[&2].rect, resting_rect);
+    assert_eq!(painter.layout_runs, resting_layouts);
+    assert_eq!(hovered.census().borders, 1);
+    assert_eq!(hovered.census().rings, 1);
 }

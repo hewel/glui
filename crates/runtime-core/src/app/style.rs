@@ -355,7 +355,11 @@ fn apply(
             Utility::ColorToken | Utility::Tint => {
                 let role = f[0].text()?;
                 let name = f[1].text()?;
-                for _ in 0..if role == "border" { 4 } else { 1 } {
+                for _ in 0..if matches!(role, "border" | "inner_border") {
+                    4
+                } else {
+                    1
+                } {
                     charge_token_name(budget, name)?;
                 }
                 if matches!(utility, Utility::Tint) {
@@ -494,6 +498,12 @@ pub struct FocusRing {
     pub color: Color,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InnerBorder {
+    pub widths: [f32; 4],
+    pub colors: [Option<Color>; 4],
+}
+
 impl FocusRing {
     fn new(width: i32, offset: i32, color: Color) -> Option<Self> {
         (width > 0).then_some(Self {
@@ -541,6 +551,7 @@ pub struct Resolved {
     pub opacity: Option<f32>,
     pub border: [f32; 4],
     pub border_colors: [Option<Color>; 4],
+    pub inner_border: Option<Box<InnerBorder>>,
     pub shadows: Vec<ShadowLayer>,
     pub ring: Option<FocusRing>,
     pub gradient: Option<(Color, Color, i32)>,
@@ -623,6 +634,18 @@ impl Resolved {
                     .map(|c| color(c.unwrap_or(Color::TRANSPARENT)))
             );
         }
+        if let Some(inner) = self.inner_border.as_deref()
+            && inner.widths != [0.0; 4]
+        {
+            let _ = write!(
+                out,
+                "  inner_border {:?}px {:08x?}",
+                inner.widths,
+                inner
+                    .colors
+                    .map(|c| color(c.unwrap_or(Color::TRANSPARENT)))
+            );
+        }
         if self.radius != [0.0; 4] {
             let _ = write!(out, "  radius {:?}", self.radius);
         }
@@ -659,8 +682,8 @@ impl Resolved {
         out
     }
 
-    pub fn border_px(&self, scale: f32) -> [f32; 4] {
-        self.border.map(|w| {
+    fn snap_border_px(widths: [f32; 4], scale: f32) -> [f32; 4] {
+        widths.map(|w| {
             if w == 0.0 {
                 0.0
             } else if w < 0.0 {
@@ -672,6 +695,28 @@ impl Resolved {
                 (w * scale).floor().max(1.0)
             }
         })
+    }
+
+    pub fn border_px(&self, scale: f32) -> [f32; 4] {
+        Self::snap_border_px(self.border, scale)
+    }
+
+    pub fn has_inner_border(&self) -> bool {
+        self.inner_border
+            .as_ref()
+            .is_some_and(|b| b.widths != [0.0; 4])
+    }
+
+    pub fn inner_border_widths(&self) -> [f32; 4] {
+        self.inner_border.as_ref().map_or([0.0; 4], |b| b.widths)
+    }
+
+    pub fn inner_border_px(&self, scale: f32) -> [f32; 4] {
+        Self::snap_border_px(self.inner_border_widths(), scale)
+    }
+
+    pub fn inner_border_colors(&self) -> [Option<Color>; 4] {
+        self.inner_border.as_ref().map_or([None; 4], |b| b.colors)
     }
 
     pub fn box_shape(&self, rect: kurbo::Rect, scale: f64) -> BoxShape {
@@ -880,6 +925,14 @@ impl Style {
                             | BorderRight
                             | BorderBottom
                             | BorderLeft
+                            | InnerTopColor
+                            | InnerRightColor
+                            | InnerBottomColor
+                            | InnerLeftColor
+                            | InnerBorderTop
+                            | InnerBorderRight
+                            | InnerBorderBottom
+                            | InnerBorderLeft
                     )
                 );
             let (field, [a, b, c, d]) = match &winner.value {
@@ -911,6 +964,10 @@ impl Style {
                         TextColor => result.ink = Some(color),
                         TopColor | RightColor | BottomColor | LeftColor => {
                             result.border_colors[*field as usize - TopColor as usize] = Some(color);
+                        }
+                        InnerTopColor | InnerRightColor | InnerBottomColor | InnerLeftColor => {
+                            result.inner_border.get_or_insert_default().colors
+                                [*field as usize - InnerTopColor as usize] = Some(color);
                         }
                         _ => (),
                     }
@@ -1032,6 +1089,14 @@ impl Style {
                 TopColor | RightColor | BottomColor | LeftColor => {
                     result.border_colors[field as usize - TopColor as usize] = Some(rgba(a as u32));
                 }
+                InnerBorderTop | InnerBorderRight | InnerBorderBottom | InnerBorderLeft => {
+                    result.inner_border.get_or_insert_default().widths
+                        [field as usize - InnerBorderTop as usize] = n;
+                }
+                InnerTopColor | InnerRightColor | InnerBottomColor | InnerLeftColor => {
+                    result.inner_border.get_or_insert_default().colors
+                        [field as usize - InnerTopColor as usize] = Some(rgba(a as u32));
+                }
                 Ring => result.ring = FocusRing::new(a, b, rgba(c as u32)),
                 Shadow => result.shadows.push(ShadowLayer {
                     offset: kurbo::Vec2::new(a.into(), b.into()),
@@ -1063,6 +1128,13 @@ impl Style {
             result.surface = Some(composite(first, result.surface()));
         } else if let Some(bg) = result.bg {
             result.surface = Some(composite(bg, result.surface()));
+        }
+        if result
+            .inner_border
+            .as_ref()
+            .is_some_and(|b| b.widths == [0.0; 4])
+        {
+            result.inner_border = None;
         }
         result
     }
@@ -1294,5 +1366,47 @@ mod tests {
         assert_eq!(narrow.bg, dark.palette.color("accent"));
         assert_eq!(pointer.bg, narrow.bg);
         assert_ne!(button.resolve(Some(&light), 0, 500.0, false).bg, narrow.bg);
+    }
+
+    #[test]
+    fn inner_border_supports_per_side_tokens_hairlines_focus_and_clearing() {
+        let base = StyleRule::default();
+        let mut raw = glui_bytecode::Style::default();
+        raw.tint(base, "inner_border", "danger", 50, 1, 0).unwrap();
+        raw.tint(base, "inner_border_bottom", "border", 100, -1, 0)
+            .unwrap();
+        raw.color_token(
+            base.and("focus_visible", 0).unwrap(),
+            "inner_border",
+            "accent",
+        )
+        .unwrap();
+        raw.property(base.and("hover", 0).unwrap(), "inner_border", [0, 0, 0, 0])
+            .unwrap();
+
+        let style = Style::from(raw);
+        let resting = style.resolve(None, 0, 500.0, false);
+        assert!(resting.has_inner_border());
+        assert_eq!(resting.inner_border_px(2.0), [2.0, 2.0, 1.0, 2.0]);
+        assert!(resting.describe().contains("inner_border"));
+        assert!(!resting.focus_rule);
+        let danger = resting.palette.color("danger").unwrap();
+        assert!(
+            (resting.inner_border_colors()[0].unwrap().components[3] - danger.components[3] * 0.5)
+                .abs()
+                < 1e-6
+        );
+
+        let focused = style.resolve(None, StyleRule::FOCUS_VISIBLE, 500.0, false);
+        assert!(focused.focus_rule);
+        assert_eq!(
+            focused.inner_border_colors(),
+            [focused.palette.color("accent"); 4]
+        );
+
+        let cleared = style.resolve(None, StyleRule::HOVER, 500.0, false);
+        assert!(!cleared.has_inner_border());
+        assert!(cleared.inner_border.is_none());
+        assert!(!cleared.describe().contains("inner_border"));
     }
 }

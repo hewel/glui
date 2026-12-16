@@ -8,9 +8,14 @@ use super::{AA, NodeId, PaintedNode, Painter, Resolved, contrast, contrast_ink, 
 use crate::app::style::{Overflow, ShadowLayer};
 
 impl Border {
-    fn resolve(shape: BoxShape, style: &Resolved, scale: f64) -> Self {
-        let widths = style.border_px(scale as f32).map(f64::from);
-        let colors = style.border_colors.map(|c| {
+    fn resolve_sides(
+        shape: BoxShape,
+        widths: [f32; 4],
+        colors: [Option<Color>; 4],
+        style: &Resolved,
+    ) -> Self {
+        let widths = widths.map(f64::from);
+        let colors = colors.map(|c| {
             let c = c.unwrap_or(Color::TRANSPARENT);
             if style.high_contrast && contrast(c, style.surface()) < 3. {
                 contrast_ink(style.surface())
@@ -23,6 +28,24 @@ impl Border {
             widths,
             colors,
         }
+    }
+
+    fn resolve(shape: BoxShape, style: &Resolved, scale: f64) -> Self {
+        Self::resolve_sides(
+            shape,
+            style.border_px(scale as f32),
+            style.border_colors,
+            style,
+        )
+    }
+
+    fn resolve_inner(shape: BoxShape, style: &Resolved, scale: f64) -> Self {
+        Self::resolve_sides(
+            shape,
+            style.inner_border_px(scale as f32),
+            style.inner_border_colors(),
+            style,
+        )
     }
 
     fn fill_shape(&self) -> Option<BoxShape> {
@@ -57,7 +80,13 @@ pub(super) fn paint_box(
     pressed: bool,
 ) {
     let border = (style.border != [0.; 4]).then(|| Border::resolve(shape, style, scale));
-    let fill = border.as_ref().map_or(Some(shape), Border::fill_shape);
+    let inner_border = style
+        .has_inner_border()
+        .then(|| Border::resolve_inner(shape, style, scale));
+    let fill = border
+        .as_ref()
+        .or(inner_border.as_ref())
+        .map_or(Some(shape), Border::fill_shape);
     for layer in style.shadows.iter().filter(|s| !s.inset) {
         // An inset fill and its border are independently antialiased, so
         // they cannot guarantee full coverage of the shadow at their join.
@@ -484,6 +513,10 @@ impl Painter {
         }
         if clipped {
             target.pop_clip();
+        }
+        if style.has_inner_border() {
+            let inner = Border::resolve_inner(shape, style, scale);
+            target.border(transform, shape, inner.widths, inner.colors);
         }
         if let Some(ring) = style.ring {
             let inset = if ring.inset {

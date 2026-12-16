@@ -143,6 +143,7 @@ impl Painter {
             if clip
                 || item.has_scrollbars()
                 || item.style.opacity.is_some()
+                || item.style.has_inner_border()
                 || item.style.ring.is_some()
                 || (self.interaction.focus_visible && self.interaction.focused == Some(entry.id))
             {
