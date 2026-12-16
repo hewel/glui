@@ -12,8 +12,7 @@ mod sdk;
 
 const MARKER: [u8; 16] = *b"Glui.Embed.v1\0\0\0";
 const RECORD: u64 = 24;
-const MAX_PACKAGE: u64 =
-    (glui_bytecode::PACKAGE_BYTES_LIMIT + glui_bytecode::HEADER.len()) as u64;
+const MAX_PACKAGE: u64 = (glui_bytecode::PACKAGE_BYTES_LIMIT + glui_bytecode::HEADER.len()) as u64;
 
 // Keep the macOS payload inside a real, signed Mach-O section. Appending an
 // overlay beyond __LINKEDIT prevents codesign from processing the binary.

@@ -1,5 +1,4 @@
 use crate::time::Instant;
-use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -32,24 +31,6 @@ fn long_connections_leave_all_short_request_slots_available() {
         .collect();
     streams.pop();
     assert!(stream::claim_slot().is_ok());
-}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        #[cfg(unix)]
-        if error.raw_os_error() == Some(libc::ELOOP) {
-            return Self::InvalidPath;
-        }
-        match error.kind() {
-            io::ErrorKind::NotFound => Self::NotFound,
-            io::ErrorKind::AlreadyExists => Self::AlreadyExists,
-            io::ErrorKind::InvalidInput
-            | io::ErrorKind::NotADirectory
-            | io::ErrorKind::IsADirectory => Self::InvalidPath,
-            io::ErrorKind::PermissionDenied => Self::PermissionDenied,
-            _ => Self::Io(error.to_string()),
-        }
-    }
 }
 
 type Action<State> = Box<dyn FnOnce(&mut State) + Send>;
@@ -447,34 +428,31 @@ impl HostPoll for Http {
     }
 }
 
-impl super::Effects<Workers> {
-    pub(in crate::app) fn new(namespace: &str) -> Result<Self> {
+pub(in crate::app) trait NativeExt: Sized {
+    fn new(namespace: &str) -> Result<Self>;
+    fn at(namespace: &str, data_dir: &Path) -> Result<Self>;
+    fn hosts(&self) -> &HostRegistry;
+    fn with_hosts(self, hosts: HostRegistry) -> Self;
+    fn with_storage(storage: Storage) -> Result<Self>;
+    fn with_workers(workers: Workers) -> Result<Self>;
+    fn storage(&self) -> Arc<Storage>;
+}
+impl NativeExt for NativeEffects {
+    fn new(namespace: &str) -> Result<Self> {
         Self::with_storage(Storage::new(namespace))
     }
 
-    pub(in crate::app) fn at(namespace: &str, data_dir: &Path) -> Result<Self> {
+    fn at(namespace: &str, data_dir: &Path) -> Result<Self> {
         Self::with_storage(Storage::at(namespace, Some(data_dir.to_owned())))
     }
 
-    pub(in crate::app) fn hosts(&self) -> &HostRegistry {
+    fn hosts(&self) -> &HostRegistry {
         &self.actions.backend.hosts
     }
 
-    pub(in crate::app) fn with_hosts(mut self, hosts: HostRegistry) -> Self {
+    fn with_hosts(mut self, hosts: HostRegistry) -> Self {
         self.actions.backend.hosts = hosts;
         self
-    }
-
-    pub(in crate::app) fn replacement(&self, namespace: &str) -> Result<Self> {
-        let current = &self.actions.backend;
-        let mut replacement = if current.storage.namespace == namespace {
-            Self::with_workers(current.fork())?
-        } else {
-            Self::new(namespace)?.with_hosts(current.hosts.clone())
-        };
-        replacement.actions.permissions = self.actions.permissions;
-        replacement.actions.backend.wakeup = current.wakeup.clone();
-        Ok(replacement)
     }
 
     fn with_storage(storage: Storage) -> Result<Self> {
@@ -488,10 +466,35 @@ impl super::Effects<Workers> {
         );
         Ok(Self::with_backend(workers))
     }
-    pub(in crate::app) fn storage(&self) -> Arc<Storage> {
+    fn storage(&self) -> Arc<Storage> {
         self.actions.backend.storage.clone()
     }
 }
+impl glui_runtime_core::app::AppBackend for Workers {
+    fn replacement(&self, namespace: &str) -> Result<Self> {
+        if self.storage.namespace == namespace {
+            return Ok(self.fork());
+        }
+        ensure!(component(namespace), "invalid application data namespace");
+        let mut next = Self::new(Storage::new(namespace));
+        next.hosts = self.hosts.clone();
+        next.wakeup = self.wakeup.clone();
+        Ok(next)
+    }
+    fn files(&self) -> Option<Arc<dyn crate::resources::FileReader>> {
+        Some(self.storage.clone())
+    }
+    fn preferences() -> crate::app::SystemPreferences {
+        crate::app::access::preferences::current()
+    }
+    fn report(namespace: &str, error: &str) {
+        crate::diagnostics::report(namespace, error)
+    }
+    fn export(app: &crate::app::App) -> Result<()> {
+        crate::app::export_trace(app)
+    }
+}
+use super::{sidecar::RunSidecar, transfer::RunTransfer};
 fn try_reply(rx: &Receiver<Outcome<HostReply>>) -> Option<Outcome<HostReply>> {
     match rx.try_recv() {
         Ok(reply) => Some(reply),

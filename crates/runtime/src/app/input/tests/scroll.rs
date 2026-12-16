@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::NativeExt;
 use crate::app::{Effects, ScrollFailure, access};
 use glui_bytecode::{Content, Op, Site, Style, abi::Effect};
 use glui_vm::Value;

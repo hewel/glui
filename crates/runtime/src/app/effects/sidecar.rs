@@ -9,8 +9,13 @@ use std::{
 use super::backend::{Cancellation, Error, Outcome, SidecarRequest};
 use glui_vm::JSON_BYTE_LIMIT;
 
-impl SidecarRequest {
-    pub(super) fn run(self, scope: &Cancellation) -> Outcome<String> {
+pub(super) trait RunSidecar {
+    fn run(self, scope: &Cancellation) -> Outcome<String>;
+    fn executable(&self, root: &Path) -> Outcome<PathBuf>;
+    fn run_in(self, root: &Path, scope: &Cancellation) -> Outcome<String>;
+}
+impl RunSidecar for SidecarRequest {
+    fn run(self, scope: &Cancellation) -> Outcome<String> {
         let root = std::env::var_os("GLUI_SIDECAR_DIR")
             .filter(|s| !s.is_empty())
             .ok_or(Error::NotFound)?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::NativeExt;
 use crate::app::{
     paint::list::{Border, BoxShadow, ClipShape, PaintItem as Item, Ring, Vector, VectorSource},
     style::ShadowLayer,
@@ -391,7 +392,7 @@ fn geometry_matches_vello_cpu() {
 
 use crate::app::{
     Kind, Scene,
-    paint::{Painter, tests::node},
+    paint::{Painter, fixtures::node},
 };
 
 fn compare(

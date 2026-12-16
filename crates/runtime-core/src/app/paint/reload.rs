@@ -1,0 +1,60 @@
+use super::fixtures::node;
+use super::*;
+#[test]
+fn secondary_painter_tracks_committed_bundle_reloads() -> anyhow::Result<()> {
+    use crate::app::{App, effects::Effects, input::editor_package};
+
+    let mut package = editor_package();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>"#;
+    package.assets.insert("logo.svg".into(), svg.to_vec());
+    package.assets.insert(
+        "grid.ttf".into(),
+        include_bytes!("../../../../../examples/priv/assets/glui-grid.ttf").to_vec(),
+    );
+    let effects = Effects::with_backend(crate::session::Portable::default());
+    let mut parent = App::new(package, None, 1, effects, "main", None)?;
+    let generation = parent.resources.generation();
+    let (mut child, ()) = parent.secondary("child", |app| {
+        assert_eq!(app.resources.bytes("logo.svg").unwrap().as_slice(), svg);
+        Ok(())
+    })?;
+
+    let mut image = node(2, Kind::Column, Some(0), &[("width", 48), ("height", 48)]);
+    image.attrs.extra_mut().image = "asset:logo.svg".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), image],
+        ..Scene::default()
+    };
+    scene.reindex();
+    let resolve = |painter: &mut Painter| {
+        painter.prepare(&scene, (200, 200), 1.);
+        let deadline = Instant::now() + crate::time::Duration::from_secs(5);
+        while painter.asset_deadline().is_some() {
+            assert!(Instant::now() < deadline, "SVG decoding timed out");
+            painter.poll_assets();
+            std::thread::yield_now();
+        }
+        painter.nodes[&2].asset.as_ref().unwrap().ready().is_some()
+    };
+    assert!(resolve(&mut child.painter));
+    assert!(child.painter.shaper.font("asset:grid.ttf").is_some());
+
+    let mut invalid = editor_package();
+    invalid.window.width = 0;
+    assert!(parent.reload(invalid).is_err());
+    assert_eq!(child.resources.generation(), generation);
+    assert_eq!(child.resources.bytes("logo.svg").unwrap().as_slice(), svg);
+
+    let mut replacement = editor_package();
+    replacement
+        .assets
+        .insert("logo.svg".into(), b"invalid".to_vec());
+    replacement
+        .assets
+        .insert("grid.ttf".into(), b"invalid".to_vec());
+    parent.reload(replacement)?;
+    assert_ne!(parent.resources.generation(), generation);
+    assert!(!resolve(&mut child.painter));
+    assert!(child.painter.shaper.font("asset:grid.ttf").is_none());
+    Ok(())
+}

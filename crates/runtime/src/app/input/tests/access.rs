@@ -1,6 +1,6 @@
 use super::{Input, Result, editor_app};
+use crate::app::events::LiveMode as Live;
 use crate::app::smoke::semantic;
-use accesskit::Live;
 
 #[test]
 fn smoke_matches_live_and_atomic_on_the_same_accessible_node() -> Result<()> {

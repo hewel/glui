@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{access, events::Handler, paint::tests::node};
+use crate::app::{access, events::Handler, paint::fixtures::node};
 use crate::time::Duration;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;

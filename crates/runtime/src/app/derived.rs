@@ -4,40 +4,6 @@ use glui_bytecode::{
     SlotKind::{Binding, Derived},
 };
 
-#[test]
-fn retained_roots_skip_inactive_slots_and_share_param_allocations() -> Result<()> {
-    let shared = Value::string("shared".repeat(100));
-    let limit = shared.retained_bytes(usize::MAX, 10).unwrap();
-    let deps = Dependencies {
-        candidates: vec![None, None, Some(shared.clone())],
-        derived_slots: vec![(0, 0), (1, 1), (2, 2)],
-        staged: branch::Staged::new(3),
-        derived_limit: Some(limit),
-        ..Default::default()
-    };
-    let mut scene = Scene {
-        derived: vec![Some(shared.clone()), None, Some(Value::string("old"))],
-        scopes: vec![
-            Some(ScopeState::default()),
-            None,
-            Some(ScopeState {
-                params: vec![shared],
-                ..Default::default()
-            }),
-        ],
-        ..Default::default()
-    };
-    deps.check_retained(&scene)?;
-    scene.scopes[2]
-        .as_mut()
-        .unwrap()
-        .params
-        .push(Value::string("extra"));
-    assert!(deps.check_retained(&scene).is_err());
-    scene.scopes[2] = None;
-    deps.check_retained(&scene)
-}
-
 fn package() -> Package {
     let mut p = input::editor_package();
     p.program.model_schema = "derived-test".into();
@@ -284,7 +250,7 @@ fn failed_evaluation_materialization_and_prepare_discard_derived_replacements() 
         assert_eq!(a.scene.derived[0].as_ref().unwrap().text()?, "old");
         assert_eq!(a.model.field(0)?.text()?, "old");
         assert_eq!(a.scene.nodes[1].text, "old");
-        assert!(a.deps.candidates.iter().all(Option::is_none));
+        a.assert_scratch_clear();
     }
     assert_eq!(
         turn(&mut a, msg(0, Value::string("new"), 0))?.executed_slots,

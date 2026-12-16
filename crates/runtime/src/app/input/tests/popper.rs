@@ -1,5 +1,6 @@
 use super::*;
-use crate::app::{access, budget::Budget, paint::tests::node};
+use crate::app::NativeExt;
+use crate::app::{access, budget::Budget, paint::fixtures::node};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Rect, Vec2};
@@ -382,7 +383,7 @@ fn parent_popup_escapes_clip_and_scroll_updates_every_consumer() -> Result<()> {
         &mut Budget::new(0, 0)?,
     )?;
     app.scene.nodes[4].attrs.extra_mut().tab_index = 0;
-    app.scene.nodes[5].attrs.extra_mut().a11y_live = Some(accesskit::Live::Assertive);
+    app.scene.nodes[5].attrs.extra_mut().a11y_live = Some(crate::app::events::LiveMode::Assertive);
     app.scene.nodes[0].attrs.extra_mut().direction = "ltr".into();
     app.scene.reindex();
     app.painter.structure_changed(&app.scene);

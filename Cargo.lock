@@ -1382,6 +1382,7 @@ dependencies = [
  "futures-lite",
  "global-hotkey",
  "glui-bytecode",
+ "glui-runtime-core",
  "glui-vm",
  "image",
  "junction",
@@ -1396,16 +1397,13 @@ dependencies = [
  "parley",
  "peniko",
  "pollster 1.0.3",
- "pulldown-cmark",
  "raw-window-handle",
- "resvg",
  "rfd",
  "rusqlite",
  "serde",
  "serde_json",
  "softbuffer",
  "sys-locale",
- "taffy",
  "tempfile",
  "toml",
  "tray-icon",
@@ -1413,7 +1411,6 @@ dependencies = [
  "ureq",
  "url",
  "vello",
- "web-time",
  "wgpu_context",
  "winit",
 ]
@@ -1425,6 +1422,30 @@ dependencies = [
  "bincode",
  "crc32fast",
  "serde",
+]
+
+[[package]]
+name = "glui-runtime-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "anyrender",
+ "anyrender_vello_cpu",
+ "base64 0.22.1",
+ "bytemuck",
+ "glui-bytecode",
+ "glui-vm",
+ "image",
+ "kurbo",
+ "parley",
+ "peniko",
+ "pulldown-cmark",
+ "resvg",
+ "serde",
+ "serde_json",
+ "taffy",
+ "unicode-segmentation",
+ "web-time",
 ]
 
 [[package]]

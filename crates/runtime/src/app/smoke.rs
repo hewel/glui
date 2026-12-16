@@ -1,3 +1,4 @@
+use crate::app::NativeExt;
 use crate::time::{Duration, Instant};
 use std::path::Path;
 
@@ -145,7 +146,7 @@ pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Res
                     "expanded" => expanded = Some(data.parse::<bool>()?),
                     "selected" => selected = Some(data.parse::<bool>()?),
                     "focused" => focused = Some(data.parse::<bool>()?),
-                    "live" => live = Some(super::events::live_mode(data)?),
+                    "live" => live = Some(access::live(super::events::live_mode(data)?)),
                     "atomic" => atomic = Some(data.parse::<bool>()?),
                     "value" => value = Some(data.replace("\\n", "\n")),
                     _ => bail!("unknown accessibility property {key}"),

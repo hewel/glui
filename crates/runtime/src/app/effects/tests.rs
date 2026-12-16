@@ -8,7 +8,13 @@ use super::NativeEffects as Effects;
 use super::backend::{EffectBackend, HostPoll, HostReply, HostRequest, Outcome, RequestId};
 use super::*;
 
-impl<B: EffectBackend> super::Effects<B> {
+trait TestEffects {
+    fn subscribe(&mut self, value: &Value) -> Result<()>;
+    fn stage_subscriptions(&mut self, value: &Value) -> Result<()>;
+    fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>>;
+    fn submit(&mut self, effect: &Value) -> Result<()>;
+}
+impl<B: EffectBackend> TestEffects for super::Effects<B> {
     fn subscribe(&mut self, value: &Value) -> Result<()> {
         self.commit_subscriptions(self.prepare_subscriptions(value)?, false);
         Ok(())
@@ -20,7 +26,7 @@ impl<B: EffectBackend> super::Effects<B> {
     }
 
     fn poll(&mut self, vm: &mut Vm) -> Result<Option<Value>> {
-        self.poll_with_budget(vm, &mut StreamBudget::default())
+        self.poll_with_budget(vm, &mut StreamBudget::default(), Instant::now())
     }
 
     fn submit(&mut self, effect: &Value) -> Result<()> {
@@ -1159,7 +1165,10 @@ fn cancelling_live_and_backpressured_streams_releases_socket_and_slot() -> Resul
             }
             let Job::Stream(rx, _) = job else { panic!() };
             let (tx, blocked) = std::sync::mpsc::channel();
-            rx.on_block(tx);
+            (rx.as_ref() as &dyn std::any::Any)
+                .downcast_ref::<stream::StreamRx>()
+                .unwrap()
+                .on_block(tx);
             socket.write_all("data: stale\n\n".repeat(64).as_bytes())?;
             blocked.recv_timeout(Duration::from_secs(2))?;
             effects.submit(&value(

@@ -425,7 +425,7 @@ fn nested_controls_borrow_outer_locals_and_pop_between_siblings() -> Result<()> 
     assert_eq!(a.scene.keyed_lists.len(), 1);
     assert!(a.scene.scopes[1..].iter().all(Option::is_none));
     assert!(a.scene.derived.iter().all(Option::is_none));
-    assert!(a.deps.staged.bindings.iter().all(Option::is_none));
+    a.assert_scratch_clear();
     Ok(())
 }
 
@@ -537,8 +537,7 @@ fn malformed_lists_and_late_traps_roll_back_in_production_order() -> Result<()> 
         assert_eq!(a.scene.nodes[1].text, "ok");
         assert!(a.vm.same(&a.model, &initial)?);
         assert!(a.vm.same(&a.scene.keyed_lists[&SiteRef::root(0)], initial.field(0)?)?);
-        assert!(a.deps.staged.keyed_lists.is_empty());
-        assert!(a.deps.staged.bindings.iter().all(Option::is_none));
+        a.assert_scratch_clear();
     }
     turn(
         &mut a,

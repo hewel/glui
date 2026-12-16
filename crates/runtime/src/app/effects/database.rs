@@ -14,15 +14,13 @@ use super::backend::{
 };
 use super::storage::{self, Storage};
 
-impl From<SqlValue> for NativeValue {
-    fn from(value: SqlValue) -> Self {
-        match value {
-            SqlValue::Null => Self::Null,
-            SqlValue::Integer(n) => Self::Integer(n),
-            SqlValue::Real(n) => Self::Real(n),
-            SqlValue::Text(text) => Self::Text(text),
-            SqlValue::Blob(bytes) => Self::Blob(bytes),
-        }
+fn native_value(value: SqlValue) -> NativeValue {
+    match value {
+        SqlValue::Null => NativeValue::Null,
+        SqlValue::Integer(n) => NativeValue::Integer(n),
+        SqlValue::Real(n) => NativeValue::Real(n),
+        SqlValue::Text(text) => NativeValue::Text(text),
+        SqlValue::Blob(bytes) => NativeValue::Blob(bytes),
     }
 }
 
@@ -121,7 +119,7 @@ pub(super) fn execute(
             return Err(invalid("db_execute requires a write without returned rows"));
         }
         let changed = stmt
-            .execute(params_from_iter(params.into_iter().map(NativeValue::from)))
+            .execute(params_from_iter(params.into_iter().map(native_value)))
             .map_err(db_error)?;
         drop(stmt);
         if cancelled(scope) || Instant::now() >= deadline {
@@ -157,7 +155,7 @@ pub(super) fn execute(
         Vec::new()
     };
     let mut cursor = stmt
-        .query(params_from_iter(params.into_iter().map(NativeValue::from)))
+        .query(params_from_iter(params.into_iter().map(native_value)))
         .map_err(db_error)?;
     for _ in 0..offset {
         if cursor.next().map_err(db_error)?.is_none() {

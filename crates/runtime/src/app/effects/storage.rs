@@ -144,7 +144,7 @@ impl Storage {
         options.write(true).create(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
         options.mode(0o600).custom_flags(libc::O_NONBLOCK);
-        let lock = dir.open_with(".glui.lock", &options)?;
+        let lock = dir.open_with(".glui.lock", &options).map_err(path_error)?;
         let metadata = lock.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(Error::InvalidPath);
@@ -539,7 +539,7 @@ fn open_regular(dir: &Dir, name: &str) -> Outcome<(cap_std::fs::File, Metadata)>
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
     options.custom_flags(libc::O_NONBLOCK);
-    let file = dir.open_with(name, &options)?;
+    let file = dir.open_with(name, &options).map_err(path_error)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(Error::InvalidPath);
@@ -583,18 +583,26 @@ fn storage_error(error: Error) -> String {
     }
 }
 
+fn path_error(error: io::Error) -> Error {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return Error::InvalidPath;
+    }
+    error.into()
+}
+
 fn child(parent: &Dir, name: &str, create: bool) -> Outcome<Dir> {
     match parent.open_dir_nofollow(name) {
         Ok(dir) => return Ok(dir),
         Err(err) if create && err.kind() == io::ErrorKind::NotFound => (),
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(path_error(err)),
     }
     match create_dir(parent, name) {
         Ok(()) => sync(parent)?,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => (),
         Err(err) => return Err(err.into()),
     }
-    Ok(parent.open_dir_nofollow(name)?)
+    parent.open_dir_nofollow(name).map_err(path_error)
 }
 
 fn create_dir(parent: &Dir, name: &str) -> io::Result<()> {

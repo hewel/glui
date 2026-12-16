@@ -9,8 +9,17 @@ use super::{Storage, http};
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const INTERVAL: Duration = Duration::from_millis(50);
 
-impl Transfer {
-    pub(super) fn run(
+pub(super) trait RunTransfer {
+    fn run(
+        self,
+        storage: &Storage,
+        agent: &ureq::Agent,
+        tx: &StreamTx,
+        token: &Cancellation,
+    ) -> Outcome<StreamEvent>;
+}
+impl RunTransfer for Transfer {
+    fn run(
         self,
         storage: &Storage,
         agent: &ureq::Agent,

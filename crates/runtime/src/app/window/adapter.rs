@@ -58,6 +58,7 @@ impl Host for Desktop<'_> {
     }
     fn emit(&self, action: HostAction) {
         let request = match action {
+            HostAction::Window { .. } => unreachable!("desktop drains window commands directly"),
             HostAction::SetCursor(cursor) => {
                 let icon: CursorIcon = cursor.name().parse().expect("supported cursor");
                 self.0.set_cursor(icon.into());

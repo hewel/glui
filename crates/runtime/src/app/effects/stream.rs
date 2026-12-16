@@ -231,12 +231,13 @@ impl Drop for StreamTx {
     }
 }
 
-impl EventStream for StreamRx {
-    #[cfg(test)]
-    fn on_block(&self, waiting: std::sync::mpsc::Sender<()>) {
+#[cfg(test)]
+impl StreamRx {
+    pub(super) fn on_block(&self, waiting: std::sync::mpsc::Sender<()>) {
         self.0.waiting.set(waiting).unwrap();
     }
-
+}
+impl EventStream for StreamRx {
     fn cancelled(&self) -> bool {
         self.1.cancelled()
     }

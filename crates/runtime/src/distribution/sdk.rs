@@ -77,8 +77,8 @@ impl Sdk {
         let exe = env::current_exe()?;
         if let Some(root) = env::var_os("GLUI_REPO") {
             let root = PathBuf::from(root);
-            let compiler = env::var_os("GLUI_COMPILER")
-                .context("GLUI_REPO requires GLUI_COMPILER")?;
+            let compiler =
+                env::var_os("GLUI_COMPILER").context("GLUI_REPO requires GLUI_COMPILER")?;
             return Ok(Self {
                 compiler: PathBuf::from(compiler).canonicalize()?,
                 runtime: exe,

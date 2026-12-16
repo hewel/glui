@@ -25,42 +25,17 @@ pub(in crate::app) fn start_watcher(
     None
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct SystemPreferences {
-    pub reduced_motion: bool,
-    pub high_contrast: bool,
-    pub accent: Option<u32>,
-    pub color_scheme: Option<bool>,
-    pub locale: String,
+pub(in crate::app) use glui_runtime_core::app::access::{SystemPreferences, is_rtl};
+pub(in crate::app) fn current() -> SystemPreferences {
+    let locale = std::env::var("GLUI_LOCALE")
+        .ok()
+        .filter(|tag| !tag.trim().is_empty())
+        .or_else(sys_locale::get_locale)
+        .map_or_else(|| "en".to_owned(), |value| normalize(&value));
+    let mut prefs = platform_preferences(locale);
+    EnvOverrides::read().apply(&mut prefs);
+    prefs
 }
-
-#[cfg(target_arch = "wasm32")]
-impl Default for SystemPreferences {
-    fn default() -> Self {
-        Self {
-            reduced_motion: false,
-            high_contrast: false,
-            accent: None,
-            color_scheme: None,
-            locale: "en".into(),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Default for SystemPreferences {
-    fn default() -> Self {
-        let locale = std::env::var("GLUI_LOCALE")
-            .ok()
-            .filter(|tag| !tag.trim().is_empty())
-            .or_else(sys_locale::get_locale)
-            .map_or_else(|| "en".to_owned(), |value| normalize(&value));
-        let mut prefs = platform_preferences(locale);
-        EnvOverrides::read().apply(&mut prefs);
-        prefs
-    }
-}
-
 struct EnvOverrides {
     motion: Option<bool>,
     contrast: Option<bool>,
@@ -165,24 +140,6 @@ fn normalize(value: &str) -> String {
         return "en".into();
     }
     tag.replace('_', "-").to_ascii_lowercase()
-}
-
-pub(in crate::app) fn is_rtl(locale: &str) -> bool {
-    let mut subtags = locale.split(['-', '_', '.', '@']);
-    let language = subtags.next().unwrap_or("");
-    if let Some(script) = subtags
-        .next()
-        .filter(|tag| tag.len() == 4 && tag.bytes().all(|ch| ch.is_ascii_alphabetic()))
-    {
-        return ["arab", "hebr", "thaa", "nkoo", "adlm", "syrc"]
-            .iter()
-            .any(|value| script.eq_ignore_ascii_case(value));
-    }
-    [
-        "ar", "fa", "he", "iw", "ur", "ps", "dv", "yi", "ckb", "sd", "ug",
-    ]
-    .iter()
-    .any(|value| language.eq_ignore_ascii_case(value))
 }
 
 #[cfg(any(target_os = "windows", test))]

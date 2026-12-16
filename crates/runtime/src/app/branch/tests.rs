@@ -272,8 +272,7 @@ fn failures_leave_live_roots_offsets_caches_and_trace_intact() -> Result<()> {
             a.scene.modifiers[&SiteRef { sub: 1, site: 0 }][0].text()?,
             "same"
         );
-        assert!(a.deps.staged.scopes.iter().all(Option::is_none));
-        assert!(a.deps.candidates.iter().all(Option::is_none));
+        a.assert_scratch_clear();
     }
     a.update(variant(0, vec![valid, variant(0, vec![])]))?;
     assert_eq!(a.scene.nodes[2].text, "next");
@@ -528,7 +527,7 @@ fn nested_outer_slots_replay_only_the_exposed_opaque_root() -> Result<()> {
     assert_eq!(a.scene.nodes[1].id, id);
     assert_eq!(a.scene.nodes[1].text, "opaque");
     assert_eq!(a.scene.nodes[1].attrs.label, "d");
-    assert!(a.deps.staged.bindings.iter().all(Option::is_none));
+    a.assert_scratch_clear();
     Ok(())
 }
 

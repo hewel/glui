@@ -1,3 +1,4 @@
+use crate::app::NativeExt;
 use crate::time::{Duration, Instant};
 use std::{
     collections::HashMap,
@@ -33,7 +34,11 @@ pub(super) mod perf;
 const PRIMARY: &str = "main";
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
-pub(super) fn run(app: App, options: crate::RunOptions) -> Result<()> {
+pub(super) fn run(
+    app: App,
+    dev: Option<crate::dev::Updates>,
+    options: crate::RunOptions,
+) -> Result<()> {
     let mut event_loop = EventLoop::new().context("creating native event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let (notices, receiver) = desktop::SendNotice::install(event_loop.create_proxy());
@@ -42,6 +47,7 @@ pub(super) fn run(app: App, options: crate::RunOptions) -> Result<()> {
         sender.send(Notice::Preferences(prefs));
     });
     let mut driver = Driver {
+        dev,
         secondary_incarnation: 0,
         inspector: options
             .inspector
@@ -69,6 +75,7 @@ pub(super) fn run(app: App, options: crate::RunOptions) -> Result<()> {
 }
 
 struct Driver {
+    dev: Option<crate::dev::Updates>,
     secondary_incarnation: u64,
     inspector: Option<inspector::InspectorHost>,
     initial: Option<App>,
@@ -161,6 +168,7 @@ impl Presentation {
 }
 
 struct Surface {
+    dev: Option<crate::dev::Updates>,
     key: String,
     app: App,
     // Release native accessibility and graphics objects before dropping the window.
@@ -517,6 +525,11 @@ impl Driver {
         );
         access.focused(input.active);
         let mut surface = Surface {
+            dev: if key == PRIMARY {
+                self.dev.take()
+            } else {
+                None
+            },
             key,
             app,
             access,
@@ -1054,6 +1067,25 @@ impl Surface {
 
     fn tick(&mut self, native: &mut Native, wayland: bool, until: Instant) -> Result<()> {
         let mut changed = self.app.tick_until(until)?;
+        if !self.app.tools.paused()
+            && let Some(result) = self
+                .dev
+                .as_mut()
+                .and_then(|dev| dev.poll(self.app.effects.pending_io()))
+        {
+            match result {
+                Ok(package) => {
+                    if let Err(error) = self.app.reload(package) {
+                        self.app.handle_error(error);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    self.app.compiler_error(error);
+                }
+            }
+            changed = true;
+        }
         let window = self.handle.as_ref().as_ref();
         let remount = self.app.remount.take();
         let reopened = matches!(remount, Some(super::Remount::Reopen));
@@ -1157,6 +1189,12 @@ impl Surface {
         self.app
             .deadline()
             .into_iter()
+            .chain(
+                self.dev
+                    .as_ref()
+                    .filter(|_| !self.app.tools.paused())
+                    .map(|dev| dev.deadline()),
+            )
             .chain(self.input.deadline().filter(|_| !self.app.tools.paused()))
             .chain(self.access.deadline())
             .chain(self.placement.deadline())

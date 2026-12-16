@@ -422,10 +422,6 @@ fn omitted(node: &Node) -> bool {
             && !can_activate(node))
 }
 
-fn is_password(node: &Node) -> bool {
-    node.attrs.mode == "password" || node.attrs.role == "password"
-}
-
 fn editable(node: &Node) -> bool {
     node.kind == Kind::Input && node.input.is_some() && !is_password(node)
 }
@@ -439,16 +435,7 @@ fn text_editor(view: &Node, role: Role) -> bool {
             ))
 }
 
-fn ancestry(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node> {
-    std::iter::successors(scene.node(id), move |node| {
-        node.parent.map(|parent| &scene.nodes[parent])
-    })
-}
-
-pub(super) fn is_private(scene: &Scene, id: NodeId) -> bool {
-    ancestry(scene, id).any(|node| node.attrs.a11y_private || is_password(node))
-}
-
+pub(super) use glui_runtime_core::app::access::{ancestry, is_password, is_private};
 pub(super) fn role(view: &Node, scrollable: bool) -> Role {
     let attrs = &view.attrs;
     // An input's secure mode takes precedence over a custom role.
@@ -526,6 +513,14 @@ pub(super) fn role(view: &Node, scrollable: bool) -> Role {
     }
 }
 
+pub(super) fn live(mode: super::events::LiveMode) -> Live {
+    use super::events::LiveMode;
+    match mode {
+        LiveMode::Off => Live::Off,
+        LiveMode::Polite => Live::Polite,
+        LiveMode::Assertive => Live::Assertive,
+    }
+}
 pub(super) fn live_properties(view: &Node, role: Role) -> (Option<Live>, bool) {
     let implicit = match role {
         Role::Alert => Some(Live::Assertive),
@@ -533,7 +528,7 @@ pub(super) fn live_properties(view: &Node, role: Role) -> (Option<Live>, bool) {
         _ => None,
     };
     (
-        view.attrs.a11y_live.or(implicit),
+        view.attrs.a11y_live.map(live).or(implicit),
         view.attrs.a11y_atomic.unwrap_or(implicit.is_some()),
     )
 }
@@ -862,7 +857,7 @@ mod tests {
 
     #[test]
     fn live_attributes_override_role_defaults_independently() -> Result<()> {
-        let mut view = crate::app::paint::tests::node(1, Kind::Text, None, &[]);
+        let mut view = crate::app::paint::fixtures::node(1, Kind::Text, None, &[]);
         let mut budget = crate::app::budget::Budget::new(0, 0)?;
         for (role, live) in [(Role::Alert, Live::Assertive), (Role::Status, Live::Polite)] {
             let node = properties(&view, role);
@@ -967,7 +962,7 @@ mod tests {
 
     #[test]
     fn private_hidden_and_password_subtrees_cannot_publish_live_content() {
-        use crate::app::paint::tests::node;
+        use crate::app::paint::fixtures::node;
         let mut scene = Scene {
             nodes: vec![
                 node(1, Kind::Column, None, &[]),
@@ -985,7 +980,7 @@ mod tests {
                 a11y_hidden: key == "a11y_hidden",
                 a11y_private: key == "a11y_private",
                 mode: key.into(),
-                a11y_live: Some(Live::Assertive),
+                a11y_live: Some(crate::app::events::LiveMode::Assertive),
                 a11y_atomic: Some(true),
                 ..Default::default()
             };

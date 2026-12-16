@@ -1,5 +1,9 @@
 use super::ime::ime_context;
+use super::state::Position;
 use super::*;
+use crate::app::NativeExt;
+use crate::app::{App, Kind};
+use anyhow::Result;
 
 mod access;
 mod drag;
@@ -566,10 +570,7 @@ fn host_edits_and_composition_share_selection_and_protect_passwords() -> Result<
 fn native_enter_submits_only_single_line_inputs() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = editor_app(dir.path())?;
-    let mut input = Input {
-        active: true,
-        ..Input::default()
-    };
+    let mut input = Input::headless();
     let enter = KeyEvent {
         physical_key: KeyCode(1),
         logical_key: Key::Named("Enter"),

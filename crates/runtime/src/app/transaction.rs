@@ -502,7 +502,7 @@ fn rejected_turns_leave_no_scene_work_or_profile_behind() -> Result<()> {
             app.effects.event(&mut app.vm, "open", "")?[0].text()?,
             "still live"
         );
-        assert!(app.pending.is_empty() && app.evaluated.is_empty());
+        app.assert_scratch_clear();
         let profile = app.painter.profile().take();
         assert_eq!(profile.us(Stage::Update), 0);
         assert_eq!(profile.rows_created, 0);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::NativeExt;
 use crate::app::{Effects, window::tests::editor_package};
 use glui_bytecode::{Content, Kind, Site};
 use std::{

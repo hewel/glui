@@ -12,9 +12,8 @@ mod app;
 mod dev;
 mod diagnostics;
 mod distribution;
-mod resources;
 mod staging;
-mod time;
+use glui_runtime_core::{resources, time};
 
 fn dump(package: &Package) {
     let Package {

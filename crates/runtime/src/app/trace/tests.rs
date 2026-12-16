@@ -1,3 +1,5 @@
+use crate::app::{NativeExt, Stage};
+use glui_vm::Value;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -54,10 +56,10 @@ fn stage(package: Package, model: Value, dir: &tempfile::TempDir) -> Result<App>
     Ok(app)
 }
 
-impl App {
-    pub(in crate::app) fn attach_trace(&mut self) -> Result<tempfile::NamedTempFile> {
+impl TraceTest for App {
+    fn attach_trace(&mut self) -> Result<tempfile::NamedTempFile> {
         let file = tempfile::NamedTempFile::new()?;
-        self.slot_trace = Some(SlotTrace::new(file.as_file().try_clone()?));
+        self.slot_trace = Some(Box::new(SlotTrace::new(file.as_file().try_clone()?)));
         Ok(file)
     }
 }

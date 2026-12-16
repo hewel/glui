@@ -1,0 +1,36 @@
+[package]
+name = "glui-runtime-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+system-fonts = ["parley/system", "resvg/system-fonts"]
+test-support = ["dep:anyrender_vello_cpu"]
+
+[dependencies]
+anyhow = "1"
+anyrender = "0.16"
+base64 = "0.22"
+bytemuck = "1"
+glui-bytecode = { path = "../bytecode" }
+glui-vm = { path = "../vm" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+kurbo = "0.13"
+parley = { version = "0.14", default-features = false, features = ["std", "bytemuck", "complex-scripts"] }
+peniko = "0.6"
+pulldown-cmark = { version = "0.13", default-features = false }
+resvg = { version = "0.49", default-features = false, features = ["text", "raster-images"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
+unicode-segmentation = "1"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+anyrender_vello_cpu = { version = "0.20", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+anyrender_vello_cpu = "0.20"
