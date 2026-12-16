@@ -1,0 +1,71 @@
+use crate::app::style::Resolved;
+use glui_bytecode::MotionProperty;
+use peniko::Color;
+
+#[derive(Default, PartialEq)]
+pub(crate) struct PresentationOverride {
+    pub opacity: Option<f32>,
+    pub translate: Option<(f32, f32)>,
+    pub rotate: Option<f32>,
+    pub scale: Option<f32>,
+    pub background: Option<Color>,
+    pub ink: Option<Color>,
+    pub border_colors: Option<[Option<Color>; 4]>,
+    pub inner_border_colors: Option<[Option<Color>; 4]>,
+}
+
+impl PresentationOverride {
+    pub(super) fn clear(&mut self, property: MotionProperty) {
+        use MotionProperty::*;
+        match property {
+            Opacity => self.opacity = None,
+            Translate => self.translate = None,
+            Rotate => self.rotate = None,
+            Scale => self.scale = None,
+            Background => self.background = None,
+            TextColor => self.ink = None,
+            BorderColor => self.border_colors = None,
+            InnerBorderColor => self.inner_border_colors = None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Presented<'a> {
+    pub style: &'a Resolved,
+    pub overrides: Option<&'a PresentationOverride>,
+}
+
+impl Presented<'_> {
+    pub fn opacity(self) -> Option<f32> {
+        self.overrides
+            .and_then(|p| p.opacity)
+            .or(self.style.opacity)
+    }
+    pub fn translate(self) -> (f32, f32) {
+        self.overrides
+            .and_then(|p| p.translate)
+            .unwrap_or(self.style.translate)
+    }
+    pub fn rotate(self) -> f32 {
+        self.overrides
+            .and_then(|p| p.rotate)
+            .unwrap_or(self.style.rotate)
+    }
+    pub fn scale(self) -> Option<f32> {
+        self.overrides.and_then(|p| p.scale).or(self.style.scale)
+    }
+    pub fn bg(self) -> Option<Color> {
+        self.overrides.and_then(|p| p.background).or(self.style.bg)
+    }
+    pub fn border_colors(self) -> [Option<Color>; 4] {
+        self.overrides
+            .and_then(|p| p.border_colors)
+            .unwrap_or(self.style.border_colors)
+    }
+    pub fn inner_border_colors(self) -> [Option<Color>; 4] {
+        self.overrides
+            .and_then(|p| p.inner_border_colors)
+            .unwrap_or_else(|| self.style.inner_border_colors())
+    }
+}

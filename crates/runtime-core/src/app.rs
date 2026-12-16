@@ -130,7 +130,7 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
 }
 
 pub use access::SystemPreferences;
-use animation::{AnimationClock, AnimationDriver, AnimationRuntime};
+use animation::AnimationClock;
 use effects::{Effects, WindowMessage, backend::EffectBackend};
 
 pub trait AppBackend: EffectBackend + Sized {
@@ -900,7 +900,6 @@ pub struct App<B> {
     pub windows: Rc<RefCell<SystemPreferences>>,
     pub preferences: SystemPreferences,
     pub(crate) clock: AnimationClock,
-    pub(crate) animations: AnimationRuntime,
     host_paused: bool,
     animation_wake_pending: bool,
     system_reduced_motion: bool,
@@ -1026,7 +1025,6 @@ impl<B: AppBackend> App<B> {
             plan,
             preferences: windows.borrow().clone(),
             clock: AnimationClock::new(Instant::now()),
-            animations: AnimationRuntime::default(),
             host_paused: false,
             animation_wake_pending: false,
             system_reduced_motion: windows.borrow().reduced_motion,
@@ -1767,6 +1765,10 @@ impl<B: AppBackend> App<B> {
 
     pub fn set_system_reduced_motion(&mut self, reduced: bool) {
         self.system_reduced_motion = reduced;
+        if reduced {
+            self.animation_wake_pending = false;
+        }
+        self.painter.set_reduced_motion(reduced);
     }
 
     pub fn system_reduced_motion(&self) -> bool {
@@ -1946,7 +1948,6 @@ impl<B: AppBackend> App<B> {
         next.clock = self.clock;
         next.host_paused = self.host_paused;
         next.sync_clock(Instant::now());
-        self.animations.clear();
         // Drop the outgoing jobs and leases before claiming replacement slots.
         *self = next;
         self.publish_resources(assets);

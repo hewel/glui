@@ -24,6 +24,15 @@ pub(in crate::app::paint) fn positive(rect: Rect) -> bool {
     rect.width() > 0.0 && rect.height() > 0.0
 }
 
+pub(in crate::app::paint) fn try_inverse(transform: Affine) -> Option<Affine> {
+    let det = transform.determinant();
+    if det == 0. || !det.is_finite() {
+        return None;
+    }
+    let inverse = transform.inverse();
+    inverse.is_finite().then_some(inverse)
+}
+
 pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: f64) -> bool {
     let local = item.inverse * point;
     if item.style.radius != [0.0; 4] {
@@ -34,6 +43,52 @@ pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: 
 }
 
 impl Painter {
+    pub(in crate::app::paint) fn apply_presentation(&mut self) {
+        if self.animations.dirty.is_empty() {
+            return;
+        }
+        let mut paints = 0;
+        let mut transforms = 0;
+        for (id, dirty) in self.animations.dirty.drain() {
+            let item = self.nodes.get_mut(&id).unwrap();
+            if dirty.paint {
+                *item.fragment.get_mut() = None;
+                paints += 1;
+            }
+            if dirty.geometry {
+                transforms += 1;
+                self.bounds_updates.push(item.index);
+                let mut parent = item.parent;
+                while let Some(id) = parent {
+                    let ancestor = &self.nodes[&id];
+                    if ancestor.clips {
+                        break;
+                    }
+                    self.bounds_updates.push(ancestor.index);
+                    parent = ancestor.parent;
+                }
+            }
+        }
+        self.profile().count(|c| {
+            c.presentation_paint_updates += paints;
+            c.presentation_geometry_updates += transforms;
+        });
+        if transforms == 0 {
+            return;
+        }
+        // Reverse preorder visits shared ancestors once, after all changed children.
+        self.bounds_updates.sort_unstable();
+        self.bounds_updates.dedup();
+        while let Some(index) = self.bounds_updates.pop() {
+            self.refresh_bounds(&self.nodes[self.order_slots[index]]);
+        }
+        // Project constrained overlays without scheduling a solver pass for a
+        // presentation-only change. Scroll-driven reflows remain independent.
+        let reflow = self.anchor_reflow;
+        self.update_visible(None);
+        self.anchor_reflow = reflow;
+    }
+
     pub(super) fn update_geometry(&mut self, scene: &Scene) {
         self.profile()
             .count(|c| c.geometry_visits += self.order.len() as u64);
@@ -66,7 +121,9 @@ impl Painter {
                 child = next.subtree_end;
             }
         }
-        let bounds = item.local_transform(scale).transform_rect_bbox(bounds);
+        let bounds = self
+            .local_transform(item, scale)
+            .transform_rect_bbox(bounds);
         item.paint_bounds.set(paint_bounds);
         if bounds == item.subtree_bounds.get() {
             return None;
@@ -81,7 +138,7 @@ impl Painter {
         if positive(item.clip) {
             return item.transform;
         }
-        let mut transform = item.local_transform(self.viewport.unwrap().1);
+        let mut transform = self.local_transform(item, self.viewport.unwrap().1);
         let mut parent = item.parent;
         while let Some(id) = parent {
             let ancestor = &self.nodes[&id];
@@ -89,7 +146,7 @@ impl Painter {
             if positive(ancestor.clip) {
                 return ancestor.transform * transform;
             }
-            transform = ancestor.local_transform(self.viewport.unwrap().1) * transform;
+            transform = self.local_transform(ancestor, self.viewport.unwrap().1) * transform;
             parent = ancestor.parent;
         }
         transform
@@ -174,8 +231,7 @@ impl Painter {
                 }
                 inherited
             };
-            if current.style.scale == Some(0.0)
-                || !positive(clip)
+            if !positive(clip)
                 || !positive(
                     base.transform_rect_bbox(current.subtree_bounds.get())
                         .intersect(clip),
@@ -184,15 +240,19 @@ impl Painter {
                 index = current.subtree_end;
                 continue;
             }
+            let transform = base * self.local_transform(current, scale);
+            let Some(inverse) = try_inverse(transform) else {
+                index = current.subtree_end;
+                continue;
+            };
             index += 1;
             if current.popup && current.anchor_attr.is_none() {
                 popups.push(self.visible.len());
             }
             self.visible.push(NodeRef { id, slot });
-            let transform = base * current.local_transform(scale);
             let item = self.nodes.get_slot_mut(slot, id);
             item.transform = transform;
-            item.inverse = transform.inverse();
+            item.inverse = inverse;
             item.visual_rect = transform.transform_rect_bbox(item.rect);
             item.clip = clip;
             if let Some(slot) = &item.asset {
@@ -211,7 +271,7 @@ impl Painter {
                 scope = &self.nodes[&parent];
                 if scope.anchor_attr.is_some()
                     || scope.clips
-                    || scope.style.opacity.is_some()
+                    || self.presented(scope).opacity().is_some()
                     || scope.stacking
                 {
                     break;
@@ -266,20 +326,22 @@ impl PaintedNode {
             label.restore_scroll(content);
         }
     }
+}
 
-    pub(in crate::app::paint) fn local_transform(&self, scale: f64) -> Affine {
-        let style = &self.style;
-        let translation = Vec2::new(
-            f64::from(style.translate.0) * scale,
-            f64::from(style.translate.1) * scale,
-        );
-        let mut transform = Affine::translate(self.location + translation);
-        if style.rotate != 0.0 || style.scale.is_some() {
-            let center = self.rect.center().to_vec2();
+impl Painter {
+    pub(in crate::app::paint) fn local_transform(&self, item: &PaintedNode, scale: f64) -> Affine {
+        let presented = self.presented(item);
+        let (x, y) = presented.translate();
+        let translation = Vec2::new(f64::from(x) * scale, f64::from(y) * scale);
+        let mut transform = Affine::translate(item.location + translation);
+        let rotate = presented.rotate();
+        let zoom = presented.scale().unwrap_or(1.);
+        if rotate != 0.0 || zoom != 1. {
+            let center = item.rect.center().to_vec2();
             transform = transform
                 * Affine::translate(center)
-                * Affine::rotate(f64::from(style.rotate).to_radians())
-                * Affine::scale(f64::from(style.scale.unwrap_or(1.0)))
+                * Affine::rotate(f64::from(rotate).to_radians())
+                * Affine::scale(f64::from(zoom))
                 * Affine::translate(-center);
         }
         transform

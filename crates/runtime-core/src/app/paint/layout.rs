@@ -22,7 +22,7 @@ mod solver;
 pub(super) use solver::SolverState;
 mod style;
 
-pub(super) use geometry::{content_rect, content_rect_parts, hit_shape, positive};
+pub(super) use geometry::{content_rect, content_rect_parts, hit_shape, positive, try_inverse};
 use style::{flex_like, flex_style, tune_style};
 
 pub(super) fn wraps(node: &Node, style: &Resolved) -> bool {
@@ -183,6 +183,7 @@ impl Painter {
         prepare_slots(&mut self.next_child_slots, scratch_len);
         if removed != 0 {
             let _teardown = self.profile().enter(Stage::TreeTeardown);
+            self.animations.retain_scene(scene, &self.shaper.profile);
             if bulk {
                 self.constrained.retain(|id| scene.index.contains_key(id));
                 self.responsive.clear();
@@ -668,6 +669,10 @@ impl Painter {
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
         let style_changed = is_new || (!Rc::ptr_eq(&item.style, style) && **style != *item.style);
+        if !is_new && style_changed {
+            self.animations
+                .reconcile(node.id, &item.style, style, &profile);
+        }
         if resolve {
             self.shaper.profile.count(|c| {
                 c.nodes_styled += 1;
@@ -707,7 +712,8 @@ impl Painter {
         let popup = !anchored
             && style.absolute
             && matches!(node.attrs.role.as_str(), "listbox" | "tooltip");
-        pass.geometry_changed |= item.popup != popup;
+        pass.geometry_changed |= item.popup != popup
+            || (!is_new && item.style.opacity.is_some() != style.opacity.is_some());
         item.popup = popup;
         let needs_flex = is_new
             || parent_changed

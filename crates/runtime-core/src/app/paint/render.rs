@@ -71,6 +71,45 @@ impl Painter {
         self.emit(scene, list, size, scale, hovered, focused, pressed);
     }
 
+    fn opacity_bounds(&self, item: &PaintedNode, scale: f64) -> Rect {
+        // subtree_bounds already includes this node's local transform. Portals
+        // have their own placement base rather than their parent's scroll base.
+        let base = if item.anchor_attr.is_some() {
+            let Some(inv) = super::layout::try_inverse(self.local_transform(item, scale)) else {
+                return Rect::ZERO;
+            };
+            item.transform * inv
+        } else if let Some(parent) = item.parent {
+            let parent = &self.nodes[&parent];
+            self.world_transform(parent) * Affine::translate(-parent.scroll)
+        } else {
+            Affine::IDENTITY
+        };
+        base.transform_rect_bbox(item.subtree_bounds.get())
+            .inflate(1., 1.)
+            .intersect(item.clip)
+            .intersect(self.bounds)
+    }
+
+    fn effective_ink(&self, item: &PaintedNode) -> Color {
+        if self.animations.has_presentation() {
+            let mut cursor = item;
+            loop {
+                if let Some(ink) = self.presented(cursor).overrides.and_then(|p| p.ink) {
+                    return ink;
+                }
+                if cursor.style.local_ink {
+                    break;
+                }
+                let Some(parent) = cursor.parent else { break };
+                cursor = &self.nodes[&parent];
+            }
+        }
+        item.style
+            .ink
+            .unwrap_or_else(|| contrast_ink(item.style.surface()))
+    }
+
     fn emit(
         &mut self,
         scene: &Scene,
@@ -113,8 +152,9 @@ impl Painter {
                 self.finish_node(layers.pop().unwrap().1, target, scale);
             }
             target.node(Some(node.id));
-            if let Some(opacity) = item.style.opacity {
-                target.opacity(opacity, item.clip);
+            let opacity = self.presented(item).opacity();
+            if let Some(opacity) = opacity {
+                target.opacity(opacity, self.opacity_bounds(item, scale));
             }
             let ink = if item.paint_bounds.get() == item.rect {
                 item.visual_rect
@@ -142,7 +182,7 @@ impl Painter {
             }
             if clip
                 || item.has_scrollbars()
-                || item.style.opacity.is_some()
+                || opacity.is_some()
                 || item.style.has_inner_border()
                 || item.style.ring.is_some()
                 || (self.interaction.focus_visible && self.interaction.focused == Some(entry.id))
@@ -188,7 +228,7 @@ impl Painter {
         let item = &self.nodes[&id];
         let node = &scene.nodes[item.index];
         target.node(Some(id));
-        if let Some(opacity) = item.style.opacity {
+        if let Some(opacity) = self.presented(item).opacity() {
             target.opacity(opacity, self.bounds);
         }
         self.paint_layer(node, item, target, scale, transform);
@@ -216,7 +256,7 @@ impl Painter {
                     child_id,
                     target,
                     scale,
-                    base * child.local_transform(scale),
+                    base * self.local_transform(child, scale),
                 );
             }
             index = next;
@@ -241,7 +281,10 @@ impl Painter {
                 || !item.style.shadows.is_empty()
                 || item.style.gradient.is_some()
                 || item.style.border != [0.0; 4]
-                || item.style.opacity.is_some());
+                || self.presented(item).opacity().is_some())
+            && !(item.asset.is_some()
+                && self.animations.has_presentation()
+                && !item.style.local_ink);
         if !cached {
             self.paint_node(node, item, target, scale, transform);
             return;
@@ -282,12 +325,19 @@ impl Painter {
     ) {
         let style = &item.style;
         let shape = style.box_shape(item.rect, scale);
-        let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
+        let ink = || self.effective_ink(item);
         let pressed = self.interaction.active == Some(node.id)
             && !item.blocked
             && !style.active_rule
             && node.press_overlay();
-        decorations::paint_box(target, shape, style, transform, scale, pressed);
+        decorations::paint_box(
+            target,
+            shape,
+            self.presented(item),
+            transform,
+            scale,
+            pressed,
+        );
         let content = content_rect(item, scale);
         if positive(content) {
             if let Some(descriptor) = node.attrs.surface()
@@ -310,7 +360,7 @@ impl Painter {
             if let Some(slot) = item.asset.as_ref() {
                 target.clip(transform, ClipShape::RoundedRect(shape));
                 if let Some(asset) = slot.ready() {
-                    target.asset(&asset, content, transform, ink, scale);
+                    target.asset(&asset, content, transform, ink(), scale);
                 } else if item.label.is_none() {
                     let icon = if slot.completed() { "warning" } else { "image" };
                     let size = (24.0 * scale).min(content.width()).min(content.height());
@@ -350,7 +400,7 @@ impl Painter {
                 let ink = if preedit.is_none() && label.placeholder {
                     placeholder_ink(style)
                 } else {
-                    ink
+                    ink()
                 };
                 if preedit.is_none() {
                     target.label(label, origin, ink);

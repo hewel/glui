@@ -1,4 +1,4 @@
-use super::BoxShape;
+use super::{BoxShape, Presented};
 use anyrender::{BoxShadowGeometry, BoxShadowKind, PaintScene};
 use kurbo::{Affine, BezPath, Join, Rect, RoundedRectRadii, Shape, Stroke, Vec2};
 use peniko::{Color, Fill, Gradient};
@@ -30,21 +30,12 @@ impl Border {
         }
     }
 
-    fn resolve(shape: BoxShape, style: &Resolved, scale: f64) -> Self {
+    fn resolve_inner(shape: BoxShape, presented: Presented<'_>, scale: f64) -> Self {
         Self::resolve_sides(
             shape,
-            style.border_px(scale as f32),
-            style.border_colors,
-            style,
-        )
-    }
-
-    fn resolve_inner(shape: BoxShape, style: &Resolved, scale: f64) -> Self {
-        Self::resolve_sides(
-            shape,
-            style.inner_border_px(scale as f32),
-            style.inner_border_colors(),
-            style,
+            presented.style.inner_border_px(scale as f32),
+            presented.inner_border_colors(),
+            presented.style,
         )
     }
 
@@ -74,15 +65,24 @@ impl Border {
 pub(super) fn paint_box(
     target: &mut impl Target,
     shape: BoxShape,
-    style: &Resolved,
+    presented: Presented<'_>,
     transform: Affine,
     scale: f64,
     pressed: bool,
 ) {
-    let border = (style.border != [0.; 4]).then(|| Border::resolve(shape, style, scale));
+    let style = presented.style;
+    let bg = presented.bg();
+    let border = (style.border != [0.; 4]).then(|| {
+        Border::resolve_sides(
+            shape,
+            style.border_px(scale as f32),
+            presented.border_colors(),
+            style,
+        )
+    });
     let inner_border = style
         .has_inner_border()
-        .then(|| Border::resolve_inner(shape, style, scale));
+        .then(|| Border::resolve_inner(shape, presented, scale));
     let fill = border
         .as_ref()
         .or(inner_border.as_ref())
@@ -94,7 +94,7 @@ pub(super) fn paint_box(
         let covered = layer.blur == 0.
             && fill == Some(shape)
             && style.gradient.map_or_else(
-                || style.bg.is_some_and(opaque),
+                || bg.is_some_and(opaque),
                 |(a, b, _)| opaque(a) && opaque(b),
             );
         let kind = if covered {
@@ -107,7 +107,7 @@ pub(super) fn paint_box(
     if let Some(fill) = fill {
         if let Some(gradient) = style.gradient {
             target.gradient(transform, fill, gradient);
-        } else if let Some(bg) = style.bg {
+        } else if let Some(bg) = bg {
             if fill.is_rect() {
                 target.rect(transform, fill.rect(), bg);
             } else {
@@ -515,7 +515,7 @@ impl Painter {
             target.pop_clip();
         }
         if style.has_inner_border() {
-            let inner = Border::resolve_inner(shape, style, scale);
+            let inner = Border::resolve_inner(shape, self.presented(item), scale);
             target.border(transform, shape, inner.widths, inner.colors);
         }
         if let Some(ring) = style.ring {
@@ -541,7 +541,7 @@ impl Painter {
             let width = if style.high_contrast { 3. } else { 2. };
             target.ring(transform, shape, width * scale, color, scale);
         }
-        if style.opacity.is_some() {
+        if self.presented(item).opacity().is_some() {
             target.pop_opacity();
         }
     }

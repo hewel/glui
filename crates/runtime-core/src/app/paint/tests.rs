@@ -6,6 +6,246 @@ use super::*;
 
 mod popper;
 
+mod transitions {
+    use super::*;
+    use crate::app::FrameProfile;
+    use glui_bytecode::{
+        EasingSpec, MotionProperty, MotionProperty::*, Style, StyleValue, TimingSpec,
+    };
+
+    const SIZE: (u32, u32) = (400, 180);
+
+    fn at(ms: u64) -> FrameTime {
+        FrameTime {
+            elapsed: crate::Duration::from_millis(ms),
+            frame_id: ms,
+        }
+    }
+
+    fn button(properties: &[(MotionProperty, &str, i64, i64)]) -> Scene {
+        let base = StyleRule::default();
+        let hover = base.and("hover", 0).unwrap();
+        let mut raw = Style::default();
+        raw.property(base, "width", [80, 0, 0, 0]).unwrap();
+        raw.property(base, "height", [40, 0, 0, 0]).unwrap();
+        for &(prop, name, from, to) in properties {
+            raw.property(base, name, [from, 0, 0, 0]).unwrap();
+            raw.property(hover, name, [to, 0, 0, 0]).unwrap();
+            raw.push(
+                base,
+                StyleValue::Transition(prop, TimingSpec::Tween(100, EasingSpec::Linear)),
+            );
+        }
+        let mut btn = node(2, Kind::Button, Some(0), &[]);
+        btn.style = raw.into();
+        let mut scene = Scene {
+            nodes: vec![node(1, Kind::Column, None, &[]), btn],
+            ..Default::default()
+        };
+        scene.reindex();
+        scene
+    }
+
+    #[test]
+    fn hover_samples_paint_and_hit_geometry_without_relayout_or_restarting() {
+        let scene = button(&[
+            (Background, "background", 0xff0000, 0x0000ff),
+            (Opacity, "opacity", 100, 0),
+            (Translate, "translate", 0, 200),
+            (Scale, "scale", 100, 50),
+        ]);
+        let mut painter = Painter::default();
+        let profile = FrameProfile::enabled();
+        painter.set_profile(profile.clone());
+        painter.prepare(&scene, SIZE, 1.);
+        assert!(!painter.animations.is_animating());
+        let origin = painter.rect(2).unwrap().center();
+        painter.set_hover(Some(2));
+        painter.prepare(&scene, SIZE, 1.);
+        let style = Rc::clone(&painter.nodes[&2].style);
+        assert_eq!(style.bg, Some(Color::from_rgb8(0, 0, 255)));
+        let start = painter.presented(&painter.nodes[&2]);
+        assert_eq!(start.bg(), Some(Color::from_rgb8(255, 0, 0)));
+        assert_eq!(start.opacity(), Some(1.));
+        assert_eq!(painter.rect(2).unwrap().center(), origin);
+        assert!(painter.animations.is_animating());
+        painter.prepare(&scene, SIZE, 1.);
+        assert_eq!(profile.take().animation_tracks_started, 4);
+        painter.advance(at(50));
+        let mut list = PaintList::default();
+        painter.paint_list(&scene, &mut list, SIZE, 1., Some(2), None, None);
+        let mid = painter.rect(2).unwrap();
+        assert_eq!(mid.width(), 60.);
+        assert_eq!(mid.center().x, origin.x + 100.);
+        assert_eq!(painter.hit(origin.x, origin.y), None);
+        assert_eq!(painter.hit(mid.center().x, origin.y), Some(2));
+        assert_eq!(
+            painter.local_position(2, mid.center().x, origin.y),
+            Some((40., 20.))
+        );
+        assert!(
+            list.items
+                .iter()
+                .any(|i| matches!(i, PaintItem::Rect(_, c) if c.components == [0.5,0.,0.5,1.]))
+        );
+        assert!(list.items.iter().any(|i| matches!(i, PaintItem::PushOpacity { alpha: 0.5, bounds } if *bounds == mid.inflate(1.,1.))));
+        assert!(Rc::ptr_eq(&style, &painter.nodes[&2].style));
+        let c = profile.take();
+        assert_eq!(
+            (
+                c.animation_tracks_sampled,
+                c.presentation_geometry_updates,
+                c.presentation_paint_updates
+            ),
+            (4, 1, 1)
+        );
+        assert_eq!(
+            (
+                c.taffy_solves,
+                c.styles_written,
+                c.explicit_dirty_marks,
+                c.text_measured,
+                c.text_shaped,
+                c.nodes_styled,
+                c.styles_decoded
+            ),
+            (0, 0, 0, 0, 0, 0, 0)
+        );
+        painter.advance(at(100));
+        painter.prepare(&scene, SIZE, 1.);
+        let end = painter.presented(&painter.nodes[&2]);
+        assert_eq!(end.opacity(), Some(0.));
+        assert_eq!(end.bg(), style.bg);
+        assert_eq!(painter.rect(2).unwrap().center().x, origin.x + 200.);
+        assert_eq!(painter.rect(2).unwrap().width(), 40.);
+        assert!(!painter.animations.is_animating());
+        assert_eq!(profile.take().animation_completed, 4);
+    }
+
+    #[test]
+    fn zero_scale_culls_hits_and_restores_on_reverse() {
+        let scene = button(&[(Scale, "scale", 100, 0), (Rotate, "rotate", 0, 180)]);
+        let mut painter = Painter::default();
+        painter.prepare(&scene, SIZE, 1.);
+        let (x, y) = painter.center(2);
+        painter.set_hover(Some(2));
+        painter.prepare(&scene, SIZE, 1.);
+        painter.advance(at(50));
+        painter.prepare(&scene, SIZE, 1.);
+        assert!((painter.rect(2).unwrap().width() - 20.).abs() < 0.001);
+        assert_eq!(painter.hit(x, y), Some(2));
+        painter.advance(at(100));
+        painter.prepare(&scene, SIZE, 1.);
+        assert_eq!(painter.hit(x, y), None);
+        assert_eq!(painter.local_position(2, x, y), None);
+        painter.set_hover(None);
+        painter.prepare(&scene, SIZE, 1.);
+        assert_eq!(painter.local_position(2, x, y), None);
+        painter.advance(at(150));
+        painter.prepare(&scene, SIZE, 1.);
+        assert_eq!(painter.hit(x, y), Some(2));
+    }
+
+    #[test]
+    fn animated_ink_inherits_but_stops_at_explicit_text_and_span_colors() {
+        let mut scene = button(&[(TextColor, "text_color", 0xff0000, 0x0000ff)]);
+        let mut rich = node(3, Kind::Text, Some(1), &[]);
+        rich.text = "AB".into();
+        rich.attrs.extra_mut().spans = "v1;1;1,#16711935".into();
+        let mut explicit = node(4, Kind::Text, Some(1), &[("text_color", 0x0000ff)]);
+        explicit.text = "C".into();
+        scene.nodes.extend([rich, explicit]);
+        scene.reindex();
+        let mut painter = Painter::default();
+        let profile = FrameProfile::enabled();
+        painter.set_profile(profile.clone());
+        painter.prepare(&scene, SIZE, 1.);
+        painter.set_hover(Some(2));
+        painter.prepare(&scene, SIZE, 1.);
+        profile.take();
+        painter.advance(at(50));
+        let mut list = PaintList::default();
+        painter.paint_list(&scene, &mut list, SIZE, 1., Some(2), None, None);
+        for color in [
+            Color::new([0.5, 0., 0.5, 1.]),
+            Color::from_rgb8(0, 255, 0),
+            Color::from_rgb8(0, 0, 255),
+        ] {
+            assert!(
+                list.runs.iter().any(|run| run.color == color),
+                "missing {color:?}"
+            );
+        }
+        let c = profile.take();
+        assert_eq!(
+            (
+                c.text_measured,
+                c.text_shaped,
+                c.taffy_solves,
+                c.presentation_paint_updates
+            ),
+            (0, 0, 0, 1)
+        );
+    }
+
+    #[test]
+    fn tight_opacity_includes_overflow_and_shadow_under_transformed_parent() {
+        let mut scene = button(&[(Opacity, "opacity", 100, 50)]);
+        scene.nodes[0] = node(1, Kind::Column, None, &[("translate", 100)]);
+        let mut raw = Style::default();
+        for (name, args) in [
+            ("width", [20, 0, 0, 0]),
+            ("height", [20, 0, 0, 0]),
+            ("translate", [70, 10, 0, 0]),
+            ("shadow", [4, 4, 5, 0]),
+        ] {
+            raw.property(StyleRule::default(), name, args).unwrap();
+        }
+        let mut child = node(3, Kind::Column, Some(1), &[]);
+        child.style = raw.into();
+        scene.nodes.push(child);
+        scene.reindex();
+        let mut painter = Painter::default();
+        let size = (1920, 1080);
+        painter.prepare(&scene, size, 1.);
+        painter.set_hover(Some(2));
+        painter.prepare(&scene, size, 1.);
+        painter.advance(at(50));
+        let mut list = PaintList::default();
+        painter.paint_list(&scene, &mut list, size, 1., Some(2), None, None);
+        let card = painter.rect(2).unwrap();
+        assert_eq!(card.size(), kurbo::Size::new(80., 40.));
+        let shadow = painter.rect(3).unwrap().inflate(10., 10.) + Vec2::new(4., 4.);
+        let expected = card.union(shadow).inflate(1., 1.).intersect(painter.bounds);
+        assert!(list.items.iter().any(
+            |i| matches!(i, PaintItem::PushOpacity { alpha: 0.75, bounds } if *bounds == expected)
+        ));
+    }
+
+    #[test]
+    fn unmount_removes_tracks_and_does_not_animate_reused_slots() {
+        let mut scene = button(&[
+            (Background, "background", 0, 0xffffff),
+            (Scale, "scale", 100, 50),
+        ]);
+        let mut painter = Painter::default();
+        let profile = FrameProfile::enabled();
+        painter.set_profile(profile.clone());
+        painter.prepare(&scene, SIZE, 1.);
+        painter.set_hover(Some(2));
+        painter.prepare(&scene, SIZE, 1.);
+        painter.advance(at(50));
+        scene.nodes[1].id = 3;
+        scene.reindex();
+        painter.structure_changed(&scene);
+        painter.prepare(&scene, SIZE, 1.);
+        assert!(!painter.animations.is_animating());
+        assert!(!painter.animations.has_presentation());
+        assert_eq!(painter.rect(3).unwrap().width(), 80.);
+        assert_eq!(profile.take().animation_tracks_cancelled, 2);
+    }
+}
+
 use super::list::{ClipShape, PaintItem, PaintList, VectorSource};
 
 use super::fixtures::{node, parity};
@@ -20,7 +260,19 @@ fn opaque_border_balances_outer_coverage_and_inner_seams() {
         let mut pixels = Vec::new();
         renderer.reset();
         renderer.render_to_vec(
-            |target| decorations::paint_box(target, shape, style, Affine::IDENTITY, scale, false),
+            |target| {
+                decorations::paint_box(
+                    target,
+                    shape,
+                    Presented {
+                        style,
+                        overrides: None,
+                    },
+                    Affine::IDENTITY,
+                    scale,
+                    false,
+                )
+            },
             &mut pixels,
         );
         pixels
@@ -68,7 +320,17 @@ fn partial_borders_preserve_translucent_corners_and_unbordered_shoulders() {
     style.bg = Some(Color::BLACK);
     let paint = |shape, style: &Resolved| {
         let mut list = PaintList::default();
-        decorations::paint_box(&mut list, shape, style, Affine::IDENTITY, 1., true);
+        decorations::paint_box(
+            &mut list,
+            shape,
+            Presented {
+                style,
+                overrides: None,
+            },
+            Affine::IDENTITY,
+            1.,
+            true,
+        );
         list
     };
     for corners in [CornerShape::Round, CornerShape::Continuous] {
@@ -127,7 +389,17 @@ fn inset_shadows_and_press_follow_the_fill_but_outsets_keep_the_receiver() {
         })
         .into();
     let mut list = PaintList::default();
-    decorations::paint_box(&mut list, shape, &style, Affine::IDENTITY, 1., true);
+    decorations::paint_box(
+        &mut list,
+        shape,
+        Presented {
+            style: &style,
+            overrides: None,
+        },
+        Affine::IDENTITY,
+        1.,
+        true,
+    );
     let fill = list.gradients[0].0;
     assert_eq!(fill.rect(), Rect::new(1., 1., 59., 39.));
     assert_eq!(list.shadows[0].shape, shape);

@@ -84,6 +84,7 @@ pub(super) fn tune_style(
         let ink = style.ink.unwrap_or_else(|| contrast_ink(surface));
         if contrast(ink, surface) < 7.0 {
             style.ink = Some(contrast_ink(surface));
+            style.local_ink = true;
         }
         // Preserve the surface hue, but use a solid backing for readable
         // text when the gradient would move through a range of contrasts.

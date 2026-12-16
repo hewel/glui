@@ -545,6 +545,7 @@ pub struct Resolved {
     pub high_contrast: bool,
     pub bg: Option<Color>,
     pub ink: Option<Color>,
+    pub local_ink: bool,
     pub text: TextStyle,
     pub width: Dimension,
     pub height: Dimension,
@@ -1005,7 +1006,10 @@ impl Style {
                     }
                     match field {
                         Background => result.bg = Some(color),
-                        TextColor => result.ink = Some(color),
+                        TextColor => {
+                            result.local_ink = true;
+                            result.ink = Some(color);
+                        }
                         TopColor | RightColor | BottomColor | LeftColor => {
                             result.border_colors[*field as usize - TopColor as usize] = Some(color);
                         }
@@ -1051,6 +1055,7 @@ impl Style {
                     if field == Background {
                         result.bg = Some(color);
                     } else {
+                        result.local_ink = true;
                         result.ink = Some(color);
                     }
                 }

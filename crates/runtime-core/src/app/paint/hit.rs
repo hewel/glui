@@ -3,6 +3,8 @@ use kurbo::{Point, Rect, Vec2};
 use super::layout::hit_shape;
 use super::{Kind, NodeId, PaintedNode, Painter, Scene, content_rect, positive};
 
+use super::layout::try_inverse;
+
 #[derive(Clone, Copy)]
 pub struct ScrollbarHit {
     pub node: NodeId,
@@ -120,12 +122,10 @@ impl Painter {
                 continue;
             }
             let target = &self.nodes[&id];
-            let transform = self.world_transform(item);
-            if transform.determinant() == 0.0 {
+            let Some(inverse) = try_inverse(self.world_transform(item)) else {
                 continue;
-            }
-            let rect = (transform.inverse() * self.world_transform(target))
-                .transform_rect_bbox(target.rect);
+            };
+            let rect = (inverse * self.world_transform(target)).transform_rect_bbox(target.rect);
             let reveal = |lo: f64, hi: f64, span: f64| {
                 if lo < 0.0 || hi - lo > span {
                     lo
@@ -198,7 +198,10 @@ impl Painter {
             if !g.visible || !g.visible_clip.contains(point) {
                 return false;
             }
-            let local = g.local_to_window.inverse() * point;
+            let Some(inverse) = try_inverse(g.local_to_window) else {
+                return false;
+            };
+            let local = inverse * point;
             let (w, h) = g.content_size_px;
             Rect::new(0., 0., w.into(), h.into()).contains(local)
         })
@@ -206,11 +209,8 @@ impl Painter {
 
     pub fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
         let item = self.nodes.get(&id)?;
-        let transform = self.world_transform(item);
-        if transform.determinant() == 0.0 {
-            return None;
-        }
-        let point = transform.inverse() * Point::new(x, y);
+        let inverse = try_inverse(self.world_transform(item))?;
+        let point = inverse * Point::new(x, y);
         let scale = self.viewport?.1;
         Some((point.x / scale, point.y / scale))
     }
@@ -220,15 +220,8 @@ impl Painter {
             .nodes
             .get(&id)
             .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
-        let transform = self.world_transform(item);
-        if transform.determinant() == 0.0 {
-            return None;
-        }
-        Some(
-            item.label
-                .realized()?
-                .at_point(transform.inverse() * Point::new(x, y)),
-        )
+        let inverse = try_inverse(self.world_transform(item))?;
+        Some(item.label.realized()?.at_point(inverse * Point::new(x, y)))
     }
 
     pub(crate) fn layer_scope(&self, scene: &Scene, mut id: NodeId) -> Option<NodeId> {
@@ -459,7 +452,10 @@ impl Painter {
         let Some(bar) = item.scrollbar(hit.vertical, scale, false) else {
             return;
         };
-        let local = item.inverse * Point::new(x, y);
+        let Some(inverse) = try_inverse(self.world_transform(item)) else {
+            return;
+        };
+        let local = inverse * Point::new(x, y);
         let axis = if hit.vertical { local.y } else { local.x };
         let start = (axis - hit.grab_offset - bar.track_start).clamp(0., bar.track_travel);
         let target = bar.scroll_min + start / bar.track_travel * (bar.scroll_max - bar.scroll_min);

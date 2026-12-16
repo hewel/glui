@@ -12,6 +12,7 @@ use parley::Layout;
 use peniko::Color;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::animation::{AnimationRuntime, FrameTime, Presented};
 use super::style::{InheritedKey, Resolved};
 use super::{FastMap, Kind, Node, NodeId, Scene};
 
@@ -252,6 +253,8 @@ struct NodeRef {
 }
 
 pub struct Painter {
+    pub(crate) animations: AnimationRuntime,
+    bounds_updates: Vec<usize>,
     shaper: Shaper,
     child_slots: Vec<Slot>,
     next_child_slots: Vec<Slot>,
@@ -308,6 +311,8 @@ impl Default for Painter {
 impl Painter {
     pub fn new(resources: Arc<ProjectResources>) -> Self {
         Self {
+            animations: AnimationRuntime::default(),
+            bounds_updates: Vec::new(),
             shaper: Shaper::new(Arc::clone(&resources)),
             child_slots: Vec::new(),
             next_child_slots: Vec::new(),
@@ -625,6 +630,22 @@ impl Painter {
         }
     }
 
+    pub(super) fn advance(&mut self, time: FrameTime) {
+        self.animations.advance(time, &self.shaper.profile);
+    }
+
+    pub(super) fn set_reduced_motion(&mut self, reduced: bool) {
+        self.animations.set_reduced(reduced, &self.shaper.profile);
+        if reduced {
+            self.apply_presentation();
+        }
+    }
+
+    fn presented<'a>(&'a self, item: &'a PaintedNode) -> Presented<'a> {
+        self.animations
+            .presented(self.order[item.index], &item.style)
+    }
+
     pub fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
         let _prep = self.profile().enter(super::Stage::PaintPrep);
         let generation = self.resources.generation();
@@ -645,6 +666,7 @@ impl Painter {
         if self.anchor_reflow {
             self.update_visible(Some(scene));
         }
+        self.apply_presentation();
         if std::mem::take(&mut self.editor_dirty) {
             self.prepare_editor(scene, scale);
         }

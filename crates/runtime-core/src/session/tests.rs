@@ -19,30 +19,20 @@ fn runtime_motion_and_delayed_wakes_do_not_subscribe_gleam() -> Result<()> {
     session.app.rebase_clock(start);
     session.prepare_frame()?;
     assert_eq!(session.wake_plan(start), WakePlan::default());
-    session.app.animations.active = true;
-    assert_eq!(
-        session.wake_plan(start),
-        WakePlan {
-            is_animating: true,
-            ..Default::default()
-        }
-    );
-    assert!(session.frame(start)?);
-    let frozen = session.app.clock.resolve_at_frame_time();
-    session.prepare_frame()?;
-    session.prepare_frame()?;
-    assert_eq!(session.app.clock.resolve_at_frame_time(), frozen);
-    session.app.animations.active = false;
-    let delay = Duration::from_millis(50);
-    session.app.animations.pending = Some(delay);
-    let due = start + delay;
-    assert_eq!(
-        session.pump(start + delay / 2)?,
-        WakePlan {
-            deadline: Some(due),
-            ..Default::default()
-        }
-    );
+    let revision = session.app.scene_revision;
+    set_opacity_target(&mut session, 50, 500)?;
+    let due = start + Duration::from_millis(500);
+    for ms in [0, 250, 499] {
+        let now = start + Duration::from_millis(ms);
+        assert_eq!(
+            session.pump(now)?,
+            WakePlan {
+                deadline: Some(due),
+                ..Default::default()
+            }
+        );
+        assert!(!session.frame(now)?);
+    }
     let profile = crate::app::FrameProfile::enabled();
     session.app.painter.set_profile(profile.clone());
     for _ in 0..2 {
@@ -56,8 +46,87 @@ fn runtime_motion_and_delayed_wakes_do_not_subscribe_gleam() -> Result<()> {
     }
     assert_eq!(profile.take().animation_deadline_wakes, 1);
     session.advance_frame(due)?;
-    assert_eq!(session.wake_plan(due), WakePlan::default());
+    assert_eq!(
+        session.wake_plan(due),
+        WakePlan {
+            is_animating: true,
+            ..Default::default()
+        }
+    );
+    let frozen = session.app.clock.resolve_at_frame_time();
+    session.prepare_frame()?;
+    session.prepare_frame()?;
+    assert_eq!(session.app.clock.resolve_at_frame_time(), frozen);
+    profile.take();
+    session.advance_frame(due + Duration::from_millis(75))?;
+    let c = profile.take();
+    assert_eq!(c.animation_tracks_sampled, 1);
+    assert_eq!(c.presentation_paint_updates, 1);
+    assert_eq!(
+        (
+            c.taffy_solves,
+            c.styles_written,
+            c.explicit_dirty_marks,
+            c.styles_decoded,
+            c.nodes_styled,
+            c.text_measured,
+            c.text_shaped
+        ),
+        (0, 0, 0, 0, 0, 0, 0)
+    );
+    assert_eq!(c.us(crate::app::Stage::Update), 0);
+    let end = due + Duration::from_millis(150);
+    session.advance_frame(end)?;
+    assert_eq!(session.wake_plan(end), WakePlan::default());
+    assert_eq!(profile.take().animation_completed, 1);
+    assert_eq!(session.app.scene_revision, revision);
     assert_eq!(session.app.model.text()?, "unsaved");
+    Ok(())
+}
+
+fn set_opacity_target(session: &mut Session, opacity: i64, delay: u32) -> Result<()> {
+    use glui_bytecode::{
+        EasingSpec, MotionProperty::Opacity, Style, StyleRule, StyleValue, TimingSpec,
+    };
+    let mut style = Style::default();
+    let rule = StyleRule::default();
+    style.property(rule, "opacity", [opacity, 0, 0, 0]).unwrap();
+    style.push(
+        rule,
+        StyleValue::Transition(Opacity, TimingSpec::Tween(150, EasingSpec::Linear)),
+    );
+    style.push(rule, StyleValue::TransitionDelay(Opacity, delay));
+    let root = &mut session.app.scene.nodes[0];
+    root.style = style.into();
+    session.app.painter.mark_changed(root.id, false);
+    session.prepare_frame()?;
+    Ok(())
+}
+
+#[test]
+fn reduced_motion_cancels_running_and_delayed_transitions() -> Result<()> {
+    let mut session = Session::new(editor_package(), VIEW)?;
+    session.prepare_frame()?;
+    let profile = crate::app::FrameProfile::enabled();
+    session.app.painter.set_profile(profile.clone());
+    set_opacity_target(&mut session, 20, 0)?;
+    session.tick_clock(Duration::from_millis(75))?;
+    assert!(session.app.is_animating());
+    session.app.set_system_reduced_motion(true);
+    assert!(!session.app.is_animating());
+    let mut list = PaintList::default();
+    session.prepare_frame()?.record_into(&mut list);
+    assert!(list.items.iter().any(|item| matches!(
+        item,
+        crate::app::paint::list::PaintItem::PushOpacity { alpha: 0.2, .. }
+    )));
+    session.app.set_system_reduced_motion(false);
+    set_opacity_target(&mut session, 80, 500)?;
+    assert!(session.app.has_pending_animation());
+    session.app.set_system_reduced_motion(true);
+    assert_eq!(session.app.animation_deadline(Instant::now()), None);
+    assert!(!session.app.has_pending_animation());
+    assert_eq!(profile.take().animation_tracks_cancelled, 2);
     Ok(())
 }
 

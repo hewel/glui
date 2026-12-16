@@ -349,7 +349,9 @@ impl Painter {
             let item = &self.nodes[&id];
             let rtl = item.style.rtl || anchor.style.rtl;
             let trigger = anchor.visual_rect;
-            let mut bounds = item.local_transform(scale).transform_rect_bbox(item.rect);
+            let mut bounds = self
+                .local_transform(item, scale)
+                .transform_rect_bbox(item.rect);
             let origin = if backdrop {
                 Vec2::ZERO
             } else if item.anchor_attr.as_ref().unwrap().max_available_height {
@@ -365,7 +367,7 @@ impl Painter {
                     y1: natural,
                     ..item.rect
                 };
-                let popup = item.local_transform(scale).transform_rect_bbox(full);
+                let popup = self.local_transform(item, scale).transform_rect_bbox(full);
                 let (side, pos) = placement.solve(trigger, popup, self.bounds, scale, rtl);
                 let view = placement.viewport(self.bounds, scale);
                 let gap = f64::from(placement.gap) * scale;
@@ -379,7 +381,9 @@ impl Painter {
                 let height = natural.min(available);
                 self.apply_overlay_height(scene, id, height as f32, scale);
                 let item = &self.nodes[&id];
-                bounds = item.local_transform(scale).transform_rect_bbox(item.rect);
+                bounds = self
+                    .local_transform(item, scale)
+                    .transform_rect_bbox(item.rect);
                 if bounds.size() == popup.size() {
                     pos
                 } else {

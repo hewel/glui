@@ -1,88 +1,194 @@
 mod clock;
+mod presentation;
+mod sampling;
+mod tracks;
+
+use super::{FastMap, FrameProfile, NodeId, Scene, style::Resolved};
+use presentation::PresentationOverride;
+pub(crate) use presentation::Presented;
+use tracks::{ActiveTrack, InvalidationKind, PROPERTIES, TrackKey};
 
 use super::{App, AppBackend};
 use crate::{Duration, Instant};
 use anyhow::Result;
 pub(crate) use clock::AnimationClock;
-use clock::FrameTime;
+pub(crate) use clock::FrameTime;
 
 pub const MAX_SETTLE_PASSES: usize = 3;
 
-pub(crate) trait AnimationDriver {
-    fn advance(&mut self, time: FrameTime);
-    fn finish(&mut self, time: FrameTime) -> bool;
-    fn is_animating(&self) -> bool;
-    fn next_deadline(&self) -> Option<Duration>;
-    fn clear(&mut self);
+#[derive(Default)]
+pub(crate) struct Dirty {
+    pub paint: bool,
+    pub geometry: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct AnimationRuntime {
-    #[cfg(test)]
-    pub active: bool,
-    #[cfg(test)]
-    pub pending: Option<Duration>,
+    now: Duration,
+    reduced: bool,
+    tracks: FastMap<TrackKey, ActiveTrack>,
+    presentation: FastMap<NodeId, PresentationOverride>,
+    pub dirty: FastMap<NodeId, Dirty>,
     #[cfg(test)]
     pub completions: usize,
-    #[cfg(test)]
-    sample: Option<FrameTime>,
 }
 
-impl AnimationDriver for AnimationRuntime {
-    fn advance(&mut self, _time: FrameTime) {
-        #[cfg(test)]
-        {
-            self.sample = Some(_time);
-            self.pending.take_if(|at| *at <= _time.elapsed);
+fn mark(dirty: &mut FastMap<NodeId, Dirty>, key: TrackKey) {
+    let entry = dirty.entry(key.node).or_default();
+    match key.invalidation() {
+        InvalidationKind::Paint => entry.paint = true,
+        InvalidationKind::Geometry => entry.geometry = true,
+        InvalidationKind::Layout => unreachable!(),
+    }
+}
+
+fn remove_override(map: &mut FastMap<NodeId, PresentationOverride>, key: TrackKey) {
+    let entry = map.get_mut(&key.node).unwrap();
+    entry.clear(key.property);
+    if *entry == PresentationOverride::default() {
+        map.remove(&key.node);
+    }
+}
+
+impl AnimationRuntime {
+    pub fn presented<'a>(&'a self, node: NodeId, style: &'a Resolved) -> Presented<'a> {
+        Presented {
+            style,
+            overrides: self.presentation.get(&node),
         }
     }
 
-    fn finish(&mut self, _time: FrameTime) -> bool {
-        #[cfg(test)]
-        {
-            assert_eq!(self.sample.take(), Some(_time));
-            if self.completions > 0 {
-                self.completions -= 1;
+    pub fn has_presentation(&self) -> bool {
+        !self.presentation.is_empty()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.tracks.values().any(|track| self.now >= track.start_at)
+    }
+
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.tracks
+            .values()
+            .map(|t| t.start_at)
+            .filter(|at| *at > self.now)
+            .min()
+    }
+
+    pub fn set_reduced(&mut self, reduced: bool, profile: &FrameProfile) {
+        self.reduced = reduced;
+        if reduced {
+            profile.count(|c| c.animation_tracks_cancelled += self.tracks.len() as u64);
+            for key in self.tracks.keys() {
+                mark(&mut self.dirty, *key);
+            }
+            self.tracks.clear();
+            self.presentation.clear();
+        }
+    }
+
+    pub fn retain_scene(&mut self, scene: &Scene, profile: &FrameProfile) {
+        self.tracks.retain(|key, _| {
+            let live = scene.index.contains_key(&key.node);
+            if !live {
+                profile.count(|c| c.animation_tracks_cancelled += 1);
+                self.presentation.remove(&key.node);
+            }
+            live
+        });
+        self.dirty.retain(|node, _| scene.index.contains_key(node));
+    }
+
+    pub fn reconcile(
+        &mut self,
+        node: NodeId,
+        old: &Resolved,
+        new: &Resolved,
+        profile: &FrameProfile,
+    ) {
+        if self.reduced || (old.motion.is_none() && new.motion.is_none()) {
+            return;
+        }
+        for property in PROPERTIES {
+            let key = TrackKey { node, property };
+            let timing = new
+                .timing(property)
+                .filter(|&t| sampling::duration_ms(t) != 0 || new.delay_ms(property) != 0);
+            if timing.is_some() && !key.changed(old, new) {
+                continue;
+            }
+            let previous = self.tracks.remove(&key);
+            if previous.is_some() {
+                profile.count(|c| c.animation_tracks_cancelled += 1);
+            }
+            let Some(timing) = timing else {
+                if previous.is_some() {
+                    remove_override(&mut self.presentation, key);
+                    mark(&mut self.dirty, key);
+                }
+                continue;
+            };
+            let track = ActiveTrack::new(property, old, new, timing, self.now, previous);
+            track.present(
+                self.now,
+                property,
+                self.presentation.entry(node).or_default(),
+            );
+            profile.count(|c| {
+                c.animation_tracks_started += 1;
+                if track.start_at > self.now {
+                    c.animation_pending += 1;
+                } else {
+                    c.animation_tracks_sampled += 1;
+                }
+            });
+            self.tracks.insert(key, track);
+        }
+    }
+
+    pub fn advance(&mut self, time: FrameTime, profile: &FrameProfile) {
+        if self.now == time.elapsed {
+            return;
+        }
+        self.now = time.elapsed;
+        self.tracks.retain(|&key, track| {
+            if self.now < track.start_at {
+                profile.count(|c| c.animation_pending += 1);
                 return true;
             }
+            mark(&mut self.dirty, key);
+            profile.count(|c| c.animation_tracks_sampled += 1);
+            if self.now >= track.end_at {
+                // Removing the sample exposes the exact target, including None.
+                remove_override(&mut self.presentation, key);
+                profile.count(|c| c.animation_completed += 1);
+                return false;
+            }
+            track.present(
+                self.now,
+                key.property,
+                self.presentation.get_mut(&key.node).unwrap(),
+            );
+            true
+        });
+    }
+
+    fn finish(&mut self) -> bool {
+        #[cfg(test)]
+        if self.completions > 0 {
+            self.completions -= 1;
+            return true;
         }
         false
-    }
-
-    fn is_animating(&self) -> bool {
-        #[cfg(test)]
-        {
-            self.active
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
-    }
-
-    fn next_deadline(&self) -> Option<Duration> {
-        #[cfg(test)]
-        {
-            self.pending
-        }
-        #[cfg(not(test))]
-        {
-            None
-        }
-    }
-
-    fn clear(&mut self) {
-        *self = Self::default();
     }
 }
 
 impl<B: AppBackend> App<B> {
     pub fn is_animating(&self) -> bool {
-        !self.tools.paused() && self.animations.is_animating()
+        !self.tools.paused() && self.painter.animations.is_animating()
     }
 
     pub fn has_pending_animation(&self) -> bool {
-        !self.clock.paused() && self.animations.next_deadline().is_some()
+        !self.clock.paused() && self.painter.animations.next_deadline().is_some()
     }
 
     pub fn clock_paused(&self) -> bool {
@@ -93,7 +199,8 @@ impl<B: AppBackend> App<B> {
         if self.clock.paused() || self.animation_wake_pending {
             return None;
         }
-        self.animations
+        self.painter
+            .animations
             .next_deadline()
             .map(|at| self.clock.deadline(at, now))
     }
@@ -157,9 +264,9 @@ impl<B: AppBackend> App<B> {
         self.animation_wake_pending = false;
         let time = self.clock.resolve_at_frame_time();
         for _ in 0..MAX_SETTLE_PASSES {
-            self.animations.advance(time);
+            self.painter.advance(time);
             let result = resolve(self);
-            let completed = self.animations.finish(time);
+            let completed = self.painter.animations.finish();
             if completed || self.is_animating() {
                 self.painter
                     .profile()
@@ -171,6 +278,151 @@ impl<B: AppBackend> App<B> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glui_bytecode::{EasingSpec::*, MotionProperty::*, StyleRule, StyleValue, TimingSpec::*};
+    use peniko::Color;
+
+    #[test]
+    fn easing_spring_and_exact_deadlines() {
+        use sampling::Sample;
+        for (ease, expected) in [
+            (Linear, 0.25),
+            (EaseIn, 0.015625),
+            (EaseOut, 0.578125),
+            (EaseInOut, 0.15625),
+            (
+                CubicBezier(glui_bytecode::BezierSpec::new(0., 0., 1., 1.).unwrap()),
+                0.25,
+            ),
+        ] {
+            assert_eq!(
+                Sample::at(Tween(100, ease), 25.).channel(0., 1., 0.).0,
+                expected
+            );
+        }
+        for ms in [0, 150] {
+            assert_eq!(
+                Sample::at(Spring(ms), ms.into()).channel(14., 3., 7.),
+                (3., 0.)
+            );
+        }
+    }
+
+    fn translated(x: i64, timing: glui_bytecode::TimingSpec) -> Resolved {
+        let mut style = glui_bytecode::Style::default();
+        let rule = StyleRule::default();
+        style.property(rule, "translate", [x, 0, 0, 0]).unwrap();
+        style.push(rule, StyleValue::Transition(Translate, timing));
+        crate::app::Style::from(style).resolve(None, 0, 320., false)
+    }
+
+    #[test]
+    fn retarget_preserves_displayed_position_and_only_spring_velocity() {
+        for timing in [Tween(200, Linear), Spring(200)] {
+            let a = translated(0, timing);
+            let b = translated(100, timing);
+            let mut runtime = AnimationRuntime::default();
+            let profile = FrameProfile::enabled();
+            runtime.reconcile(1, &a, &b, &profile);
+            let at = |us| FrameTime {
+                elapsed: Duration::from_micros(us),
+                frame_id: us,
+            };
+            let x = |r: &AnimationRuntime| r.presented(1, &a).translate().0;
+            runtime.advance(at(99_990), &profile);
+            let before = x(&runtime);
+            runtime.advance(at(100_000), &profile);
+            let mid = x(&runtime);
+            runtime.reconcile(1, &b, &a, &profile);
+            assert_eq!(x(&runtime), mid);
+            runtime.advance(at(100_010), &profile);
+            if matches!(timing, Spring(_)) {
+                let incoming = (mid - before) / 0.01;
+                let outgoing = (x(&runtime) - mid) / 0.01;
+                assert!(incoming > 0.2 && (incoming - outgoing).abs() < 0.005);
+            } else {
+                assert_eq!(mid, 50.);
+                runtime.advance(at(200_000), &profile);
+                assert_eq!(x(&runtime), 25.);
+            }
+            runtime.advance(at(300_000), &profile);
+            assert_eq!(x(&runtime), 0.);
+            assert!(!runtime.has_presentation() && !runtime.is_animating());
+        }
+    }
+
+    #[test]
+    fn transparent_fades_and_border_sides_keep_their_hue() {
+        let mut target = translated(0, Tween(100, Linear));
+        let motion = target.motion.as_mut().unwrap();
+        for property in [Background, BorderColor, InnerBorderColor] {
+            motion.timings[property.index()] = Some(Tween(100, Linear));
+        }
+        let red = Color::new([1., 0., 0., 0.75]);
+        target.bg = Some(red);
+        target.border_colors = [Some(red), None, Some(Color::WHITE), None];
+        target.inner_border = Some(Box::new(crate::app::style::InnerBorder {
+            widths: [1.; 4],
+            colors: [Some(Color::WHITE); 4],
+        }));
+        let mut start = target.clone();
+        start.bg = None;
+        start.inner_border.as_mut().unwrap().colors = [Some(Color::BLACK); 4];
+        start.border_colors = [None; 4];
+        let mut runtime = AnimationRuntime::default();
+        let profile = FrameProfile::enabled();
+        runtime.reconcile(1, &start, &target, &profile);
+        assert_eq!(runtime.presented(1, &target).bg(), Some(red.with_alpha(0.)));
+        runtime.advance(
+            FrameTime {
+                elapsed: Duration::from_millis(50),
+                frame_id: 1,
+            },
+            &profile,
+        );
+        let mid = runtime.presented(1, &target);
+        assert_eq!(mid.bg(), Some(red.with_alpha(0.375)));
+        assert_eq!(
+            mid.inner_border_colors(),
+            [Some(Color::new([0.5, 0.5, 0.5, 1.])); 4]
+        );
+        assert_eq!(
+            mid.border_colors(),
+            [mid.bg(), None, Some(Color::WHITE.with_alpha(0.5)), None]
+        );
+        runtime.advance(
+            FrameTime {
+                elapsed: Duration::from_millis(100),
+                frame_id: 2,
+            },
+            &profile,
+        );
+        assert_eq!(runtime.presented(1, &target).bg(), Some(red));
+        assert!(!runtime.has_presentation());
+    }
+
+    #[test]
+    fn unchanged_target_does_not_restart_and_removing_timing_snaps() {
+        let mut runtime = AnimationRuntime::default();
+        let profile = FrameProfile::enabled();
+        let a = translated(0, Spring(100));
+        let mut b = translated(80, Spring(100));
+        runtime.reconcile(1, &a, &b, &profile);
+        let old = b.clone();
+        b.bg = Some(Color::BLACK);
+        runtime.reconcile(1, &old, &b, &profile);
+        assert_eq!(profile.take().animation_tracks_started, 1);
+        b.motion = None;
+        runtime.reconcile(1, &old, &b, &profile);
+        assert_eq!(runtime.presented(1, &b).translate(), (80., 0.));
+        assert!(!runtime.is_animating());
+        runtime.reconcile(1, &b, &translated(15, Spring(0)), &profile);
+        assert!(!runtime.has_presentation());
     }
 }
 
@@ -187,7 +439,7 @@ fn completion_settling_is_bounded_and_reuses_one_frame() -> Result<()> {
     )?;
     app.tick_clock(Duration::from_millis(50))?;
     let frame = app.clock.resolve_at_frame_time();
-    app.animations.completions = MAX_SETTLE_PASSES + 1;
+    app.painter.animations.completions = MAX_SETTLE_PASSES + 1;
     let mut passes = 0;
     app.settle_frame(|app| {
         assert_eq!(app.clock.resolve_at_frame_time(), frame);
