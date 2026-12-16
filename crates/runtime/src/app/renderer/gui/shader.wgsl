@@ -184,6 +184,20 @@ fn blurred(p: vec2f, rect: vec4f, params: vec4f, extent: vec4f) -> f32 {
     return scale*(erf7((extent.z+d)/params.x)-erf7(d/params.x));
 }
 
+fn glyph_coverage(a: f32, tint: vec4f, inv_gamma: f32, contrast: f32) -> f32 {
+    let x = clamp(a, 0., 1.);
+    if inv_gamma <= 0. || x <= 0. || x >= 1. {
+        return x;
+    }
+    let rgb = select(vec3f(0.), tint.rgb / tint.a, tint.a > 0.);
+    let luma = clamp(dot(rgb, vec3f(0.2126, 0.7152, 0.0722)), 0., 1.);
+    let k = contrast * (1. - luma);
+    let c = x * (1. + k) / (1. + k * x);
+    let dark = 1. - pow(1. - c, inv_gamma);
+    let light = pow(c, inv_gamma);
+    return mix(dark, light, luma);
+}
+
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
     let i = instances[v.index];
     let s = i.shape;
@@ -219,7 +233,11 @@ fn blurred(p: vec2f, rect: vec4f, params: vec4f, extent: vec4f) -> f32 {
         case 7u, 8u: {
             let uv = (p + i.params.xy) / vec2f(textureDimensions(source));
             let texel = textureSampleLevel(source, linear, uv, 0.);
-            color *= select(texel, vec4f(texel.r), op == 7u);
+            if op == 7u {
+                color *= vec4f(glyph_coverage(texel.r, color, i.params.z, i.params.w));
+            } else {
+                color *= texel;
+            }
         }
         default: {}
     }

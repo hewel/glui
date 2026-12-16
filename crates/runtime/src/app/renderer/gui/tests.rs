@@ -710,7 +710,9 @@ fn compare(
     size: (u32, u32),
     name: &str,
 ) -> Vec<u8> {
+    let previous = std::mem::replace(&mut pipeline.resources.raw_glyph_alpha, true);
     let gpu = offscreen(handle, pipeline, list, size);
+    pipeline.resources.raw_glyph_alpha = previous;
     let mut cpu = Vec::new();
     let mut renderer = VelloCpuImageRenderer::new(size.0, size.1);
     renderer.set_glyph_caching(false);
@@ -979,6 +981,8 @@ fn eviction_keeps_previously_encoded_glyphs_intact() {
     let mut list = paint(&mut Painter::default(), &scene, (1024, 150), 1., None);
     let mut reference = Pipeline::new(&handle.device, Format::Rgba8Unorm);
     reference.resources.atlas.per_glyph = true;
+    pipeline.resources.raw_glyph_alpha = true;
+    reference.resources.raw_glyph_alpha = true;
     let size = (1024, 150);
     let cold = offscreen(&handle, &mut pipeline, &mut list, size);
     assert_eq!(pipeline.resources.atlas.uploads, 1);
@@ -1003,6 +1007,75 @@ fn eviction_keeps_previously_encoded_glyphs_intact() {
     assert_eq!(
         first,
         offscreen(&handle, &mut pipeline, &mut list, (1024, 150))
+    );
+}
+
+#[test]
+fn macos_glyph_gamma_enhances_dark_mode_and_preserves_opaque_extremes() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let mut render = |bg: i64, fg: i64, raw: bool| {
+        let mut label = node(
+            2,
+            Kind::Text,
+            Some(0),
+            &[
+                ("text_size", 14),
+                ("text_color", fg),
+                ("width", 160),
+                ("height", 32),
+            ],
+        );
+        label.text = "Plain text 2026".into();
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Column, None, &[("background", bg)]),
+                label,
+            ],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut list = paint(&mut Painter::default(), &scene, (280, 56), 1.75, None);
+        pipeline.resources.raw_glyph_alpha = raw;
+        let pixels = offscreen(&handle, &mut pipeline, &mut list, (280, 56));
+        pipeline.resources.raw_glyph_alpha = false;
+        pixels
+    };
+
+    // Dark mode (#FAFAFA on #0A0A0A): gamma-1.8 boosts AA stroke brightness over raw sRGB.
+    let dark_gamma = render(0x0A0A0A, 0xFAFAFA, false);
+    let dark_raw = render(0x0A0A0A, 0xFAFAFA, true);
+    let luma_sum = |buf: &[u8]| -> u64 {
+        buf.chunks_exact(4).map(|p| u64::from(p[0])).sum()
+    };
+    assert!(
+        luma_sum(&dark_gamma) > luma_sum(&dark_raw),
+        "expected gamma-1.8 dark mode text to be brighter than raw sRGB"
+    );
+    // Background pixels remain exact #0A0A0A (zero bleed).
+    assert_eq!(&dark_gamma[..4], &[10, 10, 10, 255]);
+
+    // Light mode (#0A0A0A on #FFFFFF): gamma-1.8 + contrast keeps clean edges and exact solid core.
+    let light_gamma = render(0xFFFFFF, 0x0A0A0A, false);
+    assert_eq!(&light_gamma[..4], &[255, 255, 255, 255]);
+    assert!(
+        light_gamma.chunks_exact(4).any(|p| p[0] <= 12),
+        "expected solid dark core pixels in light mode"
+    );
+    // Light and dark mode total ink density should stay closely balanced.
+    let dark_ink: f64 = dark_gamma
+        .chunks_exact(4)
+        .map(|p| f64::from(p[0].saturating_sub(10)) / 240.0)
+        .sum();
+    let light_ink: f64 = light_gamma
+        .chunks_exact(4)
+        .map(|p| f64::from(255u8.saturating_sub(p[0])) / 245.0)
+        .sum();
+    let ratio = light_ink / dark_ink;
+    assert!(
+        (0.75..=1.35).contains(&ratio),
+        "light/dark optical ink balance out of range: light={light_ink:.1} dark={dark_ink:.1} ratio={ratio:.2}"
     );
 }
 

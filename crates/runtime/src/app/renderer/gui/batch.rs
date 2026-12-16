@@ -20,6 +20,11 @@ use crate::app::paint::list::{ClipShape, PaintItem as Item, PaintList};
 
 type Float4 = [f32; 4];
 
+// CoreGraphics / Zed GPUI-style luminance-aware gamma-1.8 and enhanced contrast
+// for monochrome glyph masks blended into an sRGB-encoded render target.
+const GLYPH_INV_GAMMA: f32 = 1.0 / 1.8;
+const GLYPH_CONTRAST: f32 = 0.5;
+
 // Storage layout shared with shader.wgsl. Clip links are one-based so a stack
 // pop never invalidates an earlier draw and siblings share their ancestors.
 #[repr(C, align(16))]
@@ -116,6 +121,8 @@ pub(super) struct Resources {
     pub images: Images,
     pub vectors: Vectors,
     pub layers: Layers,
+    #[cfg(test)]
+    pub raw_glyph_alpha: bool,
     items: Vec<Item>,
     batches: Vec<Batch>,
     scene: anyrender::Scene,
@@ -259,6 +266,7 @@ impl Batches {
                                 -child.scissor.origin().to_vec2(),
                                 [child.alpha; 4],
                                 false,
+                                [0., 0.],
                                 &res.layers.get(child.depth).binding,
                                 self.copies.len(),
                             );
@@ -281,6 +289,14 @@ impl Batches {
                                     unreachable!()
                                 };
                                 let tint = color(ink);
+                                #[cfg(test)]
+                                let glyph_curve = if res.raw_glyph_alpha {
+                                    [0., 0.]
+                                } else {
+                                    [GLYPH_INV_GAMMA, GLYPH_CONTRAST]
+                                };
+                                #[cfg(not(test))]
+                                let glyph_curve = [GLYPH_INV_GAMMA, GLYPH_CONTRAST];
                                 res.atlas.run(
                                     gpu,
                                     run,
@@ -294,6 +310,7 @@ impl Batches {
                                             offset,
                                             if mask { tint } else { [tint[3]; 4] },
                                             mask,
+                                            if mask { glyph_curve } else { [0., 0.] },
                                             texture,
                                             n,
                                         );
@@ -319,6 +336,7 @@ impl Batches {
                                             Vec2::ZERO,
                                             [1.; 4],
                                             false,
+                                            [0., 0.],
                                             texture,
                                             copies.len(),
                                         );
@@ -339,6 +357,7 @@ impl Batches {
                                                     -Vec2::new(a.into(), b.into()),
                                                     [1.; 4],
                                                     false,
+                                                    [0., 0.],
                                                     texture,
                                                     copies.len(),
                                                 );
@@ -373,6 +392,7 @@ impl Batches {
                                     -rect.origin().to_vec2(),
                                     [1.; 4],
                                     false,
+                                    [0., 0.],
                                     texture,
                                     n,
                                 );
@@ -483,6 +503,7 @@ impl Batches {
         offset: Vec2,
         tint: Float4,
         mask: bool,
+        curve: [f32; 2],
         texture: &BindGroup,
         copies: usize,
     ) {
@@ -494,7 +515,7 @@ impl Batches {
         inst.shape = Shape::new(BoxShape::rect(r), t, state.clip, if mask { 7 } else { 8 });
         inst.bounds = coords(visible.expand());
         inst.colors[0] = tint;
-        inst.params = [offset.x as f32, offset.y as f32, 0., 0.];
+        inst.params = [offset.x as f32, offset.y as f32, curve[0], curve[1]];
         self.push(state, inst, Some(texture), copies);
     }
 
