@@ -1,5 +1,6 @@
 //! Projections of CommonMark into inert, bounded preview nodes for native UI.
 
+use std::io::{self, Write};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use serde::Serialize;
 
@@ -7,8 +8,10 @@ use super::backend::{Error, Outcome};
 
 const SOURCE_LIMIT: usize = 128 * 1024;
 const NODE_LIMIT: usize = 2_000;
-// Tuple-shaped JSON uses three array levels per nested element in the codec.
-const DEPTH_LIMIT: usize = 32;
+pub(super) const OUTPUT_LIMIT: usize = 1024 * 1024;
+// glui/json charges 2 for the root array and 2 each for every node tuple
+// and its children array (even empty): 2 + 4 * d <= 63.
+const DEPTH_LIMIT: usize = 15;
 
 #[derive(Serialize)]
 struct Node(&'static str, String, Vec<Node>);
@@ -32,7 +35,8 @@ pub(super) fn parse(source: &str) -> Outcome<String> {
     for event in Parser::new_ext(source, options) {
         let node = match event {
             Event::Start(tag) => {
-                if stack.len() >= DEPTH_LIMIT {
+                // Including the document frame, stack length is the new node's depth.
+                if stack.len() > DEPTH_LIMIT {
                     return Err(Error::InvalidRequest("Markdown nesting is too deep".into()));
                 }
                 count += 1;
@@ -66,6 +70,9 @@ pub(super) fn parse(source: &str) -> Outcome<String> {
             }
             _ => continue,
         };
+        if stack.len() > DEPTH_LIMIT {
+            return Err(Error::InvalidRequest("Markdown nesting is too deep".into()));
+        }
         if count > NODE_LIMIT {
             return Err(Error::InvalidRequest(
                 "Markdown has too many elements".into(),
@@ -83,8 +90,35 @@ pub(super) fn parse(source: &str) -> Outcome<String> {
         }
     }
     let root = stack.pop().expect("document frame exists");
-    serde_json::to_string(&root.2)
-        .map_err(|_| Error::Io("could not encode Markdown preview".into()))
+    encode(&root.2)
+}
+
+fn encode(nodes: &[Node]) -> Outcome<String> {
+    let mut bytes = Vec::new();
+    match serde_json::to_writer(Bounded(&mut bytes), nodes) {
+        Ok(()) => String::from_utf8(bytes)
+            .map_err(|_| Error::Io("could not encode Markdown preview".into())),
+        Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => {
+            Err(Error::InvalidRequest("Markdown preview exceeds 1 MiB".into()))
+        }
+        Err(_) => Err(Error::Io("could not encode Markdown preview".into())),
+    }
+}
+
+struct Bounded<'a>(&'a mut Vec<u8>);
+
+impl Write for Bounded<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.len().saturating_add(buf.len()) > OUTPUT_LIMIT {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn safe_url(url: &str) -> &str {
@@ -126,11 +160,81 @@ fn tag_node(tag: Tag<'_>) -> Node {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, safe_url};
+    use super::{Error, Node, OUTPUT_LIMIT, encode, parse, safe_url};
+    use glui_bytecode::{Function, Native, Op, Program};
+    use glui_vm::Vm;
     use serde_json::{Value, json};
 
     fn document(source: &str) -> Value {
         serde_json::from_str(&parse(source).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn deepest_previews_decode_in_glui_json() {
+        let function = |name: &str, arity, registers, code| Function {
+            name: name.into(),
+            arity,
+            registers,
+            code,
+            locations: vec![],
+        };
+        let mut vm = Vm::new(Program {
+            functions: vec![
+                function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]),
+                function(
+                    "update",
+                    2,
+                    2,
+                    vec![Op::Native(0, Native::JsonParse, vec![0]), Op::Return(0)],
+                ),
+            ],
+            init: 0,
+            update: 1,
+            slots: vec![],
+            effects: false,
+            subscriptions: None,
+            model_schema: String::new(),
+        })
+        .unwrap();
+
+        for source in [format!("{}text", "> ".repeat(13)), "> ".repeat(15)] {
+            let preview = glui_vm::Value::string(parse(&source).unwrap());
+            let result = vm.call(1, &[&preview, &glui_vm::Value::Int(0)]).unwrap();
+            let glui_vm::Value::Variant(reply) = result else {
+                panic!("expected a JSON parse result");
+            };
+            assert_eq!(reply.tag, 0, "{reply:?}");
+            let mut children = &reply.fields[0];
+            for _ in 0..15 {
+                let nodes = children.field(0).unwrap().list().unwrap();
+                let tuple = nodes[0].field(0).unwrap().list().unwrap();
+                children = &tuple[2];
+            }
+            assert!(children.field(0).unwrap().list().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_leaves_and_containers_at_depth_sixteen() {
+        for source in [format!("{}text", "> ".repeat(14)), "> ".repeat(16)] {
+            assert!(matches!(
+                parse(&source),
+                Err(Error::InvalidRequest(message)) if message == "Markdown nesting is too deep"
+            ));
+        }
+    }
+
+    #[test]
+    fn reply_limit_counts_encoded_bytes_including_json_escapes() {
+        let mut nodes = [Node::new("text", "é\"")];
+        let remaining = OUTPUT_LIMIT - encode(&nodes).unwrap().len();
+        nodes[0].1.extend(std::iter::repeat_n('a', remaining));
+        assert_eq!(encode(&nodes).unwrap().len(), OUTPUT_LIMIT);
+        nodes[0].1.push('a');
+        assert!(matches!(
+            encode(&nodes),
+            Err(Error::InvalidRequest(message)) if message == "Markdown preview exceeds 1 MiB"
+        ));
     }
 
     #[test]

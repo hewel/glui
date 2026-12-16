@@ -311,7 +311,7 @@ impl Job {
                         source,
                         |text| markdown::parse(&text),
                         HostReply::Text,
-                        1024 * 1024,
+                        markdown::OUTPUT_LIMIT,
                     ))
                 }),
                 then,
