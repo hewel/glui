@@ -109,33 +109,43 @@ for mode in template fragment; do
 done
 cat > "$work/anchors.gleam" <<'EOF'
 import glui
-import glui/overlay
-pub type Model { Model(target: String, placement: overlay.Placement) }
-pub fn init() { Model("trigger", overlay.placement(overlay.Bottom)) }
+import glui/anchor
+pub type Model { Model(target: String, placement: anchor.Placement) }
+pub fn init() { Model("trigger", anchor.placement(anchor.Bottom)) }
 pub fn update(m, _: Nil) { m }
 pub fn view(m: Model) {
   glui.column([
     glui.text("trigger") |> glui.id("trigger"),
-    glui.text("one") |> overlay.anchor_parent(m.placement),
-    glui.text("two") |> overlay.anchor_to(m.target, m.placement),
+    glui.text("one") |> anchor.attach(anchor.Parent, m.placement),
+    glui.text("two") |> anchor.attach(anchor.Id(m.target), m.placement),
   ])
 }
 EOF
 pair anchors "$work/anchors.gleam"
-jq -e '.summary.fragments == 0 and [.slots[] | select(.kind == "attr") | .reads] == [[1],[0,1]]' \
+# Placement supplies width, side and alignment; only the second target reads field 0.
+jq -e '.summary.fragments == 0 and .summary.static_elements == 4
+    and [.slots[] | select(.kind == "derived") | .reads] == [[1],[1],[1],[],[1],[1],[1],[0]]
+    and [.slots[] | select(.kind == "attr") | [.reads,.inputs]] ==
+        [[[1],[1,2,3]],[[],[0]],[[1],[]],[[1],[8,9,10]],[[],[7]],[[1],[]]]' \
     "$work/anchors-template/report.json" >/dev/null
 for mode in template fragment; do
     "$vm" "$work/anchors-$mode/application.glui" --inspect | jq -S '[.nodes[] | del(.source)]' > "$work/anchors-$mode/scene"
 done
 diff -u "$work/anchors-template/scene" "$work/anchors-fragment/scene"
-project "$work/overlays"
-cp scripts/differential/overlays.gleam "$work/overlays/src/main.gleam"
-compile "$work/overlays" template
-GLUI_OVERLAY_FIXTURE="$work/overlays/application.glui" cargo test --locked -q -p glui --lib compiled_overlay_widgets -- --ignored
-project "$work/menu_markdown"
-cp scripts/differential/menu_markdown.gleam "$work/menu_markdown/src/main.gleam"
-compile "$work/menu_markdown" template
-GLUI_MENU_FIXTURE="$work/menu_markdown/application.glui" cargo test --locked -q -p glui --lib compiled_menu_markdown -- --ignored
+pair overlays scripts/differential/overlays.gleam
+jq -e '.summary.static_elements == 7 and .summary.fragments == 5
+    and [.slots[] | select(.kind == "label") | .reads] == [[2],[1]]
+    and [.slots[] | select(.kind == "fragment") | .reads] == [[0,1],[0],[0],[0],[0]]' \
+    "$work/overlays-template/report.json" >/dev/null
+pair menu_markdown scripts/differential/menu_markdown.gleam
+jq -e '.summary.static_elements == 9 and .summary.fragments == 4 and .summary.branches == 1
+    and [.slots[] | select(.kind == "selector" or .kind == "label") | .reads] == [[0],[2]]
+    and [.slots[] | select(.kind == "fragment") | .reads] == [[0],[1],[3]]' \
+    "$work/menu_markdown-template/report.json" >/dev/null
+for mode in template fragment; do
+    GLUI_OVERLAY_FIXTURE="$work/overlays-$mode/application.glui" cargo test --locked -q -p glui --lib compiled_overlay_widgets -- --ignored
+    GLUI_MENU_FIXTURE="$work/menu_markdown-$mode/application.glui" cargo test --locked -q -p glui --lib compiled_menu_markdown -- --ignored
+done
 pair semantics scripts/differential/semantics.gleam
 jq -e '[.slots[] | select(.site == 2 or .site == 3) | [.site,.kind,.reads]]
     == [[2,"click",[0]], [3,"click",[1]]]' "$work/semantics-template/report.json" >/dev/null
@@ -351,21 +361,23 @@ modifier_trap key_first 'glui.text("x") |> glui.attr(panic as "key first", panic
 modifier_trap event_first 'glui.text("x") |> glui.listen(panic as "event first", panic as "capture second", fn(_) { #(Nil, False) })' 'event first'
 cat > "$work/layout.gleam" <<'EOF'
 import glui
-import glui/components as c
 import glui/style as s
+import glui_shadcn/card
+import glui_shadcn/layout
+import glui_shadcn/typography as t
 pub type Model { Model(a: String, b: String) }
 pub fn init() { Model("outer", "inner") }
 pub fn update(m, _: Nil) { m }
-fn wrap(x, y) { c.row([c.text(x <> y), c.muted(y)]) }
+fn wrap(x, y) { layout.row([t.text(x <> y), t.muted(y)]) }
 pub fn view(model: Model) -> glui.Node(Nil) {
   let x = model.a
-  c.column([
-    c.heading("Title", 1),
-    wrap(model.b, x) |> c.segmented |> glui.style([s.gap(7)]),
-    c.stack([c.card([c.text(model.a)])]),
-    c.section([c.panel([c.spacer()])]),
-    c.box([c.segmented(c.row([]))]),
-    c.grid(0, [c.text("static")]),
+  layout.column([
+    t.heading(1, "Title"),
+    wrap(model.b, x) |> glui.style([s.gap(7)]),
+    layout.stack([card.header([t.text(model.a)])]),
+    layout.section([card.content([layout.spacer()])]),
+    layout.box([layout.row([])]),
+    layout.grid(0, [t.text("static")]),
   ])
 }
 EOF
@@ -562,7 +574,7 @@ jq -e '.summary.root_fragment == false and .summary.children_branches == 1
     and .summary.keyed_sites == 1' "$work/gallery.json" >/dev/null
 GLUI_GALLERY_FIXTURE="$PWD/build/gallery.glui" cargo test --locked -q -p glui --lib compiled_gallery -- --ignored
 jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
-    and (.slots[0].source | startswith("grid.gleam:262:"))
+    and (.slots[0].source | startswith("grid.gleam:273:")) and .slots[0].reads == [0,1,2,3]
     and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null
 (cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
 jq -e '.summary.root_fragment == false and .summary.branches == 1 and .summary.fragment_sites == 0

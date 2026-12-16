@@ -176,6 +176,15 @@ fn layered_subtrees_share_paint_and_hit_order_but_not_tab_order() -> Result<()> 
     Ok(())
 }
 
+fn find(app: &App, name: &str) -> crate::app::NodeId {
+    app.scene
+        .nodes
+        .iter()
+        .find(|n| n.attrs.id == name || n.attrs.role == name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .id
+}
+
 #[test]
 #[ignore = "requires the SDK fixture built by scripts/check-compiler.sh"]
 fn compiled_overlay_widgets() -> Result<()> {
@@ -186,21 +195,13 @@ fn compiled_overlay_widgets() -> Result<()> {
     let mut app = App::new(package, None, 1, effects, "test", None)?;
     app.size = (300, 240);
     app.painter.prepare(&app.scene, app.size, 1.);
-    let find = |name: &str| {
-        app.scene
-            .nodes
-            .iter()
-            .find(|n| n.attrs.id == name || n.attrs.role == name)
-            .unwrap()
-            .id
-    };
     let (card, trigger, list, hint, tip, option) = (
-        find("card"),
-        find("pick"),
-        find("listbox"),
-        find("hint"),
-        find("tooltip"),
-        find("pick-b"),
+        find(&app, "card"),
+        find(&app, "pick-trigger"),
+        find(&app, "listbox"),
+        find(&app, "hint-trigger"),
+        find(&app, "tooltip"),
+        find(&app, "pick-item-b"),
     );
     let rect = |id| app.painter.visible_rect(id).unwrap();
     assert_eq!(rect(list).width(), rect(trigger).width());
@@ -210,15 +211,54 @@ fn compiled_overlay_widgets() -> Result<()> {
     assert_eq!(rect(tip).y1 + 8., rect(hint).y0);
     assert!(rect(tip).y0 < rect(card).y0);
     let p = rect(tip).center();
-    assert_eq!(app.painter.hit(p.x, p.y), Some(tip));
+    let hit = app.painter.hit(p.x, p.y).unwrap();
+    assert!(focus::ancestors(&app.scene, hit).any(|node| node.id == tip));
     assert!(focus::can_focus(&app.scene, &app.painter, option));
     app.dispatch(option, "pointer_down", "bubbled")?;
-    assert_eq!(app.model.text()?, "bubbled");
+    assert_eq!(
+        app.scene.node(find(&app, "event")).unwrap().text.as_str(),
+        "bubbled"
+    );
     app.painter.prepare(&app.scene, app.size, 1.);
     assert!(app.painter.scroll_to(card, 0, 100));
     for id in [list, tip, option] {
         assert!(app.painter.is_overlay_hidden(id));
         assert!(app.painter.visible_rect(id).is_none());
+    }
+    assert!(app.painter.scroll_to(card, 0, 0));
+    let mut input = Input::headless();
+    input.focus_headless(&mut app, Some(trigger))?;
+    input.press(&mut app, "ArrowDown")?;
+    let picker = app.scene.node(find(&app, "pick-trigger")).unwrap();
+    assert_eq!(picker.attrs.a11y_active_descendant, "pick-item-b");
+    input.press(&mut app, "Enter")?;
+    assert_eq!(
+        app.scene
+            .node(find(&app, "selection"))
+            .unwrap()
+            .text
+            .as_str(),
+        "b"
+    );
+    assert!(!app.scene.nodes.iter().any(|n| n.attrs.role == "listbox"));
+    assert_eq!(app.focused, Some(find(&app, "pick-trigger")));
+
+    for (opener, content, child) in [
+        ("pop-trigger", "pop-content", "inside"),
+        ("modal-trigger", "modal-content", "review"),
+    ] {
+        let trigger = find(&app, opener);
+        input.focus_headless(&mut app, Some(trigger))?;
+        input.press(&mut app, "Enter")?;
+        app.painter.prepare(&app.scene, app.size, 1.);
+        let surface = find(&app, content);
+        assert!(app.scene.node(surface).unwrap().attrs.layer.is_some());
+        let target = find(&app, child);
+        input.focus_headless(&mut app, Some(target))?;
+        assert_eq!(app.focused, Some(target));
+        input.press(&mut app, "Escape")?;
+        assert!(!app.scene.nodes.iter().any(|n| n.attrs.id == content));
+        assert_eq!(app.focused, Some(find(&app, opener)));
     }
     Ok(())
 }
@@ -246,21 +286,13 @@ fn compiled_menu_markdown() -> Result<()> {
     assert!(chunks >= 4);
     assert_eq!(text, "ab".repeat(160) + &"€".repeat(24_000));
 
-    let find = |app: &App, name: &str| {
-        app.scene
-            .nodes
-            .iter()
-            .find(|n| n.attrs.id == name || n.attrs.role == name)
-            .unwrap_or_else(|| panic!("missing {name}"))
-            .id
-    };
     let mut input = Input::headless();
     let editor = find(&app, "editor");
     input.focus_headless(&mut app, Some(editor))?;
     for (key, target) in [
-        ("F10", "bar-trigger-0"),
-        ("ArrowRight", "bar-trigger-1"),
-        ("ArrowDown", "bar-item-copy"),
+        ("F10", "file-trigger"),
+        ("ArrowRight", "edit-trigger"),
+        ("ArrowDown", "edit-item-copy"),
     ] {
         input.press(&mut app, key)?;
         assert_eq!(app.focused, Some(find(&app, target)), "after {key}");
@@ -270,8 +302,8 @@ fn compiled_menu_markdown() -> Result<()> {
     for (name, role) in [
         ("bar", Role::MenuBar),
         ("menu", Role::Menu),
-        ("bar-trigger-1", Role::MenuItem),
-        ("bar-item-copy", Role::MenuItem),
+        ("edit-trigger", Role::MenuItem),
+        ("edit-item-copy", Role::MenuItem),
     ] {
         let id = find(&app, name);
         assert!(
@@ -283,14 +315,15 @@ fn compiled_menu_markdown() -> Result<()> {
     }
     let trigger = app
         .painter
-        .visible_rect(find(&app, "bar-trigger-1"))
+        .visible_rect(find(&app, "edit-trigger"))
         .unwrap();
     let panel = app.painter.visible_rect(find(&app, "menu")).unwrap();
     assert_eq!(panel.y0, trigger.y1 + 4.);
     assert_eq!(panel.x0, trigger.x0);
-    let first = find(&app, "bar-trigger-0");
+    let first = find(&app, "file-trigger");
     let point = app.painter.visible_rect(first).unwrap().center();
-    assert_eq!(app.painter.hit(point.x, point.y), Some(first));
+    let hit = app.painter.hit(point.x, point.y).unwrap();
+    assert!(focus::ancestors(&app.scene, hit).any(|node| node.id == first));
     input.press(&mut app, "Enter")?;
     app.tick(&mut input)?;
     assert_eq!(app.focused, Some(find(&app, "editor")));
@@ -300,16 +333,16 @@ fn compiled_menu_markdown() -> Result<()> {
     );
     input.press(&mut app, "Alt")?;
     input.press(&mut app, "ArrowDown")?;
-    assert_eq!(app.focused, Some(find(&app, "bar-item-new")));
+    assert_eq!(app.focused, Some(find(&app, "file-item-new")));
     app.painter.prepare(&app.scene, app.size, 1.);
     let edit = app
         .painter
-        .visible_rect(find(&app, "bar-trigger-1"))
+        .visible_rect(find(&app, "edit-trigger"))
         .unwrap()
         .center();
     input.pointer_move(&mut app, Position::new(edit.x, edit.y), 1., None)?;
     input.settle_headless(&mut app)?;
-    assert_eq!(app.focused, Some(find(&app, "bar-item-copy")));
+    assert_eq!(app.focused, Some(find(&app, "edit-item-copy")));
     input.press(&mut app, "Escape")?;
     assert_eq!(app.focused, Some(find(&app, "editor")));
     assert!(!app.scene.nodes.iter().any(|n| n.attrs.role == "menu"));
