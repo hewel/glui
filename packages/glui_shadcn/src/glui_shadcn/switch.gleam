@@ -59,13 +59,15 @@ pub fn switch_content(
     True -> #(t.Primary, s.end())
     False -> #(t.Input, s.start())
   }
+  // 18px track + 14px thumb + 2px inset keep top/bottom physical gaps equal
+  // across 1.0x, 1.25x, 1.5x, 1.75x, and 2.0x scaling under Taffy rounding.
   let thumb =
     glui.column([])
     |> glui.style([
       t.rounded(t.RadiusFull),
       t.bg(t.Thumb),
-      s.w_px(16),
-      s.h_px(16),
+      s.w_px(14),
+      s.h_px(14),
       ..styles.thumb
     ])
   let track =
@@ -75,8 +77,8 @@ pub fn switch_content(
       t.rounded(t.RadiusFull),
       t.bg(color),
       position,
-      s.w_px(36),
-      s.h_px(20),
+      s.w_px(32),
+      s.h_px(18),
       s.padding(2, 2, 2, 2),
       ..styles.track
     ])
