@@ -26,7 +26,8 @@ fn identity(x: a) -> a {
 
 fn base(node: Node(msg)) -> Node(msg) {
   case node {
-    Styled(child, _)
+    glui.WithLifecycle(child, _)
+    | Styled(child, _)
     | Decorated(child, _)
     | Handle(child, _, _, _)
     | glui.OnClick(child, _) -> base(child)
@@ -44,7 +45,8 @@ fn children(node: Node(msg)) -> List(Node(msg)) {
 fn attr(node: Node(msg), name: String) -> String {
   case node {
     Decorated(_, Attribute(key, value)) if key == name -> value
-    Styled(child, _)
+    glui.WithLifecycle(child, _)
+    | Styled(child, _)
     | Decorated(child, _)
     | Handle(child, _, _, _)
     | glui.OnClick(child, _) -> attr(child, name)

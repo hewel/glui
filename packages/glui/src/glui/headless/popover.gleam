@@ -15,8 +15,8 @@ pub type Config {
     outside_pointer: layer.OutsidePointer,
     focus_policy: layer.FocusPolicy,
     placement: anchor.Placement,
-    exit_ms: Int,
-    reduced_motion: Bool,
+    exit: presence.Exit,
+    motion: glui.MotionPreference,
   )
 }
 
@@ -28,8 +28,8 @@ pub fn config(id: String) -> Config {
     layer.Pass,
     layer.Restore,
     anchor.placement(anchor.Bottom),
-    0,
-    False,
+    presence.Immediate,
+    glui.RespectSystem,
   )
 }
 
@@ -40,7 +40,7 @@ pub type Event {
   Open
   Toggle
   Close(layer.Reason)
-  ExitFinished
+  ExitFinished(Int)
 }
 
 pub type Intent {
@@ -70,58 +70,33 @@ pub fn update(
   event: Event,
   config: Config,
 ) -> #(State, Intent, effect.Effect(Event)) {
-  update_surface(
-    state,
-    event,
-    config.id,
-    config.exit_ms,
-    config.reduced_motion,
-    ExitFinished,
-  )
+  let #(next, intent) = update_surface(state, event, config.exit)
+  #(next, intent, effect.none())
 }
 
 @internal
 pub fn update_surface(
   state: State,
   event: Event,
-  id: String,
-  exit_ms: Int,
-  reduced: Bool,
-  finished: msg,
-) -> #(State, Intent, effect.Effect(msg)) {
-  let tag = part.id(id, "exit")
+  exit: presence.Exit,
+) -> #(State, Intent) {
   case is_open(state), event {
-    _, ExitFinished -> #(presence.finish_exit(state), NoIntent, effect.none())
-    True, Toggle ->
-      update_surface(
-        state,
-        Close(disclosure.Trigger),
-        id,
-        exit_ms,
-        reduced,
-        finished,
-      )
-    False, Open | False, Toggle -> {
-      let cancel = case inert(state) {
-        True -> effect.cancel(tag)
-        False -> effect.none()
-      }
-      #(init(True), Opened, cancel)
-    }
-    True, Close(reason) -> {
-      let next = presence.sync(state, False, reduced || exit_ms <= 0)
-      let fx = case inert(next) {
-        True -> presence.complete_after(exit_ms, reduced, tag, finished)
-        False -> effect.none()
-      }
-      #(next, Closed(reason), fx)
-    }
-    _, _ -> #(state, NoIntent, effect.none())
+    _, ExitFinished(g) -> #(presence.finish_exit(state, g), NoIntent)
+    True, Toggle -> update_surface(state, Close(disclosure.Trigger), exit)
+    False, Open | False, Toggle -> #(
+      presence.sync(state, True, exit: exit),
+      Opened,
+    )
+    True, Close(reason) -> #(
+      presence.sync(state, False, exit: exit),
+      Closed(reason),
+    )
+    _, _ -> #(state, NoIntent)
   }
 }
 
 pub opaque type Parts(msg) {
-  Parts(config: Config, open: Bool, inert: Bool, send: fn(Event) -> msg)
+  Parts(config: Config, presence: presence.State, send: fn(Event) -> msg)
 }
 
 pub fn connect(
@@ -129,23 +104,25 @@ pub fn connect(
   config: Config,
   send: fn(Event) -> msg,
 ) -> Parts(msg) {
-  Parts(config, is_open(state), inert(state), send)
+  Parts(config, state, send)
 }
 
 pub fn parts_is_open(parts: Parts(msg)) -> Bool {
-  parts.open
+  is_open(parts.presence)
 }
 
 pub fn parts_mounted(parts: Parts(msg)) -> Bool {
-  parts.open || parts.inert
+  mounted(parts.presence)
 }
 
 pub fn parts_inert(parts: Parts(msg)) -> Bool {
-  parts.inert
+  inert(parts.presence)
 }
 
 pub fn trigger(parts: Parts(msg)) -> part.Decorator(msg) {
-  layer.dialog_trigger(parts.config.id, parts.open, fn() { parts.send(Toggle) })
+  layer.dialog_trigger(parts.config.id, is_open(parts.presence), fn() {
+    parts.send(Toggle)
+  })
 }
 
 pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
@@ -160,7 +137,7 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
         c.modality,
         c.outside_pointer,
         c.focus_policy,
-        parts.inert,
+        inert(parts.presence),
       ),
       fn(reason) { parts.send(Close(reason)) },
     )
@@ -169,6 +146,9 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
     |> glui.role("dialog")
     |> root
     |> anchor.attach(anchor.Id(trigger), c.placement)
+    |> presence.root(parts.presence, c.motion, fn(g) {
+      parts.send(ExitFinished(g))
+    })()
   }
 }
 

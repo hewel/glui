@@ -9,6 +9,7 @@ import glui/headless/disclosure as d
 import glui/headless/menu as m
 import glui/headless/menubar as b
 import glui/headless/navigation as nav
+import glui/headless/presence
 
 pub fn run() {
   dropdown()
@@ -20,7 +21,9 @@ pub fn run() {
 fn attr(node: glui.Node(msg), key: String) {
   case node {
     glui.Decorated(_, glui.Attribute(name, value)) if name == key -> Some(value)
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) -> attr(child, key)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> attr(child, key)
     _ -> None
   }
 }
@@ -28,8 +31,9 @@ fn attr(node: glui.Node(msg), key: String) {
 fn fire(node: glui.Node(msg), event: String, data: String) {
   case node {
     glui.Handle(_, name, False, handle) if name == event -> Some(handle(data))
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) ->
-      fire(child, event, data)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> fire(child, event, data)
     _ -> None
   }
 }
@@ -87,13 +91,16 @@ fn dropdown() {
     let assert #(closed, m.Invoked("new"), True, _) = key(state, c, k)
     assert !m.mounted(closed)
   })
-  let animated = m.Config(..c, exit_ms: 50)
+  let animated = m.Config(..c, exit: presence.AfterMotion)
   let tab = key(state, animated, "Tab")
   let assert #(exiting, m.Closed(d.OutsideFocus), False, _) = tab
   assert key(state, animated, "Shift+Tab") == tab
   assert m.inert(exiting) && m.mounted(exiting)
   let reopened = m.update(exiting, m.Open, animated).0
-  assert m.is_open(m.update(reopened, m.ExitFinished, animated).0)
+  assert m.is_open(m.update(reopened, m.ExitFinished(2), animated).0)
+  let second = m.update(reopened, m.Close(d.Escape), animated).0
+  assert m.inert(m.update(second, m.ExitFinished(2), animated).0)
+  assert !m.mounted(m.update(second, m.ExitFinished(4), animated).0)
   let empty = m.update(m.init(), m.Open, m.config("empty", []))
   assert empty.2 == effect.focus("empty-content")
 }

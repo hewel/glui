@@ -70,8 +70,8 @@ pub type Config {
     anchor_mode: AnchorMode,
     rtl: Bool,
     typeahead: typeahead.Config,
-    exit_ms: Int,
-    reduced_motion: Bool,
+    exit: presence.Exit,
+    motion: glui.MotionPreference,
   )
 }
 
@@ -83,8 +83,8 @@ pub fn config(id: String, entries: List(Entry)) -> Config {
     TriggerAnchor(anchor.placement(anchor.Bottom)),
     False,
     typeahead.config(),
-    0,
-    False,
+    presence.Immediate,
+    glui.RespectSystem,
   )
 }
 
@@ -137,7 +137,7 @@ pub type Event {
   CloseSubmenu
   Type(String)
   ClearSearch(Int)
-  ExitFinished
+  ExitFinished(Int)
 }
 
 pub type Intent {
@@ -226,30 +226,22 @@ fn focus(c: Config, target: Option(String)) {
 fn reveal(state: State, c: Config, point: Option(#(Int, Int))) {
   let target = first(c)
   let fx = focus(c, target)
-  let fx = case inert(state) {
-    True -> effect.batch([effect.cancel(part.id(c.id, "exit")), fx])
-    False -> fx
-  }
+
   #(
-    Snapshot(presence.init(True), target, None, point, state.context),
+    Snapshot(
+      presence.sync(state.presence, True, exit: c.exit),
+      target,
+      None,
+      point,
+      state.context,
+    ),
     Opened,
     fx,
   )
 }
 
 fn close(state: State, c: Config, intent: Intent) {
-  let next =
-    presence.sync(state.presence, False, c.reduced_motion || c.exit_ms <= 0)
-  let fx = case presence.inert(next) {
-    True ->
-      presence.complete_after(
-        c.exit_ms,
-        c.reduced_motion,
-        part.id(c.id, "exit"),
-        ExitFinished,
-      )
-    False -> effect.none()
-  }
+  let next = presence.sync(state.presence, False, exit: c.exit)
   #(
     Snapshot(
       next,
@@ -259,7 +251,7 @@ fn close(state: State, c: Config, intent: Intent) {
       typeahead.reset(state.context),
     ),
     intent,
-    fx,
+    effect.none(),
   )
 }
 
@@ -293,8 +285,8 @@ pub fn update(
   let state = reconcile(state, config)
   let open = is_open(state)
   case event {
-    ExitFinished -> #(
-      Snapshot(..state, presence: presence.finish_exit(state.presence)),
+    ExitFinished(g) -> #(
+      Snapshot(..state, presence: presence.finish_exit(state.presence, g)),
       NoIntent,
       effect.none(),
     )
@@ -497,6 +489,7 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
         anchor.attach(node, anchor.Id(trigger), placement)
       ContextPoint -> node
     }
+    |> presence.root(parts.presence, c.motion, fn(g) { send(ExitFinished(g)) })()
   }
 }
 

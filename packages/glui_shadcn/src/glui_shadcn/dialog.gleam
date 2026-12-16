@@ -4,6 +4,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import glui.{type Node}
 import glui/headless/dialog as h_dialog
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/card
 import glui_shadcn/tokens as t
@@ -62,6 +63,39 @@ pub fn content_with(
   )
 }
 
+/// Set exit to presence.AfterMotion to fade the backdrop and panel together.
+pub fn animated_content(
+  parts: h_dialog.Parts(msg),
+  children: List(Node(msg)),
+) -> Node(msg) {
+  animated_content_with(parts, children, styles())
+}
+
+pub fn animated_content_with(
+  parts: h_dialog.Parts(msg),
+  children: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  content_with(
+    parts,
+    children,
+    Styles(
+      ..styles,
+      backdrop: [
+        s.enter_from([m.opacity(0)], over: t.enter),
+        s.exit_to([m.opacity(0)], over: t.exit),
+        ..styles.backdrop
+      ],
+      content: [
+        s.transform_origin(s.OriginPercent(50, 50)),
+        s.enter_from([m.scale(96)], over: t.enter),
+        s.exit_to([m.scale(98)], over: t.exit),
+        ..styles.content
+      ],
+    ),
+  )
+}
+
 @internal
 pub fn panel(
   parts: h_dialog.Parts(msg),
@@ -70,46 +104,41 @@ pub fn panel(
   alignment: List(Style),
   shape: List(Style),
 ) -> Node(msg) {
-  case h_dialog.parts_mounted(parts) {
-    False -> glui.column([])
-    True -> {
-      let decorate = h_dialog.content(parts)
-      let children = case styles.close_button {
-        None -> children
-        Some(overrides) -> {
-          let inset = t.space_px(t.Space2)
-          let x =
-            close_icon("Close", [
-              s.absolute(),
-              s.top(inset),
-              s.right(inset),
-              ..overrides
-            ])
-          list.append(children, [close(parts, x)])
-        }
-      }
-      let base = [
-        s.stretch(),
-        s.start(),
-        s.scroll(),
-        t.padding(t.Space6),
-        t.gap(t.Space4),
-        t.bg(t.Background),
-        t.text(t.Foreground),
-        ..t.elevation(t.ElevationLg)
-      ]
-      let body =
-        glui.column(children)
-        |> glui.style(list.append(base, list.append(shape, styles.content)))
-      glui.column([decorate(body)])
-      |> glui.style([
-        s.absolute(),
-        s.inset(0, 0, 0, 0),
-        s.bg_token("scrim"),
-        ..list.append(alignment, styles.backdrop)
-      ])
+  use decorate <- h_dialog.surface(parts)
+  let children = case styles.close_button {
+    None -> children
+    Some(overrides) -> {
+      let inset = t.space_px(t.Space2)
+      let x =
+        close_icon("Close", [
+          s.absolute(),
+          s.top(inset),
+          s.right(inset),
+          ..overrides
+        ])
+      list.append(children, [close(parts, x)])
     }
   }
+  let base = [
+    s.stretch(),
+    s.start(),
+    s.scroll(),
+    t.padding(t.Space6),
+    t.gap(t.Space4),
+    t.bg(t.Background),
+    t.text(t.Foreground),
+    ..t.elevation(t.ElevationLg)
+  ]
+  let body =
+    glui.column(children)
+    |> glui.style(list.append(base, list.append(shape, styles.content)))
+  glui.column([decorate(body)])
+  |> glui.style([
+    s.absolute(),
+    s.inset(0, 0, 0, 0),
+    s.bg_token("scrim"),
+    ..list.append(alignment, styles.backdrop)
+  ])
 }
 
 @internal

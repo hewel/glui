@@ -1,0 +1,43 @@
+platform motion | full
+click_id details-trigger
+tick 80
+see 12 photos · 48 MB
+await_motion
+see 12 photos · 48 MB
+click_id details-trigger
+tick 60
+see 12 photos · 48 MB
+await_motion
+absent 12 photos · 48 MB
+click_id details-trigger
+tick 50
+click_id details-trigger
+tick 30
+see 12 photos · 48 MB
+click_id details-trigger
+await_motion
+see 12 photos · 48 MB
+click_id details-trigger
+await_motion
+absent 12 photos · 48 MB
+click_id progress-trigger
+await_motion
+see Uploading photos
+click_id hide
+tick 60
+see Uploading photos
+await_motion
+absent Uploading photos
+platform motion | reduced
+click_id details-trigger
+tick 0
+see 12 photos · 48 MB
+click_id details-trigger
+tick 0
+absent 12 photos · 48 MB
+click_id progress-trigger
+tick 0
+see Uploading photos
+click_id hide
+tick 0
+absent Uploading photos

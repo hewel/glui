@@ -190,22 +190,23 @@ fn presence() {
   let absent = p.init(False)
   assert p.phase(absent) == p.Absent
   assert !p.mounted(absent) && !p.inert(absent)
-  assert p.sync(absent, False, False) == absent
-  let open = p.sync(absent, True, False)
-  assert p.phase(open) == p.Present
-  assert p.mounted(open) && !p.inert(open)
-  let exiting = p.sync(open, False, False)
-  assert p.phase(exiting) == p.Exiting
+  assert p.generation(p.init(True)) == 0
+  assert p.sync(absent, False, p.AfterMotion) == absent
+  let open = p.sync(absent, True, p.AfterMotion)
+  assert p.generation(open) == 1
+  assert p.sync(open, True, p.Immediate) == open
+  let exiting = p.sync(open, False, p.AfterMotion)
   assert p.mounted(exiting) && p.inert(exiting)
-  assert p.sync(exiting, False, False) == exiting
-  assert p.finish_exit(exiting) == absent
-  let reopened = p.sync(exiting, True, False)
-  assert reopened == open
-  assert p.finish_exit(reopened) == open
-  assert p.sync(open, False, True) == absent
-  assert p.sync(exiting, False, True) == absent
-  assert p.complete_after(120, False, "panel", "done")
-    == effect.named("panel", effect.after(120, "done"))
-  assert p.complete_after(120, True, "panel", "done") == effect.send("done")
-  assert p.complete_after(0, False, "panel", "done") == effect.send("done")
+  assert p.generation(exiting) == 2
+  assert p.sync(exiting, False, p.Immediate) == exiting
+  let reopened = p.sync(exiting, True, p.AfterMotion)
+  assert p.generation(reopened) == 3
+  assert p.finish_exit(reopened, 2) == reopened
+  let second = p.sync(reopened, False, p.AfterMotion)
+  assert p.generation(second) == 4
+  assert p.finish_exit(second, 2) == second
+  let closed = p.finish_exit(second, 4)
+  assert !p.mounted(closed) && p.generation(closed) == 4
+  let immediate = p.sync(open, False, p.Immediate)
+  assert !p.mounted(immediate) && p.generation(immediate) == 2
 }

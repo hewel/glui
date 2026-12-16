@@ -39,8 +39,8 @@ pub type Config {
     parent_layer: Option(String),
     placement: anchor.Placement,
     open_on_focus: Bool,
-    exit_ms: Int,
-    reduced_motion: Bool,
+    exit: presence.Exit,
+    motion: glui.MotionPreference,
   )
 }
 
@@ -61,8 +61,8 @@ pub fn config(
       |> anchor.width(anchor.AtLeast)
       |> anchor.max_available_height(True),
     False,
-    0,
-    False,
+    presence.Immediate,
+    glui.RespectSystem,
   )
 }
 
@@ -101,7 +101,7 @@ pub type Event {
   Choose(String)
   Submit
   Clear
-  ExitFinished
+  ExitFinished(Int)
 }
 
 pub type Intent {
@@ -132,8 +132,8 @@ pub fn update(
   let state = reconcile(state, config)
   let open = is_open(state)
   case event {
-    ExitFinished -> #(
-      State(..state, presence: presence.finish_exit(state.presence)),
+    ExitFinished(g) -> #(
+      State(..state, presence: presence.finish_exit(state.presence, g)),
       NoIntent,
       effect.none(),
     )
@@ -193,27 +193,17 @@ fn reveal(state: State, c: Config, target: Option(String), intent: Intent) {
     Some(id) -> effect.scroll_into_view(part.item_id(c.id, id))
     None -> effect.none()
   }
-  let fx = case inert(state) {
-    True -> effect.batch([effect.cancel(part.id(c.id, "exit")), scroll])
-    False -> scroll
-  }
-  #(State(presence.init(True), target), intent, fx)
+
+  #(
+    State(presence.sync(state.presence, True, exit: c.exit), target),
+    intent,
+    scroll,
+  )
 }
 
 fn close(state: State, c: Config, intent: Intent) {
-  let next =
-    presence.sync(state.presence, False, c.reduced_motion || c.exit_ms <= 0)
-  let fx = case presence.inert(next) && !inert(state) {
-    True ->
-      presence.complete_after(
-        c.exit_ms,
-        c.reduced_motion,
-        part.id(c.id, "exit"),
-        ExitFinished,
-      )
-    False -> effect.none()
-  }
-  #(State(next, None), intent, fx)
+  let next = presence.sync(state.presence, False, exit: c.exit)
+  #(State(next, None), intent, effect.none())
 }
 
 pub opaque type Parts(msg) {
@@ -384,7 +374,10 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
 
 /// Uses `anchor_id` for placement and outside interactions. Pass `shell_id(parts)`
 /// to include the entire shell while keeping the input as the listbox label.
-pub fn content_for(parts: Parts(msg), anchor_id: String) -> part.Decorator(msg) {
+pub fn content_for(
+  parts: Parts(msg),
+  anchor_id: String,
+) -> part.Decorator(msg) {
   let send = parts.send
   let input = input_id(parts)
   let placement = parts.config.placement
@@ -405,6 +398,9 @@ pub fn content_for(parts: Parts(msg), anchor_id: String) -> part.Decorator(msg) 
     |> root
     |> anchor.attach(anchor.Id(anchor_id), placement)
     |> glui.tab_index(-1)
+    |> presence.root(parts.state.presence, parts.config.motion, fn(g) {
+      send(ExitFinished(g))
+    })()
   }
 }
 

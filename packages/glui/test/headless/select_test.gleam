@@ -6,6 +6,7 @@ import glui/effect
 import glui/headless/collection.{Item}
 import glui/headless/disclosure as d
 import glui/headless/navigation as nav
+import glui/headless/presence
 import glui/headless/select as s
 
 pub fn run() {
@@ -33,7 +34,9 @@ fn config(selected) {
 fn attr(node: glui.Node(msg), key: String) {
   case node {
     glui.Decorated(_, glui.Attribute(name, value)) if name == key -> Some(value)
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) -> attr(child, key)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> attr(child, key)
     _ -> None
   }
 }
@@ -41,8 +44,9 @@ fn attr(node: glui.Node(msg), key: String) {
 fn fire(node: glui.Node(msg), event: String, data: String) {
   case node {
     glui.Handle(_, name, False, handle) if name == event -> Some(handle(data))
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) ->
-      fire(child, event, data)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> fire(child, event, data)
     _ -> None
   }
 }
@@ -194,19 +198,22 @@ fn parts() {
 }
 
 fn exits() {
-  let c = s.Config(..config(None), exit_ms: 80)
+  let c = s.Config(..config(None), exit: presence.AfterMotion)
   let #(state, _, _) = s.update(s.init(), s.Open, c)
   let assert #(leaving, s.Selected("a"), fx) = s.update(state, s.Choose("a"), c)
-  assert fx == effect.named("fruit-exit", effect.after(80, s.ExitFinished))
+  assert fx == effect.none()
   assert !s.is_open(leaving) && s.mounted(leaving) && s.inert(leaving)
   assert attr(
       s.content(s.connect(leaving, c, identity))(glui.column([])),
       "inert",
     )
     == Some("true")
-  assert !s.mounted(s.update(leaving, s.ExitFinished, c).0)
+  assert !s.mounted(s.update(leaving, s.ExitFinished(2), c).0)
   let #(again, _, _) = s.update(leaving, s.Open, c)
-  assert s.is_open(s.update(again, s.ExitFinished, c).0)
-  let reduced = s.Config(..c, reduced_motion: True)
-  assert !s.mounted(s.update(state, s.Close(d.Programmatic), reduced).0)
+  assert s.is_open(s.update(again, s.ExitFinished(2), c).0)
+  let second = s.update(again, s.Close(d.Escape), c).0
+  assert s.inert(s.update(second, s.ExitFinished(2), c).0)
+  assert !s.mounted(s.update(second, s.ExitFinished(4), c).0)
+  let immediate = s.Config(..c, exit: presence.Immediate)
+  assert !s.mounted(s.update(state, s.Close(d.Programmatic), immediate).0)
 }

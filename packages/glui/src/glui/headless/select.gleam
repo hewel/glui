@@ -24,8 +24,8 @@ pub type Config {
     parent_layer: Option(String),
     placement: anchor.Placement,
     typeahead: typeahead.Config,
-    exit_ms: Int,
-    reduced_motion: Bool,
+    exit: presence.Exit,
+    motion: glui.MotionPreference,
   )
 }
 
@@ -44,8 +44,8 @@ pub fn config(
       |> anchor.width(anchor.AtLeast)
       |> anchor.max_available_height(True),
     typeahead.config(),
-    0,
-    False,
+    presence.Immediate,
+    glui.RespectSystem,
   )
 }
 
@@ -77,7 +77,7 @@ pub type Event {
   Choose(String)
   Type(String)
   ClearSearch(Int)
-  ExitFinished
+  ExitFinished(Int)
 }
 
 pub type Intent {
@@ -130,8 +130,8 @@ pub fn update(
     False -> config.selected
   }
   case event {
-    ExitFinished -> #(
-      Snapshot(..state, presence: presence.finish_exit(state.presence)),
+    ExitFinished(g) -> #(
+      Snapshot(..state, presence: presence.finish_exit(state.presence, g)),
       NoIntent,
       effect.none(),
     )
@@ -184,33 +184,27 @@ fn reveal(state: State, c: Config, target: Option(String)) {
     None -> #(state, NoIntent, effect.none())
     Some(id) -> {
       let scroll = effect.scroll_into_view(part.item_id(c.id, id))
-      let fx = case inert(state) {
-        True -> effect.batch([effect.cancel(part.id(c.id, "exit")), scroll])
-        False -> scroll
-      }
+
       let intent = case is_open(state) {
         True -> NoIntent
         False -> Opened
       }
-      #(Snapshot(presence.init(True), target, state.context), intent, fx)
+      #(
+        Snapshot(
+          presence.sync(state.presence, True, exit: c.exit),
+          target,
+          state.context,
+        ),
+        intent,
+        scroll,
+      )
     }
   }
 }
 
 fn close(state: State, c: Config, intent: Intent) {
-  let next =
-    presence.sync(state.presence, False, c.reduced_motion || c.exit_ms <= 0)
-  let fx = case presence.inert(next) {
-    True ->
-      presence.complete_after(
-        c.exit_ms,
-        c.reduced_motion,
-        part.id(c.id, "exit"),
-        ExitFinished,
-      )
-    False -> effect.none()
-  }
-  #(Snapshot(next, None, typeahead.reset(state.context)), intent, fx)
+  let next = presence.sync(state.presence, False, exit: c.exit)
+  #(Snapshot(next, None, typeahead.reset(state.context)), intent, effect.none())
 }
 
 pub fn connect(
@@ -330,6 +324,7 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
     |> root
     |> anchor.attach(anchor.Id(trigger), placement)
     |> glui.tab_index(-1)
+    |> presence.root(parts.presence, c.motion, fn(g) { send(ExitFinished(g)) })()
   }
 }
 

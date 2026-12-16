@@ -1,6 +1,7 @@
 import gleam/list
 import glui.{type Node}
 import glui/headless/popover as h_popover
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -35,6 +36,39 @@ pub fn content_with(
   case h_popover.parts_mounted(parts) {
     False -> glui.column([])
     True -> h_popover.content(parts)(card(children, styles.content))
+  }
+}
+
+/// Set exit to presence.AfterMotion to keep the card mounted during dismissal.
+pub fn animated_content(
+  parts: h_popover.Parts(msg),
+  children: List(Node(msg)),
+) -> Node(msg) {
+  animated_content_with(parts, children, styles())
+}
+
+pub fn animated_content_with(
+  parts: h_popover.Parts(msg),
+  children: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  case h_popover.parts_mounted(parts) {
+    False -> glui.column([])
+    True -> {
+      let panel =
+        card(children, [
+          s.transform_origin(s.AnchorOrigin),
+          s.enter_from(
+            [m.opacity(0), m.scale(96), m.translate(0, -4)],
+            over: t.enter,
+          ),
+          s.exit_to([m.opacity(0), m.scale(98)], over: t.exit),
+          ..styles.content
+        ])
+      glui.column([panel])
+      |> glui.style([s.start(), s.stretch()])
+      |> h_popover.content(parts)()
+    }
   }
 }
 

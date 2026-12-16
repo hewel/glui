@@ -10,6 +10,7 @@ import glui/headless/dialog
 import glui/headless/disclosure
 import glui/headless/menu
 import glui/headless/popover
+import glui/headless/presence
 import glui/headless/select
 import glui/headless/tooltip
 import glui/headless/ui
@@ -120,7 +121,10 @@ fn exits() {
   let animated = fn(key) {
     case key {
       Picker ->
-        Some(ui.SelectConfig(select.Config(..picker(), exit_ms: 100), None))
+        Some(ui.SelectConfig(
+          select.Config(..picker(), exit: presence.AfterMotion),
+          None,
+        ))
       _ -> resolve(key)
     }
   }
@@ -130,7 +134,7 @@ fn exits() {
   assert fx != effect.none()
   assert select.inert(ui.select_state(state, Picker))
   let #(state, _, _) =
-    ui.update(state, ui.Select(Picker, select.ExitFinished), animated)
+    ui.update(state, ui.Select(Picker, select.ExitFinished(2)), animated)
   assert !select.mounted(ui.select_state(state, Picker))
   assert ui.top_layer(state) == Some(Actions)
 }
@@ -151,7 +155,7 @@ fn tooltips() {
   assert ui.active_tooltip(pending) == None
   let shown = tip(pending, tooltip.GroupOpenTimer(Picker, 1))
   assert ui.tooltip_is_open(shown, Picker)
-  let warm = tip(shown, tooltip.Leave(Picker))
+  let warm = tip(shown, tooltip.Leave(Picker, presence.Immediate))
   assert ui.active_tooltip(warm) == None
   let next = tip(warm, tooltip.Enter(Actions))
   assert ui.active_tooltip(next) == Some(Actions)

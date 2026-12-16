@@ -8,6 +8,7 @@ import glui/headless/dialog
 import glui/headless/disclosure as d
 import glui/headless/layer
 import glui/headless/popover as p
+import glui/headless/presence
 import glui/headless/toast
 import glui/headless/tooltip as t
 
@@ -23,7 +24,9 @@ pub fn run() {
 fn attr(node: glui.Node(msg), key: String) {
   case node {
     glui.Decorated(_, glui.Attribute(name, value)) if name == key -> Some(value)
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) -> attr(child, key)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> attr(child, key)
     _ -> None
   }
 }
@@ -31,7 +34,9 @@ fn attr(node: glui.Node(msg), key: String) {
 fn fire(node: glui.Node(msg), event: String) {
   case node {
     glui.Handle(_, name, False, handle) if name == event -> Some(handle(""))
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) -> fire(child, event)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> fire(child, event)
     _ -> None
   }
 }
@@ -64,7 +69,7 @@ fn layers() {
 }
 
 fn tooltips() {
-  let step = fn(s, e) { t.update(s, e, t.timing(), False) }
+  let step = fn(s, e) { t.update(s, e, t.timing(), presence.AfterMotion) }
   let #(pending, fx) = step(t.init(), t.PointerEnter)
   assert fx == effect.named("tooltip-delay", effect.after(500, t.OpenTimer(1)))
   let #(left, cancel) = step(pending, t.PointerLeave)
@@ -87,7 +92,8 @@ fn tooltips() {
     == Some("top,start,8,8,true,true,id:help-trigger")
   let placement =
     anchor.placement(anchor.Top) |> anchor.align(anchor.Center) |> anchor.gap(6)
-  let config = t.Config("help", anchor.Parent, placement)
+  let config =
+    t.Config(..t.config("help"), target: anchor.Parent, placement: placement)
   let custom = t.content(t.connect(shown, config, identity))(glui.text("hint"))
   assert attr(custom, "anchor") == Some("top,center,6,8,true,true,parent")
   let assert Some(#(enter, False)) = fire(content, "pointer_enter")
@@ -98,7 +104,14 @@ fn tooltips() {
   assert t.is_open(step(both, t.PointerLeave).0)
   let #(exiting, _) = step(both, t.Escape)
   assert !t.is_open(exiting) && t.mounted(exiting) && t.inert(exiting)
-  let #(hidden, _) = step(exiting, t.ExitFinished)
+  let blurred = step(step(exiting, t.Blur).0, t.PointerLeave).0
+  let reopened = step(blurred, t.Focus).0
+  let second = step(reopened, t.Escape).0
+  assert t.inert(step(second, t.ExitFinished(2)).0)
+  let assert glui.WithLifecycle(_, glui.Leaving(4, _, complete)) =
+    t.content(t.connect(second, config, identity))(glui.text("hint"))
+  assert !t.mounted(step(second, complete(4)).0)
+  let #(hidden, _) = step(exiting, t.ExitFinished(2))
   assert !t.mounted(hidden)
   let #(focused, _) = step(hidden, t.PointerLeave)
   let #(suppressed, _) = step(focused, t.PointerEnter)
@@ -107,7 +120,7 @@ fn tooltips() {
   let #(reset, _) = step(unfocused, t.PointerLeave)
   let #(open, _) = step(reset, t.Focus)
   assert t.is_open(open)
-  assert !t.mounted(t.update(open, t.Escape, t.timing(), True).0)
+  assert !t.mounted(t.update(open, t.Escape, t.timing(), presence.Immediate).0)
 }
 
 fn groups() {
@@ -116,11 +129,11 @@ fn groups() {
   assert t.active(pending) == None
   let a = step(pending, t.GroupOpenTimer("a", 1))
   assert t.group_is_open(a, "a")
-  let leaving = step(a, t.Leave("a"))
+  let leaving = step(a, t.Leave("a", presence.Immediate))
   let b = step(leaving, t.Enter("b"))
   assert t.active(b) == Some("b")
-  assert step(b, t.GroupCloseTimer("a", 2)) == b
-  let warm = step(leaving, t.GroupCloseTimer("a", 2))
+  assert step(b, t.GroupCloseTimer("a", 2, presence.Immediate)) == b
+  let warm = step(leaving, t.GroupCloseTimer("a", 2, presence.Immediate))
   assert t.active(warm) == None
   assert t.active(step(warm, t.Enter("b"))) == Some("b")
   let cold = step(warm, t.WarmupExpired(2))
@@ -128,6 +141,17 @@ fn groups() {
   let parts = t.connect_group(b, "b", t.config("second"), identity)
   assert fire(t.trigger(parts)(glui.text("b")), "focus")
     == Some(#(t.GroupFocus("b"), False))
+  let config = t.Config(..t.config("second"), exit: presence.AfterMotion)
+  let closing = step(b, t.GroupEscape("b", config.exit))
+  let parts = t.connect_group(closing, "b", config, identity)
+  assert t.active(closing) == None && t.parts_inert(parts)
+  let assert glui.WithLifecycle(_, glui.Leaving(g, _, complete)) =
+    t.content(parts)(glui.text("second"))
+  let done = step(closing, complete(g))
+  assert !t.parts_mounted(t.connect_group(done, "b", config, identity))
+  let returned = step(step(closing, t.GroupFocus("a")), t.GroupFocus("b"))
+  let closing_again = step(returned, t.GroupEscape("b", config.exit))
+  assert step(closing_again, complete(g)) == closing_again
   let forgotten = step(b, t.Forget("b"))
   assert t.active(forgotten) == None
   assert step(forgotten, t.GroupOpenTimer("b", 3)) == forgotten
@@ -136,7 +160,12 @@ fn groups() {
 fn popovers() {
   let placement =
     anchor.placement(anchor.Top) |> anchor.align(anchor.Center) |> anchor.gap(6)
-  let c = p.Config(..p.config("menu"), placement: placement, exit_ms: 100)
+  let c =
+    p.Config(
+      ..p.config("menu"),
+      placement: placement,
+      exit: presence.AfterMotion,
+    )
   let assert #(open, p.Opened, _) = p.update(p.init(False), p.Open, c)
   let parts = p.connect(open, c, identity)
   let trigger = p.trigger(parts)(glui.text("show"))
@@ -153,16 +182,19 @@ fn popovers() {
     == Some(#(p.Close(d.Trigger), True))
   let assert Some(#(p.Toggle, True)) = fire(trigger, "click")
   let assert #(exiting, p.Closed(d.Trigger), fx) = p.update(open, p.Toggle, c)
-  assert fx == effect.named("menu-exit", effect.after(100, p.ExitFinished))
+  assert fx == effect.none()
   assert !p.is_open(exiting) && p.inert(exiting) && p.mounted(exiting)
-  assert !p.mounted(p.update(exiting, p.ExitFinished, c).0)
+  assert !p.mounted(p.update(exiting, p.ExitFinished(2), c).0)
   let assert #(again, p.Opened, cancel) = p.update(exiting, p.Toggle, c)
-  assert cancel == effect.cancel("menu-exit")
+  assert cancel == effect.none()
   assert p.is_open(again) && !p.inert(again)
-  assert p.update(again, p.ExitFinished, c)
+  assert p.update(again, p.ExitFinished(2), c)
     == #(again, p.NoIntent, effect.none())
+  let second = p.update(again, p.Toggle, c).0
+  assert p.inert(p.update(second, p.ExitFinished(2), c).0)
+  assert !p.mounted(p.update(second, p.ExitFinished(4), c).0)
   let assert #(closed, p.Closed(d.Escape), _) =
-    p.update(again, p.Close(d.Escape), p.Config(..c, reduced_motion: True))
+    p.update(again, p.Close(d.Escape), p.Config(..c, exit: presence.Immediate))
   assert !p.mounted(closed)
 }
 
@@ -204,6 +236,33 @@ fn dialogs() {
   let assert #(closed, dialog.Closed(d.Trigger), _) =
     dialog.update(open, dialog.Close(d.Trigger), alert)
   assert !dialog.mounted(closed)
+  let animated =
+    dialog.Config(..c, exit: presence.AfterMotion, motion: glui.ForceReduced)
+  let step = fn(state, event) { dialog.update(state, event, animated).0 }
+  let first = step(step(dialog.init(False), dialog.Open), dialog.Toggle)
+  let second = step(step(first, dialog.Open), dialog.Toggle)
+  assert dialog.inert(step(second, dialog.ExitFinished(2)))
+  let present =
+    dialog.connect_present(
+      second,
+      animated,
+      fn(_, reason) { dialog.Close(reason) },
+      dialog.ExitFinished,
+    )
+  let assert glui.WithLifecycle(
+    glui.Decorated(glui.Column([inner]), glui.Attribute("inert", "true")),
+    glui.Leaving(4, glui.ForceReduced, finish),
+  ) =
+    dialog.surface(present, fn(decorate) {
+      glui.column([decorate(glui.column([]))])
+    })
+  assert attr(inner, "focus_policy") == Some("trap_restore")
+  assert attr(inner, "role") == Some("dialog")
+  assert fire(inner, "layer_escape") == Some(#(dialog.Close(d.Escape), True))
+  let done = step(second, finish(4))
+  assert !dialog.mounted(done)
+  let absent = dialog.connect(done, animated, identity)
+  assert dialog.surface(absent, fn(_) { panic }) == glui.column([])
 }
 
 fn toasts() {

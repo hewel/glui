@@ -30,11 +30,11 @@ pub opaque type State(key) {
 }
 
 type Control {
-  PopoverState(String, popover.State)
-  DialogState(String, dialog.State)
+  PopoverState(popover.State)
+  DialogState(dialog.State)
   SelectState(String, select.State)
   MenuState(String, menu.State)
-  ComboboxState(String, combobox.State)
+  ComboboxState(combobox.State)
   CommandState(command.State)
   ExpandedState(List(String))
 }
@@ -121,21 +121,21 @@ pub fn menu_state(state: State(key), key: key) -> menu.State {
 
 pub fn popover_state(state: State(key), key: key) -> popover.State {
   case dict.get(state.controls, key) {
-    Ok(PopoverState(_, value)) -> value
+    Ok(PopoverState(value)) -> value
     _ -> popover.init(False)
   }
 }
 
 pub fn dialog_state(state: State(key), key: key) -> dialog.State {
   case dict.get(state.controls, key) {
-    Ok(DialogState(_, value)) -> value
+    Ok(DialogState(value)) -> value
     _ -> dialog.init(False)
   }
 }
 
 pub fn combobox_state(state: State(key), key: key) -> combobox.State {
   case dict.get(state.controls, key) {
-    Ok(ComboboxState(_, value)) -> value
+    Ok(ComboboxState(value)) -> value
     _ -> combobox.init()
   }
 }
@@ -249,11 +249,7 @@ fn combine(a: Effects(key), b: Effects(key)) {
 
 fn discard(state: State(key), key: key) {
   let fx = case dict.get(state.controls, key) {
-    Ok(PopoverState(id, _))
-    | Ok(DialogState(id, _))
-    | Ok(SelectState(id, _))
-    | Ok(MenuState(id, _))
-    | Ok(ComboboxState(id, _)) -> effect.cancel_scope(id)
+    Ok(SelectState(id, _)) | Ok(MenuState(id, _)) -> effect.cancel_scope(id)
     _ -> effect.none()
   }
   #(State(..state, controls: dict.delete(state.controls, key)), fx)
@@ -291,12 +287,11 @@ fn dismiss_above(
           // and menus whose first Escape would only close a submenu.
           let assert Ok(control) = dict.get(state.controls, key)
           let event = case control {
-            PopoverState(_, _) -> Popover(key, popover.Close(reason))
-            DialogState(_, _) ->
-              Dialog(key, dialog.Close(disclosure.Programmatic))
+            PopoverState(_) -> Popover(key, popover.Close(reason))
+            DialogState(_) -> Dialog(key, dialog.Close(disclosure.Programmatic))
             SelectState(_, _) -> Select(key, select.Close(reason))
             MenuState(_, _) -> Menu(key, menu.Close(disclosure.Programmatic))
-            ComboboxState(_, _) -> Combobox(key, combobox.Close(reason))
+            ComboboxState(_) -> Combobox(key, combobox.Close(reason))
             _ -> panic as "Only layers can be stacked"
           }
           case reduce_layer(state, key, event, config) {
@@ -367,7 +362,7 @@ fn reduce_layer(
         popover.Closed(reason) -> Closed(key, reason)
       }
       Some(Change(
-        PopoverState(c.id, next),
+        PopoverState(next),
         parent,
         popover.is_open(next),
         intent,
@@ -382,7 +377,7 @@ fn reduce_layer(
         dialog.Closed(reason) -> Closed(key, reason)
       }
       Some(Change(
-        DialogState(c.id, next),
+        DialogState(next),
         parent,
         dialog.is_open(next),
         intent,
@@ -433,7 +428,7 @@ fn reduce_layer(
         combobox.Cleared -> Cleared(key)
       }
       Some(Change(
-        ComboboxState(c.id, next),
+        ComboboxState(next),
         parent,
         combobox.is_open(next),
         intent,

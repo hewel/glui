@@ -23,7 +23,7 @@ pub type Event {
   Escape
   OpenTimer(Int)
   CloseTimer(Int)
-  ExitFinished
+  ExitFinished(Int)
 }
 
 pub opaque type State {
@@ -54,24 +54,23 @@ pub fn inert(state: State) -> Bool {
 
 const timer = "tooltip-delay"
 
-/// Send ExitFinished when the exit completes, or enable reduced motion to unmount immediately.
 pub fn update(
   state: State,
   event: Event,
   timing: Timing,
-  reduced_motion: Bool,
+  exit: presence.Exit,
 ) -> #(State, effect.Effect(Event)) {
   case event {
-    ExitFinished -> #(
-      State(..state, presence: presence.finish_exit(state.presence)),
+    ExitFinished(g) -> #(
+      State(..state, presence: presence.finish_exit(state.presence, g)),
       effect.none(),
     )
     OpenTimer(g) if g == state.generation && state.hover && !state.dismissed -> #(
-      show(state),
+      show(state, exit),
       effect.none(),
     )
     CloseTimer(g) if g == state.generation && !state.hover && !state.focus -> #(
-      hide(state, reduced_motion),
+      hide(state, exit),
       effect.none(),
     )
     OpenTimer(_) | CloseTimer(_) -> #(state, effect.none())
@@ -80,26 +79,32 @@ pub fn update(
       let next =
         hide(
           State(..state, dismissed: dismissed, generation: state.generation + 1),
-          reduced_motion,
+          exit,
         )
       #(next, effect.cancel(timer))
     }
-    PointerEnter -> reconcile(state, True, state.focus, timing, reduced_motion)
-    PointerLeave -> reconcile(state, False, state.focus, timing, reduced_motion)
-    Focus -> reconcile(state, state.hover, True, timing, reduced_motion)
-    Blur -> reconcile(state, state.hover, False, timing, reduced_motion)
+    PointerEnter -> reconcile(state, True, state.focus, timing, exit)
+    PointerLeave -> reconcile(state, False, state.focus, timing, exit)
+    Focus -> reconcile(state, state.hover, True, timing, exit)
+    Blur -> reconcile(state, state.hover, False, timing, exit)
   }
 }
 
-fn show(state: State) {
-  State(..state, presence: presence.init(True))
+fn show(state: State, exit: presence.Exit) {
+  State(..state, presence: presence.sync(state.presence, True, exit: exit))
 }
 
-fn hide(state: State, reduced: Bool) {
-  State(..state, presence: presence.sync(state.presence, False, reduced))
+fn hide(state: State, exit: presence.Exit) {
+  State(..state, presence: presence.sync(state.presence, False, exit: exit))
 }
 
-fn reconcile(state: State, hover: Bool, focus: Bool, t: Timing, reduced: Bool) {
+fn reconcile(
+  state: State,
+  hover: Bool,
+  focus: Bool,
+  t: Timing,
+  exit: presence.Exit,
+) {
   let g = state.generation + 1
   let next =
     State(
@@ -121,24 +126,25 @@ fn reconcile(state: State, hover: Bool, focus: Bool, t: Timing, reduced: Bool) {
       next,
       effect.named(timer, effect.after(t.open_delay_ms, OpenTimer(g))),
     )
-    _, _, True, _ -> #(show(next), effect.cancel(timer))
+    _, _, True, _ -> #(show(next, exit), effect.cancel(timer))
     _, _, False, True if t.close_delay_ms > 0 -> #(
       next,
       effect.named(timer, effect.after(t.close_delay_ms, CloseTimer(g))),
     )
-    _, _, False, True -> #(hide(next, reduced), effect.none())
+    _, _, False, True -> #(hide(next, exit), effect.none())
     _, _, False, False -> #(next, effect.cancel(timer))
   }
 }
 
 pub type GroupEvent(key) {
   Enter(key)
-  Leave(key)
+  Leave(key, presence.Exit)
   GroupFocus(key)
-  GroupBlur(key)
-  GroupEscape(key)
+  GroupBlur(key, presence.Exit)
+  GroupEscape(key, presence.Exit)
   GroupOpenTimer(key, Int)
-  GroupCloseTimer(key, Int)
+  GroupCloseTimer(key, Int, presence.Exit)
+  GroupExitFinished(key, Int)
   WarmupExpired(Int)
   Forget(key)
 }
@@ -164,6 +170,19 @@ pub fn group_is_open(group: Group(key), key: key) -> Bool {
 
 const warmup = "tooltip-warmup"
 
+// A new owner starts hidden, but queued timers and completions can still
+// arrive if focus returns to the previous owner.
+fn reset_owner(state: State, generation: Int) {
+  let hidden = presence.sync(state.presence, False, exit: presence.Immediate)
+  State(
+    False,
+    False,
+    False,
+    generation,
+    presence.finish_exit(hidden, presence.generation(hidden)),
+  )
+}
+
 pub fn update_group(
   group: Group(key),
   event: GroupEvent(key),
@@ -179,24 +198,34 @@ pub fn update_group(
       case group.owner == Some(key) {
         False -> #(group, effect.none())
         True -> {
-          let empty = State(..init(), generation: group.state.generation + 1)
+          let empty = reset_owner(group.state, group.state.generation + 1)
           #(
             Group(None, empty, None),
             effect.batch([effect.cancel(timer), effect.cancel(warmup)]),
           )
         }
       }
-    Enter(key) -> step(group, key, PointerEnter, timing)
-    Leave(key) -> step(group, key, PointerLeave, timing)
-    GroupFocus(key) -> step(group, key, Focus, timing)
-    GroupBlur(key) -> step(group, key, Blur, timing)
-    GroupEscape(key) -> step(group, key, Escape, timing)
-    GroupOpenTimer(key, g) -> step(group, key, OpenTimer(g), timing)
-    GroupCloseTimer(key, g) -> step(group, key, CloseTimer(g), timing)
+    Enter(key) -> step(group, key, PointerEnter, timing, presence.Immediate)
+    Leave(key, exit) -> step(group, key, PointerLeave, timing, exit)
+    GroupFocus(key) -> step(group, key, Focus, timing, presence.Immediate)
+    GroupBlur(key, exit) -> step(group, key, Blur, timing, exit)
+    GroupEscape(key, exit) -> step(group, key, Escape, timing, exit)
+    GroupOpenTimer(key, g) ->
+      step(group, key, OpenTimer(g), timing, presence.Immediate)
+    GroupCloseTimer(key, g, exit) ->
+      step(group, key, CloseTimer(g), timing, exit)
+    GroupExitFinished(key, g) ->
+      step(group, key, ExitFinished(g), timing, presence.Immediate)
   }
 }
 
-fn step(group: Group(key), key: key, event: Event, t: Timing) {
+fn step(
+  group: Group(key),
+  key: key,
+  event: Event,
+  t: Timing,
+  exit: presence.Exit,
+) {
   let same = group.owner == Some(key)
   case same || event == PointerEnter || event == Focus {
     False -> #(group, effect.none())
@@ -204,7 +233,7 @@ fn step(group: Group(key), key: key, event: Event, t: Timing) {
       let was_open = is_open(group.state)
       let state = case same {
         True -> group.state
-        False -> State(..init(), generation: group.state.generation)
+        False -> reset_owner(group.state, group.state.generation)
       }
       let timing = case
         group.warm != None || { was_open && t.skip_delay_ms > 0 }
@@ -212,8 +241,8 @@ fn step(group: Group(key), key: key, event: Event, t: Timing) {
         True -> Timing(..t, open_delay_ms: 0)
         False -> t
       }
-      let #(next, fx) = update(state, event, timing, True)
-      let fx = effect.map(fx, fn(e) { keyed(key, e) })
+      let #(next, fx) = update(state, event, timing, exit)
+      let fx = effect.map(fx, fn(e) { keyed(key, e, exit) })
       let updated = Group(Some(key), next, group.warm)
       case was_open, is_open(next), group.warm {
         True, False, _ if t.skip_delay_ms > 0 -> {
@@ -235,29 +264,41 @@ fn step(group: Group(key), key: key, event: Event, t: Timing) {
   }
 }
 
-fn keyed(key: key, event: Event) -> GroupEvent(key) {
+fn keyed(key: key, event: Event, exit: presence.Exit) -> GroupEvent(key) {
   case event {
     PointerEnter -> Enter(key)
-    PointerLeave -> Leave(key)
+    PointerLeave -> Leave(key, exit)
     Focus -> GroupFocus(key)
-    Blur -> GroupBlur(key)
-    Escape -> GroupEscape(key)
+    Blur -> GroupBlur(key, exit)
+    Escape -> GroupEscape(key, exit)
     OpenTimer(g) -> GroupOpenTimer(key, g)
-    CloseTimer(g) -> GroupCloseTimer(key, g)
-    ExitFinished -> Forget(key)
+    CloseTimer(g) -> GroupCloseTimer(key, g, exit)
+    ExitFinished(g) -> GroupExitFinished(key, g)
   }
 }
 
 pub type Config {
-  Config(id: String, target: anchor.Target, placement: anchor.Placement)
+  Config(
+    id: String,
+    target: anchor.Target,
+    placement: anchor.Placement,
+    exit: presence.Exit,
+    motion: glui.MotionPreference,
+  )
 }
 
 pub fn config(id: String) -> Config {
-  Config(id, anchor.Id(part.id(id, "trigger")), anchor.placement(anchor.Top))
+  Config(
+    id,
+    anchor.Id(part.id(id, "trigger")),
+    anchor.placement(anchor.Top),
+    presence.Immediate,
+    glui.RespectSystem,
+  )
 }
 
 pub opaque type Parts(msg) {
-  Parts(config: Config, open: Bool, inert: Bool, send: fn(Event) -> msg)
+  Parts(config: Config, presence: presence.State, send: fn(Event) -> msg)
 }
 
 pub fn connect(
@@ -265,7 +306,7 @@ pub fn connect(
   config: Config,
   send: fn(Event) -> msg,
 ) -> Parts(msg) {
-  Parts(config, is_open(state), inert(state), send)
+  Parts(config, state.presence, send)
 }
 
 pub fn connect_group(
@@ -274,19 +315,23 @@ pub fn connect_group(
   config: Config,
   send: fn(GroupEvent(key)) -> msg,
 ) -> Parts(msg) {
-  Parts(config, group_is_open(group, key), False, fn(e) { send(keyed(key, e)) })
+  let state = case group.owner == Some(key) {
+    True -> group.state.presence
+    False -> presence.init(False)
+  }
+  Parts(config, state, fn(e) { send(keyed(key, e, config.exit)) })
 }
 
 pub fn parts_is_open(parts: Parts(msg)) -> Bool {
-  parts.open
+  presence.phase(parts.presence) == presence.Present
 }
 
 pub fn parts_mounted(parts: Parts(msg)) -> Bool {
-  parts.open || parts.inert
+  presence.mounted(parts.presence)
 }
 
 pub fn parts_inert(parts: Parts(msg)) -> Bool {
-  parts.inert
+  presence.inert(parts.presence)
 }
 
 fn hover(node: glui.Node(msg), parts: Parts(msg)) {
@@ -303,7 +348,7 @@ pub fn trigger(parts: Parts(msg)) -> part.Decorator(msg) {
       |> hover(parts)
       |> glui.on("focus", fn(_) { parts.send(Focus) })
       |> glui.on("blur", fn(_) { parts.send(Blur) })
-    case parts.open {
+    case presence.phase(parts.presence) == presence.Present {
       False -> node
       True ->
         node
@@ -319,7 +364,9 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
     |> glui.id(part.id(parts.config.id, "content"))
     |> glui.role("tooltip")
     |> anchor.attach(parts.config.target, parts.config.placement)
-    |> glui.inert(parts.inert)
     |> hover(parts)
+    |> presence.root(parts.presence, parts.config.motion, fn(g) {
+      parts.send(ExitFinished(g))
+    })()
   }
 }

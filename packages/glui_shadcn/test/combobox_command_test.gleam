@@ -25,8 +25,10 @@ fn identity(value: a) -> a {
 
 fn base(node: Node(msg)) -> Node(msg) {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      base(child)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> base(child)
     _ -> node
   }
 }
@@ -42,15 +44,19 @@ fn children(node: Node(msg)) -> List(Node(msg)) {
 fn attr(node: Node(msg), name: String) -> String {
   case node {
     Decorated(_, Attribute(key, value)) if key == name -> value
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      attr(child, name)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> attr(child, name)
     _ -> panic as { "Missing attribute: " <> name }
   }
 }
 
 fn has_style(node: Node(msg), style: s.Style) -> Bool {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) -> has_style(child, style)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _) -> has_style(child, style)
     Styled(child, styles) ->
       list.contains(styles, style) || has_style(child, style)
     _ -> False
@@ -60,8 +66,10 @@ fn has_style(node: Node(msg), style: s.Style) -> Bool {
 fn click(node: Node(msg)) {
   case node {
     Handle(_, "click", _, send) -> send("")
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      click(child)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> click(child)
     _ -> panic as "Missing click handler"
   }
 }

@@ -8,8 +8,10 @@ import glui.{
 import glui/headless/dialog as h_dialog
 import glui/headless/disclosure
 import glui/headless/popover as h_popover
+import glui/headless/presence
 import glui/headless/toast as h_toast
 import glui/headless/tooltip as h_tooltip
+import glui/motion as m
 import glui/style as s
 import glui_shadcn/alert_dialog
 import glui_shadcn/dialog
@@ -17,6 +19,7 @@ import glui_shadcn/hover_card
 import glui_shadcn/popover
 import glui_shadcn/sheet
 import glui_shadcn/toast
+import glui_shadcn/tokens as t
 import glui_shadcn/tooltip
 
 pub fn run() {
@@ -34,7 +37,8 @@ fn identity(value: a) -> a {
 fn attr(node: Node(msg), name: String) -> String {
   case node {
     Decorated(_, Attribute(key, value)) if key == name -> value
-    Decorated(child, _)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
     | Handle(child, _, _, _)
     | Styled(child, _)
     | OnClick(child, _) -> attr(child, name)
@@ -44,8 +48,10 @@ fn attr(node: Node(msg), name: String) -> String {
 
 fn children(node: Node(msg)) -> List(Node(msg)) {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      children(child)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> children(child)
     Column(nodes) | Row(nodes) -> nodes
     _ -> panic as "Expected a container"
   }
@@ -53,7 +59,9 @@ fn children(node: Node(msg)) -> List(Node(msg)) {
 
 fn has_style(node: Node(msg), style: s.Style) -> Bool {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) -> has_style(child, style)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _) -> has_style(child, style)
     Styled(child, styles) ->
       list.contains(styles, style) || has_style(child, style)
     _ -> False
@@ -61,12 +69,13 @@ fn has_style(node: Node(msg), style: s.Style) -> Bool {
 }
 
 fn tooltips() {
-  let config = h_tooltip.config("hint")
+  let config =
+    h_tooltip.Config(..h_tooltip.config("hint"), exit: presence.AfterMotion)
   let initial = h_tooltip.init()
   let #(open, _) =
-    h_tooltip.update(initial, h_tooltip.Focus, h_tooltip.timing(), False)
+    h_tooltip.update(initial, h_tooltip.Focus, h_tooltip.timing(), config.exit)
   let #(exit, _) =
-    h_tooltip.update(open, h_tooltip.Escape, h_tooltip.timing(), False)
+    h_tooltip.update(open, h_tooltip.Escape, h_tooltip.timing(), config.exit)
   let trigger = glui.button("Help") |> glui.described_by(["existing"])
   let renderers = [
     fn(parts) { tooltip.text(parts, trigger, "Help text") },
@@ -87,7 +96,8 @@ fn tooltips() {
 }
 
 fn popovers() {
-  let config = h_popover.Config(..h_popover.config("options"), exit_ms: 150)
+  let config =
+    h_popover.Config(..h_popover.config("options"), exit: presence.AfterMotion)
   let render = fn(state) {
     popover.popover(
       h_popover.connect(state, config, identity),
@@ -104,7 +114,19 @@ fn popovers() {
   let #(exit, _, _) = h_popover.update(open, h_popover.Toggle, config)
   let assert [_, exiting] = children(render(exit))
   assert attr(exiting, "inert") == "true"
-  let #(closed, _, _) = h_popover.update(exit, h_popover.ExitFinished, config)
+  let animated =
+    popover.animated_content(h_popover.connect(exit, config, identity), [
+      glui.text("Sort"),
+    ])
+  let assert glui.WithLifecycle(_, glui.Leaving(1, _, complete)) = animated
+  assert complete(1) == h_popover.ExitFinished(1)
+  assert attr(animated, "anchor") == attr(panel, "anchor")
+  let assert [card] = children(animated)
+  assert has_style(card, s.transform_origin(s.AnchorOrigin))
+  assert has_style(card, s.exit_to([m.opacity(0), m.scale(98)], over: t.exit))
+  assert !has_style(panel, s.transform_origin(s.AnchorOrigin))
+  let #(closed, _, _) =
+    h_popover.update(exit, h_popover.ExitFinished(1), config)
   let assert [_] = children(render(closed))
   Nil
 }
@@ -163,12 +185,22 @@ fn dialogs() {
   let assert [_, footer] = children(alert_panel)
   let assert [Handle(_, "click", _, cancel), _] = children(footer)
   assert cancel("") == #(#(False, disclosure.Trigger), True)
-  let config = h_dialog.Config(..h_dialog.config("exit"), exit_ms: 100)
+  let config =
+    h_dialog.Config(..h_dialog.config("exit"), exit: presence.AfterMotion)
   let #(exit, _, _) =
     h_dialog.update(h_dialog.init(True), h_dialog.Toggle, config)
   let assert [exiting] =
     children(dialog.content(h_dialog.connect(exit, config, identity), []))
   assert attr(exiting, "inert") == "true"
+  let animated =
+    dialog.animated_content(h_dialog.connect(exit, config, identity), [])
+  let assert glui.WithLifecycle(_, glui.Leaving(1, _, complete)) = animated
+  assert complete(1) == h_dialog.ExitFinished(1)
+  assert has_style(animated, s.exit_to([m.opacity(0)], over: t.exit))
+  let assert [body] = children(animated)
+  assert has_style(body, s.transform_origin(s.OriginPercent(50, 50)))
+  assert has_style(body, s.enter_from([m.scale(96)], over: t.enter))
+  assert !has_style(root, s.exit_to([m.opacity(0)], over: t.exit))
   let closed = h_dialog.connect_controlled(False, config, change)
   let assert Column([]) = dialog.content(closed, [])
   Nil

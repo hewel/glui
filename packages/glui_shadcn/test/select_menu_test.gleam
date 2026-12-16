@@ -31,16 +31,20 @@ fn identity(value: a) -> a {
 fn attr(node: Node(msg), name: String) -> String {
   case node {
     Decorated(_, Attribute(key, value)) if key == name -> value
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      attr(child, name)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> attr(child, name)
     _ -> panic as { "Missing attribute: " <> name }
   }
 }
 
 fn children(node: Node(msg)) -> List(Node(msg)) {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      children(child)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> children(child)
     Keyed(rows) -> list.map(rows, fn(row) { row.1() })
     Column(nodes) | Row(nodes) -> nodes
     _ -> panic as "Expected a container"
@@ -49,7 +53,9 @@ fn children(node: Node(msg)) -> List(Node(msg)) {
 
 fn has_style(node: Node(msg), style: s.Style) -> Bool {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) -> has_style(child, style)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _) -> has_style(child, style)
     Styled(child, styles) ->
       list.contains(styles, style) || has_style(child, style)
     _ -> False
@@ -58,8 +64,10 @@ fn has_style(node: Node(msg), style: s.Style) -> Bool {
 
 fn has_text(node: Node(msg), text: String) -> Bool {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      has_text(child, text)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> has_text(child, text)
     Column(nodes) | Row(nodes) -> list.any(nodes, has_text(_, text))
     Text(value) -> value == text
     _ -> False
@@ -69,8 +77,10 @@ fn has_text(node: Node(msg), text: String) -> Bool {
 fn handler(node: Node(msg), event: String) {
   case node {
     Handle(_, name, _, send) if name == event -> Some(send)
-    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
-      handler(child, event)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _) -> handler(child, event)
     _ -> None
   }
 }

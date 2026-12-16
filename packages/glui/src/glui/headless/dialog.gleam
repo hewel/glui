@@ -5,6 +5,7 @@ import glui/headless/disclosure
 import glui/headless/layer
 import glui/headless/part
 import glui/headless/popover
+import glui/headless/presence
 
 pub type Kind {
   ModalDialog
@@ -18,17 +19,33 @@ pub type Config {
     parent_layer: Option(String),
     dismiss_on_outside: Bool,
     dismiss_on_escape: Bool,
-    exit_ms: Int,
-    reduced_motion: Bool,
+    exit: presence.Exit,
+    motion: glui.MotionPreference,
   )
 }
 
 pub fn config(id: String) -> Config {
-  Config(id, ModalDialog, None, True, True, 0, False)
+  Config(
+    id,
+    ModalDialog,
+    None,
+    True,
+    True,
+    presence.Immediate,
+    glui.RespectSystem,
+  )
 }
 
 pub fn alert_config(id: String) -> Config {
-  Config(id, AlertDialog, None, False, False, 0, False)
+  Config(
+    id,
+    AlertDialog,
+    None,
+    False,
+    False,
+    presence.Immediate,
+    glui.RespectSystem,
+  )
 }
 
 pub type State =
@@ -38,7 +55,7 @@ pub type Event {
   Open
   Toggle
   Close(layer.Reason)
-  ExitFinished
+  ExitFinished(Int)
 }
 
 pub type Intent {
@@ -81,33 +98,25 @@ pub fn update(
     Open -> transition(state, popover.Open, config)
     Toggle -> transition(state, popover.Toggle, config)
     Close(reason) -> transition(state, popover.Close(reason), config)
-    ExitFinished -> transition(state, popover.ExitFinished, config)
+    ExitFinished(g) -> transition(state, popover.ExitFinished(g), config)
   }
 }
 
 fn transition(state: State, action: popover.Event, config: Config) {
-  let #(next, intent, fx) =
-    popover.update_surface(
-      state,
-      action,
-      config.id,
-      config.exit_ms,
-      config.reduced_motion,
-      ExitFinished,
-    )
+  let #(next, intent) = popover.update_surface(state, action, config.exit)
   let intent = case intent {
     popover.Opened -> Opened
     popover.Closed(reason) -> Closed(reason)
     popover.NoIntent -> NoIntent
   }
-  #(next, intent, fx)
+  #(next, intent, effect.none())
 }
 
 pub opaque type Parts(msg) {
   Parts(
     config: Config,
-    open: Bool,
-    inert: Bool,
+    presence: presence.State,
+    finish: Option(fn(Int) -> msg),
     change: fn(Bool, layer.Reason) -> msg,
   )
 }
@@ -117,7 +126,7 @@ pub fn connect(
   config: Config,
   send: fn(Event) -> msg,
 ) -> Parts(msg) {
-  Parts(config, is_open(state), inert(state), fn(open, reason) {
+  Parts(config, state, Some(fn(g) { send(ExitFinished(g)) }), fn(open, reason) {
     send(case open {
       True -> Open
       False -> Close(reason)
@@ -125,33 +134,70 @@ pub fn connect(
   })
 }
 
+/// Use when the caller owns presence, including the pending exit generation.
+pub fn connect_present(
+  state: presence.State,
+  config: Config,
+  on_open_change change: fn(Bool, layer.Reason) -> msg,
+  on_exit_complete finish: fn(Int) -> msg,
+) -> Parts(msg) {
+  Parts(config, state, Some(finish), change)
+}
+
+/// Boolean control unmounts immediately. Use connect_present for animated exits.
 pub fn connect_controlled(
   open: Bool,
   config: Config,
   on_open_change: fn(Bool, layer.Reason) -> msg,
 ) -> Parts(msg) {
-  Parts(config, open, False, on_open_change)
+  Parts(config, init(open), None, on_open_change)
 }
 
 pub fn parts_is_open(parts: Parts(msg)) -> Bool {
-  parts.open
+  is_open(parts.presence)
 }
 
 pub fn parts_mounted(parts: Parts(msg)) -> Bool {
-  parts.open || parts.inert
+  mounted(parts.presence)
 }
 
 pub fn parts_inert(parts: Parts(msg)) -> Bool {
-  parts.inert
+  inert(parts.presence)
 }
 
 pub fn trigger(parts: Parts(msg)) -> part.Decorator(msg) {
-  layer.dialog_trigger(parts.config.id, parts.open, fn() {
+  layer.dialog_trigger(parts.config.id, is_open(parts.presence), fn() {
     parts.change(True, disclosure.Trigger)
   })
 }
 
+fn owner(parts: Parts(msg)) -> part.Decorator(msg) {
+  case parts.finish {
+    Some(finish) -> presence.root(parts.presence, parts.config.motion, finish)
+    None -> fn(node) {
+      glui.lifecycle(node, glui.Shown(0, parts.config.motion))
+    }
+  }
+}
+
+/// The outer surface owns motion; decorate the inner focus-trapping panel.
+pub fn surface(
+  parts: Parts(msg),
+  render: fn(part.Decorator(msg)) -> glui.Node(msg),
+) -> glui.Node(msg) {
+  case parts_mounted(parts) {
+    False -> glui.column([])
+    True -> owner(parts)(render(panel(parts)))
+  }
+}
+
 pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
+  let decorate = panel(parts)
+  let bind = owner(parts)
+  fn(node) { node |> decorate |> bind }
+}
+
+fn panel(parts: Parts(msg)) -> part.Decorator(msg) {
   let c = parts.config
   let policy = case c.dismiss_on_outside {
     True -> layer.Block
@@ -165,7 +211,7 @@ pub fn content(parts: Parts(msg)) -> part.Decorator(msg) {
       layer.Modal,
       policy,
       layer.TrapRestore,
-      parts.inert,
+      inert(parts.presence),
     )
   let root =
     layer.dismissible(

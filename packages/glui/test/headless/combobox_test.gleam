@@ -9,6 +9,7 @@ import glui/headless/combobox as box
 import glui/headless/command as cmd
 import glui/headless/disclosure as d
 import glui/headless/navigation as nav
+import glui/headless/presence
 
 pub fn run() {
   let a = Item("a", "Apple", False)
@@ -28,7 +29,9 @@ pub fn run() {
 fn attr(node: glui.Node(msg), key: String) {
   case node {
     glui.Decorated(_, glui.Attribute(name, value)) if name == key -> Some(value)
-    glui.Decorated(child, _) | glui.Handle(child, _, _, _) -> attr(child, key)
+    glui.WithLifecycle(child, _)
+    | glui.Decorated(child, _)
+    | glui.Handle(child, _, _, _) -> attr(child, key)
     _ -> None
   }
 }
@@ -127,7 +130,7 @@ fn popup(c: box.Config) {
 }
 
 fn keyboard(c: box.Config) {
-  let c = box.Config(..c, exit_ms: 80, open_on_focus: True)
+  let c = box.Config(..c, exit: presence.AfterMotion, open_on_focus: True)
   let closed = box.input_node(box.connect(box.init(), c, identity), "")
   let assert Some(#(focus, False)) = fire(closed, "focus", "")
   assert box.update(box.init(), focus, c).1 == box.Opened
@@ -153,17 +156,19 @@ fn keyboard(c: box.Config) {
   let assert #(chosen, box.Selected("b"), _) = box.update(state, submit, c)
   assert !box.is_open(chosen)
   let assert Some(#(escape, True)) = fire(input, "key_down", "Escape")
-  let assert #(leaving, box.Closed(d.Escape), timer) =
-    box.update(state, escape, c)
-  assert timer == effect.named("fruit-exit", effect.after(80, box.ExitFinished))
+  let assert #(leaving, box.Closed(d.Escape), fx) = box.update(state, escape, c)
+  assert fx == effect.none()
   let p = box.connect(leaving, c, identity)
   assert !box.parts_is_open(p) && box.parts_mounted(p) && box.parts_inert(p)
   let content = box.content(p)(glui.column([]))
   assert attr(content, "layer_trigger") == Some(box.input_id(p))
   assert attr(content, "inert") == Some("true")
-  assert !box.mounted(box.update(leaving, box.ExitFinished, c).0)
+  assert !box.mounted(box.update(leaving, box.ExitFinished(2), c).0)
   let reopened = box.update(leaving, box.InputChanged("z"), c).0
-  assert box.is_open(box.update(reopened, box.ExitFinished, c).0)
+  assert box.is_open(box.update(reopened, box.ExitFinished(2), c).0)
+  let second = box.update(reopened, escape, c).0
+  assert box.inert(box.update(second, box.ExitFinished(2), c).0)
+  assert !box.mounted(box.update(second, box.ExitFinished(4), c).0)
 }
 
 fn palette(c: cmd.Config, a, x) {

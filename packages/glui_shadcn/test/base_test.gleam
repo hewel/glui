@@ -32,8 +32,9 @@ pub fn run() {
 
 pub fn assert_corners(node: glui.Node(msg), expected: List(s.Style)) {
   case node {
-    Decorated(child, _) | Handle(child, _, _, _) ->
-      assert_corners(child, expected)
+    glui.WithLifecycle(child, _)
+    | Decorated(child, _)
+    | Handle(child, _, _, _) -> assert_corners(child, expected)
     Styled(_, styles) -> {
       let shapes = [s.corners_continuous(), s.corners_round()]
       assert list.filter(styles, list.contains(shapes, _)) == expected
