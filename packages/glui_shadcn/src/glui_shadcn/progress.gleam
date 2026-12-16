@@ -36,6 +36,8 @@ pub fn progress_with(
   let track =
     glui.row([indicator])
     |> glui.style([
+      s.start(),
+      s.items_center(),
       t.bg(t.Muted),
       t.rounded(t.RadiusFull),
       s.clip(),
@@ -49,5 +51,5 @@ pub fn progress_with(
   |> glui.attr("a11y_value", int.to_string(value))
   |> glui.attr("a11y_min", "0")
   |> glui.attr("a11y_max", int.to_string(max))
-  |> glui.style([s.w_percent(100), ..styles.root])
+  |> glui.style([s.stretch(), s.start(), s.w_percent(100), ..styles.root])
 }
