@@ -2,7 +2,7 @@
 
 ## Install a precompiled SDK
 
-Use the SDK archive for your OS and CPU from the `native-desktop` CI artifacts. Verify the archive's SHA-256 against `SHA256SUMS` from the same trusted build and extract the archive. There is no published update feed. The `glui` and `gluic` executables in the directory already contain the native runtime and patched compiler; installing them does not use Cargo, Rust, Erlang, or Node.js.
+Use the SDK archive for your OS and CPU from the `native-desktop` CI artifacts. Verify the archive's SHA-256 against `SHA256SUMS` from the same trusted build and extract the archive. There is no published update feed. The `glui` and `gluic` executables in the directory already contain the native runtime and patched compiler (`GLUI v6`); installing them does not use Cargo, Rust, Erlang, or Node.js.
 
 On Linux or macOS, from the directory containing the extracted SDK:
 
@@ -33,7 +33,7 @@ Install another archive with `glui toolchain install DIRECTORY`. `toolchain list
 
 The default module is `main`; use `--entry module/name` for a different entry. Both the checkout and the SDK create projects from `templates/starter/`.
 
-In a source checkout, `./glui` uses the project in the current directory or falls back to `examples/` (default entry `todos`). Run `./glui test --project examples` for all scenarios. Example bytecode goes to the checkout's `build/` instead of `build/native/`. `scripts/build.sh` builds the patched compiler and the `glui` binary from `crates/runtime/`; `./glui check --entry gallery` needs only the compiler.
+In a source checkout, `./glui` uses the project in the current directory or falls back to `examples/` (default entry `todos`, except `test` which runs all scenarios). Run `./glui test --project examples` for all scenarios. Example bytecode goes to the checkout's `build/` instead of `build/native/`. `scripts/build.sh` builds the patched compiler and the `glui` binary from `crates/runtime/`; `./glui check --entry gallery` needs only the compiler.
 
 ```sh
 glui check --project counter-app
@@ -42,17 +42,20 @@ glui inspect --project counter-app
 glui snapshot counter.png --project counter-app
 glui bench --project counter-app
 glui diagnostics --project counter-app
+glui i18n --input locales --output src/messages.gleam --default en --check
 ```
 
-`preview` is `dev` for the selected entry. `glui lsp` launches the SDK's Gleam language server for your editor; run it with the project's working directory. `test` runs `test/**/*.smoke` in path order, or just the matching scenario when given `--entry`. `diagnostics` emits compiler diagnostics on stderr on a failed build and a JSON package report on stdout on success. The installed SDK uses optimized precompiled tools. In a checkout, `run`, `dev`, `preview`, `bench`, and `package` also use the optimized runtime without `--release`.
+`preview` is an alias for `dev` on the selected entry. `glui lsp` launches the SDK's Gleam language server for your editor; run it with the project's working directory. `glui i18n` generates a typed Gleam message module from Fluent (`.ftl`) catalogs (`--check` fails if the file is missing or out of date). `test` runs `test/**/*.smoke` in path order, or just the matching scenario when given `--entry`. `diagnostics` emits compiler diagnostics on stderr on a failed build and a JSON package report on stdout on success. The installed SDK uses optimized precompiled tools (and accepts `--release` as a no-op). In a checkout, `run`, `dev`, `preview`, `bench`, and `package` also use the optimized runtime without `--release`.
 
-Native windows prefer a hardware GPU and fall back to software. Set `GLUI_RENDERER=cpu` at launch to force software, or `GLUI_GPU=0` when building from source to omit GPU support from the runtime or SDK. To measure interactive performance, set `GLUI_PERF=1` (readable) or `GLUI_PERF=json` (JSON lines on stderr), interact with a window, then close it normally. Every 120 presentations, `frame_ms` measures frame preparation through renderer return and `input_ms` starts with the first redraw-triggering input, including retries. Neither measures monitor scanout. JSON times are in microseconds.
+Native windows prefer the direct-to-swapchain `wgpu-gui` hardware GPU backend, fall back to `vello-gpu`, and fall back to software (`cpu`) if GPU initialization fails. Set `GLUI_RENDERER=vello` to select `vello-gpu`, `GLUI_RENDERER=cpu` to force software rendering, or `GLUI_GPU=0` when building from source to omit GPU support from the runtime or SDK. To measure interactive performance, set `GLUI_PERF=1` (readable), `GLUI_PERF=json` (JSON lines on stderr), or `GLUI_PERF=frames` (per-frame JSON), interact with a window, then close it normally. Every 120 presentations, `frame_ms` measures frame preparation through renderer return and `input_ms` starts with the first redraw-triggering input, including retries. Neither measures monitor scanout. JSON times are in microseconds.
 
 At backend change or close, the steady summary excludes the first presentation and reports nearest-rank P50/P95/P99 and maximum for the latest 2,048 presentations. Stage and work figures are per-frame P50/P95. Update includes input work before redraw; update and layout breakdowns are nested, not extra frame time. Created rows count renderer evaluations, reused rows count retained ranges. Skips, time spent in skipped attempts (excluding retry delays), device losses and CPU fallbacks cover the entire backend session. `bench` reports CPU-only offscreen timings after warmup, with per-stage and work medians; `present_us` is rasterization and output, not display latency.
 
-On supported Vulkan devices, native windows reuse compiled pipelines across launches in `glui/pipelines` under the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows). This cache is disposable. Missing, invalid or unwritable cache files do not disable GPU rendering. `GLUI_PERF=1` reports bytes loaded and pipeline initialization time; the driver decides whether it can reuse the data.
+On supported Vulkan devices, the `vello-gpu` backend reuses compiled pipelines across launches in `glui/pipelines` under the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows). This cache is disposable. Missing, invalid or unwritable cache files do not disable GPU rendering. `GLUI_PERF=1` reports bytes loaded and pipeline initialization time; the driver decides whether it can reuse the data.
 
-Store application assets in `priv/`. Use paths relative to that directory, with `/` between segments, for example `asset:images/logo.png`. Symbolic links are not supported. `build` writes raw `.glui` bytecode under `build/native/`. `package` embeds that bytecode and its assets in the native executable; there is no runtime `priv/` directory or `.glui` sidecar. The executable also accepts `--inspect`, `--snapshot FILE`, `--bench`, `--diagnostics`, `--dump`, and `--smoke [SCENARIO]` directly.
+Store application assets in `priv/`. Use paths relative to that directory, with `/` between segments, for example `asset:images/logo.png`. Symbolic links are not supported. `build` writes raw `GLUI v6` bytecode under `build/native/`. `package` embeds that bytecode and its assets in the native executable; there is no runtime `priv/` directory or `.glui` sidecar. The executable also accepts `--inspect`, `--snapshot FILE`, `--bench`, `--diagnostics`, `--dump`, `--smoke [SCENARIO]`, and `--inspector-socket PATH --inspector-token-file PATH` directly.
+
+Keep the compiler (`gluic`), runtime (`glui`), and `glui` Gleam package on the same release version, and rebuild `.glui` packages after upgrading.
 
 ## Produce installers locally
 
@@ -77,11 +80,11 @@ For example, `glui package --project counter-app --format exe --output counter-s
 
 ## Prepare the Gleam package for Hex
 
-`packages/glui/gleam.toml` pins the supported Gleam and stdlib versions and declares the package description. The package is for the native SDK; its native operations are not an Erlang or JavaScript runtime implementation. The checkout does not select a publication license. Once the owner has authorized one, use the official local Hex export with that SPDX identifier and the corresponding license text:
+`packages/glui/gleam.toml` pins the supported Gleam and stdlib versions and declares the package description and `Apache-2.0` license. The package is for the native SDK; its native operations are not an Erlang or JavaScript runtime implementation. To export a local Hex tarball using the repository license:
 
 ```sh
-glui hex-tarball --license "$APPROVED_SPDX" \
-  --license-file "$APPROVED_LICENSE_FILE" --output glui.tar
+glui hex-tarball --license Apache-2.0 \
+  --license-file LICENSE --output glui.tar
 ```
 
-The command invokes `gleam export hex-tarball` in a temporary copy with the supplied license metadata. It uses the normal Gleam Hex-export toolchain (including Erlang for an Erlang-target export). It neither changes the checked-in metadata nor contacts a publication endpoint. Choosing a license, reserving a package name, releasing, and publishing are separate owner actions. CI produces local artifacts and uses no signing or registry credentials.
+The command invokes `gleam export hex-tarball` in a temporary copy with the supplied license metadata. It uses the normal Gleam Hex-export toolchain (including Erlang for an Erlang-target export). It neither changes the checked-in metadata nor contacts a publication endpoint. Reserving a package name, releasing, and publishing are separate maintainer actions. CI produces local artifacts and uses no signing or registry credentials.

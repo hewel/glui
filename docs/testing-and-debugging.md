@@ -1,0 +1,169 @@
+# Testing, Debugging & Performance
+
+Glui includes an in-window inspector with time-travel replay, a standalone DevTools trace viewer, a read-only local IPC inspector, a headless `.smoke` test runner with AccessKit and pixel assertions, and frame/stage performance instrumentation.
+
+## In-Window Inspector & Time-Travel
+
+Developer tools are enabled automatically in `glui dev` (and `glui preview`), or in a normal `glui run` window by setting `GLUI_INSPECT=1`.
+
+| Shortcut | Action |
+| --- | --- |
+| `F12` | Toggle the inspector overlay panel (closing it resumes live mode) |
+| `F6` | Open the panel and cycle selection across scene nodes (wraps back to hover mode) |
+| `F7` | Toggle dirty-binding highlights and CPU damage-region outlines |
+| `F10` | Open the panel and rewind one frame in history |
+| `F9` | Step forward one frame during replay (automatically resumes live at the latest frame) |
+| `F8` | Exit replay and resume live state |
+| `F11` | Export an inspector snapshot JSON to `GLUI_TRACE_FILE` |
+| `Esc` | Dismiss an error banner, or close the inspector/overlays and resume live state |
+
+- **Replay semantics & history limits**: Time-travel re-renders stored models without re-running effects or rolling back persisted I/O. History retains up to **64 frames** and **16 MiB**; if a model exceeds size/traversal bounds or contains unmeasurable values (`Closure`, `Dict`, `BitArray`), only the current frame is kept.
+- **Privacy masking**: Nodes marked `a11y_private` or `mode("password")` have their text masked as `"[private]"` in inspector snapshots, and error diagnostics on trees containing private nodes redact detailed text. Model summaries report string byte lengths (`String(<len> B)`) rather than raw contents, though node IDs are exported—do not put secrets or PII in node `id`s.
+- **Opt-in crash/runtime reports**: Set `GLUI_REPORT_DIR` to retain up to 8 rotating JSON diagnostic reports (`glui-0.json`..`glui-7.json`, without model payloads or user paths).
+
+## Snapshot Export & DevTools
+
+Export a one-shot headless snapshot JSON with:
+
+```sh
+./glui inspect --entry gallery
+```
+
+You can paste the output into [`examples/src/devtools.gleam`](../examples/src/devtools.gleam) (`./glui run --entry devtools`), or stream `F11` exports live from another window by sharing `GLUI_DATA_DIR` and setting `GLUI_TRACE_FILE` (the filename must be `trace.json`):
+
+```sh
+export GLUI_DATA_DIR="$(mktemp -d)"
+GLUI_TRACE_FILE="$GLUI_DATA_DIR/glui_examples.devtools/files/trace.json" \
+  ./glui dev --entry gallery
+
+# In a second terminal using the same GLUI_DATA_DIR:
+./glui run --entry devtools
+```
+
+## Local Read-Only IPC Inspector
+
+Launch any desktop runtime or `dev` session with an authenticated local read-only JSON-RPC inspector over a Unix domain socket or Windows named pipe:
+
+```sh
+glui app.glui --inspector-socket /tmp/glui.sock --inspector-token-file /tmp/glui.token
+```
+
+Both `--inspector-socket` and `--inspector-token-file` must be supplied together (or passed programmatically via `glui::RunOptions` / `glui::InspectorConfig` to `glui::run_with_options`). The runtime writes a 64-hex random bearer token to the token file and removes it on shutdown. Supported read-only RPC methods: `hello`, `windows.list`, `tree.snapshot`, `node.describe`, `node.query`, `focus.current`, `scroll.position`, `metrics.read`, and `wait.for`.
+
+## Headless `.smoke` Tests
+
+`glui test` compiles and executes `test/**/*.smoke` in lexicographical order (or `test/<entry>.smoke` when given `--entry`). Each scenario runs in an isolated temporary storage directory (overridable via `GLUI_SMOKE_DIR`), and `restart` reloads the app against that same directory. See [`examples/test/counter.smoke`](../examples/test/counter.smoke), [`examples/test/database.smoke`](../examples/test/database.smoke), and [`examples/test/kanban.smoke`](../examples/test/kanban.smoke).
+
+Blank lines and `#` comments are ignored. Multi-argument commands separate fields with ` | `. Every action (except `wait`, `await_idle`, and pure assertions) steps a 16 ms frame and paints offscreen via the CPU renderer.
+
+### Actions & Control
+
+| Command | Behavior |
+| --- | --- |
+| `http_fixture` | Start an ephemeral loopback HTTP server and expose `$ORIGIN` in the script |
+| `frame WxH` | Resize the headless viewport (`1..=8192`, `W*H <= 16,777,216`) and dispatch `resize` |
+| `click LABEL` / `click_id ID` | Hit-test and click a button by exact text or any node by `#ID` |
+| `input TEXT` / `submit` | Fill or submit the first input node |
+| `input_at ID \| TEXT` | Focus `#ID` and replace its full text |
+| `key ID \| CHORD` | Focus `#ID` and send a key chord (e.g., `Enter`, `Shift+Tab`, `Ctrl+Z`, `ArrowRight`) |
+| `focus ID` / `blur ID` | Focus `#ID`, or assert focus and blur it |
+| `drag FROM \| TO [\| FRAMES]` | Drag from `#FROM` to `#TO` over optional step frames (`drag_cancel` cancels instead of dropping) |
+| `dispatch ID \| EVENT [\| PAYLOAD]` | Dispatch an event directly to `#ID` |
+| `wheel ID \| dx,dy` | Dispatch a wheel event or scroll `#ID` |
+| `event NAME \| VALUE` | Dispatch an app-level event (e.g., `event key \| Ctrl+s`) |
+| `platform NAME \| VALUE` | Inject a host preference/platform event (e.g., `platform locale \| en_US.UTF-8`, `platform contrast \| high`, `platform motion \| reduced`) |
+| `repeat N \| ID` | Click `#ID` `N` times (`1..=100,000`) |
+| `wait TEXT` / `await_idle` | Advance frames until `TEXT` appears (5 s wall limit), or until effects/I/O settle |
+| `restart` | Close cleanly, wait for pending I/O, reload package with the same storage directory, reopen |
+| `rewind N` / `resume` / `debug KEY` | Drive time-travel and inspector hotkeys (`debug F12`, `debug F7`, `debug Escape`, etc.) |
+| `recover ID \| REASON` | Click `#ID`, assert a runtime error matching `REASON`, and verify recovery |
+| `snapshot PATH` | Write the current RGBA8 frame to `PATH` |
+
+### Assertions
+
+| Assertion | Checks |
+| --- | --- |
+| `see TEXT` / `absent TEXT` | Exact non-private node text presence or absence |
+| `before LEFT \| RIGHT` | Scene tree ordering between two node texts |
+| `pin TEXT` / `stable TEXT` | Record a node's `NodeId` and assert it stays identical across updates |
+| `focused ID` | Assert `#ID` currently holds focus |
+| `max_nodes N` | Assert total scene node count `<= N` |
+| `image LABEL` | Assert a labeled image node has decoded pixels and visible bounds |
+| `initial` / `changed` | Compare the current pixel buffer to the first frame |
+| `matches REL_PNG` | Pixel-exact RGBA8 comparison against a PNG relative to the `.smoke` directory (pin fonts/OS for text snapshots) |
+| `selection ID \| anchor..caret` | Assert UTF-8 byte offsets of `#ID`'s text selection |
+| `scroll_pos ID \| x,y` | Assert `#ID`'s logical-pixel scroll offset |
+| `a11y ROLE \| NAME [\| prop=val ...]` | Assert an AccessKit node matches (use `*` as wildcard; supports `disabled`, `expanded`, `selected`, `focused`, `live`, `atomic`, `value`; `a11y_focused` restricts to the focused node) |
+
+Example semantic assertions (no fragile screenshots required):
+
+```text
+a11y Button | Save | disabled=false
+a11y_focused MultilineTextInput | Body | value=hello\n
+selection body | 6..6
+scroll_pos list | 0,40
+```
+
+## Rendering Backends & Vulkan Pipeline Cache
+
+Desktop windows select a rendering backend in preference order ([`crates/runtime/src/app/renderer.rs`](../crates/runtime/src/app/renderer.rs)):
+
+1. **`wgpu-gui`** *(default)*: Direct-to-swapchain WGSL geometry pipeline with glyph, vector, and texture atlases (rejects CPU-emulated `wgpu` adapters). Force exclusively with `GLUI_RENDERER=wgpu-gui`.
+2. **`vello-gpu`**: Vello GPU compute backend (`anyrender_vello`). Selected via `GLUI_RENDERER=vello` (or `vello-gpu`), or automatically if `wgpu-gui` initialization fails.
+3. **`cpu`**: `anyrender_vello_cpu` + `softbuffer` with damage tracking. Selected via `GLUI_RENDERER=cpu`, when built with `GLUI_GPU=0` (`--no-default-features`), or automatically on GPU init failure / `DeviceLost`.
+
+On supported Vulkan devices, `vello-gpu` caches compiled pipelines under `glui/pipelines` inside the user cache directory (`$XDG_CACHE_HOME` / `~/.cache` on Unix, `%LOCALAPPDATA%` on Windows) with CRC32 validation. The cache is disposable; missing, corrupt, or unwritable files never disable GPU rendering.
+
+## Performance Profiling
+
+### Interactive Profiling (`GLUI_PERF`)
+
+```sh
+GLUI_PERF=1 ./glui run --entry grid
+GLUI_PERF=json ./glui run --entry grid
+```
+
+- Every **120** presentations, reports batch `frame` and `input` percentiles (`P50`, `P95`, `P99`, `max`).
+- On backend switch or clean window close, reports `cold_frame_us` (first frame) plus a rolling steady-state summary over the last **2,048** presentations (`P50`/`P95`/`P99`/`max`, per-stage `update`/`layout`/`scene_encode`/`acquire`/`render_submit`/`present_return`/`cpu_present` breakdowns, skip counts, device losses, and CPU fallbacks).
+- **Boundaries**: `frame` spans frame preparation through renderer return; `input` spans the earliest pending redraw-triggering input event through renderer return (including retry delays). Neither measures monitor scanout.
+- Set `GLUI_PERF=json` for JSON lines (microseconds) on `stderr`, or `GLUI_PERF=frames` / `GLUI_PERF_FRAMES=1` for per-frame JSON records.
+
+### Headless Offscreen Benchmark (`glui bench`)
+
+```sh
+./glui bench --entry grid
+```
+
+Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hover interaction, and prints JSON medians/P95/max and stage timings.
+
+### Platform Notes
+
+- Transparent windows require a compatible GPU and desktop compositor.
+- System tray, native menus, and global shortcuts depend on active desktop services.
+- On Wayland, top-level window placement is controlled by the compositor.
+
+## Environment Variable Reference
+
+| Variable | Effect |
+| --- | --- |
+| `GLUI_RENDERER` | Force desktop renderer: `wgpu-gui`, `vello` / `vello-gpu`, or `cpu` |
+| `GLUI_GPU` | Set `0` when building from source to disable the `gpu` Cargo feature |
+| `GLUI_CPU_GLYPH_CACHE` | Enabled by default; set `0` / `false` / `off` to disable CPU glyph caching |
+| `GLUI_GPU_ALLOC_REPORT` | Set `1` to print GPU renderer activation and allocator reports to `stderr` |
+| `GLUI_PERF` | `1` (readable summary), `json` (JSON lines in µs), or `frames` (per-frame JSON) |
+| `GLUI_PERF_FRAMES` | Set `1` to emit per-frame JSON records independently of `GLUI_PERF` |
+| `GLUI_INSPECT` | Set any value to enable inspector hotkeys in normal `run` windows |
+| `GLUI_TRACE_FILE` | Output path for `F11` trace export (filename must be `trace.json`) |
+| `GLUI_REPORT_DIR` | Directory for opt-in rotating runtime error JSON reports |
+| `GLUI_SLOT_TRACE` | `-` (`stderr`) or absolute file path for per-turn JSON slot reactivity traces |
+| `GLUI_REACTIVITY_REPORT` | `-`, `1`, or absolute file path for compiler reactivity fallback JSON |
+| `GLUI_FORCE_FRAGMENT` | Set `1` to force fragment lowering in the compiler (differential testing) |
+| `GLUI_DATA_DIR` | Override sandbox storage root for `filesystem` and `database` effects |
+| `GLUI_SMOKE_DIR` | Override storage directory for headless `smoke`/`inspect`/`snapshot`/`bench` |
+| `GLUI_SIDECAR_DIR` | Directory containing trusted native helper executables for `effect.sidecar` |
+| `GLUI_LOCALE` | Override host locale reported to `i18n.system_locale` |
+| `GLUI_REDUCED_MOTION` | Override motion preference (`1`/`true`/`reduced` vs. `0`/`false`/`full`) |
+| `GLUI_HIGH_CONTRAST` | Override contrast preference (`1`/`true`/`high` vs. `0`/`false`/`normal`) |
+| `GLUI_ACCENT` | Override system accent color (e.g., `#235f50` or `off`) |
+| `GLUI_HOME` | Override installed SDK toolchain root (`versions/`, `bin/`, `current`) |
+| `GLUI_WEB_COMPILER` | `1` (default) or `0` to include or omit the browser WASM compiler in `web/` builds |

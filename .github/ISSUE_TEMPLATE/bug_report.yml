@@ -1,0 +1,57 @@
+name: Bug report
+description: Report a bug in the compiler, runtime, SDK, CLI, or Web Playground
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: What went wrong, and what did you expect to happen?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Compiler / Reactivity (gluic)
+        - Desktop Runtime / Renderer (glui)
+        - Gleam SDK (packages/glui)
+        - CLI / Packaging / Toolchain
+        - i18n (glui i18n / glui/i18n)
+        - Web Showcase / Playground (runtime-web / compiler-wasm)
+        - Documentation
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Glui version or commit
+      placeholder: "e.g. glui 0.2.0 (commit af7a551)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS, CPU, and renderer backend
+      placeholder: "e.g. Ubuntu 24.04 x86_64, Wayland, wgpu-gui / vello-gpu / cpu / Firefox WASM"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Steps, minimal `.gleam` snippet, or `.smoke` script to reproduce the issue.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / diagnostics
+      description: Output from `glui diagnostics`, `glui dump`, `GLUI_PERF=1`, or terminal errors (redact sensitive data).
+      render: text
