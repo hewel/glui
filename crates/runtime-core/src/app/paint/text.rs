@@ -105,6 +105,7 @@ pub(super) struct Shaper {
     resources: Arc<ProjectResources>,
     pub(super) profile: crate::app::FrameProfile,
     fonts: FontContext,
+    pub(super) site_fonts: Vec<Blob<u8>>,
     ascii_families: super::FastMap<(u32, bool), Option<Box<str>>>,
     #[cfg(target_os = "linux")]
     latin_fallback_cached: bool,
@@ -214,6 +215,7 @@ impl Shaper {
             resources,
             profile: Default::default(),
             fonts: FontContext::default(),
+            site_fonts: Vec::new(),
             ascii_families: Default::default(),
             #[cfg(target_os = "linux")]
             latin_fallback_cached: false,
@@ -229,33 +231,43 @@ impl Shaper {
     pub fn refresh_fonts(&mut self) {
         self.labels = LabelCache::default();
         self.ascii_families.clear();
+        self.context = LayoutContext::default();
+        #[cfg(target_os = "linux")]
+        {
+            self.latin_fallback_cached = false;
+        }
         if !self.faces.is_empty() {
+            // Asset aliases belong to the old collection, unlike host-provided fonts.
             self.fonts = FontContext::default();
-            #[cfg(target_os = "linux")]
-            {
-                self.latin_fallback_cached = false;
-            }
             self.faces.clear();
             self.families.clear();
+            for blob in &self.site_fonts {
+                Self::install(&mut self.fonts, blob);
+            }
         }
     }
 
+    fn install(fonts: &mut FontContext, blob: &Blob<u8>) -> usize {
+        let families = fonts.collection.register_fonts(blob.clone(), None);
+        let count = families.len();
+        fonts.collection.append_generic_families(
+            parley::fontique::GenericFamily::SystemUi,
+            families.into_iter().map(|(id, _)| id),
+        );
+        count
+    }
+
     pub(super) fn register_fonts(&mut self, blobs: impl IntoIterator<Item = Blob<u8>>) -> usize {
-        use parley::fontique::GenericFamily;
         let mut count = 0;
-        let collection = &mut self.fonts.collection;
         for blob in blobs {
-            let families = collection.register_fonts(blob, None);
-            count += families.len();
-            collection.append_generic_families(
-                GenericFamily::SystemUi,
-                families.into_iter().map(|(id, _)| id),
-            );
+            let added = Self::install(&mut self.fonts, &blob);
+            if added != 0 {
+                self.site_fonts.push(blob);
+                count += added;
+            }
         }
         if count != 0 {
-            self.labels = LabelCache::default();
-            self.ascii_families.clear();
-            self.context = LayoutContext::default();
+            self.refresh_fonts();
         }
         count
     }

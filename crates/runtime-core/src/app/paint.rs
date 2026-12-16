@@ -543,19 +543,32 @@ impl Painter {
     ) -> usize {
         let count = self.shaper.register_fonts(blobs);
         if count != 0 {
-            self.refresh_all = true;
-            self.editor_dirty = true;
-            for item in self.nodes.values_mut() {
-                item.dirty = true;
-                item.content_dirty = true;
-                item.label = Label::None;
-                item.fragment.get_mut().take();
-            }
-            if let Some(diagnostic) = &mut self.diagnostic {
-                diagnostic.viewport = None;
-            }
+            self.invalidate_fonts(false);
         }
         count
+    }
+
+    fn invalidate_fonts(&mut self, bundle_changed: bool) {
+        if bundle_changed {
+            self.assets.clear();
+        }
+        if !self.shaper.site_fonts.is_empty() {
+            self.assets.refresh_fonts(&self.shaper.site_fonts);
+        }
+        self.refresh_all = true;
+        self.editor_dirty = true;
+        for item in self.nodes.values_mut() {
+            if bundle_changed || item.asset.as_ref().is_some_and(|slot| slot.is_svg()) {
+                item.asset = None;
+            }
+            item.dirty = true;
+            item.content_dirty = true;
+            item.label = Label::None;
+            item.fragment.get_mut().take();
+        }
+        if let Some(diagnostic) = &mut self.diagnostic {
+            diagnostic.viewport = None;
+        }
     }
 
     pub fn prepare(&mut self, scene: &Scene, size: (u32, u32), scale: f64) {
@@ -563,17 +576,8 @@ impl Painter {
         let generation = self.resources.generation();
         if self.resource_generation != Some(generation) {
             self.resource_generation = Some(generation);
-            self.assets.clear();
             self.shaper.refresh_fonts();
-            for item in self.nodes.values_mut() {
-                item.asset = None;
-                item.dirty = true;
-                item.content_dirty = true;
-            }
-            self.refresh_all = true;
-            if let Some(diagnostic) = &mut self.diagnostic {
-                diagnostic.viewport = None;
-            }
+            self.invalidate_fonts(true);
         }
         if self.structure_dirty
             || self.refresh_all

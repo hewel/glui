@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Error, Result};
 use glui_runtime_core::{
     Cursor, Duration, EventOutcome, HostAction, InputEvent, Instant, Package, Session, Viewport,
-    WakePlan,
+    WakePlan, app::SystemPreferences,
 };
 
 pub struct WebHost {
@@ -21,7 +21,7 @@ pub struct WebHost {
     paused: Duration,
 }
 
-fn mac_platform() -> bool {
+pub(crate) fn mac_platform() -> bool {
     #[cfg(target_arch = "wasm32")]
     let mac = web_sys::window().is_some_and(|window| {
         let nav = window.navigator();
@@ -47,12 +47,26 @@ impl WebHost {
         dpr: f64,
         mac: bool,
     ) -> Result<Self> {
+        Self::mount(
+            bytes,
+            viewport(width, height, dpr)?,
+            mac,
+            SystemPreferences::default(),
+        )
+    }
+
+    pub(crate) fn mount(
+        bytes: &[u8],
+        viewport: Viewport,
+        mac: bool,
+        preferences: SystemPreferences,
+    ) -> Result<Self> {
         Ok(Self {
             session: Session::stage(
                 Package::decode(bytes).map_err(Error::msg)?,
-                viewport(width, height, dpr)?,
+                viewport,
                 true,
-                None,
+                preferences,
                 mac,
             )?,
             cursor: Cursor::Default,
@@ -72,7 +86,7 @@ impl WebHost {
             Package::decode(bytes).map_err(Error::msg)?,
             self.session.viewport(),
             self.active,
-            None,
+            self.session.preferences().clone(),
             self.mac,
         )?;
         self.fonts.apply(&mut candidate);
@@ -83,6 +97,12 @@ impl WebHost {
         self.epoch += 1;
         self.paused = Duration::ZERO;
         self.hidden_since = self.hidden_since.map(|_| Instant::now());
+        Ok(())
+    }
+
+    pub fn set_preferences(&mut self, preferences: SystemPreferences) -> Result<()> {
+        self.session.set_preferences(preferences)?;
+        self.drain_actions();
         Ok(())
     }
 
@@ -213,8 +233,196 @@ fn drain_actions(session: &mut Session, cursor: &mut Cursor, text: &mut Option<H
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glui_bytecode::{AttrSource, Content, Kind, Modifier, Op, Site};
+    use glui_bytecode::{
+        AttrSource, Content, Function, Kind, Modifier, Op, Site, Style, abi::Subscription,
+    };
     use glui_runtime_core::app::input::editor_package;
+
+    const GRID: &[u8] = include_bytes!("../../../examples/priv/assets/glui-grid.ttf");
+
+    // The model is elapsed milliseconds. Like design, finish on reduced motion
+    // and unsubscribe from frames once the track reaches its end.
+    fn animation() -> Package {
+        let mut package = editor_package();
+        let functions = &mut package.program.functions;
+        functions[0].code = vec![
+            Op::Int(0, 0),
+            Op::MakeVariant(1, 0, vec![]),
+            Op::MakeVariant(2, 0, vec![0, 1]),
+            Op::Return(2),
+        ];
+        functions[2].registers = 6;
+        functions[2].code = vec![
+            Op::Text(1, "motion".into()),
+            Op::Closure(2, 4, vec![]),
+            Op::MakeVariant(3, Subscription::Platform as u16, vec![1, 2]),
+            Op::Int(1, 60_000),
+            Op::Lt(2, 0, 1),
+            Op::SwitchTag(2, vec![(0, 10)], Some(6)),
+            Op::Closure(2, 3, vec![]),
+            Op::MakeVariant(4, Subscription::Frame as u16, vec![2]),
+            Op::List(5, vec![3, 4], None),
+            Op::MakeVariant(3, Subscription::Batch as u16, vec![5]),
+            Op::Return(3),
+        ];
+        functions.push(Function {
+            name: "motion".into(),
+            arity: 1,
+            registers: 3,
+            locations: vec![],
+            code: vec![
+                Op::Text(1, "reduced".into()),
+                Op::Eq(2, 0, 1),
+                Op::SwitchTag(2, vec![(1, 5)], Some(3)),
+                Op::Int(0, 0),
+                Op::Return(0),
+                Op::Int(0, 60_000),
+                Op::Return(0),
+            ],
+        });
+        package
+    }
+
+    #[test]
+    fn frames_exclude_hidden_time_and_stop_on_completion_or_reduced_motion() -> Result<()> {
+        let bytes = animation().encode()?;
+        let mut host = WebHost::new(&bytes, 80., 40., 1.)?;
+        let start = Instant::now();
+        let elapsed = |host: &WebHost| {
+            host.session.inspect()["model"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        assert!(host.wake_plan(start).wants_frame);
+        host.paint(start)?;
+        let first = elapsed(&host);
+        host.set_visibility(false, start);
+        let resume = start + Duration::from_secs(90);
+        assert_eq!(host.wake_plan(resume), WakePlan::default());
+        host.set_visibility(true, resume);
+        host.paint(resume + Duration::from_millis(16))?;
+        assert_eq!(elapsed(&host), first + 16);
+        let end = resume + Duration::from_secs(60);
+        host.paint(end)?;
+        assert_eq!(elapsed(&host), first + 60_000);
+        assert_eq!(host.wake_plan(end), WakePlan::default());
+        assert!(host.paint(end)?.is_none());
+
+        host.replace_package(&bytes)?;
+        assert!(host.wake_plan(end).wants_frame);
+        let reduced = SystemPreferences {
+            reduced_motion: true,
+            color_scheme: Some(true),
+            high_contrast: true,
+            locale: "ar".into(),
+            ..Default::default()
+        };
+        host.set_preferences(reduced.clone())?;
+        assert!(!host.wake_plan(end).wants_frame);
+        assert!(host.paint(end)?.is_some());
+        assert_eq!(elapsed(&host), 60_000);
+        host.set_preferences(reduced.clone())?;
+        assert_eq!(host.wake_plan(end), WakePlan::default());
+        host.replace_package(&bytes)?;
+        assert_eq!(host.session.preferences(), &reduced);
+        assert!(!host.wake_plan(end).wants_frame);
+        host.set_preferences(SystemPreferences::default())?;
+        assert!(host.wake_plan(end).wants_frame);
+        Ok(())
+    }
+
+    fn add_image(package: &mut Package, path: &str, data: &[u8]) {
+        package.assets.insert(path.into(), data.to_vec());
+        let mut style = Style::default();
+        for (name, value) in [("width", 128), ("height", 48)] {
+            style
+                .property(Default::default(), name, [value, 0, 0, 0])
+                .unwrap();
+        }
+        package.template.styles.push(style);
+        package.template.subs[0].sites.push(Site {
+            parent: Some(0),
+            content: Content::Element {
+                kind: Kind::Column,
+                style: 1,
+                text: String::new(),
+                placeholder: String::new(),
+                binding: None,
+                click: None,
+                input: None,
+            },
+            modifiers: vec![Modifier::Attr(AttrSource::Static {
+                key: "image".into(),
+                value: format!("asset:{path}"),
+            })],
+        });
+    }
+
+    fn settled_pixels(host: &mut WebHost) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pixels = Vec::new();
+        loop {
+            let now = Instant::now();
+            assert!(now < deadline, "asset decode timed out");
+            if let Some(frame) = host.paint(now)? {
+                pixels.clear();
+                pixels.extend_from_slice(frame);
+            }
+            if host.wake_plan(now) == WakePlan::default() {
+                return Ok(pixels);
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn bundled_formats_paint_chart_pixels() -> Result<()> {
+        for (path, data) in [
+            (
+                "chart.png",
+                include_bytes!("../../../examples/priv/assets/tidal-chart.png").as_slice(),
+            ),
+            (
+                "chart.jpg",
+                include_bytes!("../../../examples/priv/assets/tidal-chart.jpg").as_slice(),
+            ),
+            (
+                "chart.webp",
+                include_bytes!("../../../examples/priv/assets/tidal-chart.webp").as_slice(),
+            ),
+            (
+                "chart.svg",
+                include_bytes!("../../../examples/priv/assets/tidal-chart.svg").as_slice(),
+            ),
+        ] {
+            let mut package = editor_package();
+            add_image(&mut package, path, data);
+            let mut host = WebHost::new(&package.encode()?, 128., 48., 1.)?;
+            assert!(
+                settled_pixels(&mut host)?
+                    .chunks_exact(4)
+                    .any(|p| i16::from(p[1]) - i16::from(p[0]) > 20),
+                "{path}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn site_font_rerasterizes_cached_svg_text() -> Result<()> {
+        let mut package = editor_package();
+        add_image(&mut package, "label.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="48"><text x="4" y="36" font-family="Glui Grid" font-size="32">COAST</text></svg>"#);
+        let mut host = WebHost::new(&package.encode()?, 128., 48., 1.)?;
+        let before = settled_pixels(&mut host)?;
+        assert_eq!(host.register_font(GRID), 1);
+        let after = settled_pixels(&mut host)?;
+        assert!(after != before && after.chunks_exact(4).any(|p| p[0] < 128));
+        host.replace_package(&package.encode()?)?;
+        assert!(settled_pixels(&mut host)? == after);
+        Ok(())
+    }
 
     fn label() -> Package {
         let mut package = editor_package();
@@ -240,20 +448,80 @@ mod tests {
 
     #[test]
     fn font_invalidates_paint_and_survives_replacement() -> Result<()> {
-        let bytes = label().encode()?;
+        let mut package = label();
+        if let Content::Element { kind, .. } = &mut package.template.subs[0].sites[0].content {
+            *kind = Kind::Row;
+        }
+        let bytes = package.encode()?;
         let mut host = WebHost::new(&bytes, 240., 60., 1.)?;
         let before = host.paint(Instant::now())?.unwrap().to_vec();
+        let bounds = host.session.inspect()["nodes"][1]["bounds"].clone();
         assert_eq!(host.wake_plan(Instant::now()), WakePlan::default());
-        assert_eq!(
-            host.register_font(include_bytes!(
-                "../../../examples/priv/assets/glui-grid.ttf"
-            )),
-            1
-        );
+        assert_eq!(host.register_font(GRID), 1);
         let painted = host.paint(Instant::now())?.unwrap().to_vec();
+        assert_ne!(bounds, host.session.inspect()["nodes"][1]["bounds"]);
         assert!(before != painted);
         host.replace_package(&bytes)?;
         assert!(host.paint(Instant::now())?.unwrap() == painted);
+        Ok(())
+    }
+
+    #[test]
+    fn hundred_switches_isolate_assets_fonts_and_pending_frames() -> Result<()> {
+        let mut a = label();
+        a.template.subs[0].sites[1].modifiers = vec![Modifier::Attr(AttrSource::Static {
+            key: "font".into(),
+            value: "asset:grid.ttf".into(),
+        })];
+        // Give text its own half of the surface even when no fallback face is installed.
+        a.template.styles[0]
+            .property(Default::default(), "height", [48, 0, 0, 0])
+            .unwrap();
+        let mut b = a.clone();
+        a.assets.insert("grid.ttf".into(), GRID.to_vec());
+        add_image(&mut a, "logo.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="48"><rect width="128" height="48" fill="red"/></svg>"#);
+        add_image(&mut b, "logo.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="48"><rect width="128" height="48" fill="blue"/></svg>"#);
+        a.program = animation().program;
+        let packages = [a.encode()?, b.encode()?];
+        let mut host = WebHost::new(&packages[0], 128., 96., 1.)?;
+        let mut reference = [Vec::new(), Vec::new()];
+        for epoch in 0..=100 {
+            let i = epoch as usize % 2;
+            if epoch != 0 {
+                host.replace_package(&packages[i])?;
+            }
+            assert_eq!(host.epoch, epoch);
+            let now = Instant::now();
+            assert_eq!(host.wake_plan(now).wants_frame, i == 0);
+            if i == 0 {
+                assert_eq!(host.session.inspect()["model"], "0");
+                assert!(host.session.frame(now + Duration::from_secs(61))?);
+                assert!(!host.wake_plan(now).wants_frame);
+            }
+            let pixels = settled_pixels(&mut host)?;
+            let color = if i == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            assert!(pixels.chunks_exact(4).any(|p| p == color));
+            if epoch < 2 {
+                reference[i] = pixels;
+            } else {
+                assert!(pixels == reference[i], "stale pixels at switch {epoch}");
+            }
+            assert!(host.paint(now + Duration::from_secs(120))?.is_none());
+            if i == 0 {
+                host.set_preferences(SystemPreferences {
+                    reduced_motion: true,
+                    ..Default::default()
+                })?;
+                host.set_preferences(SystemPreferences::default())?;
+                assert!(host.wake_plan(now).wants_frame);
+            }
+        }
+        let text_end = 128 * 4 * 48;
+        assert!(reference[0][..text_end] != reference[1][..text_end]);
         Ok(())
     }
 

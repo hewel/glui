@@ -83,6 +83,10 @@ impl AssetSlot {
         .ok()
     }
 
+    pub(super) fn is_svg(&self) -> bool {
+        self.svg_input.is_some()
+    }
+
     pub fn completed(&self) -> bool {
         self.result.borrow().is_some()
     }
@@ -112,12 +116,15 @@ enum ImageInput {
     Local(FileRead),
 }
 
+type SvgFont = Arc<dyn AsRef<[u8]> + Send + Sync>;
+type SvgFonts = Arc<[SvgFont]>;
+
 struct Job {
     bucket: u32,
     ticket: u64,
     source: Arc<str>,
     input: ImageInput,
-    svg_fonts: Option<Arc<[Arc<Vec<u8>>]>>,
+    svg_fonts: Option<SvgFonts>,
 }
 
 type Decoded = (Arc<str>, u64, Asset);
@@ -163,15 +170,18 @@ impl AssetDecoder {
     }
 }
 
-// The cache's in-flight limit also bounds synchronous work per dispatch.
 #[cfg(target_arch = "wasm32")]
-struct AssetDecoder {
+type AssetDecoder = InlineDecoder;
+
+// The cache's in-flight limit also bounds synchronous work per dispatch.
+#[cfg(any(target_arch = "wasm32", test))]
+struct InlineDecoder {
     svg: Option<SvgContext>,
     completed: VecDeque<Decoded>,
 }
 
-#[cfg(target_arch = "wasm32")]
-impl AssetDecoder {
+#[cfg(any(target_arch = "wasm32", test))]
+impl InlineDecoder {
     fn start() -> Option<Self> {
         Some(Self {
             svg: None,
@@ -199,7 +209,7 @@ pub(super) struct AssetCache {
     worker: Option<AssetDecoder>,
     serial: u64,
     in_flight: usize,
-    svg_fonts: Option<Arc<[Arc<Vec<u8>>]>>,
+    svg_fonts: Option<SvgFonts>,
 }
 
 impl AssetCache {
@@ -219,6 +229,21 @@ impl AssetCache {
         self.entries.clear();
         self.queued.clear();
         self.svg_fonts = None;
+    }
+
+    pub(super) fn refresh_fonts(&mut self, site: &[Blob<u8>]) {
+        // Re-request with fresh tickets so outstanding decodes cannot overwrite new text.
+        self.entries.retain(|_, slot| !slot.is_svg());
+        self.svg_fonts = Some(self.font_sources(site));
+    }
+
+    fn font_sources(&self, site: &[Blob<u8>]) -> SvgFonts {
+        self.resources
+            .fonts()
+            .into_iter()
+            .map(|font| font as SvgFont)
+            .chain(site.iter().map(|font| Arc::new(font.clone()) as SvgFont))
+            .collect()
     }
 
     pub fn request(&mut self, name: &str) -> Rc<AssetSlot> {
@@ -336,9 +361,10 @@ impl AssetCache {
                 self.worker = AssetDecoder::start();
             }
             let svg_fonts = slot.svg_input.is_some().then(|| {
-                self.svg_fonts
-                    .get_or_insert_with(|| self.resources.fonts().into())
-                    .clone()
+                if self.svg_fonts.is_none() {
+                    self.svg_fonts = Some(self.font_sources(&[]));
+                }
+                self.svg_fonts.as_ref().unwrap().clone()
             });
             if self.worker.as_mut().is_some_and(|worker| {
                 worker.submit(Job {
@@ -440,7 +466,7 @@ pub(super) fn draw_image(
     );
 }
 
-type SvgContext = (Arc<[Arc<Vec<u8>>]>, resvg::usvg::Options<'static>);
+type SvgContext = (SvgFonts, resvg::usvg::Options<'static>);
 
 fn load_image(job: &Job, svg: &mut Option<SvgContext>) -> Option<Asset> {
     let owned;
@@ -516,7 +542,10 @@ fn load_image(job: &Job, svg: &mut Option<SvgContext>) -> Option<Asset> {
         // referencing local files or URLs from inside its markup.
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
         let database = options.fontdb_mut();
-        for font in fonts.iter().filter(|font| font.len() <= MAX_SOURCE) {
+        for font in fonts
+            .iter()
+            .filter(|font| font.as_ref().as_ref().len() <= MAX_SOURCE)
+        {
             database.load_font_source(resvg::usvg::fontdb::Source::Binary(font.clone()));
         }
         #[cfg(feature = "system-fonts")]
@@ -893,7 +922,7 @@ mod tests {
                 true,
             ),
         ];
-        let mut svg_context = None;
+        let mut decoder = InlineDecoder::start().unwrap();
         for (format, bytes, transparent) in VARIANTS {
             let job = Job {
                 bucket: 1024,
@@ -902,7 +931,8 @@ mod tests {
                 input: ImageInput::Bundled(Arc::new(bytes.to_vec())),
                 svg_fonts: Some(Arc::from([])),
             };
-            let Some(Asset::Raster(brush, logical)) = load_image(&job, &mut svg_context) else {
+            assert!(decoder.submit(job));
+            let (_, _, Asset::Raster(brush, logical)) = decoder.receive().unwrap() else {
                 panic!("{format} failed to decode");
             };
             let image = brush.image;

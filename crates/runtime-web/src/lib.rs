@@ -18,6 +18,7 @@ mod browser {
     use super::{WebHost, canvas, ime, input, scheduler::Scheduler};
     use glui_runtime_core::{
         CompositionEvent, ElementState, HostAction, InputEvent, Instant, Modifiers,
+        app::SystemPreferences,
     };
     use std::{
         cell::RefCell,
@@ -27,8 +28,8 @@ mod browser {
     use wasm_bindgen::prelude::*;
     use web_sys::{
         AddEventListenerOptions, CanvasRenderingContext2d, ClipboardEvent, Document, Event,
-        EventTarget, FocusEvent, HtmlCanvasElement, KeyboardEvent, PointerEvent, WheelEvent,
-        Window, console,
+        EventTarget, FocusEvent, HtmlCanvasElement, KeyboardEvent, MediaQueryList, PointerEvent,
+        WheelEvent, Window, console,
     };
 
     type Shared = Rc<RefCell<Browser>>;
@@ -85,8 +86,56 @@ mod browser {
         }
     }
 
+    #[derive(Default)]
+    struct Overrides {
+        dark: Option<bool>,
+        reduced_motion: Option<bool>,
+        high_contrast: Option<bool>,
+        locale: Option<String>,
+    }
+
+    struct Preferences {
+        dark: MediaQueryList,
+        motion: MediaQueryList,
+        contrast: MediaQueryList,
+        overrides: Overrides,
+    }
+
+    impl Preferences {
+        fn new(window: &Window) -> Result<Self, JsValue> {
+            let query = |name: &str| {
+                window
+                    .match_media(name)?
+                    .ok_or_else(|| JsValue::from(JsError::new("matchMedia unavailable")))
+            };
+            Ok(Self {
+                dark: query("(prefers-color-scheme: dark)")?,
+                motion: query("(prefers-reduced-motion: reduce)")?,
+                contrast: query("(prefers-contrast: more)")?,
+                overrides: Overrides::default(),
+            })
+        }
+
+        fn current(&self, window: &Window) -> SystemPreferences {
+            let o = &self.overrides;
+            SystemPreferences {
+                color_scheme: Some(o.dark.unwrap_or_else(|| self.dark.matches())),
+                reduced_motion: o.reduced_motion.unwrap_or_else(|| self.motion.matches()),
+                high_contrast: o.high_contrast.unwrap_or_else(|| self.contrast.matches()),
+                locale: o
+                    .locale
+                    .clone()
+                    .or_else(|| window.navigator().language())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "en".into()),
+                accent: None,
+            }
+        }
+    }
+
     struct Browser {
         host: WebHost,
+        preferences: Preferences,
         input: input::Input,
         proxy: ime::Proxy,
         document: Document,
@@ -127,6 +176,13 @@ mod browser {
                     })
                 },
             )
+        }
+
+        fn update_preferences(&mut self) -> Result<(), JsValue> {
+            self.host
+                .set_preferences(self.preferences.current(&self.window))
+                .map_err(error)?;
+            self.schedule()
         }
 
         fn schedule(&mut self) -> Result<(), JsValue> {
@@ -389,11 +445,13 @@ mod browser {
                 .document()
                 .ok_or_else(|| JsError::new("missing document"))?;
             let rect = canvas.get_bounding_client_rect();
-            let mut host = WebHost::new(
+            let preferences = Preferences::new(&window)?;
+            let mut host = WebHost::mount(
                 bytes,
-                rect.width(),
-                rect.height(),
-                window.device_pixel_ratio(),
+                canvas::viewport(rect.width(), rect.height(), window.device_pixel_ratio())
+                    .map_err(error)?,
+                super::host::mac_platform(),
+                preferences.current(&window),
             )
             .map_err(error)?;
             host.set_visibility(!document.hidden(), Instant::now());
@@ -411,6 +469,7 @@ mod browser {
                 RefCell::new(Browser {
                     scheduler: Browser::scheduler(&window, weak.clone(), host.epoch),
                     host,
+                    preferences,
                     input: input::Input::default(),
                     proxy,
                     document: document.clone(),
@@ -464,6 +523,23 @@ mod browser {
                         dispatch(&weak, |b| b.wheel(event.unchecked_ref()));
                     })?);
                 let window = browser.window.clone();
+                let Browser {
+                    preferences,
+                    listeners,
+                    ..
+                } = &mut *browser;
+                let targets: [(&EventTarget, &str); 4] = [
+                    (&preferences.dark, "change"),
+                    (&preferences.motion, "change"),
+                    (&preferences.contrast, "change"),
+                    (&window, "languagechange"),
+                ];
+                for (target, name) in targets {
+                    let weak = Rc::downgrade(&app);
+                    listeners.push(Listener::new(target, name, move |_| {
+                        dispatch(&weak, Browser::update_preferences);
+                    })?);
+                }
                 let elements: [&EventTarget; 2] = [canvas.as_ref(), node.as_ref()];
                 for target in elements {
                     for (name, state) in [
@@ -574,6 +650,24 @@ mod browser {
             let mut b = self.live()?.borrow_mut();
             b.host.resize(css_w, css_h, dpr).map_err(error)?;
             b.sync_size()
+        }
+
+        /// Replace all overrides. Omitted fields follow the browser again.
+        pub fn set_preferences(
+            &self,
+            dark: Option<bool>,
+            reduced_motion: Option<bool>,
+            high_contrast: Option<bool>,
+            locale: Option<String>,
+        ) -> Result<(), JsValue> {
+            let mut b = self.live()?.borrow_mut();
+            b.preferences.overrides = Overrides {
+                dark,
+                reduced_motion,
+                high_contrast,
+                locale,
+            };
+            b.update_preferences()
         }
 
         pub fn register_font(&self, bytes: &[u8]) -> Result<usize, JsValue> {

@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::app::{
-    App, AppBackend, SystemPreferences, TURN_BUDGET,
+    App, AppBackend, SystemPreferences, TURN_BUDGET, WindowGroup,
     effects::{Effects, backend::*},
     input::Input,
 };
@@ -83,7 +83,7 @@ impl PreparedFrame<'_> {
 
 impl Session {
     pub fn new(package: Package, viewport: Viewport) -> Result<Self> {
-        Self::stage(package, viewport, true, None, false)
+        Self::stage(package, viewport, true, SystemPreferences::default(), false)
     }
 
     /// Build and open a candidate independently, so a failed mount never
@@ -92,25 +92,29 @@ impl Session {
         package: Package,
         viewport: Viewport,
         active: bool,
-        dark: Option<bool>,
+        preferences: SystemPreferences,
         mac: bool,
     ) -> Result<Self> {
         validate(viewport)?;
         let origin = Instant::now();
-        let mut app = App::new(
+        let mut app = App::new_in(
             package,
             None,
             1,
             Effects::with_backend(Portable::default()),
             "main",
             None,
+            WindowGroup {
+                windows: RefCell::new(preferences).into(),
+                resources: crate::resources::ProjectResources::empty(),
+            },
         )?;
         let mut input = Input::host_managed(mac);
         let host = Surface {
             viewport,
             actions: RefCell::default(),
         };
-        input.open(&mut app, &host, active, dark)?;
+        input.open(&mut app, &host, active, None)?;
         Ok(Self {
             app,
             input,
@@ -118,6 +122,18 @@ impl Session {
             origin,
             dirty: true,
         })
+    }
+
+    pub fn preferences(&self) -> &SystemPreferences {
+        &self.app.preferences
+    }
+
+    pub fn set_preferences(&mut self, next: SystemPreferences) -> Result<()> {
+        if self.app.receive_preferences(&next)? {
+            self.dirty = true;
+            self.input.settle(&mut self.app, &self.host)?;
+        }
+        Ok(())
     }
 
     pub fn viewport(&self) -> Viewport {
