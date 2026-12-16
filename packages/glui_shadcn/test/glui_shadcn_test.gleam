@@ -7,6 +7,7 @@ import glui/theme as core
 import glui_shadcn/internal/control
 import glui_shadcn/theme
 import glui_shadcn/tokens as t
+import groups_test
 import presentation_test
 
 pub fn main() {
@@ -17,6 +18,7 @@ pub fn main() {
   base_test.run()
   presentation_test.run()
   boolean_controls_test.run()
+  groups_test.run()
 }
 
 fn scales() {
