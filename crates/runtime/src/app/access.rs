@@ -11,7 +11,7 @@ use std::{
 use accesskit::{
     Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler,
     HasPopup, Invalid, Live, Node as Semantic, NodeId as SemanticId, Rect, Role, ScrollUnit,
-    TextDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
+    SortDirection, TextDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use anyhow::Result;
 use kurbo::Vec2;
@@ -19,6 +19,7 @@ use winit::window::Window;
 
 use super::{
     App, Kind, Node, NodeId, Scene,
+    events::SortMode,
     input::{
         self, Input,
         focus::{can_activate, can_focus},
@@ -447,10 +448,12 @@ pub(super) fn role(view: &Node, scrollable: bool) -> Role {
         "alertdialog" => Role::AlertDialog,
         "article" => Role::Article,
         "banner" => Role::Banner,
+        "blockquote" => Role::Blockquote,
         "button" => Role::Button,
         "canvas" => Role::Canvas,
         "cell" => Role::Cell,
         "checkbox" => Role::CheckBox,
+        "code" => Role::Code,
         "columnheader" => Role::ColumnHeader,
         "combobox" => Role::ComboBox,
         "dialog" => Role::Dialog,
@@ -581,6 +584,13 @@ fn properties(view: &Node, role: Role) -> Semantic {
         if matches!(role, Role::Slider | Role::SpinButton) {
             node.set_numeric_value_step(1.0);
         }
+    }
+    if let Some(sort) = attrs.a11y_sort {
+        node.set_sort_direction(match sort {
+            SortMode::Ascending => SortDirection::Ascending,
+            SortMode::Descending => SortDirection::Descending,
+            SortMode::Other => SortDirection::Other,
+        });
     }
     if let Some(expanded) = attrs.a11y_expanded {
         node.set_expanded(expanded);
@@ -854,6 +864,33 @@ pub(super) fn apply(
 mod tests {
     use super::*;
     use crate::app::{Identity, Style, events::Attributes};
+
+    #[test]
+    fn text_roles_reach_semantic_nodes() -> Result<()> {
+        let mut view = crate::app::paint::fixtures::node(1, Kind::Text, None, &[]);
+        let mut budget = crate::app::budget::Budget::new(0, 0)?;
+        for (name, expected) in [("blockquote", Role::Blockquote), ("code", Role::Code)] {
+            view.attrs.set("role", name, &mut budget)?;
+            assert_eq!(properties(&view, role(&view, false)).role(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn header_sort_direction_can_change_and_clear() -> Result<()> {
+        let mut view = crate::app::paint::fixtures::node(1, Kind::Text, None, &[]);
+        let mut budget = crate::app::budget::Budget::new(0, 0)?;
+        for (value, expected) in [
+            ("ascending", Some(SortDirection::Ascending)),
+            ("descending", Some(SortDirection::Descending)),
+            ("other", Some(SortDirection::Other)),
+            ("none", None),
+        ] {
+            view.attrs.set("a11y_sort", value, &mut budget)?;
+            assert_eq!(properties(&view, Role::ColumnHeader).sort_direction(), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn live_attributes_override_role_defaults_independently() -> Result<()> {

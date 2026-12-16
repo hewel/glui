@@ -148,6 +148,12 @@ pub fn a11y_atomic(node: Node(msg), atomic: Bool) -> Node(msg) {
   flag(node, "a11y_atomic", atomic)
 }
 
+/// Set ARIA sort direction on a column/row header: "ascending", "descending",
+/// "other", or "none".
+pub fn a11y_sort(node: Node(msg), direction: String) -> Node(msg) {
+  attr(node, "a11y_sort", direction)
+}
+
 pub fn label(node: Node(msg), value: String) -> Node(msg) {
   attr(node, "label", value)
 }

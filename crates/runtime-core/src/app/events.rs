@@ -126,6 +126,13 @@ pub fn live_mode(value: &str) -> Result<LiveMode> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortMode {
+    Ascending,
+    Descending,
+    Other,
+}
+
 #[derive(Default)]
 pub struct Attributes {
     pub id: String,
@@ -170,6 +177,7 @@ pub struct ExtraAttributes {
     pub a11y_expanded: Option<bool>,
     pub a11y_live: Option<LiveMode>,
     pub a11y_atomic: Option<bool>,
+    pub a11y_sort: Option<SortMode>,
     pub a11y_value: Option<f64>,
     pub a11y_min: Option<f64>,
     pub a11y_max: Option<f64>,
@@ -210,6 +218,7 @@ impl ExtraAttributes {
             a11y_expanded: None,
             a11y_live: None,
             a11y_atomic: None,
+            a11y_sort: None,
             a11y_value: None,
             a11y_min: None,
             a11y_max: None,
@@ -352,6 +361,16 @@ impl Attributes {
             "a11y_expanded" => self.extra_mut().a11y_expanded = Some(value.parse()?),
             "a11y_live" => self.extra_mut().a11y_live = Some(live_mode(value)?),
             "a11y_atomic" => self.extra_mut().a11y_atomic = Some(value.parse()?),
+            "a11y_sort" => set_extra!(
+                a11y_sort,
+                match value {
+                    "ascending" => Some(SortMode::Ascending),
+                    "descending" => Some(SortMode::Descending),
+                    "other" => Some(SortMode::Other),
+                    "none" | "" => None,
+                    _ => bail!("invalid a11y_sort: expected ascending, descending, other, or none"),
+                }
+            ),
             "a11y_value" | "a11y_min" | "a11y_max" => {
                 let number = value.parse::<f64>()?;
                 ensure!(number.is_finite(), "expected finite accessibility value");
@@ -426,6 +445,8 @@ mod tests {
             ("drag_ghost", "true"),
             ("tab_index", "-2147483648"),
             ("a11y_hidden", "false"),
+            ("a11y_sort", "none"),
+            ("a11y_sort", ""),
             ("role", ""),
             ("canvas", ""),
             ("id", "save"),
@@ -461,6 +482,7 @@ mod tests {
             ("direction", "up"),
             ("a11y_hidden", "yes"),
             ("a11y_live", "urgent"),
+            ("a11y_sort", "up"),
             ("a11y_value", "NaN"),
             ("tab_index", "many"),
         ] {
@@ -540,6 +562,11 @@ mod tests {
         check!(a11y_expanded, "false", Some(false));
         check!(a11y_live, "polite", Some(LiveMode::Polite));
         check!(a11y_atomic, "true", Some(true));
+        check!(a11y_sort, "ascending", Some(SortMode::Ascending));
+        check!(a11y_sort, "none", None);
+        check!(a11y_sort, "descending", Some(SortMode::Descending));
+        check!(a11y_sort, "other", Some(SortMode::Other));
+        check!(a11y_sort, "", None);
         check!(a11y_value, "1.5", Some(1.5));
         check!(a11y_min, "-2", Some(-2.0));
         check!(a11y_max, "3", Some(3.0));

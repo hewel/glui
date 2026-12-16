@@ -317,6 +317,7 @@ fn live_regions() {
   expect_copy(copy(status), "a11y_live", ["polite"])
   expect_copy(copy(status), "a11y_atomic", ["true"])
   expect_copy(copy(glui.a11y_atomic(node, False)), "a11y_atomic", ["false"])
+  expect_copy(copy(glui.a11y_sort(node, "ascending")), "a11y_sort", ["ascending"])
 }
 
 pub fn main() {
