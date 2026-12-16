@@ -209,7 +209,12 @@ fn toasts() {
   let assert [status, alert] = children(region)
   assert attr(status, "role") == "status"
   assert attr(alert, "role") == "alert"
-  let assert [_, OnClick(_, dismiss)] = children(status)
+  let assert [summary, OnClick(close, dismiss)] = children(status)
+  assert attr(close, "label") == "Dismiss"
+  let assert [Styled(glui.Text("Saved"), _)] = children(summary)
+  let assert [details, _] = children(alert)
+  let assert [Styled(glui.Text("Failed"), _), Styled(glui.Text("Try again"), _)] =
+    children(details)
   assert dismiss == h_toast.Dismiss("saved")
   let #(remaining, _) = h_toast.update(state, dismiss)
   let assert [first, promoted] = children(render(remaining))

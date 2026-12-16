@@ -161,6 +161,9 @@ fn notices() {
   list.each([alert.Warning, alert.Destructive], fn(variant) {
     let notice = alert.simple(variant, "Sync", "Failed")
     assert attr(notice, "role") == Some("alert")
+    let assert Column([title, description]) = base(notice)
+    assert base(title) == Text("Sync")
+    assert base(description) == Text("Failed")
     assert attr(notice, "a11y_live") == Some("assertive")
     assert attr(notice, "a11y_atomic") == Some("true")
   })

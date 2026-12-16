@@ -4,20 +4,13 @@ import glui
 import glui/anchor
 import glui/assets
 import glui/color
-import glui/components as c
 import glui/data
 import glui/date
 import glui/effect
-import glui/forms
 import glui/gestures
 import glui/internal/sub
 import glui/json
-import glui/legacy/disclosure
-import glui/legacy/menu
-import glui/legacy/select
 import glui/markdown as md
-import glui/overlay
-import glui/overlay/choices
 import glui/rows
 import glui/style as s
 import glui/theme
@@ -26,54 +19,6 @@ import glui/validation
 import glui/window
 import headless_test
 import i18n_test
-
-fn menu_bar() {
-  let file = window.Menu("File", [window.MenuItem("new", "New", True)])
-  let edit =
-    window.Menu("Edit", [
-      window.MenuItem("undo", "Undo", False),
-      window.MenuItem("cut", "Cut", True),
-      window.MenuItem("copy", "Copy", False),
-      window.MenuItem("paste", "Paste", True),
-      window.MenuItem("redo", "Redo", False),
-    ])
-  let menus = [file, edit]
-  let closed = menu.menu_bar("bar", "editor")
-  expect_copy(copy(overlay.menu_bar(menus, closed, ignore)), "role", ["menubar"])
-  let step = fn(state, key) { menu.menu_bar_key(state, menus, key).state }
-  let active = step(closed, "F10")
-  assert step(closed, "Alt") == active
-  assert active.active == Some(0) && !active.open
-  assert menu.menu_bar_hover(active, 1, edit).action == menu.Ignore
-  let last = step(active, "ArrowLeft")
-  assert last.active == Some(1)
-  assert step(last, "ArrowRight") == active
-  let open = step(last, "ArrowDown")
-  assert open.highlighted == Some("cut")
-  let bottom = step(open, "End")
-  assert bottom.highlighted == Some("paste")
-  assert step(open, "ArrowDown") == bottom
-  assert step(open, "ArrowUp") == bottom
-  assert step(bottom, "Home") == open
-  let switched = step(open, "ArrowRight")
-  assert switched.open && switched.highlighted == Some("new")
-  assert menu.menu_bar_hover(switched, 1, edit).state == open
-  list.each(["Enter", "Space"], fn(key) {
-    let update = menu.menu_bar_key(open, menus, key)
-    assert update == menu.MenuBarUpdate(closed, menu.Activate("cut"))
-    assert overlay.menu_bar_effect(update, fn(id) { id })
-      == effect.batch([effect.focus("editor"), effect.send("cut")])
-  })
-  let escape = menu.menu_bar_key(open, menus, "Escape")
-  assert escape.state == closed
-  assert overlay.menu_bar_effect(escape, fn(id) { id })
-    == effect.focus("editor")
-  let disabled = [
-    file,
-    window.Menu("Edit", [window.MenuItem("cut", "Cut", False)]),
-  ]
-  assert menu.menu_bar_key(open, disabled, "Enter").action == menu.Ignore
-}
 
 fn markdown() {
   let assert Ok(doc) =
@@ -234,133 +179,28 @@ fn anchors() {
   expect_copy(copy(anchor.attach(node, anchor.Parent, wider)), "anchor_width", [
     "at_least",
   ])
-  let p = overlay.placement(overlay.Bottom)
-  assert p == overlay.Placement(overlay.Bottom, overlay.Start, 8, 8, True, True)
-  assert overlay.anchor_parent(node, p)
-    == glui.attr(node, "anchor", "bottom,start,8,8,true,true,parent")
-  assert overlay.anchor_to(
-      node,
-      "row,1",
-      overlay.Placement(overlay.Left, overlay.AlignCenter, 0, 5, False, True),
-    )
-    == glui.attr(node, "anchor", "left,center,0,5,false,true,id:row,1")
-  assert overlay.anchor_parent(
-      node,
-      overlay.Placement(overlay.Right, overlay.End, 3, 4, True, False),
-    )
-    == glui.attr(node, "anchor", "right,end,3,4,true,false,parent")
-  assert overlay.anchor_to(node, "top", overlay.placement(overlay.Top))
-    == glui.attr(node, "anchor", "top,start,8,8,true,true,id:top")
-}
-
-fn overlay_controls() {
-  let items = [
-    c.Choice("x", 0, "Unavailable", True),
-    c.Choice("a", 1, "Alpha", False),
-    c.Choice("b", 2, "Beta", True),
-    c.Choice("c", 3, "Gamma", False),
-    c.Choice("y", 4, "Unavailable", True),
-  ]
-  let enabled =
-    select.enabled(items, fn(item) { item.disabled }, fn(item) { item.value })
-  let closed = c.select_state(1)
-  let open = select.toggle(closed, enabled)
-  assert select.toggle(open, enabled) == closed
-  assert select.key(closed, enabled, "Space") == #(open, True)
-  let assert #(last, True) = select.key(open, enabled, "ArrowDown")
-  assert last.cursor == 3
-  assert select.key(open, enabled, "End") == #(last, True)
-  assert select.key(last, enabled, "Home") == #(open, True)
-  assert select.key(last, enabled, "ArrowUp") == #(open, True)
-  assert select.key(last, enabled, "Escape") == #(closed, True)
-  assert select.key(last, enabled, "Tab") == #(closed, False)
-  assert select.key(last, [1], "Enter") == #(closed, True)
-  assert select.open(closed, []) == closed
-  list.each(["Enter", "Space"], fn(key) {
-    assert select.key(last, enabled, key) == #(select.init(3), True)
-    assert menu.key(items, Some("a"), key) == menu.Activate(1)
-    assert menu.key(items, Some("b"), key) == menu.Ignore
-  })
-  assert menu.key(items, Some("a"), "ArrowDown") == menu.Focus("c")
-  assert menu.key(items, Some("c"), "ArrowUp") == menu.Focus("a")
-  assert menu.key(items, Some("c"), "ArrowDown") == menu.Focus("a")
-  assert menu.key(items, None, "End") == menu.Focus("c")
-  assert menu.key(items, None, "Home") == menu.Focus("a")
-  list.each(["Escape", "Tab", "Shift+Tab"], fn(key) {
-    assert menu.key(items, None, key) == menu.Dismiss
-  })
-  let lookup = choices.lookup("  MMa ", False)
-  let assert Some(#(active, True)) =
-    choices.lookup_key(lookup, items, [], "ArrowDown")
-  assert active.active == Some("c")
-  assert choices.lookup_key(
-      active,
-      items,
-      choices.matching(items, active.text),
-      "Escape",
-    )
-    == Some(#(lookup, True))
-
-  let focused = disclosure.tooltip(c.tooltip_state(), disclosure.Focus(True))
-  let hovered = disclosure.tooltip(focused, disclosure.Hover(True))
-  assert disclosure.visible(disclosure.tooltip(hovered, disclosure.Focus(False)))
-  let dismissed = disclosure.tooltip(hovered, disclosure.Dismiss)
-  assert !disclosure.visible(disclosure.tooltip(
-    dismissed,
-    disclosure.Hover(False),
-  ))
-  assert disclosure.visible(disclosure.tooltip(
-    dismissed,
-    disclosure.Focus(True),
-  ))
-  let pop = disclosure.Popover
-  assert disclosure.transition(pop, False, disclosure.Open)
-  assert disclosure.transition(pop, True, disclosure.Key("Tab"))
-  assert !disclosure.transition(pop, True, disclosure.Key("Escape"))
-  assert !disclosure.transition(pop, True, disclosure.Close)
-
-  let trigger = glui.button("Help")
-  let default = "bottom,start,8,8,true,true,parent"
-  let hint = copy(c.tooltip(trigger, "Hint", focused, ignore))
-  expect_copy(hint, "anchor", [default])
-  expect_copy(hint, "role", ["tooltip"])
-  assert !list.contains(copy(c.tooltip(trigger, "Hint", dismissed, ignore)), #(
-    "role",
-    "tooltip",
-  ))
-  let p = overlay.Placement(overlay.Top, overlay.AlignCenter, 6, 8, True, True)
-  expect_copy(
-    copy(overlay.tooltip_with_placement(trigger, "Hint", focused, ignore, p)),
-    "anchor",
-    ["top,center,6,8,true,true,parent"],
-  )
-  let picker =
-    copy(c.select("pick", "Pick", "Choose", items, open, False, ignore))
-  expect_copy(picker, "label", ["Pick"])
-  expect_copy(picker, "description", ["Alpha"])
-  expect_copy(picker, "anchor", [default])
-  expect_copy(picker, "role", ["combobox", "listbox", "option"])
-  expect_copy(picker, "a11y_expanded", ["true"])
-  let surface = overlay.Surface("panel", "Tools", "Dismiss tools", 200, 120)
-  let dismiss = overlay.Dismiss(Nil, Some(Nil), Nil)
-  let dialog = copy(overlay.anchored_popover("help", p, surface, dismiss, []))
-  expect_copy(dialog, "label", ["Dismiss tools"])
-  expect_copy(dialog, "role", ["dialog"])
-  expect_copy(dialog, "anchor", ["top,center,6,8,true,true,id:help"])
-  let actions =
-    copy(overlay.anchored_dropdown_menu(
-      "tools",
-      p,
-      surface,
-      dismiss,
-      items,
-      ignore,
-      ignore,
-    ))
-  expect_copy(actions, "role", ["menu", "menuitem"])
-  expect_copy(actions, "anchor", ["top,center,6,8,true,true,id:tools"])
-  assert overlay.place(overlay.Viewport(100, 80), overlay.At(99, 79), 200, 120)
-    == overlay.Rect(8, 8, 84, 64)
+  let left =
+    anchor.placement(anchor.Left)
+    |> anchor.align(anchor.Center)
+    |> anchor.gap(0)
+    |> anchor.padding(5)
+    |> anchor.flip(False)
+  expect_copy(copy(anchor.attach(node, anchor.Id("row,1"), left)), "anchor", [
+    "left,center,0,5,false,true,id:row,1",
+  ])
+  let right =
+    anchor.placement(anchor.Right)
+    |> anchor.align(anchor.End)
+    |> anchor.gap(3)
+    |> anchor.padding(4)
+    |> anchor.shift(False)
+  expect_copy(copy(anchor.attach(node, anchor.Parent, right)), "anchor", [
+    "right,end,3,4,true,false,parent",
+  ])
+  let top = anchor.placement(anchor.Top)
+  expect_copy(copy(anchor.attach(node, anchor.Id("top"), top)), "anchor", [
+    "top,start,8,8,true,true,id:top",
+  ])
 }
 
 fn live_regions() {
@@ -442,8 +282,12 @@ fn form_values() {
   assert rows.set(edited, 0, "stale") == edited
   let edited = rows.set(edited, 1, "updated")
   assert rows.items(edited) == [rows.Row(1, "updated"), rows.Row(2, "C")]
-  assert keys(forms.repeat(edited, fn(row) { glui.text(row.value) }))
-    == ["1", "2"]
+  let fields =
+    glui.keyed_list(rows.items(edited), fn(row) { row.key }, fn(row) {
+      glui.text(row.value)
+    })
+  assert keys(fields) == ["1", "2"]
+  assert copy(fields) == [#("text", "updated"), #("text", "C")]
 }
 
 fn calendar_values() {
@@ -522,7 +366,6 @@ pub fn main() {
   headless_test.run()
   i18n_test.run()
   data_state()
-  menu_bar()
   markdown()
   desktop_commands()
   desktop_events()
@@ -530,9 +373,8 @@ pub fn main() {
   system_accent()
   live_regions()
   control_semantics()
-  localization()
+  resize_handle()
   anchors()
-  overlay_controls()
   let scroll = effect.scroll_to("list", x: -10, y: 120)
   let reveal = effect.scroll_into_view("row")
   assert effect.map(scroll, fn(_: Int) { "mapped" })
@@ -602,37 +444,7 @@ fn data_state() {
   assert data.tree_key("ArrowLeft", child, visible, 1) == data.ChooseNode("a")
 }
 
-fn localization() {
-  let state = c.select_state(0)
-  let picker = copy(c.select("s", "Color", "Choose", [], state, False, ignore))
-  expect_copy(picker, "label", ["Color"])
-  expect_copy(picker, "description", ["Choose"])
-  expect_copy(picker, "text", ["Choose"])
-  let toast = copy(c.toast(c.Info, "Saved", "Done", "close", "Dismiss", Nil))
-  expect_copy(toast, "role", ["status"])
-  expect_copy(toast, "label", ["Saved", "Dismiss"])
-  expect_copy(toast, "description", ["Done"])
-  let alert = copy(c.alert(c.Warning, "Warning", "Check"))
-  expect_copy(alert, "role", ["alert"])
-  expect_copy(alert, "label", ["Warning"])
-  expect_copy(alert, "description", ["Check"])
-  let brief =
-    copy(
-      glui.column([
-        c.select("s", "Color", "", [], state, False, ignore),
-        c.alert(c.Info, "Saved", ""),
-        c.toast(c.Info, "Saved", "", "close", "Dismiss", Nil),
-      ]),
-    )
-  assert !list.any(brief, fn(pair) { pair.0 == "description" })
-
-  let crumbs = copy(c.breadcrumb("Path", [], "Home"))
-  expect_copy(crumbs, "role", ["navigation"])
-  expect_copy(crumbs, "label", ["Path"])
-  assert !list.any(copy(c.breadcrumb("", [], "Home")), fn(pair) {
-    pair.0 == "label"
-  })
-
+fn resize_handle() {
   let handle =
     copy(gestures.resize_handle(
       "width",
@@ -647,45 +459,6 @@ fn localization() {
   expect_copy(handle, "a11y_value", ["150"])
   expect_copy(handle, "a11y_min", ["20"])
   expect_copy(handle, "a11y_max", ["200"])
-
-  let options =
-    list.map(["A", "B", "C", "D", "E"], fn(id) { c.Choice(id, id, id, False) })
-  let actions = forms.LookupActions(ignore, ignore, Nil, Nil)
-  let lookup = forms.lookup("", True)
-  list.each(
-    [
-      forms.combo_box(
-        "b",
-        "Find",
-        "",
-        "",
-        lookup,
-        options,
-        actions,
-        invalid: False,
-      ),
-      forms.auto_complete(
-        "a",
-        "Find",
-        "",
-        "",
-        lookup,
-        options,
-        actions,
-        invalid: False,
-      ),
-    ],
-    fn(control) {
-      let attrs = copy(control)
-      expect_copy(attrs, "button", ["‹", "›"])
-      expect_copy(attrs, "text", ["1–4 / 5"])
-    },
-  )
-  expect_copy(
-    copy(forms.repeat(rows.new(["Item"]), fn(row) { glui.text(row.value) })),
-    "text",
-    ["Item"],
-  )
 }
 
 fn ignore(_: a) -> Nil {

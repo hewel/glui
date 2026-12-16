@@ -2,6 +2,7 @@ import gleam/function.{identity}
 import gleam/list
 import gleam/option.{None, Some}
 import glui
+import glui/anchor
 import glui/effect
 import glui/headless/dialog
 import glui/headless/disclosure as d
@@ -84,6 +85,11 @@ fn tooltips() {
   assert attr(content, "role") == Some("tooltip")
   assert attr(content, "anchor")
     == Some("top,start,8,8,true,true,id:help-trigger")
+  let placement =
+    anchor.placement(anchor.Top) |> anchor.align(anchor.Center) |> anchor.gap(6)
+  let config = t.Config("help", anchor.Parent, placement)
+  let custom = t.content(t.connect(shown, config, identity))(glui.text("hint"))
+  assert attr(custom, "anchor") == Some("top,center,6,8,true,true,parent")
   let assert Some(#(enter, False)) = fire(content, "pointer_enter")
   let #(over, _) = step(leaving, enter)
   assert step(over, t.CloseTimer(4)) == #(over, effect.none())
@@ -128,7 +134,9 @@ fn groups() {
 }
 
 fn popovers() {
-  let c = p.Config(..p.config("menu"), exit_ms: 100)
+  let placement =
+    anchor.placement(anchor.Top) |> anchor.align(anchor.Center) |> anchor.gap(6)
+  let c = p.Config(..p.config("menu"), placement: placement, exit_ms: 100)
   let assert #(open, p.Opened, _) = p.update(p.init(False), p.Open, c)
   let parts = p.connect(open, c, identity)
   let trigger = p.trigger(parts)(glui.text("show"))
@@ -136,6 +144,8 @@ fn popovers() {
   assert attr(trigger, "a11y_expanded") == Some("true")
   assert attr(trigger, "a11y_controls") == Some("menu-content")
   assert attr(trigger, "a11y_has_popup") == Some("dialog")
+  assert attr(panel, "anchor")
+    == Some("top,center,6,8,true,true,id:menu-trigger")
   assert attr(panel, "layer_trigger") == attr(trigger, "id")
   assert attr(panel, "id") == attr(trigger, "a11y_controls")
   assert fire(panel, "focus_outside") == Some(#(p.Close(d.OutsideFocus), False))

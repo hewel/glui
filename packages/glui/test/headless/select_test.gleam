@@ -64,6 +64,9 @@ fn opening() {
   let c = config(Some("b"))
   let assert #(state, s.Opened, _) = s.update(s.init(), s.Toggle, c)
   assert s.highlighted(state) == Some("b")
+  assert key(s.init(), c, "Space") == #(state, s.Opened, True)
+  let assert #(closed, s.Closed(d.Trigger), _) = s.update(state, s.Toggle, c)
+  assert !s.is_open(closed)
   let disabled = s.Config(..c, disabled: True)
   let empty =
     s.Config(..c, items: collection.from_items([Item("x", "Avocado", True)]))
@@ -169,6 +172,8 @@ fn parts() {
   assert fire(trigger, "collapse", "") == Some(#(s.Close(d.Programmatic), True))
   assert attr(content, "role") == Some("listbox")
   assert attr(content, "a11y_labelled_by") == Some(s.trigger_id(p))
+  assert attr(content, "anchor")
+    == Some("bottom,start,8,8,true,true,id:" <> s.trigger_id(p))
   assert attr(content, "anchor_width") == Some("match")
   assert attr(content, "anchor_max_available_height") == Some("true")
   assert attr(content, "layer") == Some("non_modal")

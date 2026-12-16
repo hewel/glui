@@ -2,6 +2,7 @@ import gleam/function.{identity}
 import gleam/list
 import gleam/option.{None, Some}
 import glui
+import glui/anchor
 import glui/effect
 import glui/headless/collection.{Item}
 import glui/headless/disclosure as d
@@ -49,18 +50,26 @@ fn dropdown() {
       m.checkbox_item_entry("pin", "Pin", glui.Mixed, False),
       m.radio_item_entry("sort", "Sort", True, False),
     ])
+  let placement =
+    anchor.placement(anchor.Top) |> anchor.align(anchor.Center) |> anchor.gap(6)
+  let c = m.Config(..c, anchor_mode: m.TriggerAnchor(placement))
   let trigger = m.trigger(m.connect(m.init(), c, identity))(glui.button("File"))
   let assert Some(#(m.Open, True)) =
     fire(trigger, "key_down:ArrowDown|Enter|Space| ", "ArrowDown")
   let assert #(state, m.Opened, fx) = m.update(m.init(), m.Toggle, c)
   assert fx == effect.focus("file-item-new")
   assert m.highlighted(state) == Some("new")
+  let parts = m.connect(state, c, identity)
+  assert attr(m.content(parts)(glui.column([])), "anchor")
+    == Some("top,center,6,8,true,true,id:" <> m.trigger_id(parts))
   list.each(["x", "missing"], fn(id) {
     assert m.update(state, m.Activate(id), c)
       == #(state, m.NoIntent, effect.none())
   })
   let last = key(state, c, "ArrowUp").0
   assert m.highlighted(last) == Some("sort")
+  assert key(state, c, "End").0 == last
+  assert key(last, c, "Home").0 == state
   assert key(last, c, "ArrowDown").0 == state
   let assert #(pin, _, True, fx) = key(state, c, "ArrowDown")
   assert fx == effect.focus("file-item-pin")
@@ -74,11 +83,14 @@ fn dropdown() {
   let choice = radio.decorator(glui.text("Sort"))
   assert attr(choice, "role") == Some("menuitemradio")
   assert attr(choice, "checked") == Some("true")
-  let assert #(closed, m.Invoked("new"), True, _) = key(state, c, "Enter")
-  assert !m.mounted(closed)
+  list.each(["Enter", "Space"], fn(k) {
+    let assert #(closed, m.Invoked("new"), True, _) = key(state, c, k)
+    assert !m.mounted(closed)
+  })
   let animated = m.Config(..c, exit_ms: 50)
-  let assert #(exiting, m.Closed(d.OutsideFocus), False, _) =
-    key(state, animated, "Tab")
+  let tab = key(state, animated, "Tab")
+  let assert #(exiting, m.Closed(d.OutsideFocus), False, _) = tab
+  assert key(state, animated, "Shift+Tab") == tab
   assert m.inert(exiting) && m.mounted(exiting)
   let reopened = m.update(exiting, m.Open, animated).0
   assert m.is_open(m.update(reopened, m.ExitFinished, animated).0)
@@ -146,10 +158,13 @@ fn menubar() {
   let assert #(last, b.MenuFocused("edit"), _) =
     b.update(first, b.StepMenu(nav.Previous), c)
   assert !b.is_open(last)
-  let opened = b.update(last, b.OpenMenu("edit"), c).0
+  let keys = "key_down:ArrowLeft|ArrowRight|ArrowDown|Home|End|Escape"
+  let active =
+    b.trigger(b.connect(last, c, identity), edit)(glui.button("Edit"))
+  let assert Some(#(down, True)) = fire(active, keys, "ArrowDown")
+  let assert #(opened, b.MenuOpened("edit"), _) = b.update(last, down, c)
   let trigger =
     b.trigger(b.connect(opened, c, identity), edit)(glui.button("Edit"))
-  let keys = "key_down:ArrowLeft|ArrowRight|ArrowDown|Home|End|Escape"
   let assert Some(#(right, True)) = fire(trigger, keys, "ArrowRight")
   let assert #(wrapped, b.MenuOpened("file"), _) = b.update(opened, right, c)
   assert b.open_menu(wrapped) == Some("file")
