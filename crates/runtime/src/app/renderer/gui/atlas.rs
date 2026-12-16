@@ -16,6 +16,7 @@ struct Key {
     id: u32,
     size: u32,
     snap: GlyphPixelSnap,
+    embolden: [u32; 2],
     coords: u64,
     matrix: [u32; 4],
     glyph_matrix: [u32; 6],
@@ -184,6 +185,7 @@ impl Atlas {
             id: 0,
             size: run.font_size.to_bits(),
             snap: run.pixel_snap,
+            embolden: [run.embolden.x as f32, run.embolden.y as f32].map(f32::to_bits),
             coords,
             matrix: [a, b, c, d].map(|v| (v as f32).to_bits()),
             glyph_matrix: skew.as_coeffs().map(|v| (v as f32).to_bits()),
@@ -191,9 +193,11 @@ impl Atlas {
             tile: [0; 2],
         };
         let em = f64::from(run.font_size);
+        let pad_x = 3. + run.embolden.x.abs();
+        let pad_y = 3. + run.embolden.y.abs();
         let bounds = (linear * skew)
             .transform_rect_bbox(Rect::new(-em, -1.6 * em, 2. * em, em))
-            .inflate(3., 3.)
+            .inflate(pad_x, pad_y)
             .expand();
         let aligned = b == 0. && c == 0. && a > 0.;
         for g in &run.glyphs {

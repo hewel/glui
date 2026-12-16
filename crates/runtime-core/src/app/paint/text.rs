@@ -14,6 +14,7 @@ use parley::{
     FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem,
     Selection, StyleProperty,
     fontique::{Attributes, QueryFamily, QueryStatus},
+    setting::{FontVariation, Tag},
 };
 use peniko::{Blob, Color};
 use taffy::prelude::{AvailableSpace, Size};
@@ -457,6 +458,9 @@ impl Shaper {
         }
         builder.set_base_direction(style.base_direction);
         builder.push_default(StyleProperty::FontSize(style.size));
+        // Match CoreText optical sizing on variable UI fonts (Inter, SF Pro, etc.).
+        let opsz = [FontVariation::new(Tag::new(b"opsz"), style.size)];
+        builder.push_default(StyleProperty::FontVariations(opsz.as_slice().into()));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
         if style.tracking != 0.0 {
             builder.push_default(StyleProperty::LetterSpacing(style.tracking * style.size));
@@ -1164,6 +1168,28 @@ pub(super) fn draw_selection(
     });
 }
 
+// CoreText/FreeType-style optical stem darkening (per-side outline expansion in
+// run pixels) paired with synthetic bold. Stronger on dark-on-light text to
+// counter bright-background irradiation and gamma-1.8 compositing; tapers to 0
+// on large display headings and quantizes luminance into 5 bins for atlas reuse.
+fn glyph_embolden(font_size: f32, ink: Color, synthetic_bold: bool) -> Vec2 {
+    let size = f64::from(font_size);
+    let [r, g, b, _] = ink.components.map(f64::from);
+    let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+    let dark_weight = ((1.0 - luma) * 4.0).round() / 4.0;
+    let ramp_up = ((size - 6.0) / 6.0).clamp(0.0, 1.0);
+    let ramp_down = ((48.0 - size) / 20.0).clamp(0.0, 1.0);
+    let darken_x = (size * 0.011).min(0.18) * ramp_up * ramp_down * dark_weight;
+    let darken_y = darken_x * 0.45;
+    let (synth_x, synth_y) = if synthetic_bold {
+        let s = size / 48.0;
+        (s, s * 0.5)
+    } else {
+        (0.0, 0.0)
+    };
+    Vec2::new(darken_x + synth_x, darken_y + synth_y)
+}
+
 pub(super) fn draw_label(
     target: &mut impl Target,
     label: &Layout<Option<Color>>,
@@ -1175,10 +1201,12 @@ pub(super) fn draw_label(
             if let PositionedLayoutItem::GlyphRun(glyphs) = entry {
                 let run = glyphs.run();
                 let ink = glyphs.style().brush.unwrap_or(ink);
+                let embolden = glyph_embolden(run.font_size(), ink, run.synthesis().embolden());
                 target.glyph_run(
                     run.font(),
                     run.font_size(),
                     bytemuck::cast_slice(run.normalized_coords()),
+                    embolden,
                     ink,
                     origin,
                     run.synthesis()
@@ -1190,22 +1218,28 @@ pub(super) fn draw_label(
                         y: glyph.y,
                     }),
                 );
-                for (enabled, offset) in [
-                    (glyphs.style().underline.is_some(), 0.1),
-                    (glyphs.style().strikethrough.is_some(), -0.3),
+                let metrics = run.font_metrics();
+                for (enabled, offset, size) in [
+                    (
+                        glyphs.style().underline.is_some(),
+                        metrics.underline_offset,
+                        metrics.underline_size,
+                    ),
+                    (
+                        glyphs.style().strikethrough.is_some(),
+                        metrics.strikethrough_offset,
+                        metrics.strikethrough_size,
+                    ),
                 ] {
                     if !enabled {
                         continue;
                     }
+                    let thickness = f64::from(size).round().max(1.0);
+                    let top = f64::from(glyphs.baseline() - offset).round();
+                    let y = top + thickness * 0.5;
                     let x0 = f64::from(glyphs.offset());
-                    let y = f64::from(glyphs.baseline() + run.font_size() * offset);
                     let underline = Line::new((x0, y), (x0 + f64::from(glyphs.advance()), y));
-                    target.line(
-                        origin,
-                        underline,
-                        f64::from(run.font_size() * 0.06).max(1.0),
-                        ink,
-                    );
+                    target.line(origin, underline, thickness, ink);
                 }
             }
         }
@@ -1919,5 +1953,17 @@ mod tests {
         layout.break_all_lines(None);
         let run = layout.lines().flat_map(|line| line.runs()).next().unwrap();
         assert_eq!(run.font().data.data(), bytes);
+    }
+
+    #[test]
+    fn stem_darkening_weights_dark_ui_ink_tapers_on_display_and_keeps_synthetic_bold() {
+        let dark = Color::from_rgb8(10, 10, 10);
+        let light = Color::from_rgb8(250, 250, 250);
+        let ui = glyph_embolden(24.5, dark, false);
+        assert!(ui.x > 0.1 && ui.x <= 0.18 && ui.y > 0.0 && ui.y < ui.x);
+        assert_eq!(glyph_embolden(48.0, dark, false), Vec2::ZERO);
+        assert_eq!(glyph_embolden(24.5, light, false), Vec2::ZERO);
+        let synth = glyph_embolden(24.0, light, true);
+        assert!(synth.x > 0.4 && synth.y > 0.2);
     }
 }
