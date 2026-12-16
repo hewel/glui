@@ -28,6 +28,33 @@ pub const MAX_EVENT_DATA: usize = 64 * 1024;
 pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowMessage {
+    pub sender: String,
+    pub channel: String,
+    pub payload: String,
+}
+
+impl WindowMessage {
+    pub(super) fn validate(&self) -> Result<()> {
+        use super::input::valid_key;
+        ensure!(
+            valid_key(&self.sender) && valid_key(&self.channel),
+            "invalid window ID or channel"
+        );
+        ensure!(
+            self.payload.len() <= MAX_EVENT_DATA,
+            "window message exceeds the size limit"
+        );
+        Ok(())
+    }
+}
+
+pub enum DeferredEvent {
+    Platform(String, String),
+    WindowMessage(WindowMessage),
+}
+
 const PERMISSIONS: &[&str] = &[
     "filesystem",
     "network",
@@ -282,14 +309,17 @@ impl<B: EffectBackend> Effects<B> {
     pub fn poll_deferred(
         &mut self,
         vm: &mut Vm,
-        deferred: &mut VecDeque<(String, String)>,
+        deferred: &mut VecDeque<DeferredEvent>,
         budget: &mut StreamBudget,
         now: Instant,
     ) -> Result<Option<Value>> {
         while self.messages.is_empty()
-            && let Some((name, data)) = deferred.pop_front()
+            && let Some(event) = deferred.pop_front()
         {
-            let messages = self.platform(&name, &data, vm)?;
+            let messages = match event {
+                DeferredEvent::Platform(name, data) => self.platform(&name, &data, vm)?,
+                DeferredEvent::WindowMessage(message) => self.window_message(&message, vm)?,
+            };
             self.messages
                 .extend(messages.into_iter().map(|payload| ScopedMessage {
                     payload,
@@ -374,9 +404,14 @@ impl<B: EffectBackend> Effects<B> {
         self.subscriptions.event(vm, name, data)
     }
 
+    pub fn window_message(&self, message: &WindowMessage, vm: &mut Vm) -> Result<Vec<Value>> {
+        message.validate()?;
+        self.subscriptions.window_message(vm, message)
+    }
+
     pub fn platform(&self, name: &str, data: &str, vm: &mut Vm) -> Result<Vec<Value>> {
         ensure!(
-            (platform_event_name(name) || name == "window.message") && data.len() <= MAX_EVENT_DATA,
+            platform_event_name(name) && data.len() <= MAX_EVENT_DATA,
             "invalid platform event name or payload"
         );
         let required = match name {

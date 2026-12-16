@@ -37,6 +37,64 @@ mod test_seed;
 mod tools;
 pub mod trace;
 
+#[test]
+fn playback_defers_window_messages_until_the_next_live_tick() -> Result<()> {
+    use effects::MAX_EVENT_DATA;
+    use glui_bytecode::Op;
+
+    let mut package = input::editor_package();
+    package.program.functions[2].code = vec![
+        Op::Text(1, "chat".into()),
+        Op::Closure(2, 3, vec![]),
+        Op::MakeVariant(3, 15, vec![1, 2]),
+        Op::Return(3),
+    ];
+    let handler = &mut package.program.functions[3];
+    handler.arity = 2;
+    handler.code = vec![Op::Concat(2, 0, 1), Op::Return(2)];
+    let effects = Effects::with_backend(crate::session::Portable::default());
+    let mut app = App::new(package, None, 1, effects, "main", None)?;
+    let message = |payload: String| WindowMessage {
+        sender: "child".into(),
+        channel: "chat".into(),
+        payload,
+    };
+    assert!(
+        app.window_message(WindowMessage {
+            sender: "?".into(),
+            ..message(String::new())
+        })
+        .is_err()
+    );
+    assert!(
+        app.window_message(WindowMessage {
+            channel: String::new(),
+            ..message(String::new())
+        })
+        .is_err()
+    );
+    app.enable_tools();
+    app.window_message(message("live".into()))?;
+    app.rewind(1)?;
+    assert!(
+        app.window_message(message("x".repeat(MAX_EVENT_DATA + 1)))
+            .is_err()
+    );
+    let payload = "\"\\".repeat(MAX_EVENT_DATA / 2);
+    for _ in 0..63 {
+        app.platform("window_opened", "child")?;
+    }
+    app.window_message(message(payload.clone()))?;
+    assert!(app.window_message(message("overflow".into())).is_err());
+    assert_eq!(app.model.text()?, "unsaved");
+    app.resume_live()?;
+    assert_eq!(app.model.text()?, "childlive");
+    app.tick_until(Instant::now())?;
+    assert_eq!(app.model.text()?, format!("child{payload}"));
+    assert!(app.tools.deferred.is_empty());
+    Ok(())
+}
+
 fn verify_runtime_support(template: &Template) -> Result<()> {
     let mut inherited = vec![false; template.subs.len()];
     for (sub, scope) in template.subs.iter().enumerate() {
@@ -66,7 +124,7 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
 }
 
 pub use access::SystemPreferences;
-use effects::{Effects, backend::EffectBackend};
+use effects::{Effects, WindowMessage, backend::EffectBackend};
 
 pub trait AppBackend: EffectBackend + Sized {
     fn replacement(&self, namespace: &str) -> Result<Self>;
@@ -1449,6 +1507,17 @@ impl<B: AppBackend> App<B> {
             return true;
         }
         false
+    }
+
+    pub fn window_message(&mut self, message: WindowMessage) -> Result<()> {
+        if self.tools.paused() {
+            return self.tools.defer_window_message(message);
+        }
+        self.vm.begin();
+        for msg in self.effects.window_message(&message, &mut self.vm)? {
+            self.update(msg)?;
+        }
+        Ok(())
     }
 
     pub fn platform(&mut self, name: &str, data: &str) -> Result<()> {

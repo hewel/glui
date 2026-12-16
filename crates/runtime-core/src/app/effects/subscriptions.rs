@@ -13,7 +13,7 @@ use super::backend::{
     file_path,
 };
 use super::{Delivery, MAX_DEPTH, WORKER_POLL, platform_event_name, saturating_add, variant};
-use super::{Permissions, ScopePath, StreamBudget, job, reply};
+use super::{Permissions, ScopePath, StreamBudget, WindowMessage, job, reply};
 
 const FILE_POLL: Duration = Duration::from_millis(250);
 pub const MAX_SUBSCRIPTIONS: usize = 256;
@@ -329,15 +329,23 @@ impl Subscriptions {
         Ok(messages)
     }
 
+    pub fn window_message(&self, vm: &mut Vm, message: &WindowMessage) -> Result<Vec<Value>> {
+        let mut args = None;
+        self.entries
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.source, Source::WindowMessage(expected) if expected == &message.channel)
+            })
+            .map(|entry| {
+                let (sender, payload) = args.get_or_insert_with(|| {
+                    (Value::string(&message.sender), Value::string(&message.payload))
+                });
+                vm.apply(&entry.handler, &[sender, payload])
+            })
+            .collect()
+    }
+
     pub fn platform(&self, vm: &mut Vm, name: &str, data: &str) -> Result<Vec<Value>> {
-        if name == "window.message" {
-            let [sender, channel, payload]: [String; 3] = serde_json::from_str(data)?;
-            let args = [Value::string(sender), Value::string(payload)];
-            return self.entries.iter()
-                .filter(|entry| matches!(&entry.source, Source::WindowMessage(expected) if expected == &channel))
-                .map(|entry| vm.apply(&entry.handler, &[&args[0], &args[1]]))
-                .collect();
-        }
         let mut text = None;
         self.entries
             .iter()

@@ -10,6 +10,7 @@ use kurbo::{Affine, Rect, Stroke};
 use peniko::{Color, Fill};
 use serde_json::json;
 
+use super::effects::{DeferredEvent, MAX_EVENT_DATA, WindowMessage};
 use super::{App, NodeId, Target, access};
 
 const HISTORY: usize = 64;
@@ -40,7 +41,7 @@ pub struct Tools {
     selected: Option<usize>,
     cursor: Option<usize>,
     live: Option<Box<Live>>,
-    pub deferred: VecDeque<(String, String)>,
+    pub deferred: VecDeque<DeferredEvent>,
     pub pending_preferences: Option<super::SystemPreferences>,
     history: VecDeque<Frame>,
     bytes: usize,
@@ -68,15 +69,23 @@ impl Tools {
                 | "shortcut_unregistered"
                 | "window_error"
                 | "window_opened"
-                | "window.message"
                 | "displays"
         ) {
-            ensure!(
-                data.len() <= 65536 && self.deferred.len() < 64,
-                "too many pending desktop notifications"
-            );
-            self.deferred.push_back((name.to_owned(), data.to_owned()));
+            ensure!(data.len() <= MAX_EVENT_DATA, "platform payload too large");
+            self.enqueue(|| DeferredEvent::Platform(name.to_owned(), data.to_owned()))?;
         }
+        Ok(())
+    }
+    pub(super) fn defer_window_message(&mut self, message: WindowMessage) -> Result<()> {
+        message.validate()?;
+        self.enqueue(|| DeferredEvent::WindowMessage(message))
+    }
+    fn enqueue(&mut self, event: impl FnOnce() -> DeferredEvent) -> Result<()> {
+        ensure!(
+            self.deferred.len() < 64,
+            "too many pending desktop notifications"
+        );
+        self.deferred.push_back(event());
         Ok(())
     }
     pub fn inherit(&mut self, old: &Self) {

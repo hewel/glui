@@ -20,7 +20,9 @@ use super::input;
 #[cfg(test)]
 pub(super) use super::input;
 use super::{
-    App, Stage, access, inspector,
+    App, Stage, access,
+    effects::{MAX_EVENT_DATA, WindowMessage},
+    inspector,
     renderer::{PresentStatus, Renderer},
 };
 use adapter::Desktop;
@@ -390,31 +392,43 @@ impl ApplicationHandler for Driver {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Route<I> {
+    Message(I, WindowMessage),
+    Error(I, String),
+}
+
 // Choose the recipient before borrowing its App. Only text crosses VM boundaries.
 fn route_message<'a, I: Copy>(
     from: I,
     sender: &str,
     data: &str,
     mut windows: impl Iterator<Item = (I, &'a str, bool)>,
-) -> (I, &'static str, String) {
+) -> Route<I> {
     let mut route = || -> Result<_> {
         let [target, channel, payload]: [String; 3] =
             serde_json::from_str(data).context("expected target, channel and payload")?;
         ensure!(
-            valid_key(&target) && valid_key(&channel),
+            valid_key(sender) && valid_key(&target) && valid_key(&channel),
             "invalid window ID or channel"
         );
         let (id, _, _) = windows
             .find(|(_, key, closing)| *key == target && !closing)
             .context("no window with that ID is open")?;
-        let envelope = serde_json::to_string(&[sender, &channel, &payload])?;
         ensure!(
-            envelope.len() <= super::effects::MAX_EVENT_DATA,
+            payload.len() <= MAX_EVENT_DATA,
             "window message exceeds the size limit"
         );
-        Ok((id, "window.message", envelope))
+        Ok(Route::Message(
+            id,
+            WindowMessage {
+                sender: sender.to_owned(),
+                channel,
+                payload,
+            },
+        ))
     };
-    route().unwrap_or_else(|error| (from, "window_error", format!("send: {error:#}")))
+    route().unwrap_or_else(|error| Route::Error(from, format!("send: {error:#}")))
 }
 
 fn tick_windows(
@@ -577,7 +591,7 @@ impl Driver {
     ) -> Result<()> {
         match command {
             "send" => {
-                let (id, event, payload) = route_message(
+                let route = route_message(
                     from,
                     &self.windows[&from].key,
                     data,
@@ -585,8 +599,12 @@ impl Driver {
                         (id, surface.key.as_str(), surface.closing.is_some())
                     }),
                 );
-                let surface = self.windows.get_mut(&id).expect("live message recipient");
-                let result = surface.app.platform(event, &payload);
+                let (Route::Message(id, _) | Route::Error(id, _)) = &route;
+                let surface = self.windows.get_mut(id).expect("live message recipient");
+                let result = match route {
+                    Route::Message(_, message) => surface.app.window_message(message),
+                    Route::Error(_, error) => surface.app.platform("window_error", &error),
+                };
                 surface.recover(result);
                 surface.redraw();
                 return Ok(());
@@ -1439,6 +1457,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn window_message_limit_counts_only_decoded_payload_bytes() -> Result<()> {
+        let sender = "s".repeat(64);
+        let mut payload = "\"\\\n\t".repeat(MAX_EVENT_DATA / 4);
+        let route = |payload: &str| -> Result<_> {
+            Ok(route_message(
+                0,
+                &sender,
+                &serde_json::to_string(&["b", "chat", payload])?,
+                [(1, "b", false)].into_iter(),
+            ))
+        };
+        payload.push('x');
+        assert!(matches!(route(&payload)?, Route::Error(0, error) if error.contains("size limit")));
+        payload.pop();
+        assert_eq!(
+            route(&payload)?,
+            Route::Message(
+                1,
+                WindowMessage {
+                    sender,
+                    channel: "chat".into(),
+                    payload,
+                }
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
     fn messages_reach_only_the_addressed_window_and_errors_return_to_sender() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let package = editor_package();
@@ -1465,14 +1512,16 @@ pub(super) mod tests {
                 [(0, "a", false), (1, "b", closing), (2, "main", false)].into_iter(),
             )
         };
-        assert_eq!(route("main", "chat", false).0, 2);
-        let (id, event, data) = route("b", "other", false);
-        assert_eq!(id, 1);
-        b.platform(event, &data)?;
+        assert!(matches!(route("main", "chat", false), Route::Message(2, _)));
+        let Route::Message(1, other) = route("b", "other", false) else {
+            bail!("expected delivery to b")
+        };
+        b.window_message(other)?;
         assert_eq!(b.model.text()?, "unsaved");
-        let (id, event, data) = route("b", "chat", false);
-        assert_eq!(id, 1);
-        b.platform(event, &data)?;
+        let Route::Message(1, chat) = route("b", "chat", false) else {
+            bail!("expected delivery to b")
+        };
+        b.window_message(chat)?;
         assert_eq!(b.model.field(0)?.text()?, "a");
         assert_eq!(b.model.field(1)?.text()?, "hello\nworld");
         assert_eq!(a.model.text()?, "unsaved");
@@ -1482,9 +1531,10 @@ pub(super) mod tests {
             ("b", "", false),
             ("?", "chat", false),
         ] {
-            let (id, event, data) = route(target, channel, closing);
-            assert_eq!((id, event), (0, "window_error"));
-            a.platform(event, &data)?;
+            let Route::Error(0, error) = route(target, channel, closing) else {
+                bail!("expected error for sender")
+            };
+            a.platform("window_error", &error)?;
             assert!(a.model.text()?.starts_with("send: "));
         }
         assert_eq!(b.model.field(0)?.text()?, "a");
@@ -1508,14 +1558,15 @@ pub(super) mod tests {
         assert_eq!(std::rc::Rc::strong_count(&parent.windows), 2);
 
         for (target, closing) in [("missing", false), ("draft", true)] {
-            let (id, event, data) = route_message(
+            let Route::Error(0, error) = route_message(
                 0,
                 "caller",
                 &serde_json::to_string(&[target, "chat", "pending"])?,
                 [(0, "caller", false), (1, "draft", closing)].into_iter(),
-            );
-            assert_eq!((id, event), (0, "window_error"));
-            caller.platform(event, &data)?;
+            ) else {
+                bail!("expected error for sender")
+            };
+            caller.platform("window_error", &error)?;
             assert!(caller.model.text()?.starts_with("send: "));
             assert!(
                 open_secondary(&mut caller, "retry", |_| -> Result<()> {
