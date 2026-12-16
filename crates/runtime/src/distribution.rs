@@ -8,6 +8,7 @@ use std::{
 use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 
+mod i18n;
 mod sdk;
 
 const MARKER: [u8; 16] = *b"Glui.Embed.v1\0\0\0";

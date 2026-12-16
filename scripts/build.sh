@@ -13,7 +13,7 @@ case "$mode" in
     --compiler) [ "$#" = 0 ] || usage ;;
     --sdk) [ "$#" = 1 ] || usage; profile=release ;;
     run|dev|preview|bench|package) profile=release ;;
-    --check|build|test|dump|inspect|snapshot|diagnostics|toolchain|hex-tarball) ;;
+    --check|build|test|dump|inspect|snapshot|diagnostics|toolchain|hex-tarball|i18n) ;;
     *) usage ;;
 esac
 
@@ -33,7 +33,7 @@ checkout_options() {
     done
 }
 case "$mode" in
-    --compiler|--sdk|toolchain|hex-tarball) ;;
+    --compiler|--sdk|toolchain|hex-tarball|i18n) ;;
     *)
         checkout_options "$@"
         if [ -z "$project" ]; then
@@ -76,7 +76,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 compiler_profile=debug
 if [ "$mode" = --sdk ]; then compiler_profile=release; fi
-if [ "$mode" = toolchain ]; then
+if [ "$mode" = toolchain ] || [ "$mode" = i18n ]; then
     compiler=
 elif [ -n "${GLUI_COMPILER:-}" ] && [ "$mode" != --sdk ]; then
     compiler=$GLUI_COMPILER

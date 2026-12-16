@@ -17,6 +17,7 @@ const HELP: &str = "usage: glui new DIR
        glui {dev|preview|run|check|test|build|dump|inspect|bench|diagnostics} [--project DIR] [--entry MODULE]
        glui snapshot FILE [--project DIR] [--entry MODULE]
        glui package [--project DIR] [--entry MODULE] [--format bin|exe|app|appimage|deb|rpm] [--output PATH] [--sign IDENTITY]
+       glui i18n --input DIR --output FILE --default LOCALE [--check]
        glui lsp [GLEAM LSP OPTIONS]
        glui hex-tarball --license SPDX [--license-file FILE] [--output FILE]
        glui toolchain {install SDK_DIRECTORY|list|current|use VERSION|remove VERSION}
@@ -148,6 +149,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             return scaffold(&Sdk::locate()?, Path::new(&path));
         }
         "lsp" => return run(Command::new(Sdk::locate()?.compiler).arg("lsp").args(args)),
+        "i18n" => return super::i18n::command(args),
         "hex-tarball" => return hex_tarball(args),
         "dev" | "preview" | "run" | "check" | "test" | "build" | "dump" | "inspect"
         | "snapshot" | "bench" | "diagnostics" | "package" => (),

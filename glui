@@ -15,6 +15,7 @@ usage() {
        glui sdk DIRECTORY
        glui toolchain {install SDK_DIRECTORY|list|current|use VERSION|remove VERSION}
        glui hex-tarball --license SPDX [--license-file FILE] [--output FILE]
+       glui i18n --input DIR --output FILE --default LOCALE [--check]
        glui lsp [GLEAM LSP OPTIONS]
        glui --version
 
@@ -63,7 +64,7 @@ EOF
         printf '/build/\n' > .gitignore
         printf 'Created %s. Run: glui dev --project "%s"\n' "$name" "$PWD"
         exit 0 ;;
-    dev|preview|run|test|build|package|dump|inspect|snapshot|bench|diagnostics|toolchain|hex-tarball)
+    dev|preview|run|test|build|package|dump|inspect|snapshot|bench|diagnostics|toolchain|hex-tarball|i18n)
         exec "$root/scripts/build.sh" "$command" "$@" ;;
     *) usage >&2; exit 2 ;;
 esac
