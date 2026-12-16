@@ -47,6 +47,13 @@ fn scope(scene: &Scene, id: NodeId) -> Option<&Node> {
     ancestors(scene, id).find(|node| !node.attrs.scope.is_empty())
 }
 
+fn roving_group(scene: &Scene, id: NodeId) -> Option<NodeId> {
+    ancestors(scene, id)
+        .skip(1)
+        .find(|node| node.attrs.roving)
+        .map(|node| node.id)
+}
+
 type Rank = (bool, i32, usize);
 
 fn rank(node: &Node, index: usize) -> Rank {
@@ -190,6 +197,7 @@ struct MountedLayer {
 pub struct Focus {
     pub current: Option<NodeId>,
     location: Option<Location>,
+    roving: Option<NodeId>,
     modals: Vec<Modal>,
     layers: crate::app::FastMap<NodeId, MountedLayer>,
     autofocus: HashSet<NodeId>,
@@ -198,6 +206,13 @@ pub struct Focus {
 impl Focus {
     pub fn set(&mut self, scene: &Scene, painter: &Painter, id: Option<NodeId>) {
         self.current = id.filter(|&id| can_focus(scene, painter, id));
+        // Remember the old tab stop, not just membership: explicit focus on
+        // an already negative item must survive subsequent reconciliation.
+        self.roving = self.current.and_then(|id| {
+            (scene.node(id)?.attrs.tab_index >= 0)
+                .then(|| roving_group(scene, id))
+                .flatten()
+        });
         self.location = self.current.map(|id| {
             let index = scene.index[&id];
             (
@@ -205,6 +220,22 @@ impl Focus {
                 scope(scene, id).map(|node| node.id),
             )
         });
+    }
+
+    fn roving_target(&self, scene: &Scene, painter: &Painter) -> Option<NodeId> {
+        let group = self.roving?;
+        let current = self.current?;
+        let index = scene.node(current)?.attrs.tab_index;
+        if index >= 0 || index == i32::MIN || roving_group(scene, current) != Some(group) {
+            return None;
+        }
+        let mut stops = scene.nodes.iter().filter(|node| {
+            node.attrs.tab_index == 0
+                && roving_group(scene, node.id) == Some(group)
+                && eligible(scene, painter, node.id, None)
+        });
+        let target = stops.next()?.id;
+        stops.next().is_none().then_some(target)
     }
 
     // Record membership while the old scene is still available. Physical
@@ -328,6 +359,13 @@ impl Focus {
             .or(declarative)
             .or(trigger.filter(valid))
             .or(restore.map(|(opener, _)| opener).filter(valid))
+            .or_else(|| {
+                if !entered && requested == self.current {
+                    self.roving_target(scene, painter)
+                } else {
+                    None
+                }
+            })
             .or(self.current.filter(valid))
             .or_else(|| {
                 if !entered && restore.is_none() && self.current.is_none() && modal.is_none() {

@@ -10,6 +10,22 @@ pub struct Handler {
     pub callback: Value,
 }
 
+impl Handler {
+    /// With no payload, discover listeners for any chord of this event.
+    pub fn matches(&self, name: &str, data: Option<&str>) -> bool {
+        self.name == name
+            || matches!(name, "key_down" | "key_repeat" | "key_up")
+                && self
+                    .name
+                    .strip_prefix(name)
+                    .and_then(|suffix| suffix.strip_prefix(':'))
+                    .is_some_and(|keys| {
+                        keys.split('|')
+                            .any(|key| !key.is_empty() && data.is_none_or(|chord| chord == key))
+                    })
+    }
+}
+
 // The runtime always installs new callbacks. Only changes to the hit targets or
 // presentation need to invalidate a retained node's paint cache.
 impl PartialEq for Handler {
@@ -226,6 +242,7 @@ pub struct ExtraAttributes {
     pub outside_pointer: Option<OutsidePointer>,
     pub focus_policy: Option<FocusPolicy>,
     pub inert: bool,
+    pub roving: bool,
     pub anchor: Option<(Anchor, Placement)>,
     pub anchor_backdrop: bool,
     pub anchor_width: AnchorWidth,
@@ -285,6 +302,7 @@ impl ExtraAttributes {
             outside_pointer: None,
             focus_policy: None,
             inert: false,
+            roving: false,
             anchor: None,
             anchor_backdrop: false,
             anchor_width: AnchorWidth::Intrinsic,
@@ -602,6 +620,7 @@ impl Attributes {
                 }
             ),
             "inert" => set_extra!(inert, value.parse()?),
+            "roving" => set_extra!(roving, value.parse()?),
             "prevent_close" => set_extra!(prevent_close, value.parse()?),
             "focus" => self.focus = value.parse()?,
             _ => bail!("unknown UI attribute {key:?}"),
@@ -896,11 +915,14 @@ impl<B: crate::app::AppBackend> App<B> {
             for handler in handlers
                 .iter()
                 .rev()
-                .filter(|h| h.capture && h.name == name)
+                .filter(|h| h.capture && h.matches(name, Some(data)))
             {
                 capture.push(handler.callback.clone());
             }
-            for handler in handlers.iter().filter(|h| !h.capture && h.name == name) {
+            for handler in handlers
+                .iter()
+                .filter(|h| !h.capture && h.matches(name, Some(data)))
+            {
                 bubble.push(handler.callback.clone());
             }
             if directed

@@ -544,11 +544,15 @@ impl Input {
 }
 
 fn has_handler(scene: &Scene, id: NodeId, name: &str) -> bool {
+    has_handler_for(scene, id, name, None)
+}
+
+fn has_handler_for(scene: &Scene, id: NodeId, name: &str, data: Option<&str>) -> bool {
     focus::ancestors(scene, id).any(|node| {
         node.attrs
             .handlers
             .iter()
-            .any(|handler| handler.name == name)
+            .any(|handler| handler.matches(name, data))
     })
 }
 

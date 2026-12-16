@@ -431,6 +431,16 @@ fn live_regions() {
 
 fn control_semantics() {
   let node = glui.button("Pick")
+  let stop = fn(key) { #(key, True) }
+  assert glui.listen_keys(node, [], stop) == node
+  let assert glui.Handle(_, "key_down:ArrowLeft|Home", False, handle) =
+    glui.listen_keys(node, ["ArrowLeft", "", "Home"], stop)
+  assert handle("Home") == #("Home", True)
+  assert copy(node |> glui.roving(True) |> glui.inert(False)) == [
+    #("inert", "false"),
+    #("roving", "true"),
+    #("button", "Pick"),
+  ]
   let control =
     node
     |> glui.labelled_by(["title", "name"])

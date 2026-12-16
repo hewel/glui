@@ -754,9 +754,12 @@ fn actions(
             node.add_action(Action::ReplaceSelectedText);
         }
     }
-    if matches!(node.role(), Role::Slider | Role::SpinButton) && handles(view, "key_down") {
-        node.add_action(Action::Increment);
-        node.add_action(Action::Decrement);
+    if matches!(node.role(), Role::Slider | Role::SpinButton) {
+        for action in [Action::Increment, Action::Decrement] {
+            if adjustment_key(view, action).is_some() {
+                node.add_action(action);
+            }
+        }
     }
     if let Some(expanded) = view.attrs.a11y_expanded {
         let (event, action) = if expanded {
@@ -764,7 +767,8 @@ fn actions(
         } else {
             ("expand", Action::Expand)
         };
-        if handles(view, event) || node.role() == Role::TreeItem && handles(view, "key_down") {
+        let key = if expanded { "ArrowLeft" } else { "ArrowRight" };
+        if handles(view, event) || node.role() == Role::TreeItem && handles_key(view, key) {
             node.add_action(action);
         }
     }
@@ -814,7 +818,23 @@ fn handles(node: &Node, event: &str) -> bool {
     node.attrs
         .handlers
         .iter()
-        .any(|handler| handler.name == event)
+        .any(|handler| handler.matches(event, None))
+}
+
+fn handles_key(node: &Node, key: &str) -> bool {
+    node.attrs
+        .handlers
+        .iter()
+        .any(|handler| handler.matches("key_down", Some(key)))
+}
+
+fn adjustment_key(node: &Node, action: Action) -> Option<&'static str> {
+    let keys = if action == Action::Increment {
+        ["ArrowUp", "ArrowRight"]
+    } else {
+        ["ArrowDown", "ArrowLeft"]
+    };
+    keys.into_iter().find(|key| handles_key(node, key))
 }
 
 /// Revalidate requests against current app state; queued actions must not
@@ -891,11 +911,9 @@ pub(super) fn apply(
             }
             return Ok(false);
         }
-        Action::Increment => {
-            app.dispatch(id, "key_down", "ArrowUp")?;
-        }
-        Action::Decrement => {
-            app.dispatch(id, "key_down", "ArrowDown")?;
+        Action::Increment | Action::Decrement => {
+            let key = adjustment_key(view, request.action).expect("validated adjustment action");
+            app.dispatch(id, "key_down", key)?;
         }
         Action::Expand | Action::Collapse => {
             let (name, key) = if request.action == Action::Expand {

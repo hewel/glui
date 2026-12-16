@@ -381,6 +381,116 @@ fn shift_tab_continues_after_focused_popup_unmounts() -> Result<()> {
 }
 
 #[test]
+fn filtered_listener_ignores_unrelated_keys() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let id = app.scene.nodes[1].id;
+    input.focus_headless(&mut app, Some(id))?;
+    for (event, capture) in [("key_down", true), ("key_repeat", false), ("key_up", false)] {
+        app.scene.nodes[0].attrs.handlers = vec![crate::app::events::Handler {
+            name: format!("{event}:ArrowLeft|Ctrl+Home"),
+            capture,
+            callback: app.vm.call(7, &[])?,
+        }];
+        let before = app.model.clone();
+        assert!(!app.dispatch(id, event, "Home")?);
+        assert!(!app.dispatch(id, event, "Shift+ArrowLeft")?);
+        assert_eq!(app.model.text()?, before.text()?);
+        for chord in ["ArrowLeft", "Ctrl+Home"] {
+            assert!(app.dispatch(id, event, chord)?);
+            assert_eq!(app.model.text()?, chord);
+        }
+    }
+    app.scene.nodes[0].attrs.handlers[0].name = "key_down:ArrowLeft".into();
+    input.press(&mut app, "Tab")?;
+    assert_eq!(app.focused, Some(app.scene.nodes[2].id));
+    assert_eq!(app.model.text()?, "Ctrl+Home");
+    Ok(())
+}
+
+#[test]
+fn filtered_slider_keeps_increment_actions() -> Result<()> {
+    use crate::app::access::action_target;
+    use accesskit::Action;
+
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let id = app.scene.nodes[1].id;
+    for (role, keys) in [
+        ("slider", "ArrowLeft|ArrowRight|Home|End"),
+        ("spinbutton", "ArrowUp|ArrowDown"),
+    ] {
+        let attrs = &mut app.scene.nodes[1].attrs;
+        attrs.extra_mut().role = role.into();
+        attrs.handlers = vec![crate::app::events::Handler {
+            name: format!("key_down:{keys}"),
+            capture: false,
+            callback: app.vm.call(7, &[])?,
+        }];
+        assert!(action_target(&app, id, Action::Increment).is_some());
+        assert!(action_target(&app, id, Action::Decrement).is_some());
+    }
+    Ok(())
+}
+
+fn roving_app(storage: &std::path::Path) -> Result<App> {
+    use crate::app::budget::{Budget, retained_bytes};
+
+    let mut app = editor_app(storage)?;
+    let root = &mut app.scene.nodes[0];
+    let mut budget = Budget::new(0, retained_bytes(root))?;
+    root.attrs.set("roving", "true", &mut budget)?;
+    app.scene.nodes[1].attrs.extra_mut().tab_index = 0;
+    app.scene.nodes[2].attrs.extra_mut().tab_index = -1;
+    Ok(app)
+}
+
+#[test]
+fn roving_focus_follows_controlled_selection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = roving_app(dir.path())?;
+    let mut input = Input::headless();
+    let first = app.scene.nodes[1].id;
+    let second = app.scene.nodes[2].id;
+    input.press(&mut app, "Tab")?;
+    assert_eq!(app.focused, Some(first));
+    app.scene.nodes[1].attrs.extra_mut().tab_index = -1;
+    app.scene.nodes[2].attrs.extra_mut().tab_index = 0;
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, Some(second));
+    assert_eq!(input.announced_focus, Some(second));
+
+    // An explicit destination takes precedence over the new tab stop.
+    let root = app.scene.nodes[0].id;
+    app.scene.nodes[0].attrs.extra_mut().tab_index = -1;
+    app.scene.nodes[1].attrs.extra_mut().tab_index = 0;
+    app.scene.nodes[2].attrs.extra_mut().tab_index = -1;
+    app.focused = Some(root);
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, Some(root));
+    input.focus_headless(&mut app, Some(second))?;
+    assert_eq!(app.focused, Some(second));
+    Ok(())
+}
+
+#[test]
+fn roving_group_does_not_autofocus_on_mount() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = roving_app(dir.path())?;
+    let mut input = Input::headless();
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, None);
+    input.press(&mut app, "Tab")?;
+    input.focus_headless(&mut app, None)?;
+    app.scene.nodes[1].attrs.extra_mut().tab_index = -1;
+    app.scene.nodes[2].attrs.extra_mut().tab_index = 0;
+    input.settle_headless(&mut app)?;
+    assert_eq!(app.focused, None);
+    Ok(())
+}
+
+#[test]
 fn explicitly_prevented_tab_still_stops_traversal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut app = editor_app(dir.path())?;

@@ -239,6 +239,15 @@ fn flag(node: Node(msg), key: String, value: Bool) -> Node(msg) {
   })
 }
 
+/// Follow the group's unique tab stop when the focused item leaves tab order.
+pub fn roving(node: Node(msg), enabled: Bool) -> Node(msg) {
+  flag(node, "roving", enabled)
+}
+
+pub fn inert(node: Node(msg), enabled: Bool) -> Node(msg) {
+  flag(node, "inert", enabled)
+}
+
 pub fn disabled(node: Node(msg), value: Bool) -> Node(msg) {
   flag(node, "disabled", value)
 }
@@ -299,6 +308,18 @@ pub fn listen(
   handler: fn(String) -> #(msg, Bool),
 ) -> Node(msg) {
   Handle(node, name, capture, handler)
+}
+
+/// Listen only for exact key-down chords. Other keys keep their default behavior.
+pub fn listen_keys(
+  node: Node(msg),
+  keys: List(String),
+  handler: fn(String) -> #(msg, Bool),
+) -> Node(msg) {
+  case list.filter(keys, fn(key) { key != "" }) {
+    [] -> node
+    chords -> listen(node, "key_down:" <> string.join(chords, "|"), False, handler)
+  }
 }
 
 pub fn on(

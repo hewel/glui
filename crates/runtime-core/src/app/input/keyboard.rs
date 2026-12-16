@@ -3,7 +3,7 @@ use super::focus;
 use super::pointer::{context_menu, pointer_data};
 use super::state::Position;
 use super::{EditCommand, ElementState, EventOutcome, Host, Key, KeyCode, KeyEvent, Modifiers};
-use super::{Input, activate, has_handler, prepare_pointer};
+use super::{Input, activate, has_handler, has_handler_for, prepare_pointer};
 use crate::app::AppBackend;
 use crate::app::events::DispatchOutcome;
 use crate::app::{App, NodeId, Scene};
@@ -169,8 +169,10 @@ impl Input {
                 && has_handler(&app.scene, id, "key_up")
             {
                 let chord = chord(event.key_without_modifiers, modifiers);
-                app.dispatch(id, "key_up", &chord)?;
-                return Ok(EventOutcome::new(true, true));
+                if has_handler_for(&app.scene, id, "key_up", Some(&chord)) {
+                    app.dispatch(id, "key_up", &chord)?;
+                    return Ok(EventOutcome::new(true, true));
+                }
             }
             return Ok(EventOutcome::default());
         }
@@ -216,8 +218,10 @@ impl Input {
             && !modifiers.meta;
         let mut removed = None;
         if let Some(id) = app.focused.or_else(|| key_target(&app.scene)) {
-            let origin = (tab && app.focused.is_some() && has_handler(&app.scene, id, "key_down"))
-                .then(|| focus::TabOrigin::capture(&app.scene, id));
+            let origin = (tab
+                && app.focused.is_some()
+                && has_handler_for(&app.scene, id, "key_down", Some(&chord)))
+            .then(|| focus::TabOrigin::capture(&app.scene, id));
             match app.dispatch_outcome(id, "key_down", &chord)? {
                 DispatchOutcome::Continue => {
                     if event.repeat && app.dispatch(id, "key_repeat", &chord)? {
