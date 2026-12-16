@@ -4,9 +4,11 @@ use std::thread;
 
 use glui_bytecode::{Function, Op, Program, abi};
 
+use super::NativeEffects as Effects;
+use super::backend::{EffectBackend, HostPoll, HostReply, HostRequest, Outcome, RequestId};
 use super::*;
 
-impl Effects {
+impl<B: EffectBackend> super::Effects<B> {
     fn subscribe(&mut self, value: &Value) -> Result<()> {
         self.commit_subscriptions(self.prepare_subscriptions(value)?, false);
         Ok(())
@@ -93,11 +95,137 @@ fn cancel(key: &str) -> Value {
     value(4, vec![Value::string(key)])
 }
 
-fn message(effects: &mut Effects, now: Instant, vm: &mut Vm) -> Option<Value> {
+fn message(
+    effects: &mut super::Effects<impl EffectBackend>,
+    now: Instant,
+    vm: &mut Vm,
+) -> Option<Value> {
     vm.begin();
     effects
         .poll_job(now, &mut StreamBudget::default())
         .map(|message| message.deliver(vm).unwrap())
+}
+
+#[test]
+fn core_schedules_without_native_services() -> Result<()> {
+    use backend::{FileChange, MonitorLease, Request, Resume, Stamp, StreamRx, Transfer, Wakeup};
+    use std::sync::{Mutex, mpsc::Receiver};
+
+    #[derive(Default)]
+    struct Memory {
+        wakeup: Wakeup,
+        reads: usize,
+    }
+
+    struct Ready(Option<HostReply>);
+
+    impl HostPoll for Ready {
+        fn poll(&mut self) -> Option<Outcome<HostReply>> {
+            self.0.take().map(Ok)
+        }
+    }
+
+    impl EffectBackend for Memory {
+        fn wakeup(&self) -> &Wakeup {
+            &self.wakeup
+        }
+        fn pending_io(&self) -> bool {
+            false
+        }
+        fn post(
+            &mut self,
+            request: HostRequest,
+            _: Option<&Arc<Cancellation>>,
+        ) -> Outcome<RequestId> {
+            assert!(matches!(request, HostRequest::ReadClipboard));
+            self.reads += 1;
+            Ok(Box::new(Ready(Some(HostReply::Text("memory".into())))))
+        }
+        fn network_available(&self) -> bool {
+            true
+        }
+        fn http(
+            &self,
+            _: Request,
+            _: Instant,
+            _: Option<&Arc<Cancellation>>,
+        ) -> Outcome<RequestId> {
+            Err(HostError::PermissionDenied)
+        }
+        fn receive(
+            &self,
+            _: Request,
+            _: abi::StreamFormat,
+            _: Option<Resume>,
+            _: Option<&Arc<Cancellation>>,
+        ) -> Outcome<StreamRx> {
+            Err(HostError::PermissionDenied)
+        }
+        fn transfer(&self, _: Transfer, _: Option<&Arc<Cancellation>>) -> Outcome<StreamRx> {
+            Err(HostError::PermissionDenied)
+        }
+        fn monitor(&self, _: Arc<Mutex<FileChange>>) -> Outcome<Receiver<Outcome<MonitorLease>>> {
+            Err(HostError::PermissionDenied)
+        }
+        fn watch(&mut self, _: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
+            Err(HostError::PermissionDenied)
+        }
+    }
+
+    let (mut vm, callback) = runtime();
+    let mut effects = super::Effects::with_backend(Memory::default());
+    let read = value(abi::Effect::ReadClipboard as u16, vec![callback.clone()]);
+    effects.set_permissions(&[]);
+    effects.submit(&read)?;
+    assert_eq!(
+        error(&effects.poll(&mut vm)?.unwrap()),
+        abi::Error::PermissionDenied as u16
+    );
+    assert_eq!(effects.actions.backend.reads, 0);
+
+    effects.set_permissions(&["clipboard".into()]);
+    let now = Instant::now();
+    let batch = group(
+        1,
+        vec![
+            named("removed", after(5, "stale")),
+            cancel("removed"),
+            group(2, vec![after(10, "first"), read]),
+            send("immediate"),
+        ],
+    );
+    effects.enqueue(effects.prepare(&batch)?, now);
+    let at = |ms| now + Duration::from_millis(ms);
+    assert_eq!(
+        message(&mut effects, now, &mut vm).unwrap().text()?,
+        "immediate"
+    );
+    assert!(message(&mut effects, at(9), &mut vm).is_none());
+    assert_eq!(effects.actions.backend.reads, 0);
+    assert_eq!(
+        message(&mut effects, at(10), &mut vm).unwrap().text()?,
+        "first"
+    );
+    assert_eq!(
+        ok(&message(&mut effects, at(10), &mut vm).unwrap()).text()?,
+        "memory"
+    );
+    assert_eq!(effects.actions.backend.reads, 1);
+
+    let every = value(2, vec![Value::Int(100), callback]);
+    effects.commit_subscriptions(
+        Subscriptions::prepare_subscriptions(&every, now, Permissions::LEGACY)?,
+        false,
+    );
+    for (ms, due) in [(99, false), (100, true), (199, false), (200, true)] {
+        let tick = effects.subscriptions.poll(
+            &mut effects.actions.backend,
+            at(ms),
+            &mut StreamBudget::default(),
+        );
+        assert_eq!(tick.is_some(), due);
+    }
+    Ok(())
 }
 
 #[test]
@@ -120,13 +248,13 @@ fn admission_does_not_prune_canceled_jobs_until_publish() -> Result<()> {
 
 #[test]
 fn batch_rotates_between_streams_even_when_a_sibling_finishes() {
-    use stream::StreamItem::*;
+    use backend::StreamEvent::*;
 
     let mut effects = Effects::new("stream-batch").unwrap();
     let (mut vm, _) = runtime();
     let now = Instant::now();
     let branch = |name: &'static str| {
-        let (tx, rx) = effects.actions.workers.stream(None);
+        let (tx, rx) = effects.actions.backend.stream(None);
         for _ in 0..3 {
             tx.send(Event {
                 id: String::new(),
@@ -137,7 +265,7 @@ fn batch_rotates_between_streams_even_when_a_sibling_finishes() {
         }
         tx.send(Terminal(Ok(()))).unwrap();
         Job::Stream(
-            rx,
+            Box::new(rx),
             Box::new(move |item| {
                 Delivery::Message(Value::string(match item {
                     Event { data, .. } => data,
@@ -163,14 +291,14 @@ fn batch_rotates_between_streams_even_when_a_sibling_finishes() {
 
 #[test]
 fn sequence_starts_following_timer_only_after_stream_terminal() {
-    use stream::StreamItem::*;
+    use backend::StreamEvent::*;
 
     let (mut vm, _) = runtime();
-    for result in [Ok(()), Err(workers::Error::Timeout)] {
+    for result in [Ok(()), Err(backend::Error::Timeout)] {
         let mut effects = Effects::new("stream-sequence").unwrap();
-        let (tx, rx) = effects.actions.workers.stream(None);
+        let (tx, rx) = effects.actions.backend.stream(None);
         let first = Job::Stream(
-            rx,
+            Box::new(rx),
             Box::new(|item| {
                 Delivery::Message(Value::string(match item {
                     Text(_) => "data",
@@ -1137,7 +1265,7 @@ fn staged_event_source_keeps_latest_callback_resumes_and_stops_on_204() -> Resul
     assert!(
         effects
             .subscriptions
-            .poll(&mut effects.actions.workers, at, &mut budget)
+            .poll(&mut effects.actions.backend, at, &mut budget)
             .is_none()
     );
     let (mut second, headers, _) = receive_request(&listener);
@@ -1436,7 +1564,7 @@ fn http_redirect_limits_and_url_policy() {
     ] {
         assert!(matches!(
             http::redirect_url(&base, location, false),
-            Err(workers::Error::Network(_))
+            Err(backend::Error::Network(_))
         ));
     }
     assert!(http::redirect_url(&base, "//EXAMPLE.org:443/ok", true).is_ok());
@@ -1446,14 +1574,14 @@ fn http_redirect_limits_and_url_policy() {
     assert!(http::redirect_url(&base, "https://example.org", true).is_err());
 }
 
-fn open_http(url: String, timeout: Duration) -> workers::Request {
-    workers::Request {
+fn open_http(url: String, timeout: Duration) -> backend::Request {
+    backend::Request {
         method: "GET".into(),
         url,
         headers: vec![],
         body: String::new(),
         timeout,
-        redirects: http::Redirects::Follow {
+        redirects: backend::Redirects::Follow {
             remaining: 5,
             same_origin: false,
         },
@@ -1478,7 +1606,7 @@ fn http_slow_redirects_share_one_deadline() {
     let deadline = Instant::now() + request.timeout;
     assert!(matches!(
         http::send_request(lease.agent(), request, http::Timeout::Total(deadline), None),
-        Err(workers::Error::Timeout)
+        Err(backend::Error::Timeout)
     ));
     server.join().unwrap();
 }
@@ -1488,7 +1616,7 @@ fn http_decoded_limit_with_chunked_and_eof_framing() {
     let lease = http::Pool::default().lease().unwrap();
     for (chunked, extra) in [(true, 0), (true, 1), (false, 1)] {
         let (listener, url) = loopback();
-        let size = workers::MAX_HTTP_BODY + extra;
+        let size = backend::MAX_HTTP_BODY + extra;
         let server = thread::spawn(move || {
             let (mut socket, _, _) = receive_request(&listener);
             write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n").unwrap();
@@ -1512,7 +1640,7 @@ fn http_decoded_limit_with_chunked_and_eof_framing() {
             assert_eq!(result.unwrap().body.len(), size);
         } else {
             assert!(
-                matches!(result, Err(workers::Error::Network(message)) if message.contains("10 MiB"))
+                matches!(result, Err(backend::Error::Network(message)) if message.contains("10 MiB"))
             );
         }
         server.join().unwrap();
@@ -1551,7 +1679,7 @@ fn http_cancellation_between_body_chunks_stops_reading() {
     let reader = CancelAfterRead(response.into_body().into_reader(), &token);
     assert!(matches!(
         http::read_body(reader, until, Some(&token)),
-        Err(workers::Error::Network(_))
+        Err(backend::Error::Network(_))
     ));
     assert!(token.cancelled());
     server.join().unwrap();
@@ -1602,7 +1730,7 @@ fn timer_replacement_keeps_elapsed_time_and_removal_drops_the_tick() {
     let tick = effects
         .subscriptions
         .poll(
-            &mut effects.actions.workers,
+            &mut effects.actions.backend,
             start + Duration::from_millis(100),
             &mut StreamBudget::default(),
         )
@@ -1638,11 +1766,11 @@ fn removing_a_scoped_timer_preserves_its_siblings_own_deadline() -> Result<()> {
     }
     let mut budget = StreamBudget::default();
     assert!(
-        subs.poll(&mut effects.actions.workers, at(100), &mut budget)
+        subs.poll(&mut effects.actions.backend, at(100), &mut budget)
             .is_none()
     );
     assert!(
-        subs.poll(&mut effects.actions.workers, at(130), &mut budget)
+        subs.poll(&mut effects.actions.backend, at(130), &mut budget)
             .is_some()
     );
     Ok(())
@@ -1665,7 +1793,7 @@ fn external_file_changes_wake_and_deliver_without_advancing_poll_time() -> Resul
     wait()?;
     let mut poll = || {
         effects.subscriptions.poll(
-            &mut effects.actions.workers,
+            &mut effects.actions.backend,
             now,
             &mut StreamBudget::default(),
         )
@@ -1704,7 +1832,7 @@ fn failed_watcher_setup_falls_back_to_stamp_checks() -> Result<()> {
     let now = Instant::now();
     let mut poll = |ms| {
         effects.subscriptions.poll(
-            &mut effects.actions.workers,
+            &mut effects.actions.backend,
             now + Duration::from_millis(ms),
             &mut StreamBudget::default(),
         )
@@ -2307,7 +2435,7 @@ fn replacement_never_runs_a_canceled_sql_callback_or_mutation() {
     ))
     .unwrap();
     ok(&next(&mut old, &mut vm));
-    let storage = old.actions.workers.storage.clone();
+    let storage = old.actions.backend.storage.clone();
     let blocked = storage.claim().unwrap();
     old.submit(&named(
         "insert",

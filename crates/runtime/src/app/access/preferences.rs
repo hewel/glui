@@ -34,6 +34,20 @@ pub(in crate::app) struct SystemPreferences {
     pub locale: String,
 }
 
+#[cfg(target_arch = "wasm32")]
+impl Default for SystemPreferences {
+    fn default() -> Self {
+        Self {
+            reduced_motion: false,
+            high_contrast: false,
+            accent: None,
+            color_scheme: None,
+            locale: "en".into(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for SystemPreferences {
     fn default() -> Self {
         let locale = std::env::var("GLUI_LOCALE")
@@ -189,7 +203,7 @@ fn windows_preferences(
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows", target_os = "macos")))]
 fn platform_preferences(locale: String) -> SystemPreferences {
     // GTK desktop high contrast theme names can include a ':dark' variant.
     let high_contrast = std::env::var("GTK_THEME").is_ok_and(|theme| {

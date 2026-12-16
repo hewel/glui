@@ -120,12 +120,31 @@ struct Job {
     svg_fonts: Option<Arc<[Arc<Vec<u8>>]>>,
 }
 
-struct Worker {
-    queue: mpsc::Sender<Job>,
-    completed: mpsc::Receiver<(Arc<str>, u64, Asset)>,
+type Decoded = (Arc<str>, u64, Asset);
+
+impl Job {
+    fn decode(self, svg: &mut Option<SvgContext>) -> Decoded {
+        let image = load_image(&self, svg).unwrap_or(Asset::Missing);
+        (self.source, self.ticket, image)
+    }
 }
 
-impl Worker {
+#[cfg(not(target_arch = "wasm32"))]
+struct AssetDecoder {
+    queue: mpsc::Sender<Job>,
+    completed: mpsc::Receiver<Decoded>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AssetDecoder {
+    fn submit(&mut self, job: Job) -> bool {
+        self.queue.send(job).is_ok()
+    }
+
+    fn receive(&mut self) -> Result<Decoded, mpsc::TryRecvError> {
+        self.completed.try_recv()
+    }
+
     fn start() -> Option<Self> {
         let (queue, jobs) = mpsc::channel::<Job>();
         let (finished, completed) = mpsc::channel();
@@ -134,14 +153,39 @@ impl Worker {
             .spawn(move || {
                 let mut svg = None;
                 while let Ok(job) = jobs.recv() {
-                    let image = load_image(&job, &mut svg).unwrap_or(Asset::Missing);
-                    if finished.send((job.source, job.ticket, image)).is_err() {
+                    if finished.send(job.decode(&mut svg)).is_err() {
                         break;
                     }
                 }
             })
             .ok()?;
         Some(Self { queue, completed })
+    }
+}
+
+// The cache's in-flight limit also bounds synchronous work per dispatch.
+#[cfg(target_arch = "wasm32")]
+struct AssetDecoder {
+    svg: Option<SvgContext>,
+    completed: VecDeque<Decoded>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl AssetDecoder {
+    fn start() -> Option<Self> {
+        Some(Self {
+            svg: None,
+            completed: VecDeque::new(),
+        })
+    }
+
+    fn submit(&mut self, job: Job) -> bool {
+        self.completed.push_back(job.decode(&mut self.svg));
+        true
+    }
+
+    fn receive(&mut self) -> Result<Decoded, mpsc::TryRecvError> {
+        self.completed.pop_front().ok_or(mpsc::TryRecvError::Empty)
     }
 }
 
@@ -152,7 +196,7 @@ pub(super) struct AssetCache {
     resources: Arc<ProjectResources>,
     entries: HashMap<Arc<str>, Rc<AssetSlot>>,
     queued: VecDeque<(Weak<AssetSlot>, ImageInput)>,
-    worker: Option<Worker>,
+    worker: Option<AssetDecoder>,
     serial: u64,
     in_flight: usize,
     svg_fonts: Option<Arc<[Arc<Vec<u8>>]>>,
@@ -246,9 +290,9 @@ impl AssetCache {
             return false;
         }
         let mut changed = false;
-        if let Some(worker) = &self.worker {
+        if let Some(worker) = &mut self.worker {
             loop {
-                match worker.completed.try_recv() {
+                match worker.receive() {
                     Ok((source, ticket, asset)) => {
                         self.in_flight -= 1;
                         if let Some(slot) = self.entries.get(&source)
@@ -289,24 +333,21 @@ impl AssetCache {
             };
             slot.queued.set(false);
             if self.worker.is_none() {
-                self.worker = Worker::start();
+                self.worker = AssetDecoder::start();
             }
             let svg_fonts = slot.svg_input.is_some().then(|| {
                 self.svg_fonts
                     .get_or_insert_with(|| self.resources.fonts().into())
                     .clone()
             });
-            if self.worker.as_ref().is_some_and(|worker| {
-                worker
-                    .queue
-                    .send(Job {
-                        bucket: slot.bucket.get(),
-                        ticket: slot.ticket,
-                        source: slot.source.clone(),
-                        input,
-                        svg_fonts,
-                    })
-                    .is_ok()
+            if self.worker.as_mut().is_some_and(|worker| {
+                worker.submit(Job {
+                    bucket: slot.bucket.get(),
+                    ticket: slot.ticket,
+                    source: slot.source.clone(),
+                    input,
+                    svg_fonts,
+                })
             }) {
                 self.in_flight += 1;
             } else {
@@ -478,6 +519,7 @@ fn load_image(job: &Job, svg: &mut Option<SvgContext>) -> Option<Asset> {
         for font in fonts.iter().filter(|font| font.len() <= MAX_SOURCE) {
             database.load_font_source(resvg::usvg::fontdb::Source::Binary(font.clone()));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         database.load_system_fonts();
         *svg = Some((fonts.clone(), options));
     }

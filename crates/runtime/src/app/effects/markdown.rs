@@ -3,7 +3,7 @@
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use serde::Serialize;
 
-use super::workers::{Error, Outcome};
+use super::backend::{Error, Outcome};
 
 const SOURCE_LIMIT: usize = 128 * 1024;
 const NODE_LIMIT: usize = 2_000;

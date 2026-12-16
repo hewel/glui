@@ -5,16 +5,9 @@ use std::sync::{Arc, Mutex};
 use ureq::http::{Method, header};
 use url::Url;
 
+use super::backend::{Cancellation, Error, MAX_HTTP_BODY, Outcome, Redirects, Request, Response};
 use super::platform;
-use super::workers::{
-    Cancellation, Error, MAX_HTTP_BODY, Outcome, Request, Response, disconnected,
-};
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Redirects {
-    Manual,
-    Follow { remaining: u8, same_origin: bool },
-}
+use super::workers::disconnected;
 
 #[derive(Clone, Default)]
 pub(super) struct Pool(Arc<Mutex<Vec<ureq::Agent>>>);

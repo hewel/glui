@@ -3,28 +3,10 @@ use std::io::Read;
 
 use glui_bytecode::abi::StreamFormat;
 
+use super::backend::{Cancellation, Error, Outcome, Request, Resume, StreamEvent};
 use super::http;
-use super::stream::{MAX_EVENT, StreamItem, StreamTx};
-use super::workers::{Cancellation, Error, Outcome, Request, disconnected};
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Resume {
-    pub(super) id: String,
-    pub(super) ms: i64,
-}
-
-impl Resume {
-    pub(super) fn normalized(&self) -> Self {
-        Self {
-            id: self.id.clone(),
-            ms: self.ms.clamp(250, 60_000),
-        }
-    }
-
-    pub(super) fn delay(&self) -> Duration {
-        Duration::from_millis(self.ms as u64)
-    }
-}
+use super::stream::{MAX_EVENT, StreamTx};
+use super::workers::disconnected;
 
 #[derive(Default)]
 struct Parser {
@@ -51,7 +33,7 @@ impl Parser {
     fn feed(
         &mut self,
         chunk: &[u8],
-        mut emit: impl FnMut(StreamItem) -> Outcome<()>,
+        mut emit: impl FnMut(StreamEvent) -> Outcome<()>,
     ) -> Outcome<()> {
         for &byte in chunk {
             if std::mem::take(&mut self.cr) && byte == b'\n' {
@@ -85,7 +67,7 @@ impl Parser {
                     if self.resume.id.len() + event.len() + data.len() > MAX_EVENT {
                         return Err(too_large());
                     }
-                    emit(StreamItem::Event {
+                    emit(StreamEvent::Event {
                         id: self.resume.id.clone(),
                         event,
                         data,
@@ -163,7 +145,7 @@ pub(super) fn receive(
             {
                 return Err(Error::InvalidRequest("expected text/event-stream".into()));
             }
-            tx.send(StreamItem::Connected(
+            tx.send(StreamEvent::Connected(
                 status,
                 http::headers(response.headers()),
             ))?;
@@ -197,7 +179,7 @@ pub(super) fn receive(
                         };
                         let len = text.len();
                         if len != 0 {
-                            tx.send(StreamItem::Text(text.into()))?;
+                            tx.send(StreamEvent::Text(text.into()))?;
                         }
                         carry = end - len;
                         bytes.copy_within(len..end, 0);
@@ -213,7 +195,7 @@ pub(super) fn receive(
         Err(error @ (Error::Network(_) | Error::Timeout)) => error,
         Err(error) => return Err(error),
     };
-    tx.send(StreamItem::Reconnect(parser.resume, error))
+    tx.send(StreamEvent::Reconnect(parser.resume, error))
 }
 
 #[cfg(test)]
@@ -226,7 +208,7 @@ mod tests {
         let mut events = Vec::new();
         for byte in "\u{feff}id: α\r\n: keepalive\rretry: 10\nevent: custom\rdata:  雪\r\ndata:β\n\nid: bad\0id\nevent:\ndata\r\rid: lost\ndata: partial\n".bytes() {
             p.feed(&[byte], |item| {
-                let StreamItem::Event { id, event, data } = item else { panic!() };
+                let StreamEvent::Event { id, event, data } = item else { panic!() };
                 events.push((id, event, data));
                 Ok(())
             }).unwrap();

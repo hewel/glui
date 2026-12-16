@@ -1,93 +1,34 @@
 use crate::time::{Duration, Instant};
 use std::sync::Arc;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use glui_bytecode::abi::SqlValue as SqlTag;
-use glui_vm::Value;
 use rusqlite::config::DbConfig;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
-use rusqlite::types::{Value as SqlValue, ValueRef};
+use rusqlite::types::{Value as NativeValue, ValueRef};
 use rusqlite::{Batch, Connection, MAIN_DB, params_from_iter};
 
+use super::backend::{
+    Cancellation, Error, HostReply, MAX_PARAMS, MAX_RESULT_BYTES, MAX_SQL, MAX_VALUE, Operation,
+    Outcome, Page, SqlCommand, SqlValue, cancelled, component,
+};
 use super::storage::{self, Storage};
-use super::workers::{Cancellation, Error, Outcome, Reply, cancelled};
+
+impl From<SqlValue> for NativeValue {
+    fn from(value: SqlValue) -> Self {
+        match value {
+            SqlValue::Null => Self::Null,
+            SqlValue::Integer(n) => Self::Integer(n),
+            SqlValue::Real(n) => Self::Real(n),
+            SqlValue::Text(text) => Self::Text(text),
+            SqlValue::Blob(bytes) => Self::Blob(bytes),
+        }
+    }
+}
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_SQL: usize = 64 * 1024;
-const MAX_VALUE: usize = 128 * 1024;
-const MAX_PARAMS: usize = 128;
-pub(super) const MAX_RESULT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ROWS: usize = 1024;
 const MAX_OFFSET: usize = 100_000;
-
-pub(super) enum Operation {
-    Execute,
-    Query,
-    Page { offset: i64, limit: i64 },
-}
-
-pub(super) struct Command {
-    pub(super) name: String,
-    pub(super) sql: String,
-    pub(super) params: Vec<SqlValue>,
-    pub(super) operation: Operation,
-}
-
-#[derive(Debug)]
-pub(super) struct Page {
-    pub(super) columns: Vec<String>,
-    pub(super) rows: Vec<Vec<SqlValue>>,
-    pub(super) has_more: bool,
-}
-
-pub(super) fn params(
-    value: &Value,
-    charge_input: impl Fn(usize) -> Outcome<()>,
-) -> Outcome<Vec<SqlValue>> {
-    let list = value.list_iter().map_err(invalid)?;
-    if list.len() > MAX_PARAMS {
-        return Err(invalid("too many SQLite parameters"));
-    }
-    let mut budget = MAX_RESULT_BYTES;
-    list.map(|value| {
-        charge_input(std::mem::size_of::<SqlValue>())?;
-        let (tag, fields) = super::variant(value).map_err(invalid)?;
-        let tag = SqlTag::get(tag).ok_or_else(|| invalid("invalid SQL value"))?;
-        match (tag, fields) {
-            (SqlTag::SqlNull, []) => Ok(SqlValue::Null),
-            (SqlTag::SqlInt, [value]) => Ok(SqlValue::Integer(value.int().map_err(invalid)?)),
-            (SqlTag::SqlFloat, [value]) => {
-                let number = value.float().map_err(invalid)?;
-                if !number.is_finite() {
-                    return Err(invalid("expected a finite SQLite float"));
-                }
-                Ok(SqlValue::Real(number))
-            }
-            (SqlTag::SqlText | SqlTag::SqlBlob, [value]) => {
-                let text = parameter_text(value, &mut budget)?;
-                charge_input(text.len())?;
-                if tag == SqlTag::SqlText {
-                    Ok(SqlValue::Text(text.to_owned()))
-                } else {
-                    Ok(SqlValue::Blob(STANDARD.decode(text).map_err(invalid)?))
-                }
-            }
-            _ => Err(invalid("invalid native.SqlValue")),
-        }
-    })
-    .collect()
-}
-
-fn parameter_text<'a>(value: &'a Value, budget: &mut usize) -> Outcome<&'a str> {
-    let text = value.text().map_err(invalid)?;
-    if text.len() > MAX_VALUE || text.len() > *budget {
-        return Err(invalid("SQLite parameters exceed the size limit"));
-    }
-    *budget -= text.len();
-    Ok(text)
-}
 
 pub(super) struct Snapshot {
     name: String,
@@ -100,16 +41,16 @@ pub(super) type Cache = Option<Snapshot>;
 pub(super) fn execute(
     storage: &Storage,
     cache: &mut Cache,
-    command: Command,
+    command: SqlCommand,
     scope: Option<&Arc<Cancellation>>,
-) -> Outcome<Reply> {
-    let Command {
+) -> Outcome<HostReply> {
+    let SqlCommand {
         name,
         sql,
         params,
         operation,
     } = command;
-    if !storage::component(&name) {
+    if !component(&name) {
         return Err(Error::InvalidPath);
     }
     if sql.is_empty() || sql.len() > MAX_SQL || sql.contains('\0') {
@@ -179,7 +120,9 @@ pub(super) fn execute(
         if readonly || column_count != 0 || stmt.is_explain() != 0 {
             return Err(invalid("db_execute requires a write without returned rows"));
         }
-        let changed = stmt.execute(params_from_iter(&params)).map_err(db_error)?;
+        let changed = stmt
+            .execute(params_from_iter(params.into_iter().map(NativeValue::from)))
+            .map_err(db_error)?;
         drop(stmt);
         if cancelled(scope) || Instant::now() >= deadline {
             return Err(Error::Timeout);
@@ -195,7 +138,7 @@ pub(super) fn execute(
             ));
         }
         storage.write_database(&name, &image)?;
-        return Ok(Reply::Count(changed as i64));
+        return Ok(HostReply::Count(changed as i64));
     }
     if !readonly || column_count == 0 {
         return Err(invalid("db_query and db_page require a read-only query"));
@@ -213,10 +156,12 @@ pub(super) fn execute(
     } else {
         Vec::new()
     };
-    let mut cursor = stmt.query(params_from_iter(&params)).map_err(db_error)?;
+    let mut cursor = stmt
+        .query(params_from_iter(params.into_iter().map(NativeValue::from)))
+        .map_err(db_error)?;
     for _ in 0..offset {
         if cursor.next().map_err(db_error)?.is_none() {
-            return Ok(Reply::Page(Page {
+            return Ok(HostReply::Page(Page {
                 columns,
                 rows: Vec::new(),
                 has_more: false,
@@ -255,19 +200,22 @@ pub(super) fn execute(
                 ValueRef::Real(number) if !number.is_finite() => {
                     return Err(Error::Database("non-finite SQLite float".into()));
                 }
-                other => SqlValue::from(other),
+                ValueRef::Null => SqlValue::Null,
+                ValueRef::Integer(n) => SqlValue::Integer(n),
+                ValueRef::Real(n) => SqlValue::Real(n),
+                ValueRef::Blob(bytes) => SqlValue::Blob(bytes.to_vec()),
             });
         }
         rows.push(cells);
     }
     if paged {
-        Ok(Reply::Page(Page {
+        Ok(HostReply::Page(Page {
             columns,
             rows,
             has_more,
         }))
     } else {
-        Ok(Reply::Rows(rows))
+        Ok(HostReply::Rows(rows))
     }
 }
 
@@ -406,7 +354,7 @@ fn reads_share_one_snapshot_until_write_or_external_replacement() {
         execute(
             &storage,
             cache,
-            Command {
+            SqlCommand {
                 name: "notes".into(),
                 sql: sql.into(),
                 params: vec![],
@@ -418,7 +366,7 @@ fn reads_share_one_snapshot_until_write_or_external_replacement() {
     };
     let query = "SELECT value FROM notes";
     let read = |cache: &mut Cache| {
-        let Reply::Rows(rows) = run(cache, Operation::Query, query) else {
+        let HostReply::Rows(rows) = run(cache, Operation::Query, query) else {
             panic!()
         };
         rows
@@ -437,7 +385,7 @@ fn reads_share_one_snapshot_until_write_or_external_replacement() {
         .connection
         .set_limit(limit, 12)
         .unwrap();
-    let Reply::Page(page) = run(
+    let HostReply::Page(page) = run(
         &mut cache,
         Operation::Page {
             offset: 0,

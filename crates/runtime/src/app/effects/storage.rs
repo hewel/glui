@@ -13,9 +13,17 @@ use cap_std::fs::{Dir, DirBuilder, Metadata, OpenOptions};
 use cap_std::{ambient_authority, time::SystemTime};
 
 use super::MAX_TEXT;
-use super::workers::{Cancellation, Error, Outcome, disconnected};
+use super::backend::{
+    Cancellation, Error, FileEntry, Outcome, Stamp, TEMP_PREFIX, component, file_path,
+};
+use super::workers::disconnected;
 
-const TEMP_PREFIX: &str = ".glui-tmp-";
+impl crate::resources::FileReader for Storage {
+    fn read(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        self.read_image(path, limit).ok()
+    }
+}
+
 const HOST_STATE: &str = ".window-state";
 const MAX_ENTRIES: usize = 2048;
 const MAX_SCAN: usize = 8192;
@@ -28,56 +36,11 @@ pub(crate) struct Storage {
     disk: Mutex<()>,
 }
 
-#[derive(Debug)]
-pub(super) struct FileEntry {
-    pub(super) name: String,
-    pub(super) is_directory: bool,
-    pub(super) size: u64,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Stamp {
-    modified: SystemTime,
-    size: u64,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-
 #[derive(PartialEq, Eq)]
 pub(super) struct DatabaseStamp {
     pub(super) size: u64,
     modified: SystemTime,
     identity: (u64, u64),
-}
-
-pub(super) fn component(name: &str) -> bool {
-    if name.is_empty()
-        || name.len() > 255
-        || name.ends_with(['.', ' '])
-        || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(char::is_control)
-        || name
-            .get(..TEMP_PREFIX.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(TEMP_PREFIX))
-    {
-        return false;
-    }
-    // Reject Windows device names on all platforms; files must remain portable.
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
-        .iter()
-        .any(|device| stem.eq_ignore_ascii_case(device))
-        && !stem.get(..3).is_some_and(|prefix| {
-            (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
-                && matches!(
-                    &stem[3..],
-                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-        })
-}
-
-pub(super) fn file_path(path: &str) -> bool {
-    path.len() <= 4096 && path.split('/').all(component)
 }
 
 impl Storage {
@@ -388,10 +351,12 @@ impl Storage {
             Err(error) => return Err(error),
         };
         Ok(Some(Stamp {
-            modified: metadata.modified()?,
+            modified: metadata.modified()?.into_std(),
             size: metadata.len(),
             #[cfg(unix)]
-            identity: (metadata.dev(), metadata.ino()),
+            identity: Some((metadata.dev(), metadata.ino())),
+            #[cfg(not(unix))]
+            identity: None,
         }))
     }
 

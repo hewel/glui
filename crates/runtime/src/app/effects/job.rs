@@ -2,22 +2,24 @@ use crate::time::{Duration, Instant};
 use std::{
     cell::Cell,
     collections::{HashSet, VecDeque},
-    sync::{
-        Arc,
-        mpsc::{Receiver, TryRecvError},
-    },
+    sync::Arc,
 };
 
 use anyhow::{Result, bail, ensure};
 use glui_bytecode::abi::{self, Effect};
 use glui_vm::Value;
 
-use super::stream::{StreamBudget, StreamItem, StreamRx};
-use super::workers::{self, Cancellation, Error, Http, Outcome, Pending, Reply, Request, Task};
+use super::backend::{
+    self, Cancellation, EffectBackend, Error, HostReply, HostRequest, MAX_PARAMS, MAX_RESULT_BYTES,
+    MAX_SQL, MAX_VALUE, Operation, Outcome, PlatformCommand, Redirects, Request, RequestId, Resume,
+    SidecarRequest, SqlCommand, SqlValue, StreamBudget, StreamEvent, StreamRx, Transfer,
+};
 use super::{
     Actions, Delivery, MAX_DEPTH, MAX_EVENT_DATA, MAX_TEXT, Permissions, ScopePath, TaskIdentity,
-    WORKER_POLL, database, markdown, platform, saturating_add, variant,
+    WORKER_POLL, markdown, saturating_add, variant,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use glui_bytecode::abi::SqlValue as SqlTag;
 
 pub(super) struct Budget {
     pub(super) nodes: Cell<usize>,
@@ -41,8 +43,8 @@ pub(super) enum Job {
     Batch { children: Vec<Job>, next: usize },
     // The protocol supplies its own VM mapping; the scheduler only owns lifetime.
     StartStream(Outcome<Request>, abi::StreamFormat, Value),
-    StartTransfer(Outcome<super::transfer::Transfer>, Value),
-    Stream(StreamRx, Box<dyn Fn(StreamItem) -> Delivery>),
+    StartTransfer(Outcome<Transfer>, Value),
+    Stream(StreamRx, Box<dyn Fn(StreamEvent) -> Delivery>),
     StreamFailed(Delivery),
     Sequence(VecDeque<Job>),
     Owned(TaskIdentity, Box<Job>),
@@ -54,11 +56,11 @@ pub(super) enum Job {
     Send(Value),
     After(Duration, Value),
     Timer(Instant, Value),
-    Post(Task, Value),
-    Waiting(Pending, Value),
+    Post(HostRequest, Value),
+    Waiting(RequestId, Value),
     Request(Request, Value, Option<Instant>),
-    Http(Http, Value, Instant),
-    Respond(Outcome<Reply>, Value),
+    Http(RequestId, Value, Instant),
+    Respond(Outcome<HostReply>, Value),
 }
 
 impl Job {
@@ -97,7 +99,7 @@ impl Job {
             );
             Ok(v.clone())
         };
-        let post = |task: Outcome<Task>, then: &Value| -> Result<Self> {
+        let post = |task: Outcome<HostRequest>, then: &Value| -> Result<Self> {
             let then = callback(then)?;
             Ok(
                 match task.and_then(|task| {
@@ -182,7 +184,6 @@ impl Job {
             (Effect::Download | Effect::Upload, [request, policy, file, options @ .., then])
                 if fields.len() == tag.descriptor().arity() =>
             {
-                use super::transfer::Transfer;
                 let transfer = (|| {
                     Transfer::authorize(permissions)?;
                     let path = path(file)?;
@@ -215,7 +216,7 @@ impl Job {
                     return Ok(Self::Respond(Err(Error::PermissionDenied), then));
                 }
                 match decode_request(request, policy.first(), budget).and_then(|request| {
-                    budget.charge(workers::MAX_HTTP_BODY + MAX_EVENT_DATA)?;
+                    budget.charge(backend::MAX_HTTP_BODY + MAX_EVENT_DATA)?;
                     Ok(request)
                 }) {
                     Ok(request) => Self::Request(request, then, None),
@@ -223,12 +224,12 @@ impl Job {
                 }
             }
             (Effect::Read | Effect::ReadFile, [name, then]) => post(
-                path(name).map(|name| Task::Read(tag == Effect::Read, name)),
+                path(name).map(|name| HostRequest::Read(tag == Effect::Read, name)),
                 then,
             )?,
             (Effect::Persist | Effect::WriteFile, [name, body, then]) => post(
                 (|| {
-                    Ok(Task::Write(
+                    Ok(HostRequest::Write(
                         tag == Effect::Persist,
                         path(name)?,
                         input(body, MAX_TEXT)?,
@@ -237,36 +238,38 @@ impl Job {
                 then,
             )?,
             (Effect::Remove | Effect::RemoveFile, [name, then]) => post(
-                path(name).map(|name| Task::Remove(tag == Effect::Remove, name)),
+                path(name).map(|name| HostRequest::Remove(tag == Effect::Remove, name)),
                 then,
             )?,
-            (Effect::ReadClipboard, [then]) => post(Ok(Task::ReadClipboard), then)?,
+            (Effect::ReadClipboard, [then]) => post(Ok(HostRequest::ReadClipboard), then)?,
             (Effect::WriteClipboard, [body, then]) => post(
-                input(body, workers::MAX_CLIPBOARD).map(Task::WriteClipboard),
+                input(body, backend::MAX_CLIPBOARD).map(HostRequest::WriteClipboard),
                 then,
             )?,
             (Effect::Window, [command, data]) => Self::Window(text(command)?, text(data)?),
-            (Effect::ListFiles, [name, then]) => post(path(name).map(Task::ListFiles), then)?,
+            (Effect::ListFiles, [name, then]) => {
+                post(path(name).map(HostRequest::ListFiles), then)?
+            }
             (Effect::CreateFile, [name, body, then]) => post(
-                (|| Ok(Task::CreateFile(path(name)?, input(body, MAX_TEXT)?)))(),
+                (|| Ok(HostRequest::CreateFile(path(name)?, input(body, MAX_TEXT)?)))(),
                 then,
             )?,
             (Effect::MakeDirectory, [name, then]) => {
-                post(path(name).map(Task::MakeDirectory), then)?
+                post(path(name).map(HostRequest::MakeDirectory), then)?
             }
             (Effect::RemoveDirectory, [name, then]) => {
-                post(path(name).map(Task::RemoveDirectory), then)?
+                post(path(name).map(HostRequest::RemoveDirectory), then)?
             }
             (Effect::DbExecute | Effect::DbQuery, [name, sql, params, then]) => post(
                 (|| {
-                    Ok(Task::Database(database::Command {
+                    Ok(HostRequest::Database(SqlCommand {
                         name: limited(name, 255, Error::InvalidPath, budget)?,
-                        sql: input(sql, database::MAX_SQL)?,
-                        params: database::params(params, |bytes| budget.charge(bytes))?,
+                        sql: input(sql, MAX_SQL)?,
+                        params: sql_params(params, |bytes| budget.charge(bytes))?,
                         operation: if tag == Effect::DbExecute {
-                            database::Operation::Execute
+                            Operation::Execute
                         } else {
-                            database::Operation::Query
+                            Operation::Query
                         },
                     }))
                 })(),
@@ -276,11 +279,11 @@ impl Job {
                 let (offset, limit) = (offset.int()?, limit.int()?);
                 post(
                     (|| {
-                        Ok(Task::Database(database::Command {
+                        Ok(HostRequest::Database(SqlCommand {
                             name: limited(name, 255, Error::InvalidPath, budget)?,
-                            sql: input(sql, database::MAX_SQL)?,
+                            sql: input(sql, MAX_SQL)?,
                             params: Vec::new(),
-                            operation: database::Operation::Page { offset, limit },
+                            operation: Operation::Page { offset, limit },
                         }))
                     })(),
                     then,
@@ -288,7 +291,7 @@ impl Job {
             }
             (Effect::Notify, [title, body, then]) => post(
                 (|| {
-                    Ok(Task::Platform(platform::Command::Notify(
+                    Ok(HostRequest::Platform(PlatformCommand::Notify(
                         input(title, 256)?,
                         input(body, 4096)?,
                     )))
@@ -296,18 +299,18 @@ impl Job {
                 then,
             )?,
             (Effect::PickFile, [then]) => {
-                post(Ok(Task::Platform(platform::Command::PickFile)), then)?
+                post(Ok(HostRequest::Platform(PlatformCommand::PickFile)), then)?
             }
             (Effect::OpenLink, [url, then]) => post(
-                input(url, 8192).map(|url| Task::Platform(platform::Command::OpenLink(url))),
+                input(url, 8192).map(|url| HostRequest::Platform(PlatformCommand::OpenLink(url))),
                 then,
             )?,
             (Effect::Markdown, [source, then]) => post(
                 input(source, 128 * 1024).map(|source| {
-                    Task::Compute(workers::Module::register(
+                    HostRequest::Compute(backend::Module::register(
                         source,
                         |text| markdown::parse(&text),
-                        Reply::Text,
+                        HostReply::Text,
                         1024 * 1024,
                     ))
                 }),
@@ -318,7 +321,7 @@ impl Job {
                     if !permissions.allows("host") {
                         return Err(Error::PermissionDenied);
                     }
-                    Ok(Task::Host(
+                    Ok(HostRequest::Host(
                         input(module, MAX_EVENT_DATA)?,
                         input(operation, MAX_EVENT_DATA)?,
                         input(payload, glui_vm::JSON_BYTE_LIMIT)?,
@@ -333,12 +336,12 @@ impl Job {
                 let timeout = ms.int()?;
                 post(
                     (|| {
-                        let request = super::sidecar::Request::new(
+                        let request = SidecarRequest::new(
                             input(helper, 64)?,
                             input(body, glui_vm::JSON_BYTE_LIMIT)?,
                             timeout,
                         )?;
-                        Ok(Task::Sidecar(request))
+                        Ok(HostRequest::Sidecar(request))
                     })(),
                     then,
                 )?
@@ -436,11 +439,11 @@ impl Job {
 
     pub(super) fn prepare(
         &mut self,
-        actions: &mut Actions,
+        actions: &mut Actions<impl EffectBackend>,
         now: Instant,
         scope: Option<&Arc<Cancellation>>,
     ) {
-        if workers::cancelled(scope) {
+        if backend::cancelled(scope) {
             *self = Self::Done;
             return;
         }
@@ -528,19 +531,14 @@ impl Job {
             {
                 Self::Respond(Err(Error::PermissionDenied), then)
             }
-            Self::Post(task, then) => match actions.workers.post(task, scope) {
+            Self::Post(task, then) => match actions.backend.post(task, scope) {
                 Ok(pending) => Self::Waiting(pending, then),
                 Err(error) => Self::Respond(Err(error), then),
             },
             Self::StartTransfer(transfer, then) => {
                 let rx = transfer.and_then(|transfer| {
-                    super::transfer::Transfer::authorize(actions.permissions)?;
-                    let storage = actions.workers.storage.clone();
-                    actions
-                        .workers
-                        .start_stream(scope, move |agent, tx, token| {
-                            transfer.run(&storage, agent, tx, token)
-                        })
+                    Transfer::authorize(actions.permissions)?;
+                    actions.backend.transfer(transfer, scope)
                 });
                 Self::stream(rx, then, super::reply::transfer_value)
             }
@@ -549,12 +547,7 @@ impl Job {
                     if !actions.permissions.allows("network") {
                         return Err(Error::PermissionDenied);
                     }
-                    actions
-                        .workers
-                        .start_stream(scope, move |agent, tx, token| {
-                            super::sse::receive(agent, tx, token, request, format, None)
-                                .map(|()| StreamItem::Terminal(Ok(())))
-                        })
+                    actions.backend.receive(request, format, None, scope)
                 });
                 Self::stream(rx, then, |item| super::reply::stream_value(item, false))
             }
@@ -565,10 +558,10 @@ impl Job {
                 let until = deadline.unwrap_or_else(|| saturating_add(now, request.timeout));
                 if now >= until {
                     Self::Respond(Err(Error::Timeout), then)
-                } else if !actions.workers.network_available() {
+                } else if !actions.backend.network_available() {
                     Self::Request(request, then, Some(until))
                 } else {
-                    match actions.workers.http(request, until, scope) {
+                    match actions.backend.http(request, until, scope) {
                         Ok(http) => Self::Http(http, then, until),
                         Err(error) => Self::Respond(Err(error), then),
                     }
@@ -578,11 +571,15 @@ impl Job {
         };
     }
 
-    fn stream(rx: Outcome<StreamRx>, then: Value, encode: fn(StreamItem) -> Result<Value>) -> Self {
+    fn stream(
+        rx: Outcome<StreamRx>,
+        then: Value,
+        encode: fn(StreamEvent) -> Result<Value>,
+    ) -> Self {
         let deliver = move |item| Delivery::Response(then.clone(), encode(item));
         match rx {
             Ok(rx) => Self::Stream(rx, Box::new(deliver)),
-            Err(error) => Self::StreamFailed(deliver(StreamItem::Terminal(Err(error)))),
+            Err(error) => Self::StreamFailed(deliver(StreamEvent::Terminal(Err(error)))),
         }
     }
 
@@ -602,22 +599,19 @@ impl Job {
             Self::Scoped(scope, child) if !scope.cancelled() => return child.take(now, budget),
             Self::Stream(rx, deliver) => {
                 let item = rx.poll_next(budget)?;
-                let terminal =
-                    matches!(item, StreamItem::Terminal(_) | StreamItem::Transferred(..));
+                let terminal = matches!(
+                    item,
+                    StreamEvent::Terminal(_) | StreamEvent::Transferred(..)
+                );
                 let delivery = deliver(item);
                 if terminal {
                     *self = Self::Done;
                 }
                 return Some(delivery);
             }
-            Self::Waiting(pending, _) => Some(try_reply(&pending.rx)?),
-            Self::Http(http, _, until) => Some(match try_reply(&http.rx) {
-                Some(reply) => {
-                    if reply.is_ok() {
-                        http.recycle();
-                    }
-                    reply
-                }
+            Self::Waiting(pending, _) => Some(pending.poll()?),
+            Self::Http(http, _, until) => Some(match http.poll() {
+                Some(reply) => reply,
                 None if now >= *until => Err(Error::Timeout),
                 None => return None,
             }),
@@ -638,14 +632,6 @@ impl Job {
     }
 }
 
-fn try_reply(rx: &Receiver<Outcome<Reply>>) -> Option<Outcome<Reply>> {
-    match rx.try_recv() {
-        Ok(reply) => Some(reply),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(workers::disconnected())),
-    }
-}
-
 fn limited(value: &Value, limit: usize, error: Error, budget: &Budget) -> Outcome<String> {
     let text = value
         .text()
@@ -657,8 +643,7 @@ fn limited(value: &Value, limit: usize, error: Error, budget: &Budget) -> Outcom
     Ok(text.to_owned())
 }
 
-fn decode_redirects(value: Option<&Value>) -> Outcome<super::http::Redirects> {
-    use super::http::Redirects;
+fn decode_redirects(value: Option<&Value>) -> Outcome<Redirects> {
     use abi::RedirectPolicy as Policy;
 
     let Some(value) = value else {
@@ -703,7 +688,7 @@ fn decode_request(value: &Value, policy: Option<&Value>, budget: &Budget) -> Out
         method: limited(method, 32, invalid(), budget)?,
         url: limited(url, 8192, invalid(), budget)?,
         headers,
-        body: limited(body, workers::MAX_HTTP_BODY, invalid(), budget)?,
+        body: limited(body, backend::MAX_HTTP_BODY, invalid(), budget)?,
         timeout: Duration::from_millis(timeout as u64),
     })
 }
@@ -728,10 +713,7 @@ fn decode_headers(headers: &Value, budget: &Budget) -> Outcome<Vec<(String, Stri
         .collect()
 }
 
-pub(super) fn event_source(
-    value: &Value,
-    budget: &Budget,
-) -> Outcome<(Request, super::sse::Resume)> {
+pub(super) fn event_source(value: &Value, budget: &Budget) -> Outcome<(Request, Resume)> {
     let invalid = || Error::InvalidRequest("invalid EventSource".into());
     let (tag, fields) = variant(value).map_err(|_| invalid())?;
     let (Some(abi::EventSource::EventSource), [url, headers, policy, id, ms]) =
@@ -748,9 +730,58 @@ pub(super) fn event_source(
         body: String::new(),
         timeout: Duration::from_secs(15),
     };
-    let resume = super::sse::Resume {
+    let resume = Resume {
         id: limited(id, 8192, invalid(), budget)?,
         ms: ms.int().map_err(|_| invalid())?,
     };
     Ok((request, resume))
+}
+pub(super) fn sql_params(
+    value: &Value,
+    charge_input: impl Fn(usize) -> Outcome<()>,
+) -> Outcome<Vec<SqlValue>> {
+    let list = value.list_iter().map_err(invalid)?;
+    if list.len() > MAX_PARAMS {
+        return Err(invalid("too many SQLite parameters"));
+    }
+    let mut budget = MAX_RESULT_BYTES;
+    list.map(|value| {
+        charge_input(std::mem::size_of::<SqlValue>())?;
+        let (tag, fields) = super::variant(value).map_err(invalid)?;
+        let tag = SqlTag::get(tag).ok_or_else(|| invalid("invalid SQL value"))?;
+        match (tag, fields) {
+            (SqlTag::SqlNull, []) => Ok(SqlValue::Null),
+            (SqlTag::SqlInt, [value]) => Ok(SqlValue::Integer(value.int().map_err(invalid)?)),
+            (SqlTag::SqlFloat, [value]) => {
+                let number = value.float().map_err(invalid)?;
+                if !number.is_finite() {
+                    return Err(invalid("expected a finite SQLite float"));
+                }
+                Ok(SqlValue::Real(number))
+            }
+            (SqlTag::SqlText | SqlTag::SqlBlob, [value]) => {
+                let text = parameter_text(value, &mut budget)?;
+                charge_input(text.len())?;
+                if tag == SqlTag::SqlText {
+                    Ok(SqlValue::Text(text.to_owned()))
+                } else {
+                    Ok(SqlValue::Blob(STANDARD.decode(text).map_err(invalid)?))
+                }
+            }
+            _ => Err(invalid("invalid native.SqlValue")),
+        }
+    })
+    .collect()
+}
+
+fn parameter_text<'a>(value: &'a Value, budget: &mut usize) -> Outcome<&'a str> {
+    let text = value.text().map_err(invalid)?;
+    if text.len() > MAX_VALUE || text.len() > *budget {
+        return Err(invalid("SQLite parameters exceed the size limit"));
+    }
+    *budget -= text.len();
+    Ok(text)
+}
+fn invalid(error: impl std::fmt::Display) -> Error {
+    Error::InvalidRequest(error.to_string())
 }

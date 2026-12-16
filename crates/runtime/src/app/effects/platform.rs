@@ -2,24 +2,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
-use super::workers::{Cancellation, Error, Outcome, Pending, Reply};
+use super::backend::{Cancellation, Error, HostReply, Outcome, PlatformCommand};
+use super::workers::Pending;
 
 static DIALOGS: AtomicUsize = AtomicUsize::new(0);
 static LAUNCHERS: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) enum Command {
-    Notify(String, String),
-    PickFile,
-    OpenLink(String),
-}
-
 pub(super) fn start(
-    command: Command,
+    command: PlatformCommand,
     parent: Option<&Arc<Cancellation>>,
-    wakeup: super::workers::Wakeup,
+    wakeup: super::backend::Wakeup,
 ) -> Outcome<Pending> {
     let slot = match command {
-        Command::PickFile => Slot::claim(&DIALOGS, 1)?,
+        PlatformCommand::PickFile => Slot::claim(&DIALOGS, 1)?,
         _ => Slot::claim(&LAUNCHERS, 4)?,
     };
     let cancellation = Cancellation::new(parent);
@@ -33,9 +28,9 @@ pub(super) fn start(
         .spawn(move || {
             if !scope.cancelled() {
                 let result = match command {
-                    Command::Notify(title, body) => notify(&title, &body),
-                    Command::PickFile => pick_file(),
-                    Command::OpenLink(url) => open_link(&url),
+                    PlatformCommand::Notify(title, body) => notify(&title, &body),
+                    PlatformCommand::PickFile => pick_file(),
+                    PlatformCommand::OpenLink(url) => open_link(&url),
                 };
                 if !scope.cancelled() {
                     let _ = tx.send(result);
@@ -80,23 +75,23 @@ pub(super) fn http_url(input: &str) -> Outcome<url::Url> {
     Ok(url)
 }
 
-fn open_link(input: &str) -> Outcome<Reply> {
+fn open_link(input: &str) -> Outcome<HostReply> {
     let url = http_url(input)?;
     open::that(url.as_str())
         .map_err(|_| Error::Platform("the system could not open the link".into()))?;
-    Ok(Reply::Unit)
+    Ok(HostReply::Unit)
 }
 
-fn pick_file() -> Outcome<Reply> {
+fn pick_file() -> Outcome<HostReply> {
     let path = rfd::FileDialog::new().pick_file().ok_or(Error::NotFound)?;
     let text = path
         .to_str()
         .filter(|name| name.len() <= 4096 && path.is_absolute())
         .ok_or(Error::InvalidPath)?;
-    Ok(Reply::Text(text.to_owned()))
+    Ok(HostReply::Text(text.to_owned()))
 }
 
-fn notify(title: &str, body: &str) -> Outcome<Reply> {
+fn notify(title: &str, body: &str) -> Outcome<HostReply> {
     if title.is_empty() || title.contains(['\0', '\n', '\r']) || body.contains('\0') {
         return Err(Error::InvalidRequest("invalid notification text".into()));
     }
@@ -117,7 +112,7 @@ fn notify(title: &str, body: &str) -> Outcome<Reply> {
             .body(&body)
             .show()
             .map_err(|err| Error::Platform(format!("system notification failed: {err}")))?;
-        Ok(Reply::Unit)
+        Ok(HostReply::Unit)
     }
 }
 

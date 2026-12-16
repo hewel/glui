@@ -6,36 +6,10 @@ use std::{
     thread,
 };
 
-use super::workers::{Cancellation, Error, Outcome};
+use super::backend::{Cancellation, Error, Outcome, SidecarRequest};
 use glui_vm::JSON_BYTE_LIMIT;
 
-pub(super) struct Request {
-    helper: String,
-    input: String,
-    timeout: Duration,
-}
-
-impl Request {
-    pub(super) fn new(helper: String, input: String, ms: i64) -> Outcome<Self> {
-        if !(1..=64).contains(&helper.len())
-            || !helper
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(Error::InvalidRequest("invalid sidecar key".into()));
-        }
-        if !(1..=120_000).contains(&ms) {
-            return Err(Error::InvalidRequest(
-                "sidecar timeout must be 1–120000 ms".into(),
-            ));
-        }
-        Ok(Self {
-            helper,
-            input,
-            timeout: Duration::from_millis(ms as u64),
-        })
-    }
-
+impl SidecarRequest {
     pub(super) fn run(self, scope: &Cancellation) -> Outcome<String> {
         let root = std::env::var_os("GLUI_SIDECAR_DIR")
             .filter(|s| !s.is_empty())
@@ -174,18 +148,18 @@ mod tests {
             &"a".repeat(65),
         ] {
             assert!(matches!(
-                Request::new(key.into(), String::new(), 1),
+                SidecarRequest::new(key.into(), String::new(), 1),
                 Err(Error::InvalidRequest(_))
             ));
         }
         for ms in [0, -1, 120001] {
             assert!(matches!(
-                Request::new("ok".into(), String::new(), ms),
+                SidecarRequest::new("ok".into(), String::new(), ms),
                 Err(Error::InvalidRequest(_))
             ));
         }
         for ms in [1, 120000] {
-            assert!(Request::new("aB_-1234".repeat(8), String::new(), ms).is_ok());
+            assert!(SidecarRequest::new("aB_-1234".repeat(8), String::new(), ms).is_ok());
         }
     }
 
@@ -194,7 +168,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let request =
-            |input: &str, ms| Request::new("test_helper".into(), input.into(), ms).unwrap();
+            |input: &str, ms| SidecarRequest::new("test_helper".into(), input.into(), ms).unwrap();
         let scope = Cancellation::new(None);
         let run = |input, ms| request(input, ms).run_in(root, &scope);
         assert!(matches!(run("", 1000), Err(Error::NotFound)));

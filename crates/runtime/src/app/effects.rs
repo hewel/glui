@@ -1,38 +1,50 @@
 use crate::time::{Duration, Instant};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use anyhow::{Result, bail, ensure};
 use glui_vm::{Value, Vm};
 
+pub(super) mod backend;
+#[cfg(not(target_arch = "wasm32"))]
 mod database;
 mod host;
+#[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod job;
 mod markdown;
+#[cfg(not(target_arch = "wasm32"))]
 mod platform;
 mod reply;
+#[cfg(not(target_arch = "wasm32"))]
 mod sidecar;
+#[cfg(not(target_arch = "wasm32"))]
 mod sse;
-pub(crate) mod storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod storage;
+#[cfg(not(target_arch = "wasm32"))]
 mod stream;
 mod subscriptions;
 #[cfg(test)]
 mod tests;
+#[cfg(not(target_arch = "wasm32"))]
 mod transfer;
+#[cfg(not(target_arch = "wasm32"))]
 mod workers;
 
+pub(super) use backend::StreamBudget;
+use backend::{Cancellation, EffectBackend};
+pub use backend::{Cancellation as HostCancellation, EffectError as HostError};
 pub use host::HostRegistry;
 use job::{Budget, Job};
 pub(super) use reply::Delivery;
+#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::app) use storage::Storage;
-pub(super) use stream::StreamBudget;
 pub(super) use subscriptions::PreparedSubscriptions;
 use subscriptions::Subscriptions;
-pub use workers::{Cancellation as HostCancellation, Error as HostError};
-use workers::{Cancellation, Workers};
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use workers::NativeEffects;
 
 const WORKER_POLL: Duration = Duration::from_millis(16);
 const MAX_DEPTH: usize = 64;
@@ -78,10 +90,10 @@ impl Permissions {
 
 pub(in crate::app) struct Prepared(Job, usize);
 
-pub(super) struct Effects {
+pub(super) struct Effects<B> {
     jobs: VecDeque<Prepared>,
     pending_bytes: usize,
-    actions: Actions,
+    actions: Actions<B>,
     subscriptions: Subscriptions,
     prefer_subscription: bool,
     messages: VecDeque<ScopedMessage<Value>>,
@@ -113,8 +125,8 @@ pub(super) struct Scroll {
     pub offset: Option<(i64, i64)>,
 }
 
-struct Actions {
-    workers: Workers,
+struct Actions<B> {
+    backend: B,
     tasks: HashMap<TaskIdentity, Vec<Weak<Cancellation>>>,
     generation: u64,
     focus: Option<ScopedMessage<String>>,
@@ -124,58 +136,21 @@ struct Actions {
     permissions: Permissions,
 }
 
-impl Effects {
-    pub(super) fn new(namespace: &str) -> Result<Self> {
-        Self::with_storage(Storage::new(namespace))
-    }
-
-    pub(super) fn at(namespace: &str, data_dir: &Path) -> Result<Self> {
-        Self::with_storage(Storage::at(namespace, Some(data_dir.to_owned())))
-    }
-
-    pub(super) fn hosts(&self) -> &HostRegistry {
-        &self.actions.workers.hosts
-    }
-
-    pub(super) fn with_hosts(mut self, hosts: HostRegistry) -> Self {
-        self.actions.workers.hosts = hosts;
-        self
-    }
-
-    pub(super) fn replacement(&self, namespace: &str) -> Result<Self> {
-        let current = &self.actions.workers;
-        let mut replacement = if current.storage.namespace == namespace {
-            Self::with_workers(current.fork())?
-        } else {
-            Self::new(namespace)?.with_hosts(current.hosts.clone())
-        };
-        replacement.actions.permissions = self.actions.permissions;
-        replacement.actions.workers.wakeup = current.wakeup.clone();
-        Ok(replacement)
-    }
-
+impl<B: EffectBackend> Effects<B> {
     pub(super) fn set_wakeup(&self, wake: impl Fn() + Send + Sync + 'static) {
-        self.actions.workers.wakeup.install(wake);
+        self.actions.backend.wakeup().install(wake);
     }
 
     pub(super) fn inherit_lifecycle(&mut self, previous: &Self) {
         self.subscriptions.background = previous.subscriptions.background;
     }
 
-    fn with_storage(storage: Storage) -> Result<Self> {
-        Self::with_workers(Workers::new(storage))
-    }
-
-    fn with_workers(workers: Workers) -> Result<Self> {
-        ensure!(
-            storage::component(&workers.storage.namespace),
-            "invalid application data namespace"
-        );
-        Ok(Self {
+    pub(super) fn with_backend(backend: B) -> Self {
+        Self {
             jobs: VecDeque::new(),
             pending_bytes: 0,
             actions: Actions {
-                workers,
+                backend,
                 tasks: HashMap::new(),
                 generation: 0,
                 focus: None,
@@ -187,7 +162,7 @@ impl Effects {
             subscriptions: Subscriptions::default(),
             prefer_subscription: false,
             messages: VecDeque::new(),
-        })
+        }
     }
 
     /// Set the app's capability manifest before running init or subscriptions.
@@ -203,10 +178,6 @@ impl Effects {
         if !self.actions.permissions.allows("filesystem") {
             self.subscriptions.drop_files();
         }
-    }
-
-    pub(in crate::app) fn storage(&self) -> Arc<Storage> {
-        self.actions.workers.storage.clone()
     }
 
     fn prune_finished(&mut self) {
@@ -278,7 +249,7 @@ impl Effects {
             "startup effects must precede pending work"
         );
         Self::validate_startup(staged.iter())?;
-        self.subscriptions.start_watches(&mut self.actions.workers);
+        self.subscriptions.start_watches(&mut self.actions.backend);
         for prepared in staged {
             self.enqueue(prepared, Instant::now());
         }
@@ -319,7 +290,7 @@ impl Effects {
 
     pub(super) fn commit_subscriptions(&mut self, prepared: PreparedSubscriptions, startup: bool) {
         self.subscriptions
-            .commit_subscriptions(prepared, (!startup).then_some(&mut self.actions.workers));
+            .commit_subscriptions(prepared, (!startup).then_some(&mut self.actions.backend));
     }
 
     // Resolve one deferred event against the current subscriptions. Keep its
@@ -350,14 +321,14 @@ impl Effects {
     ) -> Result<Option<Value>> {
         loop {
             while let Some(message) = self.messages.pop_front() {
-                if !workers::cancelled(message.scope.as_ref()) {
+                if !backend::cancelled(message.scope.as_ref()) {
                     return Ok(Some(message.payload));
                 }
             }
             let Some(error) = self.actions.window_errors.pop_front() else {
                 break;
             };
-            if !workers::cancelled(error.scope.as_ref()) {
+            if !backend::cancelled(error.scope.as_ref()) {
                 let messages = self.platform("window_error", &error.payload, vm)?;
                 self.messages
                     .extend(messages.into_iter().map(|payload| ScopedMessage {
@@ -370,7 +341,7 @@ impl Effects {
         if self.prefer_subscription
             && let Some(message) = self
                 .subscriptions
-                .poll(&mut self.actions.workers, now, budget)
+                .poll(&mut self.actions.backend, now, budget)
         {
             self.prefer_subscription = false;
             return message.deliver(vm).map(Some);
@@ -382,7 +353,7 @@ impl Effects {
         if !self.prefer_subscription
             && let Some(message) = self
                 .subscriptions
-                .poll(&mut self.actions.workers, now, budget)
+                .poll(&mut self.actions.backend, now, budget)
         {
             return message.deliver(vm).map(Some);
         }
@@ -440,7 +411,7 @@ impl Effects {
 
     pub(super) fn take_window(&mut self) -> Option<(String, String)> {
         while let Some(command) = self.actions.windows.pop_front() {
-            if !workers::cancelled(command.scope.as_ref()) {
+            if !backend::cancelled(command.scope.as_ref()) {
                 return Some((command.name, command.data));
             }
         }
@@ -451,7 +422,7 @@ impl Effects {
         self.actions
             .focus
             .take()
-            .filter(|focus| !workers::cancelled(focus.scope.as_ref()))
+            .filter(|focus| !backend::cancelled(focus.scope.as_ref()))
             .map(|focus| focus.payload)
     }
 
@@ -463,7 +434,7 @@ impl Effects {
         let queue = &mut self.actions.scrolls;
         // Cancel before coalescing: a cancelled replacement cannot hide a
         // still-live request. Keep each winner at its original batch position.
-        queue.retain(|request| !workers::cancelled(request.scope.as_ref()));
+        queue.retain(|request| !backend::cancelled(request.scope.as_ref()));
         let mut last = HashMap::new();
         if queue.len() > 1 {
             for (index, request) in queue.iter().enumerate() {
@@ -489,7 +460,7 @@ impl Effects {
             .chain(self.subscriptions.deadline(now))
             .chain(
                 self.subscriptions
-                    .headless_deadline(&self.actions.workers, now),
+                    .headless_deadline(&self.actions.backend, now),
             )
             .chain(self.actions.focus.as_ref().map(|_| now))
             .chain(self.has_scrolls().then_some(now))
@@ -514,11 +485,11 @@ impl Effects {
     }
 
     pub(super) fn pending_io(&self) -> bool {
-        self.actions.workers.pending_io()
+        self.actions.backend.pending_io()
     }
 }
 
-impl Drop for Effects {
+impl<B> Drop for Effects<B> {
     fn drop(&mut self) {
         // Unnamed accepted disk operations still drain. A named operation is
         // scoped to this VM: abandon its callback and signal queued/active work.
@@ -544,11 +515,11 @@ impl TaskIdentity {
     }
 }
 
-impl Actions {
+impl<B> Actions<B> {
     fn window_error(&mut self, message: String, scope: Option<&Arc<Cancellation>>) {
         if self.window_errors.len() >= MAX_WINDOW_QUEUE {
             self.window_errors
-                .retain(|error| !workers::cancelled(error.scope.as_ref()));
+                .retain(|error| !backend::cancelled(error.scope.as_ref()));
         }
         if self.window_errors.len() < MAX_WINDOW_QUEUE {
             self.window_errors.push_back(ScopedMessage {
@@ -579,7 +550,7 @@ impl Actions {
         }
         if self.windows.len() >= MAX_WINDOW_QUEUE {
             self.windows
-                .retain(|command| !workers::cancelled(command.scope.as_ref()));
+                .retain(|command| !backend::cancelled(command.scope.as_ref()));
         }
         if self.windows.len() >= MAX_WINDOW_QUEUE {
             self.window_error("too many pending window commands".into(), scope);

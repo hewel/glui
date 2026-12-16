@@ -75,7 +75,7 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
 }
 
 use access::preferences::SystemPreferences;
-use effects::Effects;
+use effects::NativeEffects as Effects;
 use events::Attributes;
 use fragment::Fragment;
 use matcher::Identity;
@@ -743,7 +743,7 @@ impl App {
             .permissions
             .iter()
             .any(|p| p == "filesystem")
-            .then(|| app.effects.storage());
+            .then(|| app.effects.storage() as Arc<dyn crate::resources::FileReader>);
         app.resources.replace(assets, files);
         Ok(app)
     }

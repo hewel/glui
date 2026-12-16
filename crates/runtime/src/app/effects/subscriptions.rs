@@ -1,7 +1,6 @@
 use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use notify::{RecommendedWatcher, Watcher};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -9,14 +8,15 @@ use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::abi::Subscription;
 use glui_vm::{Value, Vm};
 
-use super::storage::{self, Stamp};
-use super::stream::{StreamItem, StreamRx};
-use super::workers::{Error, Outcome, Workers};
+use super::backend::{
+    EffectBackend, Error, FileChange, MonitorLease, Outcome, Resume, Stamp, StreamEvent, StreamRx,
+    file_path,
+};
 use super::{Delivery, MAX_DEPTH, WORKER_POLL, platform_event_name, saturating_add, variant};
-use super::{Permissions, ScopePath, StreamBudget, job, reply, sse};
+use super::{Permissions, ScopePath, StreamBudget, job, reply};
 
 const FILE_POLL: Duration = Duration::from_millis(250);
-const MAX_SUBSCRIPTIONS: usize = 256;
+pub(super) const MAX_SUBSCRIPTIONS: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Subscriptions {
@@ -63,20 +63,20 @@ enum Progress {
 }
 
 struct EventSource {
-    config: Outcome<(super::workers::Request, sse::Resume)>,
+    config: Outcome<(super::backend::Request, Resume)>,
     state: Connection,
 }
 
 enum Connection {
     Staged,
     Live(StreamRx),
-    Waiting(Instant, sse::Resume),
-    Pending(StreamItem),
+    Waiting(Instant, Resume),
+    Pending(StreamEvent),
     Stopped,
 }
 
 impl EventSource {
-    fn start(&mut self, workers: &Workers) {
+    fn start(&mut self, backend: &dyn EffectBackend) {
         let resume = match &self.state {
             Connection::Staged => None,
             Connection::Waiting(_, resume) => Some(resume),
@@ -85,7 +85,7 @@ impl EventSource {
         let (request, initial) = match &self.config {
             Ok(config) => config,
             Err(error) => {
-                self.state = Connection::Pending(StreamItem::Terminal(Err(error.clone())));
+                self.state = Connection::Pending(StreamEvent::Terminal(Err(error.clone())));
                 return;
             }
         };
@@ -103,35 +103,30 @@ impl EventSource {
                 .push(("last-event-id".into(), cursor.id.clone()));
         }
         let resume = cursor.normalized();
-        let rx = workers.start_stream(None, move |agent, tx, token| {
-            sse::receive(
-                agent,
-                tx,
-                token,
-                request,
-                glui_bytecode::abi::StreamFormat::Sse,
-                Some(resume),
-            )
-            .map(|()| StreamItem::Terminal(Ok(())))
-        });
+        let rx = backend.receive(
+            request,
+            glui_bytecode::abi::StreamFormat::Sse,
+            Some(resume),
+            None,
+        );
         self.state = match rx {
             Ok(rx) => Connection::Live(rx),
             // During a hot reload the outgoing VM may still hold every slot.
             Err(error @ Error::Platform(_)) => {
-                Connection::Pending(StreamItem::Reconnect(cursor.normalized(), error))
+                Connection::Pending(StreamEvent::Reconnect(cursor.normalized(), error))
             }
-            Err(error) => Connection::Pending(StreamItem::Terminal(Err(error))),
+            Err(error) => Connection::Pending(StreamEvent::Terminal(Err(error))),
         };
     }
 
     fn poll(
         &mut self,
-        workers: &Workers,
+        backend: &dyn EffectBackend,
         now: Instant,
         budget: &mut StreamBudget,
-    ) -> Option<StreamItem> {
+    ) -> Option<StreamEvent> {
         if matches!(self.state, Connection::Waiting(at, _) if now >= at) {
-            self.start(workers);
+            self.start(backend);
         }
         let mut item = match &self.state {
             Connection::Live(rx) => rx.poll_next(budget)?,
@@ -146,16 +141,16 @@ impl EventSource {
             _ => return None,
         };
         match &mut item {
-            StreamItem::Reconnect(resume, _) => {
+            StreamEvent::Reconnect(resume, _) => {
                 self.state = Connection::Waiting(
                     now + resume.delay(),
-                    sse::Resume {
+                    Resume {
                         id: std::mem::take(&mut resume.id),
                         ms: resume.ms,
                     },
                 );
             }
-            StreamItem::Terminal(_) => self.state = Connection::Stopped,
+            StreamEvent::Terminal(_) => self.state = Connection::Stopped,
             _ => (),
         }
         Some(item)
@@ -214,7 +209,7 @@ impl Subscriptions {
     pub(super) fn commit_subscriptions(
         &mut self,
         PreparedSubscriptions(mut entries): PreparedSubscriptions,
-        mut workers: Option<&mut Workers>,
+        mut backend: Option<&mut dyn EffectBackend>,
     ) {
         let now = Instant::now();
         if !entries
@@ -222,8 +217,8 @@ impl Subscriptions {
             .any(|entry| matches!(entry.source, Source::File(..)))
         {
             self.monitor = None;
-        } else if let Some(workers) = workers.as_deref_mut() {
-            self.monitor.get_or_insert_with(|| Monitor::start(workers));
+        } else if let Some(backend) = backend.as_deref_mut() {
+            self.monitor.get_or_insert_with(|| Monitor::start(backend));
         }
         // Match repeating sources by identity and occurrence. Callbacks may capture a
         // new model, but re-rendering must not keep resetting the timer or baseline.
@@ -267,8 +262,8 @@ impl Subscriptions {
                         .and_then(VecDeque::pop_front)
                     {
                         *watch = old;
-                    } else if let Some(workers) = workers.as_deref_mut() {
-                        watch.start(workers, path, now);
+                    } else if let Some(backend) = backend.as_deref_mut() {
+                        watch.start(backend, path, now);
                     }
                 }
                 _ => (),
@@ -276,12 +271,12 @@ impl Subscriptions {
         }
         // Return all replaced/removed slots before claiming any new ones.
         drop(sources);
-        if let Some(workers) = workers {
+        if let Some(backend) = backend {
             for entry in &mut entries {
                 if let Source::Sse(_, source) = &mut entry.source
                     && matches!(source.state, Connection::Staged)
                 {
-                    source.start(workers);
+                    source.start(backend);
                 }
             }
         }
@@ -291,15 +286,15 @@ impl Subscriptions {
         }
     }
 
-    pub(super) fn start_watches(&mut self, workers: &mut Workers) {
+    pub(super) fn start_watches(&mut self, backend: &mut dyn EffectBackend) {
         let now = Instant::now();
         for entry in &mut self.entries {
             if let Source::Sse(_, source) = &mut entry.source {
-                source.start(workers);
+                source.start(backend);
             }
             if let Source::File(path, watch) = &mut entry.source {
-                self.monitor.get_or_insert_with(|| Monitor::start(workers));
-                watch.start(workers, path, now);
+                self.monitor.get_or_insert_with(|| Monitor::start(backend));
+                watch.start(backend, path, now);
             }
         }
     }
@@ -309,7 +304,7 @@ impl Subscriptions {
             if let Source::Sse(_, source) = &mut entry.source {
                 source.config = Err(Error::PermissionDenied);
                 source.state =
-                    Connection::Pending(StreamItem::Terminal(Err(Error::PermissionDenied)));
+                    Connection::Pending(StreamEvent::Terminal(Err(Error::PermissionDenied)));
             }
         }
     }
@@ -365,7 +360,7 @@ impl Subscriptions {
 
     pub(super) fn poll(
         &mut self,
-        workers: &mut Workers,
+        backend: &mut dyn EffectBackend,
         now: Instant,
         budget: &mut StreamBudget,
     ) -> Option<Delivery> {
@@ -378,7 +373,7 @@ impl Subscriptions {
             let entry = &mut self.entries[index];
             let data = match &mut entry.source {
                 Source::Sse(_, source) => {
-                    let Some(item) = source.poll(workers, now, budget) else {
+                    let Some(item) = source.poll(backend, now, budget) else {
                         continue;
                     };
                     self.poll_start = (index + 1) % count;
@@ -397,7 +392,7 @@ impl Subscriptions {
                     Value::Int(time)
                 }
                 Source::File(path, watch) => {
-                    if !watch.poll(workers, path, now, fallback) {
+                    if !watch.poll(backend, path, now, fallback) {
                         continue;
                     }
                     Value::string(path.as_ref())
@@ -410,9 +405,13 @@ impl Subscriptions {
         None
     }
 
-    pub(super) fn headless_deadline(&self, workers: &Workers, now: Instant) -> Option<Instant> {
+    pub(super) fn headless_deadline(
+        &self,
+        backend: &dyn EffectBackend,
+        now: Instant,
+    ) -> Option<Instant> {
         // Without a native proxy, bound the wait for hints, not filesystem reads.
-        (self.monitor.is_some() && !workers.wakeup.installed()).then_some(now + WORKER_POLL)
+        (self.monitor.is_some() && !backend.wakeup().installed()).then_some(now + WORKER_POLL)
     }
 
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
@@ -508,74 +507,16 @@ enum Event<'a> {
     Frame(i64),
 }
 
-// Only hints cross the notify boundary. Never open an OS-supplied path.
-#[derive(Default)]
-struct Changes {
-    paths: HashSet<PathBuf>,
-    all: bool,
-}
-
 struct Monitor {
-    pending: Option<Receiver<Outcome<RecommendedWatcher>>>,
-    watcher: Option<RecommendedWatcher>,
-    changes: Arc<Mutex<Changes>>,
+    pending: Option<Receiver<Outcome<MonitorLease>>>,
+    watcher: Option<MonitorLease>,
+    changes: Arc<Mutex<FileChange>>,
 }
 
 impl Monitor {
-    fn start(workers: &Workers) -> Self {
-        let changes = Arc::new(Mutex::new(Changes::default()));
-        let hints = changes.clone();
-        let wakeup = workers.wakeup.clone();
-        // Install on the same FIFO as the first baseline and subsequent writes.
-        let pending = workers
-            .monitor(move |storage| {
-                let root = storage.watch_root()?;
-                let prefix = root.clone();
-                let callback = move |event: notify::Result<notify::Event>| {
-                    let mut dirty = hints.lock().unwrap();
-                    let empty = !dirty.all && dirty.paths.is_empty();
-                    match event {
-                        Ok(event) if !event.need_rescan() => {
-                            if event.kind.is_access() {
-                                return;
-                            }
-                            for path in event.paths {
-                                let Ok(relative) = path.strip_prefix(&prefix) else {
-                                    continue;
-                                };
-                                if relative.as_os_str().is_empty()
-                                    || dirty.paths.len() >= MAX_SUBSCRIPTIONS
-                                {
-                                    dirty.all = true;
-                                    break;
-                                }
-                                if relative
-                                    .iter()
-                                    .all(|part| part.to_str().is_some_and(storage::component))
-                                {
-                                    dirty.paths.insert(relative.to_owned());
-                                }
-                            }
-                        }
-                        _ => dirty.all = true,
-                    }
-                    if empty && (dirty.all || !dirty.paths.is_empty()) {
-                        drop(dirty);
-                        wakeup.wake();
-                    }
-                };
-                let io = |err: notify::Error| Error::Io(err.to_string());
-                let mut watcher = RecommendedWatcher::new(
-                    callback,
-                    notify::Config::default().with_follow_symlinks(false),
-                )
-                .map_err(io)?;
-                watcher
-                    .watch(&root, notify::RecursiveMode::Recursive)
-                    .map_err(io)?;
-                Ok(watcher)
-            })
-            .ok();
+    fn start(backend: &dyn EffectBackend) -> Self {
+        let changes = Arc::new(Mutex::new(FileChange::default()));
+        let pending = backend.monitor(changes.clone()).ok();
         Self {
             pending,
             watcher: None,
@@ -621,14 +562,14 @@ impl Monitor {
 }
 
 impl Watch {
-    fn start(&mut self, workers: &mut Workers, path: &Arc<str>, now: Instant) {
-        self.rx = workers.watch(path.clone()).ok();
+    fn start(&mut self, backend: &mut dyn EffectBackend, path: &Arc<str>, now: Instant) {
+        self.rx = backend.watch(path.clone()).ok();
         self.next = self.rx.is_none().then_some(now + WORKER_POLL);
     }
 
     fn poll(
         &mut self,
-        workers: &mut Workers,
+        backend: &mut dyn EffectBackend,
         path: &Arc<str>,
         now: Instant,
         fallback: bool,
@@ -636,7 +577,7 @@ impl Watch {
         if let Some(rx) = &self.rx {
             let stamp = match rx.try_recv() {
                 Ok(Ok(stamp)) => Some(stamp),
-                Ok(Err(super::workers::Error::InvalidPath)) => Some(None),
+                Ok(Err(super::backend::Error::InvalidPath)) => Some(None),
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => None,
                 Err(TryRecvError::Empty) => return false,
             };
@@ -650,7 +591,7 @@ impl Watch {
                 return changed;
             }
         } else if self.next.is_some_and(|next| now >= next) {
-            self.start(workers, path, now);
+            self.start(backend, path, now);
         }
         false
     }
@@ -724,10 +665,7 @@ fn flatten(
             if !permissions.allows("filesystem") {
                 return Ok(());
             }
-            ensure!(
-                storage::file_path(path),
-                "expected a safe relative file watch path"
-            );
+            ensure!(file_path(path), "expected a safe relative file watch path");
             (
                 Source::File(
                     path.into(),

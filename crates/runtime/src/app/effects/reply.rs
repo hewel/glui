@@ -1,10 +1,10 @@
+use super::backend::SqlValue;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use glui_bytecode::abi::{self, Error as ErrorTag, SqlValue as SqlTag};
 use glui_vm::{Value, Vm};
-use rusqlite::types::Value as SqlValue;
 
-use super::workers::{Error, Outcome, Reply};
+use super::backend::{Error, HostReply, Outcome};
 
 pub(in crate::app) enum Delivery {
     Message(Value),
@@ -13,7 +13,7 @@ pub(in crate::app) enum Delivery {
 }
 
 impl Delivery {
-    pub(super) fn response(then: Value, result: Outcome<Reply>) -> Self {
+    pub(super) fn response(then: Value, result: Outcome<HostReply>) -> Self {
         Self::Response(then, result_value(result))
     }
 
@@ -30,12 +30,12 @@ impl Delivery {
     }
 }
 
-fn result_value(result: Outcome<Reply>) -> Result<Value> {
+fn result_value(result: Outcome<HostReply>) -> Result<Value> {
     let reply = match result {
-        Ok(Reply::Unit) => Value::variant(abi::NIL, vec![])?,
-        Ok(Reply::Text(text)) => Value::string(text),
-        Ok(Reply::Count(count)) => Value::Int(count),
-        Ok(Reply::Files(entries)) => Value::sequence(
+        Ok(HostReply::Unit) => Value::variant(abi::NIL, vec![])?,
+        Ok(HostReply::Text(text)) => Value::string(text),
+        Ok(HostReply::Count(count)) => Value::Int(count),
+        Ok(HostReply::Files(entries)) => Value::sequence(
             entries
                 .into_iter()
                 .map(|entry| {
@@ -50,8 +50,8 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
                 })
                 .collect::<Result<_>>()?,
         )?,
-        Ok(Reply::Rows(rows)) => sql_rows(rows)?,
-        Ok(Reply::Page(page)) => Value::variant(
+        Ok(HostReply::Rows(rows)) => sql_rows(rows)?,
+        Ok(HostReply::Page(page)) => Value::variant(
             abi::Page::Page as u16,
             vec![
                 Value::sequence(page.columns.into_iter().map(Value::string).collect())?,
@@ -59,7 +59,7 @@ fn result_value(result: Outcome<Reply>) -> Result<Value> {
                 Value::Bool(page.has_more),
             ],
         )?,
-        Ok(Reply::Http(reply)) => {
+        Ok(HostReply::Http(reply)) => {
             let headers = header_value(reply.headers)?;
             Value::variant(
                 abi::Response::Response as u16,
@@ -103,8 +103,8 @@ fn error_value(error: Error) -> Result<Value> {
     Value::variant(tag as u16, detail.into_iter().map(Value::string).collect())
 }
 
-pub(super) fn transfer_value(item: super::stream::StreamItem) -> Result<Value> {
-    use super::stream::StreamItem::*;
+pub(super) fn transfer_value(item: super::backend::StreamEvent) -> Result<Value> {
+    use super::backend::StreamEvent::*;
     use abi::TransferEvent::*;
     let (tag, fields) = match item {
         Progress { transferred, total } => (
@@ -128,8 +128,8 @@ pub(super) fn transfer_value(item: super::stream::StreamItem) -> Result<Value> {
     Value::variant(tag as u16, fields)
 }
 
-pub(super) fn stream_value(item: super::stream::StreamItem, persistent: bool) -> Result<Value> {
-    use super::stream::StreamItem::*;
+pub(super) fn stream_value(item: super::backend::StreamEvent, persistent: bool) -> Result<Value> {
+    use super::backend::StreamEvent::*;
     use abi::{SseEvent as S, StreamEvent as F};
     let (tag, fields) = match item {
         Connected(status, headers) => (

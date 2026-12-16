@@ -6,8 +6,12 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 
+use super::backend::{
+    Cancellation, DELIVERY_BYTES, Error, EventStream, Interrupt, Outcome, StreamBudget,
+    StreamEvent, Wakeup,
+};
 use super::platform::Slot;
-use super::workers::{self, Cancellation, Error, Outcome, Wakeup, Workers};
+use super::workers::{self, Workers};
 
 const MAX_STREAM_ITEMS: usize = 32;
 const MAX_STREAM_BYTES: usize = 512 * 1024;
@@ -15,50 +19,11 @@ const MAX_APP_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROCESS_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TEXT_BATCH: usize = 32 * 1024;
 pub(super) const MAX_EVENT: usize = 256 * 1024;
-const DELIVERY_BYTES: usize = 64 * 1024;
 const STREAM_CONCURRENCY: usize = 8;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn claim_slot() -> Outcome<Slot> {
     Slot::claim(&ACTIVE, STREAM_CONCURRENCY)
-}
-
-#[derive(Debug)]
-pub(super) enum StreamItem {
-    Connected(u16, Vec<(String, String)>),
-    Reconnect(super::sse::Resume, Error),
-    Text(String),
-    Event {
-        id: String,
-        event: String,
-        data: String,
-    },
-    Transferred(u16, Vec<(String, String)>, u64),
-    Progress {
-        transferred: u64,
-        total: Option<u64>,
-    },
-    Terminal(Outcome<()>),
-}
-
-impl StreamItem {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Connected(_, headers) | Self::Transferred(_, headers, _) => {
-                headers.iter().map(|(k, v)| k.len() + v.len()).sum()
-            }
-            Self::Reconnect(resume, _) => resume.id.len(),
-            Self::Text(text) => text.len(),
-            Self::Event { id, event, data } => id.len() + event.len() + data.len(),
-            Self::Progress { .. } | Self::Terminal(_) => 0,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(in crate::app) struct StreamBudget {
-    delivered: bool,
-    bytes: usize,
 }
 
 // All producers wait on the same predicate lock: draining an unrelated
@@ -85,7 +50,7 @@ pub(super) struct Backlog(AtomicUsize);
 
 #[derive(Default)]
 struct Queue {
-    items: VecDeque<StreamItem>,
+    items: VecDeque<StreamEvent>,
     bytes: usize,
     terminal: Option<Outcome<()>>,
     closed: bool,
@@ -107,8 +72,10 @@ impl Mailbox {
         self.app.0.fetch_sub(bytes, Relaxed);
         self.process.space.notify_all();
     }
+}
 
-    pub(super) fn cancel(&self) {
+impl Interrupt for Mailbox {
+    fn cancel(&self) {
         // Drop the exclusive lease outside the process lock, interrupting socket I/O.
         self.connection.lock().unwrap().take();
         let mut process = self.process.bytes.lock().unwrap();
@@ -128,7 +95,9 @@ impl Workers {
     pub(super) fn start_stream(
         &self,
         scope: Option<&Arc<Cancellation>>,
-        run: impl FnOnce(&ureq::Agent, &StreamTx, &Cancellation) -> Outcome<StreamItem> + Send + 'static,
+        run: impl FnOnce(&ureq::Agent, &StreamTx, &Cancellation) -> Outcome<StreamEvent>
+        + Send
+        + 'static,
     ) -> Outcome<StreamRx> {
         let slot = claim_slot()?;
         let lease = self.idle_http.lease()?;
@@ -141,7 +110,7 @@ impl Workers {
             .spawn(move || {
                 let result = run(&agent, &tx, &token);
                 tx.0.connection.lock().unwrap().take();
-                let _ = tx.send(result.unwrap_or_else(|error| StreamItem::Terminal(Err(error))));
+                let _ = tx.send(result.unwrap_or_else(|error| StreamEvent::Terminal(Err(error))));
             })?;
         Ok(rx)
     }
@@ -167,30 +136,30 @@ fn channel(
         waiting: Default::default(),
     });
     let token = Cancellation::new(scope);
-    token.register_stream(&mailbox);
+    token.register_stream(&(mailbox.clone() as Arc<dyn Interrupt>));
     (StreamTx(mailbox.clone()), StreamRx(mailbox, token))
 }
 
 impl StreamTx {
-    pub(super) fn send(&self, item: StreamItem) -> Outcome<()> {
+    pub(super) fn send(&self, item: StreamEvent) -> Outcome<()> {
         match item {
-            StreamItem::Text(text) if text.len() > MAX_TEXT_BATCH => {
+            StreamEvent::Text(text) if text.len() > MAX_TEXT_BATCH => {
                 let mut rest = text.as_str();
                 while !rest.is_empty() {
                     let (chunk, tail) = rest.split_at(rest.floor_char_boundary(MAX_TEXT_BATCH));
-                    self.push(StreamItem::Text(chunk.to_owned()))?;
+                    self.push(StreamEvent::Text(chunk.to_owned()))?;
                     rest = tail;
                 }
                 Ok(())
             }
-            StreamItem::Event { .. } if item.bytes() > MAX_EVENT => Err(Error::InvalidRequest(
+            StreamEvent::Event { .. } if item.bytes() > MAX_EVENT => Err(Error::InvalidRequest(
                 "stream event exceeds the size limit".into(),
             )),
             _ => self.push(item),
         }
     }
 
-    fn push(&self, item: StreamItem) -> Outcome<()> {
+    fn push(&self, item: StreamEvent) -> Outcome<()> {
         let mailbox = &self.0;
         let bytes = item.bytes();
         let mut process = mailbox.process.bytes.lock().unwrap();
@@ -200,22 +169,22 @@ impl StreamTx {
                 return Err(workers::disconnected());
             }
             let empty = queue.items.is_empty();
-            if let StreamItem::Terminal(result) = item {
+            if let StreamEvent::Terminal(result) = item {
                 queue.terminal = Some(result);
                 queue.closed = true;
                 mailbox.process.space.notify_all();
             } else {
-                if matches!(item, StreamItem::Progress { .. })
+                if matches!(item, StreamEvent::Progress { .. })
                     && let Some(progress) = queue
                         .items
                         .iter_mut()
-                        .find(|entry| matches!(entry, StreamItem::Progress { .. }))
+                        .find(|entry| matches!(entry, StreamEvent::Progress { .. }))
                 {
                     *progress = item;
                     return Ok(());
                 }
                 let merge = matches!((&item, queue.items.back()),
-                    (StreamItem::Text(_), Some(StreamItem::Text(last))) if last.len() + bytes <= MAX_TEXT_BATCH);
+                    (StreamEvent::Text(_), Some(StreamEvent::Text(last))) if last.len() + bytes <= MAX_TEXT_BATCH);
                 if (!merge && queue.items.len() == MAX_STREAM_ITEMS)
                     || queue.bytes + bytes > MAX_STREAM_BYTES
                     || mailbox.app.0.load(Relaxed) + bytes > MAX_APP_BYTES
@@ -230,12 +199,12 @@ impl StreamTx {
                     continue;
                 }
                 if merge
-                    && let (Some(StreamItem::Text(last)), StreamItem::Text(text)) =
+                    && let (Some(StreamEvent::Text(last)), StreamEvent::Text(text)) =
                         (queue.items.back_mut(), &item)
                 {
                     last.push_str(text);
                 } else {
-                    if matches!(item, StreamItem::Transferred(..)) {
+                    if matches!(item, StreamEvent::Transferred(..)) {
                         queue.closed = true;
                     }
                     queue.items.push_back(item);
@@ -257,22 +226,22 @@ impl StreamTx {
 impl Drop for StreamTx {
     fn drop(&mut self) {
         if !self.0.queue.lock().unwrap().closed {
-            let _ = self.push(StreamItem::Terminal(Err(workers::disconnected())));
+            let _ = self.push(StreamEvent::Terminal(Err(workers::disconnected())));
         }
     }
 }
 
-impl StreamRx {
+impl EventStream for StreamRx {
     #[cfg(test)]
-    pub(super) fn on_block(&self, waiting: std::sync::mpsc::Sender<()>) {
+    fn on_block(&self, waiting: std::sync::mpsc::Sender<()>) {
         self.0.waiting.set(waiting).unwrap();
     }
 
-    pub(super) fn cancelled(&self) -> bool {
+    fn cancelled(&self) -> bool {
         self.1.cancelled()
     }
 
-    pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
+    fn deadline(&self, now: Instant) -> Option<Instant> {
         let queue = self.0.queue.lock().unwrap();
         if queue.closed || !queue.items.is_empty() {
             Some(now)
@@ -281,11 +250,11 @@ impl StreamRx {
         }
     }
 
-    pub(super) fn poll_next(&self, budget: &mut StreamBudget) -> Option<StreamItem> {
+    fn poll_next(&self, budget: &mut StreamBudget) -> Option<StreamEvent> {
         let mut process = self.0.process.bytes.lock().unwrap();
         let mut queue = self.0.queue.lock().unwrap();
         let Some(front) = queue.items.front() else {
-            return queue.terminal.take().map(StreamItem::Terminal);
+            return queue.terminal.take().map(StreamEvent::Terminal);
         };
         let bytes = front.bytes();
         // Only an indivisible event can exceed a whole fresh turn.
@@ -308,12 +277,12 @@ impl Drop for StreamRx {
 
 #[cfg(test)]
 mod tests {
-    use super::StreamItem::*;
+    use super::StreamEvent::*;
     use super::*;
     use crate::time::Duration;
     use std::{sync::mpsc, thread};
 
-    fn event(bytes: usize) -> StreamItem {
+    fn event(bytes: usize) -> StreamEvent {
         Event {
             id: String::new(),
             event: String::new(),
@@ -321,7 +290,7 @@ mod tests {
         }
     }
 
-    fn next(rx: &StreamRx) -> StreamItem {
+    fn next(rx: &StreamRx) -> StreamEvent {
         rx.poll_next(&mut StreamBudget::default()).unwrap()
     }
 

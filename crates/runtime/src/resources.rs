@@ -1,6 +1,5 @@
 //! Windows share a project's bundle. Decode jobs capture their inputs before
 //! dispatch, so a reload cannot redirect work already in flight.
-use crate::app::effects::storage::Storage;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -14,9 +13,13 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+pub(crate) trait FileReader: Send + Sync {
+    fn read(&self, path: &str, limit: usize) -> Option<Vec<u8>>;
+}
+
 struct Bundle {
     generation: u64,
-    files: Option<Weak<Storage>>,
+    files: Option<Weak<dyn FileReader>>,
     bytes: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
@@ -31,7 +34,11 @@ impl ProjectResources {
         })))
     }
 
-    pub(crate) fn replace(&self, assets: BTreeMap<String, Vec<u8>>, files: Option<Arc<Storage>>) {
+    pub(crate) fn replace(
+        &self,
+        assets: BTreeMap<String, Vec<u8>>,
+        files: Option<Arc<dyn FileReader>>,
+    ) {
         let bytes = assets.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
         *self.0.write().unwrap() = Bundle {
             generation: next_generation(),
@@ -73,13 +80,13 @@ impl ProjectResources {
 
 #[derive(Clone)]
 pub(crate) struct FileRead {
-    storage: Arc<Storage>,
+    storage: Arc<dyn FileReader>,
     path: Arc<str>,
 }
 
 impl FileRead {
     pub(crate) fn read(&self, limit: usize) -> Option<Vec<u8>> {
-        self.storage.read_image(&self.path, limit).ok()
+        self.storage.read(&self.path, limit)
     }
 }
 

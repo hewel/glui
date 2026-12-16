@@ -1,17 +1,20 @@
-use crate::time::{Duration, Instant};
+use crate::time::Instant;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use rusqlite::types::Value as SqlValue;
-
-use super::storage::{FileEntry, Stamp, Storage};
+use super::backend::*;
+use super::subscriptions::MAX_SUBSCRIPTIONS;
+use super::{HostRegistry, Storage};
+use anyhow::{Result, ensure};
+use notify::{RecommendedWatcher, Watcher};
+use std::path::Path;
+use std::sync::mpsc::TryRecvError;
+pub(in crate::app) type NativeEffects = super::Effects<Workers>;
 use super::{database, http, platform, stream};
 
-pub(super) const MAX_CLIPBOARD: usize = 1024 * 1024;
-pub(super) const MAX_HTTP_BODY: usize = glui_vm::JSON_BYTE_LIMIT;
 const QUEUE_SIZE: usize = 32;
 const HTTP_CONCURRENCY: usize = 4;
 static HTTP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -31,24 +34,6 @@ fn long_connections_leave_all_short_request_slots_available() {
     assert!(stream::claim_slot().is_ok());
 }
 
-/// Recoverable operation failure, mapped one-to-one to `glui/effect.Error`.
-/// Use `InvalidRequest` for bad input and `Platform` for host-specific failures.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum Error {
-    NotFound,
-    InvalidPath,
-    PermissionDenied,
-    Timeout,
-    Network(String),
-    Io(String),
-    Clipboard(String),
-    InvalidRequest(String),
-    AlreadyExists,
-    Database(String),
-    Platform(String),
-}
-
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         #[cfg(unix)]
@@ -63,195 +48,6 @@ impl From<io::Error> for Error {
             | io::ErrorKind::IsADirectory => Self::InvalidPath,
             io::ErrorKind::PermissionDenied => Self::PermissionDenied,
             _ => Self::Io(error.to_string()),
-        }
-    }
-}
-
-pub(super) type Outcome<T> = Result<T, Error>;
-
-#[derive(Debug)]
-pub(super) enum Reply {
-    Unit,
-    Text(String),
-    Http(Response),
-    Files(Vec<FileEntry>),
-    Count(i64),
-    Rows(Vec<Vec<SqlValue>>),
-    Page(database::Page),
-}
-
-#[derive(Clone, PartialEq)]
-pub(super) struct Request {
-    pub(super) redirects: http::Redirects,
-    pub(super) method: String,
-    pub(super) url: String,
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) body: String,
-    pub(super) timeout: Duration,
-}
-
-#[derive(Debug)]
-pub(super) struct Response {
-    pub(super) status: u16,
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) body: String,
-}
-
-/// A statically registered, pure Rust operation. Parameter types are checked
-/// where the ABI is decoded; only owned Send data reaches the CPU worker.
-pub(super) struct Module {
-    reply_bytes: usize,
-    invoke: Box<dyn FnOnce() -> Outcome<Reply> + Send>,
-}
-
-impl Module {
-    pub(super) fn register<T: Send + 'static, R: 'static>(
-        arg: T,
-        operation: fn(T) -> Outcome<R>,
-        encode: fn(R) -> Reply,
-        reply_bytes: usize,
-    ) -> Self {
-        Self {
-            reply_bytes,
-            invoke: Box::new(move || operation(arg).map(encode)),
-        }
-    }
-}
-
-pub(super) enum Task {
-    Read(bool, String),
-    Write(bool, String, String),
-    Remove(bool, String),
-    ReadClipboard,
-    WriteClipboard(String),
-    ListFiles(String),
-    CreateFile(String, String),
-    MakeDirectory(String),
-    RemoveDirectory(String),
-    Database(database::Command),
-    Platform(platform::Command),
-    Compute(Module),
-    Host(String, String, String),
-    Sidecar(super::sidecar::Request),
-}
-
-impl Task {
-    pub(super) fn reply_budget(&self) -> usize {
-        match self {
-            Self::Read(..) => super::MAX_TEXT,
-            Self::ReadClipboard => MAX_CLIPBOARD,
-            Self::ListFiles(_) => 1024 * 1024,
-            Self::Compute(module) => module.reply_bytes,
-            Self::Host(..) | Self::Sidecar(_) => glui_vm::JSON_BYTE_LIMIT,
-            Self::Database(command)
-                if !matches!(command.operation, database::Operation::Execute) =>
-            {
-                database::MAX_RESULT_BYTES
-            }
-            Self::Platform(platform::Command::PickFile) => 4096,
-            _ => 0,
-        }
-    }
-
-    pub(super) fn permission(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::Read(..)
-            | Self::Write(..)
-            | Self::Remove(..)
-            | Self::ListFiles(_)
-            | Self::CreateFile(..)
-            | Self::MakeDirectory(_)
-            | Self::RemoveDirectory(_) => "filesystem",
-            Self::ReadClipboard | Self::WriteClipboard(_) => "clipboard",
-            Self::Database(_) => "database",
-            Self::Platform(platform::Command::Notify(..)) => "notifications",
-            Self::Platform(platform::Command::PickFile) => "file_picker",
-            Self::Platform(platform::Command::OpenLink(_)) => "open_links",
-            Self::Host(..) => "host",
-            Self::Sidecar(_) => "sidecar",
-            Self::Compute(_) => return None,
-        })
-    }
-}
-
-/// Cooperative cancellation signal for a running host operation.
-pub struct Cancellation {
-    pub(super) generation: u64,
-    flag: AtomicBool,
-    parent: Option<Arc<Self>>,
-    streams: Mutex<Vec<std::sync::Weak<stream::Mailbox>>>,
-}
-
-impl Cancellation {
-    pub(super) fn new(parent: Option<&Arc<Self>>) -> Arc<Self> {
-        Self::owned(parent, 0)
-    }
-
-    pub(super) fn owned(parent: Option<&Arc<Self>>, generation: u64) -> Arc<Self> {
-        Arc::new(Self {
-            generation,
-            flag: AtomicBool::new(false),
-            parent: parent.cloned(),
-            streams: Mutex::default(),
-        })
-    }
-
-    pub(super) fn register_stream(&self, mailbox: &Arc<stream::Mailbox>) {
-        // Register on every ancestor: cancelling an outer scope must also
-        // interrupt a producer asleep inside a nested named task.
-        let mut scope = Some(self);
-        while let Some(token) = scope {
-            let mut streams = token.streams.lock().unwrap();
-            if token.flag.load(Ordering::Acquire) {
-                mailbox.cancel();
-                return;
-            }
-            streams.retain(|entry| entry.strong_count() != 0);
-            streams.push(Arc::downgrade(mailbox));
-            scope = token.parent.as_deref();
-        }
-    }
-
-    pub(super) fn cancel(&self) {
-        self.flag.store(true, Ordering::Release);
-        for mailbox in self
-            .streams
-            .lock()
-            .unwrap()
-            .drain(..)
-            .filter_map(|m| m.upgrade())
-        {
-            mailbox.cancel();
-        }
-    }
-
-    /// True after cancellation, replacement or teardown. Stop work promptly;
-    /// the runtime discards the result but cannot undo committed side effects.
-    pub fn cancelled(&self) -> bool {
-        self.flag.load(Ordering::Acquire) || cancelled(self.parent.as_ref())
-    }
-}
-
-pub(super) fn cancelled(scope: Option<&Arc<Cancellation>>) -> bool {
-    scope.is_some_and(|scope| scope.cancelled())
-}
-
-// Init can post work before the desktop event loop exists.
-#[derive(Clone, Default)]
-pub(super) struct Wakeup(Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>);
-
-impl Wakeup {
-    pub(super) fn install(&self, wake: impl Fn() + Send + Sync + 'static) {
-        self.0.get_or_init(|| Box::new(wake));
-    }
-
-    pub(super) fn installed(&self) -> bool {
-        self.0.get().is_some()
-    }
-
-    pub(super) fn wake(&self) {
-        if let Some(wake) = self.0.get() {
-            wake();
         }
     }
 }
@@ -308,14 +104,14 @@ impl<State> Drop for Lane<State> {
 }
 
 pub(super) struct Pending {
-    pub(super) rx: Receiver<Outcome<Reply>>,
+    pub(super) rx: Receiver<Outcome<HostReply>>,
     _disk: Option<Arc<()>>,
     cancellation: Option<Arc<Cancellation>>,
 }
 
 impl Pending {
     pub(super) fn interactive(
-        rx: Receiver<Outcome<Reply>>,
+        rx: Receiver<Outcome<HostReply>>,
         cancellation: Arc<Cancellation>,
     ) -> Self {
         Self {
@@ -353,7 +149,7 @@ impl Disk {
     }
 }
 
-pub(super) struct Workers {
+pub(in crate::app) struct Workers {
     pub(super) hosts: crate::HostRegistry,
     sidecars: Arc<Mutex<Lane<()>>>,
     pub(super) wakeup: Wakeup,
@@ -379,7 +175,7 @@ impl Workers {
     }
 
     // Secondary windows and replacements post to the same FIFO so a new VM
-    // cannot overtake work submitted by the old one. Reply counts remain local.
+    // cannot overtake work submitted by the old one. HostReply counts remain local.
     pub(super) fn fork(&self) -> Self {
         Self {
             hosts: self.hosts.clone(),
@@ -392,14 +188,38 @@ impl Workers {
             disk_pending: Arc::new(()),
         }
     }
+}
 
-    pub(super) fn post(
-        &mut self,
-        task: Task,
+impl EffectBackend for Workers {
+    fn wakeup(&self) -> &Wakeup {
+        &self.wakeup
+    }
+
+    fn receive(
+        &self,
+        request: Request,
+        format: glui_bytecode::abi::StreamFormat,
+        resume: Option<Resume>,
         scope: Option<&Arc<Cancellation>>,
-    ) -> Outcome<Pending> {
+    ) -> Outcome<StreamRx> {
+        let rx = self.start_stream(scope, move |agent, tx, token| {
+            super::sse::receive(agent, tx, token, request, format, resume)
+                .map(|()| StreamEvent::Terminal(Ok(())))
+        })?;
+        Ok(Box::new(rx))
+    }
+
+    fn transfer(&self, transfer: Transfer, scope: Option<&Arc<Cancellation>>) -> Outcome<StreamRx> {
+        let storage = self.storage.clone();
+        let rx = self.start_stream(scope, move |agent, tx, token| {
+            transfer.run(&storage, agent, tx, token)
+        })?;
+        Ok(Box::new(rx))
+    }
+
+    fn post(&mut self, task: HostRequest, scope: Option<&Arc<Cancellation>>) -> Outcome<RequestId> {
         let disk = match task {
-            Task::ReadClipboard | Task::WriteClipboard(_) => {
+            HostRequest::ReadClipboard | HostRequest::WriteClipboard(_) => {
                 let cancellation = Cancellation::new(scope);
                 let scope = cancellation.clone();
                 let rx = CLIPBOARD.lock().map_err(|_| disconnected())?.post(
@@ -410,20 +230,20 @@ impl Workers {
                         (!scope.cancelled()).then(|| access_clipboard(clipboard, task))
                     },
                 )?;
-                return Ok(Pending::interactive(rx, cancellation));
+                return Ok(Box::new(Pending::interactive(rx, cancellation)));
             }
-            Task::Sidecar(request) => {
+            HostRequest::Sidecar(request) => {
                 let cancellation = Cancellation::new(scope);
                 let scope = cancellation.clone();
                 let rx = self.sidecars.lock().map_err(|_| disconnected())?.post(
                     "glui-sidecar",
                     self.wakeup.clone(),
                     || (),
-                    move |_| (!scope.cancelled()).then(|| request.run(&scope).map(Reply::Text)),
+                    move |_| (!scope.cancelled()).then(|| request.run(&scope).map(HostReply::Text)),
                 )?;
-                return Ok(Pending::interactive(rx, cancellation));
+                return Ok(Box::new(Pending::interactive(rx, cancellation)));
             }
-            Task::Host(module, operation, payload) => {
+            HostRequest::Host(module, operation, payload) => {
                 let handler = self.hosts.lookup(&module, &operation)?;
                 let cancellation = Cancellation::new(scope);
                 let scope = cancellation.clone();
@@ -435,9 +255,9 @@ impl Workers {
                         (!scope.cancelled()).then(|| super::host::invoke(handler, &payload, &scope))
                     },
                 )?;
-                return Ok(Pending::interactive(rx, cancellation));
+                return Ok(Box::new(Pending::interactive(rx, cancellation)));
             }
-            Task::Compute(module) => {
+            HostRequest::Compute(module) => {
                 let cancellation = Cancellation::new(scope);
                 let scope = cancellation.clone();
                 let rx = CPU.lock().map_err(|_| disconnected())?.post(
@@ -446,9 +266,15 @@ impl Workers {
                     || (),
                     move |_| (!scope.cancelled()).then(|| (module.invoke)()),
                 )?;
-                return Ok(Pending::interactive(rx, cancellation));
+                return Ok(Box::new(Pending::interactive(rx, cancellation)));
             }
-            Task::Platform(command) => return platform::start(command, scope, self.wakeup.clone()),
+            HostRequest::Platform(command) => {
+                return Ok(Box::new(platform::start(
+                    command,
+                    scope,
+                    self.wakeup.clone(),
+                )?));
+            }
             task => task,
         };
         let scope = scope.cloned();
@@ -465,24 +291,26 @@ impl Workers {
                         return Err(Error::Timeout);
                     }
                     match disk {
-                        Task::Read(local, path) => storage.read(local, &path).map(Reply::Text),
-                        Task::Write(local, path, text) => {
-                            storage.write(local, &path, &text).map(|()| Reply::Unit)
+                        HostRequest::Read(local, path) => {
+                            storage.read(local, &path).map(HostReply::Text)
                         }
-                        Task::Remove(local, path) => {
-                            storage.remove(local, &path).map(|()| Reply::Unit)
+                        HostRequest::Write(local, path, text) => {
+                            storage.write(local, &path, &text).map(|()| HostReply::Unit)
                         }
-                        Task::ListFiles(path) => storage.list(&path).map(Reply::Files),
-                        Task::CreateFile(path, text) => {
-                            storage.create_file(&path, &text).map(|()| Reply::Unit)
+                        HostRequest::Remove(local, path) => {
+                            storage.remove(local, &path).map(|()| HostReply::Unit)
                         }
-                        Task::MakeDirectory(path) => {
-                            storage.make_directory(&path).map(|()| Reply::Unit)
+                        HostRequest::ListFiles(path) => storage.list(&path).map(HostReply::Files),
+                        HostRequest::CreateFile(path, text) => {
+                            storage.create_file(&path, &text).map(|()| HostReply::Unit)
                         }
-                        Task::RemoveDirectory(path) => {
-                            storage.remove_directory(&path).map(|()| Reply::Unit)
+                        HostRequest::MakeDirectory(path) => {
+                            storage.make_directory(&path).map(|()| HostReply::Unit)
                         }
-                        Task::Database(command) => {
+                        HostRequest::RemoveDirectory(path) => {
+                            storage.remove_directory(&path).map(|()| HostReply::Unit)
+                        }
+                        HostRequest::Database(command) => {
                             database::execute(storage, database, command, scope.as_ref())
                         }
                         _ => unreachable!("non-disk tasks use separate workers"),
@@ -494,31 +322,29 @@ impl Workers {
         )?;
         // Count both accepted disk work and its undelivered update. Reload can
         // then neither overtake the write nor discard a completed read callback.
-        Ok(Pending {
+        Ok(Box::new(Pending {
             rx,
             _disk: Some(self.disk_pending.clone()),
             cancellation: None,
-        })
+        }))
     }
 
-    pub(super) fn pending_io(&self) -> bool {
+    fn pending_io(&self) -> bool {
         Arc::strong_count(&self.disk_pending) > 1
     }
 
-    pub(super) fn monitor(
-        &self,
-        start: impl FnOnce(&Storage) -> Outcome<notify::RecommendedWatcher> + Send + 'static,
-    ) -> Outcome<Receiver<Outcome<notify::RecommendedWatcher>>> {
+    fn monitor(&self, changes: Arc<Mutex<FileChange>>) -> Outcome<Receiver<Outcome<MonitorLease>>> {
+        let wakeup = self.wakeup.clone();
         let storage = self.storage.clone();
         self.disk.lock().map_err(|_| disconnected())?.post(
             "glui-storage",
             self.wakeup.clone(),
             || Disk::new(storage),
-            move |disk| Some(start(&disk.storage)),
+            move |disk| Some(start_monitor(&disk.storage, changes, wakeup)),
         )
     }
 
-    pub(super) fn watch(&mut self, path: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
+    fn watch(&mut self, path: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
         let storage = self.storage.clone();
         self.disk.lock().map_err(|_| disconnected())?.post(
             "glui-storage",
@@ -530,16 +356,16 @@ impl Workers {
         )
     }
 
-    pub(super) fn network_available(&self) -> bool {
+    fn network_available(&self) -> bool {
         HTTP_ACTIVE.load(Ordering::Acquire) < HTTP_CONCURRENCY
     }
 
-    pub(super) fn http(
+    fn http(
         &self,
         request: Request,
         deadline: Instant,
         scope: Option<&Arc<Cancellation>>,
-    ) -> Outcome<Http> {
+    ) -> Outcome<RequestId> {
         let slot = platform::Slot::claim(&HTTP_ACTIVE, HTTP_CONCURRENCY)?;
         let lease = self.idle_http.lease()?;
         let agent = lease.agent().clone();
@@ -559,35 +385,38 @@ impl Workers {
                     .and_then(|(response, _, deadline)| {
                         http::read_text(response, deadline, scope.as_deref())
                     })
-                    .map(Reply::Http);
+                    .map(HostReply::Http);
                     drop(slot);
                     let _ = tx.send(reply);
                     wakeup.wake();
                 }
             })?;
-        Ok(Http { lease, rx })
+        Ok(Box::new(Http { lease, rx }))
     }
 }
 
-fn access_clipboard(clipboard: &mut Option<arboard::Clipboard>, task: Task) -> Outcome<Reply> {
+fn access_clipboard(
+    clipboard: &mut Option<arboard::Clipboard>,
+    task: HostRequest,
+) -> Outcome<HostReply> {
     let error = |error: arboard::Error| Error::Clipboard(error.to_string());
     if clipboard.is_none() {
         *clipboard = Some(arboard::Clipboard::new().map_err(error)?);
     }
     let clipboard = clipboard.as_mut().expect("clipboard initialized");
     match task {
-        Task::ReadClipboard => {
+        HostRequest::ReadClipboard => {
             let text = clipboard.get_text().map_err(error)?;
             if text.len() > MAX_CLIPBOARD {
                 return Err(Error::Clipboard(
                     "clipboard text exceeds the size limit".into(),
                 ));
             }
-            Ok(Reply::Text(text))
+            Ok(HostReply::Text(text))
         }
-        Task::WriteClipboard(text) => clipboard
+        HostRequest::WriteClipboard(text) => clipboard
             .set_text(text)
-            .map(|()| Reply::Unit)
+            .map(|()| HostReply::Unit)
             .map_err(error),
         _ => unreachable!("only clipboard operations reach this lane"),
     }
@@ -599,11 +428,123 @@ pub(super) fn disconnected() -> Error {
 
 pub(super) struct Http {
     lease: http::Lease,
-    pub(super) rx: Receiver<Outcome<Reply>>,
+    pub(super) rx: Receiver<Outcome<HostReply>>,
 }
 
-impl Http {
-    pub(super) fn recycle(&mut self) {
-        self.lease.recycle(HTTP_CONCURRENCY);
+impl HostPoll for Pending {
+    fn poll(&mut self) -> Option<Outcome<HostReply>> {
+        try_reply(&self.rx)
     }
+}
+
+impl HostPoll for Http {
+    fn poll(&mut self) -> Option<Outcome<HostReply>> {
+        let reply = try_reply(&self.rx)?;
+        if reply.is_ok() {
+            self.lease.recycle(HTTP_CONCURRENCY);
+        }
+        Some(reply)
+    }
+}
+
+impl super::Effects<Workers> {
+    pub(in crate::app) fn new(namespace: &str) -> Result<Self> {
+        Self::with_storage(Storage::new(namespace))
+    }
+
+    pub(in crate::app) fn at(namespace: &str, data_dir: &Path) -> Result<Self> {
+        Self::with_storage(Storage::at(namespace, Some(data_dir.to_owned())))
+    }
+
+    pub(in crate::app) fn hosts(&self) -> &HostRegistry {
+        &self.actions.backend.hosts
+    }
+
+    pub(in crate::app) fn with_hosts(mut self, hosts: HostRegistry) -> Self {
+        self.actions.backend.hosts = hosts;
+        self
+    }
+
+    pub(in crate::app) fn replacement(&self, namespace: &str) -> Result<Self> {
+        let current = &self.actions.backend;
+        let mut replacement = if current.storage.namespace == namespace {
+            Self::with_workers(current.fork())?
+        } else {
+            Self::new(namespace)?.with_hosts(current.hosts.clone())
+        };
+        replacement.actions.permissions = self.actions.permissions;
+        replacement.actions.backend.wakeup = current.wakeup.clone();
+        Ok(replacement)
+    }
+
+    fn with_storage(storage: Storage) -> Result<Self> {
+        Self::with_workers(Workers::new(storage))
+    }
+
+    fn with_workers(workers: Workers) -> Result<Self> {
+        ensure!(
+            component(&workers.storage.namespace),
+            "invalid application data namespace"
+        );
+        Ok(Self::with_backend(workers))
+    }
+    pub(in crate::app) fn storage(&self) -> Arc<Storage> {
+        self.actions.backend.storage.clone()
+    }
+}
+fn try_reply(rx: &Receiver<Outcome<HostReply>>) -> Option<Outcome<HostReply>> {
+    match rx.try_recv() {
+        Ok(reply) => Some(reply),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err(disconnected())),
+    }
+}
+fn start_monitor(
+    storage: &Storage,
+    hints: Arc<Mutex<FileChange>>,
+    wakeup: Wakeup,
+) -> Outcome<MonitorLease> {
+    let root = storage.watch_root()?;
+    let prefix = root.clone();
+    let callback = move |event: notify::Result<notify::Event>| {
+        let mut dirty = hints.lock().unwrap();
+        let empty = !dirty.all && dirty.paths.is_empty();
+        match event {
+            Ok(event) if !event.need_rescan() => {
+                if event.kind.is_access() {
+                    return;
+                }
+                for path in event.paths {
+                    let Ok(relative) = path.strip_prefix(&prefix) else {
+                        continue;
+                    };
+                    if relative.as_os_str().is_empty() || dirty.paths.len() >= MAX_SUBSCRIPTIONS {
+                        dirty.all = true;
+                        break;
+                    }
+                    if relative
+                        .iter()
+                        .all(|part| part.to_str().is_some_and(component))
+                    {
+                        dirty.paths.insert(relative.to_owned());
+                    }
+                }
+            }
+            _ => dirty.all = true,
+        }
+        if empty && (dirty.all || !dirty.paths.is_empty()) {
+            drop(dirty);
+            wakeup.wake();
+        }
+    };
+    let io = |err: notify::Error| Error::Io(err.to_string());
+    let mut watcher = RecommendedWatcher::new(
+        callback,
+        notify::Config::default().with_follow_symlinks(false),
+    )
+    .map_err(io)?;
+    watcher
+        .watch(&root, notify::RecursiveMode::Recursive)
+        .map_err(io)?;
+    Ok(Box::new(watcher))
 }

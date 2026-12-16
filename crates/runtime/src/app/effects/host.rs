@@ -1,6 +1,6 @@
 use std::{collections::HashMap, panic::AssertUnwindSafe, sync::Arc};
 
-use super::workers::{Cancellation, Error, Outcome, Reply};
+use super::backend::{Cancellation, Error, HostReply, Outcome};
 
 type Handler = Arc<dyn Fn(&str, &Cancellation) -> Outcome<String> + Send + Sync>;
 
@@ -35,7 +35,7 @@ impl HostRegistry {
     }
 }
 
-pub(super) fn invoke(handler: Handler, payload: &str, scope: &Cancellation) -> Outcome<Reply> {
+pub(super) fn invoke(handler: Handler, payload: &str, scope: &Cancellation) -> Outcome<HostReply> {
     // A panicking extension must not disconnect the shared CPU lane.
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| handler(payload, scope)))
         .map_err(|_| Error::Platform("host operation panicked".into()))?;
@@ -54,5 +54,5 @@ pub(super) fn invoke(handler: Handler, payload: &str, scope: &Cancellation) -> O
     if bytes > glui_vm::JSON_BYTE_LIMIT {
         return Err(Error::InvalidRequest("host reply exceeds 10 MiB".into()));
     }
-    result.map(Reply::Text)
+    result.map(HostReply::Text)
 }

@@ -1,34 +1,22 @@
 use crate::time::{Duration, Instant};
 use std::io::{self, Read, Write};
 
-use super::stream::{StreamItem, StreamTx};
-use super::workers::{Cancellation, Error, Outcome, Request, disconnected};
-use super::{Permissions, Storage, http};
+use super::backend::{Cancellation, Error, Outcome, StreamEvent, Transfer};
+use super::stream::StreamTx;
+use super::workers::disconnected;
+use super::{Storage, http};
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const INTERVAL: Duration = Duration::from_millis(50);
 
-pub(super) enum Transfer {
-    Download(Request, String, bool),
-    Upload(Request, String),
-}
-
 impl Transfer {
-    pub(super) fn authorize(permissions: Permissions) -> Outcome<()> {
-        if permissions.allows("network") && permissions.allows("filesystem") {
-            Ok(())
-        } else {
-            Err(Error::PermissionDenied)
-        }
-    }
-
     pub(super) fn run(
         self,
         storage: &Storage,
         agent: &ureq::Agent,
         tx: &StreamTx,
         token: &Cancellation,
-    ) -> Outcome<StreamItem> {
+    ) -> Outcome<StreamEvent> {
         if token.cancelled() {
             return Err(disconnected());
         }
@@ -71,7 +59,7 @@ impl Transfer {
                 file.sync_all()?;
                 drop(file);
                 storage.publish(staged, &path, replace, token)?;
-                Ok(StreamItem::Transferred(
+                Ok(StreamEvent::Transferred(
                     status,
                     http::headers(&parts.headers),
                     progress.bytes,
@@ -90,7 +78,7 @@ impl Transfer {
                     return Err(Error::Io("incomplete file upload".into()));
                 }
                 // This lease is never recycled. Drop the response without buffering its body.
-                Ok(StreamItem::Transferred(
+                Ok(StreamEvent::Transferred(
                     response.status().as_u16(),
                     http::headers(response.headers()),
                     length,
@@ -152,7 +140,7 @@ impl<'a> Progress<'a> {
         self.bytes += count as u64;
         if now >= self.next {
             self.next = now + INTERVAL;
-            self.tx.send(StreamItem::Progress {
+            self.tx.send(StreamEvent::Progress {
                 transferred: self.bytes,
                 total: self.total,
             })?;
@@ -163,7 +151,7 @@ impl<'a> Progress<'a> {
 
 #[test]
 fn progress_counts_suppressed_chunks_and_coalesces() {
-    use super::{StreamBudget, Workers};
+    use super::{StreamBudget, backend::EventStream, workers::Workers};
     let workers = Workers::new(Storage::at("progress", None));
     let (tx, rx) = workers.stream(None);
     let mut progress = Progress::new(&tx, None);
@@ -172,7 +160,7 @@ fn progress_counts_suppressed_chunks_and_coalesces() {
     progress.advance(3, now).unwrap();
     assert!(matches!(
         poll(),
-        Some(StreamItem::Progress { transferred: 3, .. })
+        Some(StreamEvent::Progress { transferred: 3, .. })
     ));
     progress
         .advance(5, now + Duration::from_millis(49))
@@ -186,7 +174,7 @@ fn progress_counts_suppressed_chunks_and_coalesces() {
         .unwrap();
     assert!(matches!(
         poll(),
-        Some(StreamItem::Progress {
+        Some(StreamEvent::Progress {
             transferred: 26,
             ..
         })
