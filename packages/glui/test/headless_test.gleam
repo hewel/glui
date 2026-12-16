@@ -5,6 +5,7 @@ import headless/groups_test
 import headless/menu_test
 import headless/select_test
 import headless/surfaces_test
+import headless/ui_test
 
 pub fn run() {
   foundations_test.run()
@@ -14,4 +15,5 @@ pub fn run() {
   combobox_test.run()
   menu_test.run()
   surfaces_test.run()
+  ui_test.run()
 }
