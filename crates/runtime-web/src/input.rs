@@ -1,10 +1,92 @@
 use crate::WebHost;
 use anyhow::Result;
 use glui_runtime_core::{
-    Cursor, ElementState, EventOutcome, InputEvent, Modifiers, MouseButton, PointerId, PointerKind,
-    Viewport, WheelDelta, WheelPhase,
+    Cursor, EditCommand, ElementState, EventOutcome, InputEvent, Key, KeyCode, KeyEvent, Modifiers,
+    MouseButton, PointerId, PointerKind, Viewport, WheelDelta, WheelPhase,
 };
 use peniko::kurbo::Point;
+
+macro_rules! named {
+    ($($key:ident)*) => {
+        fn logical(key: &str) -> Key<'_> {
+            match key {
+                $(stringify!($key))|* => Key::Named(key),
+                _ => Key::Character(key),
+            }
+        }
+    };
+}
+glui_runtime_core::named_keys!(named);
+
+pub(crate) struct Keyboard<'a> {
+    pub key: &'a str,
+    pub code: &'a str,
+    pub repeat: bool,
+    pub state: ElementState,
+    pub modifiers: Modifiers,
+    pub alt_graph: bool,
+}
+
+impl Keyboard<'_> {
+    pub fn send(mut self, host: &mut WebHost) -> Result<bool> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.alt_graph {
+            self.modifiers.control = false;
+            self.modifiers.alt = false;
+        }
+        let m = self.modifiers;
+        let key = logical(self.key);
+        let shortcut = (m.control || m.meta) && !m.alt;
+        let plain = match key {
+            Key::Character(s) if shortcut && !s.is_ascii() && self.code.starts_with("Key") => {
+                Key::Character(&self.code[3..])
+            }
+            Key::Character(_) if self.code.starts_with("Digit") => Key::Character(&self.code[5..]),
+            _ => key,
+        };
+        if shortcut && matches!(plain, Key::Character("c" | "C" | "x" | "X" | "v" | "V")) {
+            return Ok(false);
+        }
+        let mut hash = DefaultHasher::new();
+        if self.code.is_empty() {
+            self.key
+        } else {
+            self.code
+        }
+        .hash(&mut hash);
+        host.handle(InputEvent::ModifiersChanged(m))?;
+        let outcome = host.handle(InputEvent::KeyboardInput(KeyEvent {
+            physical_key: KeyCode(hash.finish()),
+            logical_key: key,
+            key_without_modifiers: plain,
+            // Only DOM input owns printable text. Core still sees key bindings.
+            text: None,
+            state: self.state,
+            repeat: self.repeat,
+        }))?;
+        // Core subscriptions (unlike node handlers) don't mark an event consumed.
+        Ok(outcome.prevent_default || (shortcut && matches!(plain, Key::Character("k" | "K"))))
+    }
+}
+
+pub(crate) fn copy(
+    host: &mut WebHost,
+    cut: bool,
+    write: impl FnOnce(&str) -> bool,
+) -> Result<bool> {
+    if !host.selected_text().is_some_and(write) {
+        return Ok(false);
+    }
+    if cut {
+        host.handle(EditCommand::Cut.into())?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn paste(host: &mut WebHost, text: String) -> Result<()> {
+    host.handle(EditCommand::Paste(text).into())?;
+    Ok(())
+}
 
 pub(crate) fn position(
     view: Viewport,
@@ -191,6 +273,142 @@ mod tests {
     use crate::canvas::viewport;
     use glui_bytecode::{AttrSource, Content, Kind, Modifier, Site, Style};
     use glui_runtime_core::{Instant, app::input::editor_package};
+
+    fn editor(password: bool, mac: bool) -> Result<WebHost> {
+        use glui_bytecode::{Function, Op, Slot, SlotKind};
+        let mut package = editor_package();
+        package.program.functions.push(Function {
+            name: "on_input".into(),
+            arity: 1,
+            registers: 1,
+            code: vec![Op::Closure(0, 3, vec![]), Op::Return(0)],
+            locations: vec![],
+        });
+        package.program.slots.extend([3, 3, 4].map(|function| Slot {
+            function,
+            reads: None,
+            owner: 0,
+            inputs: vec![],
+            kind: SlotKind::Binding,
+        }));
+        package.template.subs[0].sites.push(Site {
+            parent: Some(0),
+            content: Content::Element {
+                kind: Kind::Input,
+                style: 0,
+                text: String::new(),
+                placeholder: String::new(),
+                binding: Some(0),
+                click: Some(1),
+                input: Some(2),
+            },
+            modifiers: vec![Modifier::Attr(AttrSource::Static {
+                key: "mode".into(),
+                value: if password { "password" } else { "text" }.into(),
+            })],
+        });
+        WebHost::stage(&package.encode()?, 400., 200., 1., mac)
+    }
+
+    fn key<'a>(key: &'a str, code: &'a str) -> Keyboard<'a> {
+        Keyboard {
+            key,
+            code,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            alt_graph: false,
+        }
+    }
+
+    fn primary<'a>(name: &'a str, code: &'a str, mac: bool) -> Keyboard<'a> {
+        let mut k = key(name, code);
+        k.modifiers.control = !mac;
+        k.modifiers.meta = mac;
+        k
+    }
+
+    #[test]
+    fn keyboard_and_printable_dom_input() -> Result<()> {
+        use glui_runtime_core::{CompositionEvent, HostAction};
+        for mac in [false, true] {
+            let mut host = editor(false, mac)?;
+            assert!(key("Tab", "Tab").send(&mut host)?);
+            assert!(matches!(
+                host.text_input.take(),
+                Some(HostAction::SyncTextInput(_))
+            ));
+            host.handle(InputEvent::Composition(CompositionEvent::Enabled))?;
+            assert!(primary("k", "KeyK", mac).send(&mut host)?);
+            assert!(matches!(logical("Escape"), Key::Named("Escape")));
+            assert!(key("ArrowDown", "ArrowDown").send(&mut host)?);
+            primary("a", "KeyA", !mac).send(&mut host)?;
+            assert_eq!(host.selected_text(), None);
+            primary("a", "KeyA", mac).send(&mut host)?;
+            assert_eq!(host.selected_text(), Some("unsaved"));
+            let mut alt = primary("a", "KeyA", false);
+            alt.modifiers.alt = true;
+            alt.alt_graph = true;
+            assert!(!alt.send(&mut host)?);
+            assert_eq!(host.selected_text(), Some("unsaved"));
+            assert!(!key("a", "KeyA").send(&mut host)?);
+            assert_eq!(host.selected_text(), Some("unsaved"));
+            let event = crate::ime::Phase::Idle
+                .input("insertText", false, "a".into())
+                .unwrap();
+            host.handle(InputEvent::Composition(event))?;
+            primary("a", "KeyA", mac).send(&mut host)?;
+            assert_eq!(host.selected_text(), Some("a"));
+            assert!(key("Backspace", "Backspace").send(&mut host)?);
+            primary("a", "KeyA", mac).send(&mut host)?;
+            assert_eq!(host.selected_text(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_requires_successful_write_and_never_exports_passwords() -> Result<()> {
+        use glui_runtime_core::HostAction;
+        for password in [false, true] {
+            let mut host = editor(password, false)?;
+            key("Tab", "Tab").send(&mut host)?;
+            primary("a", "KeyA", false).send(&mut host)?;
+            let Some(HostAction::SyncTextInput(state)) = host.text_input.take() else {
+                panic!()
+            };
+            assert_eq!(
+                state.surrounding.map(|s| s.text).as_deref(),
+                (!password).then_some("unsaved")
+            );
+            for (name, code) in [("c", "KeyC"), ("x", "KeyX"), ("v", "KeyV")] {
+                assert!(!primary(name, code, false).send(&mut host)?);
+            }
+            let expected = (!password).then_some("unsaved");
+            assert!(!copy(&mut host, true, |_| false)?);
+            assert_eq!(host.selected_text(), expected);
+            for cut in [false, true] {
+                let mut written = None;
+                assert_eq!(
+                    copy(&mut host, cut, |s| {
+                        written = Some(s.to_owned());
+                        true
+                    })?,
+                    !password
+                );
+                assert_eq!(written.as_deref(), expected);
+                assert_eq!(host.selected_text(), if cut { None } else { expected });
+            }
+            paste(&mut host, "中文😀".into())?;
+            primary("a", "KeyA", false).send(&mut host)?;
+            assert_eq!(host.selected_text(), (!password).then_some("中文😀"));
+            if password {
+                assert!(
+                    !matches!(host.text_input, Some(HostAction::SyncTextInput(s)) if s.surrounding.is_some())
+                );
+            }
+        }
+        Ok(())
+    }
 
     fn pane(scale: f64) -> Result<WebHost> {
         let mut package = editor_package();

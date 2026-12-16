@@ -3,6 +3,8 @@ mod canvas;
 mod fonts;
 mod host;
 #[cfg(any(target_arch = "wasm32", test))]
+mod ime;
+#[cfg(any(target_arch = "wasm32", test))]
 mod input;
 pub use host::WebHost;
 
@@ -13,8 +15,10 @@ pub use browser::WebApp;
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::{WebHost, canvas, input, scheduler::Scheduler};
-    use glui_runtime_core::Instant;
+    use super::{WebHost, canvas, ime, input, scheduler::Scheduler};
+    use glui_runtime_core::{
+        CompositionEvent, ElementState, HostAction, InputEvent, Instant, Modifiers,
+    };
     use std::{
         cell::RefCell,
         rc::{Rc, Weak},
@@ -22,8 +26,9 @@ mod browser {
     };
     use wasm_bindgen::prelude::*;
     use web_sys::{
-        AddEventListenerOptions, CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement,
-        PointerEvent, WheelEvent, Window, console,
+        AddEventListenerOptions, CanvasRenderingContext2d, ClipboardEvent, Document, Event,
+        EventTarget, FocusEvent, HtmlCanvasElement, KeyboardEvent, PointerEvent, WheelEvent,
+        Window, console,
     };
 
     type Shared = Rc<RefCell<Browser>>;
@@ -83,6 +88,9 @@ mod browser {
     struct Browser {
         host: WebHost,
         input: input::Input,
+        proxy: ime::Proxy,
+        document: Document,
+        added_tabindex: bool,
         original_cursor: String,
         original_touch_action: String,
         canvas: HtmlCanvasElement,
@@ -123,6 +131,23 @@ mod browser {
 
         fn schedule(&mut self) -> Result<(), JsValue> {
             let plan = self.host.wake_plan(Instant::now());
+            if let Some(action) = self.host.text_input.take() {
+                match action {
+                    HostAction::SyncTextInput(state) => {
+                        let enable = state.enable.is_some();
+                        self.proxy
+                            .sync(&self.canvas, self.host.viewport().scale, state)?;
+                        if enable {
+                            self.host
+                                .handle(InputEvent::Composition(CompositionEvent::Enabled))
+                                .map_err(error)?;
+                        }
+                    }
+                    HostAction::DisableTextInput => self.proxy.disable(),
+                    _ => unreachable!(),
+                }
+                self.proxy.transfer(&self.canvas, &self.document)?;
+            }
             if let Some(name) = self.input.cursor_change(self.host.cursor()) {
                 self.canvas.style().set_property("cursor", name)?;
             }
@@ -162,7 +187,134 @@ mod browser {
                 self.release(pointer);
             }
             result.map_err(error)?;
+            self.schedule()?;
+            if active && self.proxy.enabled {
+                self.proxy.transfer(&self.canvas, &self.document)?;
+            }
+            Ok(())
+        }
+
+        fn keyboard(&mut self, event: &KeyboardEvent, state: ElementState) -> Result<(), JsValue> {
+            let key = event.key();
+            if self
+                .proxy
+                .phase
+                .suppress_key(&key, event.is_composing(), event.key_code())
+            {
+                return Ok(());
+            }
+            if state == ElementState::Pressed {
+                self.proxy.phase.expire();
+            }
+            let keyboard = input::Keyboard {
+                key: &key,
+                code: &event.code(),
+                state,
+                repeat: event.repeat(),
+                modifiers: Modifiers {
+                    control: event.ctrl_key(),
+                    meta: event.meta_key(),
+                    shift: event.shift_key(),
+                    alt: event.alt_key(),
+                },
+                alt_graph: event.get_modifier_state("AltGraph"),
+            };
+            if keyboard.send(&mut self.host).map_err(error)? {
+                event.prevent_default();
+            }
             self.schedule()
+        }
+
+        fn clipboard(&mut self, name: &str, event: &ClipboardEvent) -> Result<(), JsValue> {
+            let Some(data) = event.clipboard_data() else {
+                return Ok(());
+            };
+            if name == "paste" {
+                let text = data.get_data("text/plain")?;
+                event.prevent_default();
+                input::paste(&mut self.host, text).map_err(error)?;
+            } else {
+                let cut = name == "cut";
+                let written = input::copy(&mut self.host, cut, |text| {
+                    data.set_data("text/plain", text).is_ok()
+                })
+                .map_err(error)?;
+                if written || !cut {
+                    // A refused copy must not fall through to a native selection.
+                    event.prevent_default();
+                } else if self.host.selected_text().is_none() {
+                    // Keep a refused cut uncancelled, but with nothing to export.
+                    self.proxy.node.set_selection_range(0, 0)?;
+                }
+            }
+            self.schedule()
+        }
+
+        fn text_event(&mut self, event: Option<CompositionEvent>) -> Result<(), JsValue> {
+            if let Some(event) = event {
+                self.host
+                    .handle(InputEvent::Composition(event))
+                    .map_err(error)?;
+            }
+            // Cancellation, rejected edits and passwords may produce no context delta.
+            if !matches!(&self.host.text_input, Some(HostAction::SyncTextInput(s)) if s.surrounding.is_some())
+            {
+                self.proxy.restore()?;
+            }
+            self.schedule()
+        }
+
+        fn dom_input(&mut self, before: bool, event: &web_sys::InputEvent) -> Result<(), JsValue> {
+            if !self.proxy.enabled
+                || event.is_composing()
+                || self.proxy.phase == ime::Phase::Composing
+            {
+                return Ok(());
+            }
+            let kind = event.input_type();
+            // Mobile keyboards can send editing operations with no usable keydown.
+            let key = match kind.as_str() {
+                "deleteContentBackward" => Some("Backspace"),
+                "deleteContentForward" => Some("Delete"),
+                "insertLineBreak" | "insertParagraph" => Some("Enter"),
+                _ => None,
+            };
+            if before {
+                if !event.cancelable() {
+                    return Ok(());
+                }
+                // Avoid native storage of password keystrokes. For normal text,
+                // wait for input so non-cancellable edits use the same path.
+                if key.is_none()
+                    && !matches!(kind.as_str(), "deleteByCut" | "insertFromPaste")
+                    && !(self.proxy.private()
+                        && kind.starts_with("insert")
+                        && event.data().is_some())
+                {
+                    return Ok(());
+                }
+                event.prevent_default();
+            }
+            if let Some(key) = key {
+                input::Keyboard {
+                    key,
+                    code: key,
+                    state: ElementState::Pressed,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                    alt_graph: false,
+                }
+                .send(&mut self.host)
+                .map_err(error)?;
+                return self.text_event(None);
+            }
+            let text = match event.data() {
+                Some(text) => text,
+                None if kind.starts_with("insert") => self.proxy.inserted()?,
+                None => String::new(),
+            };
+            let edit = self.proxy.phase.input(&kind, false, text);
+            self.text_event(edit)
         }
 
         fn pointer(&mut self, name: &str, event: &PointerEvent) -> Result<(), JsValue> {
@@ -252,11 +404,17 @@ mod browser {
             let style = canvas.style();
             let original_cursor = style.get_property_value("cursor")?;
             let original_touch_action = style.get_property_value("touch-action")?;
+            let proxy = ime::Proxy::new(&document, &canvas)?;
+            let node = proxy.node.clone();
+            let added_tabindex = !canvas.has_attribute("tabindex");
             let app = Rc::new_cyclic(|weak| {
                 RefCell::new(Browser {
                     scheduler: Browser::scheduler(&window, weak.clone(), host.epoch),
                     host,
                     input: input::Input::default(),
+                    proxy,
+                    document: document.clone(),
+                    added_tabindex,
                     original_cursor,
                     original_touch_action,
                     window,
@@ -278,6 +436,8 @@ mod browser {
                 ] {
                     let weak = Rc::downgrade(&app);
                     let target = canvas.clone();
+                    let proxy = node.clone();
+                    let doc = document.clone();
                     browser
                         .listeners
                         .push(Listener::new(&canvas, name, move |event| {
@@ -288,7 +448,11 @@ mod browser {
                             if name == "pointerdown" {
                                 // focus() can synchronously invoke our own listener.
                                 // Do this before borrowing Browser through dispatch.
-                                let _ = target.focus();
+                                if doc.active_element().as_ref() != Some(proxy.as_ref()) {
+                                    let _ = target.focus();
+                                }
+                                // Native canvas focus would undo a proxy transfer.
+                                event.prevent_default();
                             }
                             dispatch(&weak, |b| b.pointer(name, event));
                         })?);
@@ -300,18 +464,88 @@ mod browser {
                         dispatch(&weak, |b| b.wheel(event.unchecked_ref()));
                     })?);
                 let window = browser.window.clone();
-                for (name, active) in [("focus", true), ("blur", false)] {
-                    for target in [canvas.as_ref() as &EventTarget, window.as_ref()] {
+                let elements: [&EventTarget; 2] = [canvas.as_ref(), node.as_ref()];
+                for target in elements {
+                    for (name, state) in [
+                        ("keydown", ElementState::Pressed),
+                        ("keyup", ElementState::Released),
+                    ] {
                         let weak = Rc::downgrade(&app);
-                        let canvas = canvas.clone();
+                        browser
+                            .listeners
+                            .push(Listener::new(target, name, move |e| {
+                                dispatch(&weak, |b| b.keyboard(e.unchecked_ref(), state));
+                            })?);
+                    }
+                    for name in ["copy", "cut", "paste"] {
+                        let weak = Rc::downgrade(&app);
+                        browser
+                            .listeners
+                            .push(Listener::new(target, name, move |e| {
+                                dispatch(&weak, |b| b.clipboard(name, e.unchecked_ref()));
+                            })?);
+                    }
+                }
+                for name in ["compositionstart", "compositionupdate", "compositionend"] {
+                    let weak = Rc::downgrade(&app);
+                    browser.listeners.push(Listener::new(&node, name, move |e| {
+                        let event: &web_sys::CompositionEvent = e.unchecked_ref();
+                        dispatch(&weak, |b| {
+                            if !b.proxy.enabled {
+                                return Ok(());
+                            }
+                            let edit = b
+                                .proxy
+                                .phase
+                                .composition(name, event.data().unwrap_or_default());
+                            if b.proxy.phase == ime::Phase::Committed {
+                                // A trailing untagged input belongs only to this browser turn.
+                                let app = weak.clone();
+                                let expire = Closure::once_into_js(move || {
+                                    dispatch(&app, |b| {
+                                        b.proxy.phase.expire();
+                                        Ok(())
+                                    });
+                                });
+                                b.window
+                                    .set_timeout_with_callback_and_timeout_and_arguments_0(
+                                        expire.unchecked_ref(),
+                                        0,
+                                    )?;
+                            }
+                            b.text_event(edit)
+                        });
+                    })?);
+                }
+                for (name, before) in [("beforeinput", true), ("input", false)] {
+                    let weak = Rc::downgrade(&app);
+                    browser.listeners.push(Listener::new(&node, name, move |e| {
+                        dispatch(&weak, |b| b.dom_input(before, e.unchecked_ref()));
+                    })?);
+                }
+                for (name, active) in [("focus", true), ("blur", false)] {
+                    for target in [elements[0], elements[1], window.as_ref()] {
+                        let weak = Rc::downgrade(&app);
+                        let pair = elements.map(Clone::clone);
                         let doc = document.clone();
                         let is_window = target == window.as_ref() as &EventTarget;
                         browser
                             .listeners
-                            .push(Listener::new(target, name, move |_| {
-                                if active
-                                    && is_window
-                                    && doc.active_element().as_ref() != Some(canvas.as_ref())
+                            .push(Listener::new(target, name, move |e| {
+                                // focus() fires synchronously: filter internal hops *before*
+                                // taking another mutable borrow of Browser.
+                                if is_window {
+                                    if active
+                                        && !doc
+                                            .active_element()
+                                            .is_some_and(|el| pair.contains(el.unchecked_ref()))
+                                    {
+                                        return;
+                                    }
+                                } else if e
+                                    .unchecked_ref::<FocusEvent>()
+                                    .related_target()
+                                    .is_some_and(|el| pair.contains(&el))
                                 {
                                     return;
                                 }
@@ -326,6 +560,9 @@ mod browser {
                     .push(Listener::new(&document, "visibilitychange", move |_| {
                         dispatch(&weak, |b| b.visibility(!doc.hidden()));
                     })?);
+                if added_tabindex {
+                    canvas.set_tab_index(0);
+                }
                 browser.sync_size()?;
                 // Keep single-finger drags in GLUI, without disabling pinch zoom.
                 style.set_property("touch-action", "pinch-zoom")?;
@@ -370,6 +607,10 @@ mod browser {
                 let mut b = app.borrow_mut();
                 b.host.epoch += 1;
                 b.listeners.clear();
+                b.proxy.disable();
+                if b.added_tabindex {
+                    let _ = b.canvas.remove_attribute("tabindex");
+                }
                 if let Some(pointer) = b.input.capture.take() {
                     b.release(pointer);
                     if let Err(err) = b.host.cancel_pointer() {

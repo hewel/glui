@@ -11,7 +11,9 @@ use glui_runtime_core::{
 pub struct WebHost {
     session: Session,
     cursor: Cursor,
+    pub(crate) text_input: Option<HostAction>,
     active: bool,
+    mac: bool,
     canvas: CpuCanvas,
     fonts: SiteFonts,
     pub(crate) epoch: u64,
@@ -19,17 +21,44 @@ pub struct WebHost {
     paused: Duration,
 }
 
-fn stage(bytes: &[u8], view: Viewport, active: bool) -> Result<Session> {
-    let package = Package::decode(bytes).map_err(Error::msg)?;
-    Session::stage(package, view, active, None, false)
+fn mac_platform() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    let mac = web_sys::window().is_some_and(|window| {
+        let nav = window.navigator();
+        let platform = nav.platform().unwrap_or_default();
+        platform.starts_with("Mac")
+            || platform.starts_with("iP")
+            || (platform.is_empty() && nav.user_agent().is_ok_and(|ua| ua.contains("Mac OS")))
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let mac = false;
+    mac
 }
 
 impl WebHost {
     pub fn new(bytes: &[u8], width: f64, height: f64, dpr: f64) -> Result<Self> {
+        Self::stage(bytes, width, height, dpr, mac_platform())
+    }
+
+    pub(crate) fn stage(
+        bytes: &[u8],
+        width: f64,
+        height: f64,
+        dpr: f64,
+        mac: bool,
+    ) -> Result<Self> {
         Ok(Self {
-            session: stage(bytes, viewport(width, height, dpr)?, true)?,
+            session: Session::stage(
+                Package::decode(bytes).map_err(Error::msg)?,
+                viewport(width, height, dpr)?,
+                true,
+                None,
+                mac,
+            )?,
             cursor: Cursor::Default,
+            text_input: None,
             active: true,
+            mac,
             canvas: CpuCanvas::default(),
             fonts: SiteFonts::default(),
             epoch: 0,
@@ -39,10 +68,17 @@ impl WebHost {
     }
 
     pub fn replace_package(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut candidate = stage(bytes, self.session.viewport(), self.active)?;
+        let mut candidate = Session::stage(
+            Package::decode(bytes).map_err(Error::msg)?,
+            self.session.viewport(),
+            self.active,
+            None,
+            self.mac,
+        )?;
         self.fonts.apply(&mut candidate);
         self.session.cancel_pointer()?;
         self.session = candidate;
+        self.text_input = Some(HostAction::DisableTextInput);
         self.cursor = Cursor::Default;
         self.epoch += 1;
         self.paused = Duration::ZERO;
@@ -101,7 +137,12 @@ impl WebHost {
     }
 
     fn drain_actions(&mut self) {
-        drain_actions(&mut self.session, &mut self.cursor);
+        drain_actions(&mut self.session, &mut self.cursor, &mut self.text_input);
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn selected_text(&self) -> Option<&str> {
+        self.session.selected_text()
     }
 
     pub fn handle(&mut self, event: InputEvent<'_>) -> Result<EventOutcome> {
@@ -139,7 +180,7 @@ impl WebHost {
             return Ok(None);
         }
         let pixels = self.canvas.render(self.session.prepare_frame()?);
-        drain_actions(&mut self.session, &mut self.cursor);
+        drain_actions(&mut self.session, &mut self.cursor, &mut self.text_input);
         Ok(Some(pixels))
     }
 
@@ -148,10 +189,23 @@ impl WebHost {
     }
 }
 
-fn drain_actions(session: &mut Session, cursor: &mut Cursor) {
+fn drain_actions(session: &mut Session, cursor: &mut Cursor, text: &mut Option<HostAction>) {
     for action in session.drain_actions() {
-        if let HostAction::SetCursor(next) = action {
-            *cursor = next;
+        match action {
+            HostAction::SetCursor(next) => *cursor = next,
+            // Several settles can precede a DOM update. Merge deltas, never across fields.
+            HostAction::SyncTextInput(mut next) => {
+                if next.enable.is_none()
+                    && let Some(HostAction::SyncTextInput(previous)) = text.take()
+                {
+                    next.enable = previous.enable;
+                    next.area = next.area.or(previous.area);
+                    next.surrounding = next.surrounding.or(previous.surrounding);
+                }
+                *text = Some(HostAction::SyncTextInput(next));
+            }
+            HostAction::DisableTextInput => *text = Some(action),
+            HostAction::Window { .. } => {}
         }
     }
 }
