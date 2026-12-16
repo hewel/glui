@@ -588,6 +588,13 @@ fn check_geometry(corners: CornerShape) {
         check("line", 32, &|l| {
             l.push(ID, Item::Line(Line::new((4., 16.), (56., 37.)), 2., ink))
         });
+        check("fillets", 48, &|l| {
+            let tint = Color::from_rgba8(90, 120, 210, 140);
+            l.push(ID, Item::Fillet(Rect::new(8., 8., 20., 20.), 0, tint));
+            l.push(ID, Item::Fillet(Rect::new(40., 8., 52., 20.), 1, tint));
+            l.push(ID, Item::Fillet(Rect::new(40., 40., 52., 52.), 2, tint));
+            l.push(ID, Item::Fillet(Rect::new(8., 40., 20., 52.), 3, tint));
+        });
         check("rect-clips", 0, &|l| {
             l.push(ID, Item::PushClip(ClipShape::Rect(PANEL)));
             l.push(

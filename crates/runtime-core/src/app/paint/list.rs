@@ -7,7 +7,7 @@ use super::{
 };
 use crate::app::{canvas, style::ShadowLayer};
 use anyrender::{BoxShadowKind, Glyph, GlyphPixelSnap, PaintScene};
-use kurbo::{Affine, Line, Rect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Line, Rect, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrush};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -26,6 +26,7 @@ pub enum ClipShape {
 pub enum PaintItem {
     Rect(Rect, Color),
     RoundedRect(BoxShape, Color),
+    Fillet(Rect, u8, Color),
     LinearGradient(usize),
     Border(usize),
     Ring(usize),
@@ -176,6 +177,7 @@ impl PaintList {
             match item {
                 Rect(r, c) => target.rect(t, r, c),
                 RoundedRect(r, c) => target.rounded(t, r, c),
+                Fillet(r, corner, c) => target.fillet(t, r, corner, c),
                 LinearGradient(i) => {
                     let (r, g) = self.gradients[i];
                     target.gradient(t, r, g)
@@ -242,6 +244,7 @@ pub(super) trait Target {
     fn label(&mut self, label: &TextBlock, t: Affine, ink: Color);
     fn rect(&mut self, t: Affine, r: Rect, c: Color);
     fn rounded(&mut self, t: Affine, r: BoxShape, c: Color);
+    fn fillet(&mut self, t: Affine, r: Rect, open_corner: u8, c: Color);
     fn gradient(&mut self, t: Affine, r: BoxShape, g: (Color, Color, i32));
     fn border(&mut self, t: Affine, r: BoxShape, widths: [f64; 4], colors: [Color; 4]);
     fn ring(&mut self, t: Affine, r: BoxShape, width: f64, color: Color, inset: f64);
@@ -273,6 +276,38 @@ pub(super) trait Target {
     fn pop_opacity(&mut self);
 }
 
+fn fillet_path(rect: Rect, open_corner: u8) -> BezPath {
+    const KAPPA: f64 = 0.5522847498307936;
+    let r = rect.width().min(rect.height());
+    let k = r * KAPPA;
+    let (x0, y0, x1, y1) = (rect.x0, rect.y0, rect.x1, rect.y1);
+    let mut path = BezPath::new();
+    match open_corner {
+        0 => {
+            path.move_to((x1, y1));
+            path.line_to((x0, y1));
+            path.curve_to((x0 + k, y1), (x1, y0 + k), (x1, y0));
+        }
+        1 => {
+            path.move_to((x0, y1));
+            path.line_to((x0, y0));
+            path.curve_to((x0, y0 + k), (x1 - k, y1), (x1, y1));
+        }
+        2 => {
+            path.move_to((x0, y0));
+            path.line_to((x1, y0));
+            path.curve_to((x1 - k, y0), (x0, y1 - k), (x0, y1));
+        }
+        _ => {
+            path.move_to((x1, y0));
+            path.line_to((x1, y1));
+            path.curve_to((x1, y1 - k), (x0 + k, y0), (x0, y0));
+        }
+    }
+    path.close_path();
+    path
+}
+
 impl<S: PaintScene> Target for S {
     fn background(&mut self, viewport: Rect, color: Option<Color>) {
         if let Some(c) = color {
@@ -301,6 +336,14 @@ impl<S: PaintScene> Target for S {
         } else {
             self.fill(Fill::NonZero, t, c, None, &r.rounded, AA)
         }
+    }
+    fn fillet(&mut self, t: Affine, r: Rect, open_corner: u8, c: Color) {
+        let side = r.width().min(r.height());
+        if side <= 0. {
+            return;
+        }
+        let path = fillet_path(r, open_corner);
+        self.fill(Fill::NonZero, t, c, None, &path, AA)
     }
     fn gradient(&mut self, t: Affine, r: BoxShape, g: (Color, Color, i32)) {
         decorations::draw_gradient(self, t, r, g)
@@ -412,6 +455,9 @@ impl Target for PaintList {
     }
     fn rounded(&mut self, t: Affine, r: BoxShape, c: Color) {
         self.push(t, PaintItem::RoundedRect(r, c))
+    }
+    fn fillet(&mut self, t: Affine, r: Rect, open_corner: u8, c: Color) {
+        self.push(t, PaintItem::Fillet(r, open_corner, c))
     }
     fn gradient(&mut self, t: Affine, r: BoxShape, g: (Color, Color, i32)) {
         self.push(t, PaintItem::LinearGradient(self.gradients.len()));
@@ -535,6 +581,7 @@ impl Target for PaintList {
 pub struct PaintCensus {
     pub rects: usize,
     pub rounded: usize,
+    pub fillets: usize,
     pub gradients: usize,
     pub borders: usize,
     pub rings: usize,
@@ -561,6 +608,7 @@ impl PaintList {
             match item {
                 Rect(..) => c.rects += 1,
                 RoundedRect(..) => c.rounded += 1,
+                Fillet(..) => c.fillets += 1,
                 LinearGradient(_) => c.gradients += 1,
                 Border(_) => c.borders += 1,
                 Ring(_) => c.rings += 1,

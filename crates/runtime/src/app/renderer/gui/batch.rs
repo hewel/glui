@@ -407,6 +407,21 @@ impl Batches {
                 let (shape, kind, ink) = match item {
                     Item::Rect(r, c) => (BoxShape::rect(r), 0, c),
                     Item::RoundedRect(r, c) => (r, 0, c),
+                    Item::Fillet(rect, open_corner, c) => {
+                        let r = rect.width().min(rect.height());
+                        if r <= 0. {
+                            continue;
+                        }
+                        let (cx, cy) = match open_corner {
+                            0 => (rect.x0, rect.y0),
+                            1 => (rect.x1, rect.y0),
+                            2 => (rect.x1, rect.y1),
+                            _ => (rect.x0, rect.y1),
+                        };
+                        let hole = Rect::new(cx - r, cy - r, cx + r, cy + r).to_rounded_rect(r);
+                        inst.hole(Some(BoxShape::round(hole)));
+                        (BoxShape::rect(rect), 2, c)
+                    }
                     Item::Line(l, width, c) => {
                         let v = l.p1 - l.p0;
                         let len = v.hypot();

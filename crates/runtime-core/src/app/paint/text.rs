@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyrender::{Glyph, PaintScene, Scene};
-use kurbo::{Affine, Line, Point, Rect, Vec2};
+use kurbo::{Affine, Line, Point, Rect, RoundedRectRadii, Vec2};
 use parley::{
     Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontFamilyName,
     FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem,
@@ -20,7 +20,7 @@ use peniko::{Blob, Color};
 use taffy::prelude::{AvailableSpace, Size};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Label, Resolved, ValueForText, contrast, list::Target};
+use super::{BoxShape, Label, Resolved, ValueForText, contrast, list::Target};
 use crate::app::style::{Dimension, TextAlign, TextStyle, TextWrap};
 use crate::resources::ProjectResources;
 use anyhow::{Result, bail, ensure};
@@ -1154,18 +1154,196 @@ pub(super) fn caret_rect(
     Rect::new(0.0, top, width, top + height)
 }
 
+struct SelectionLine {
+    line: usize,
+    rect: Rect,
+}
+
+fn snap_selection_rect(r: Rect, transform: Affine) -> Rect {
+    let [a, b, c, d, tx, ty] = transform.as_coeffs();
+    if b == 0.0 && c == 0.0 && (a - 1.0).abs() < 1e-6 && (d - 1.0).abs() < 1e-6 {
+        let snap = |v: f64, o: f64| (v + o).round() - o;
+        Rect::new(
+            snap(r.x0, tx),
+            snap(r.y0, ty),
+            snap(r.x1, tx),
+            snap(r.y1, ty),
+        )
+    } else {
+        r
+    }
+}
+
+fn paired_neighbor(rects: &[SelectionLine], index: usize, target_line: usize) -> Option<Rect> {
+    let curr = rects[index].rect;
+    let mut found = None;
+    let mut count = 0usize;
+    for item in rects.iter().filter(|item| item.line == target_line) {
+        if item.rect.x1 > curr.x0 && curr.x1 > item.rect.x0 {
+            found = Some(item.rect);
+            count += 1;
+        }
+    }
+    let neighbor = (count == 1).then_some(found?)?;
+    // Only connect 1-to-1 overlapping runs so disjoint BiDi segments never collide.
+    let reverse_count = rects
+        .iter()
+        .filter(|item| item.line == rects[index].line)
+        .filter(|item| item.rect.x1 > neighbor.x0 && neighbor.x1 > item.rect.x0)
+        .count();
+    (reverse_count == 1).then_some(neighbor)
+}
+
 pub(super) fn draw_selection(
     target: &mut impl Target,
     label: &Layout<Option<Color>>,
     transform: Affine,
     (anchor, caret): (usize, usize),
     color: Color,
+    scale: f64,
 ) {
     let anchor = Cursor::from_byte_index(label, anchor, Affinity::Downstream);
     let caret = Cursor::from_byte_index(label, caret, Affinity::Upstream);
-    Selection::new(anchor, caret).geometry_with(label, |r, _| {
-        target.rect(transform, Rect::new(r.x0, r.y0, r.x1, r.y1), color);
+    let mut raw: Vec<SelectionLine> = Vec::new();
+    Selection::new(anchor, caret).geometry_with(label, |r, line| {
+        let mut rect = snap_selection_rect(Rect::new(r.x0, r.y0, r.x1, r.y1), transform);
+        if rect.y1 <= rect.y0 {
+            return;
+        }
+        if rect.width() < 1.0 {
+            let stub = (rect.height() * 0.35).round().max(4.0);
+            rect.x1 = rect.x0 + stub;
+        }
+        raw.push(SelectionLine { line, rect });
     });
+    if raw.is_empty() {
+        return;
+    }
+    raw.sort_by(|a, b| {
+        a.line
+            .cmp(&b.line)
+            .then_with(|| a.rect.x0.total_cmp(&b.rect.x0))
+    });
+    // Merge touching/overlapping runs on the same visual line.
+    let mut lines: Vec<SelectionLine> = Vec::with_capacity(raw.len());
+    for item in raw {
+        if let Some(last) = lines.last_mut()
+            && last.line == item.line
+            && item.rect.x0 <= last.rect.x1 + 1.0
+        {
+            last.rect.x1 = last.rect.x1.max(item.rect.x1);
+            last.rect.y0 = last.rect.y0.min(item.rect.y0);
+            last.rect.y1 = last.rect.y1.max(item.rect.y1);
+        } else {
+            lines.push(item);
+        }
+    }
+    // Snap adjacent lines together when within 1.5px to prevent translucent seams.
+    for i in 1..lines.len() {
+        if lines[i].line == lines[i - 1].line + 1 {
+            let prev_y1 = lines[i - 1].rect.y1;
+            if (lines[i].rect.y0 - prev_y1).abs() <= 1.5 {
+                let target_line = lines[i].line;
+                for item in &mut lines[i..] {
+                    if item.line != target_line {
+                        break;
+                    }
+                    if item.rect.y1 > prev_y1 {
+                        item.rect.y0 = prev_y1;
+                    }
+                }
+            }
+        }
+    }
+
+    let base_r = (4.0 * scale).round().max(2.0);
+    for i in 0..lines.len() {
+        let curr = lines[i].rect;
+        let line = lines[i].line;
+        let prev = line
+            .checked_sub(1)
+            .and_then(|p| paired_neighbor(&lines, i, p))
+            .filter(|p| (p.y1 - curr.y0).abs() < 1e-3);
+        let next = paired_neighbor(&lines, i, line + 1)
+            .filter(|n| (curr.y1 - n.y0).abs() < 1e-3);
+        let max_r = base_r
+            .min((curr.height() / 2.0).floor())
+            .min((curr.width() / 2.0).floor());
+        let tl = match prev {
+            Some(p) if curr.x0 < p.x0 => max_r.min(((p.x0 - curr.x0) / 2.0).floor()),
+            Some(_) => 0.0,
+            None => max_r,
+        };
+        let tr = match prev {
+            Some(p) if curr.x1 > p.x1 => max_r.min(((curr.x1 - p.x1) / 2.0).floor()),
+            Some(_) => 0.0,
+            None => max_r,
+        };
+        let bl = match next {
+            Some(n) if curr.x0 < n.x0 => max_r.min(((n.x0 - curr.x0) / 2.0).floor()),
+            Some(_) => 0.0,
+            None => max_r,
+        };
+        let br = match next {
+            Some(n) if curr.x1 > n.x1 => max_r.min(((curr.x1 - n.x1) / 2.0).floor()),
+            Some(_) => 0.0,
+            None => max_r,
+        };
+        if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
+            target.rect(transform, curr, color);
+        } else {
+            target.rounded(
+                transform,
+                BoxShape::round(curr.to_rounded_rect(RoundedRectRadii::new(tl, tr, br, bl))),
+                color,
+            );
+        }
+
+        // Concave inner fillets at the shared boundary with `prev`.
+        if let Some(p) = prev {
+            let y = curr.y0;
+            if curr.x0 < p.x0 {
+                let rf = base_r
+                    .min(((p.x0 - curr.x0) / 2.0).floor())
+                    .min((p.height() / 2.0).floor());
+                if rf >= 1.0 {
+                    target.fillet(transform, Rect::new(p.x0 - rf, y - rf, p.x0, y), 0, color);
+                }
+            } else if p.x0 < curr.x0 {
+                let rf = base_r
+                    .min(((curr.x0 - p.x0) / 2.0).floor())
+                    .min((curr.height() / 2.0).floor());
+                if rf >= 1.0 {
+                    target.fillet(
+                        transform,
+                        Rect::new(curr.x0 - rf, y, curr.x0, y + rf),
+                        3,
+                        color,
+                    );
+                }
+            }
+            if curr.x1 > p.x1 {
+                let rf = base_r
+                    .min(((curr.x1 - p.x1) / 2.0).floor())
+                    .min((p.height() / 2.0).floor());
+                if rf >= 1.0 {
+                    target.fillet(transform, Rect::new(p.x1, y - rf, p.x1 + rf, y), 1, color);
+                }
+            } else if p.x1 > curr.x1 {
+                let rf = base_r
+                    .min(((p.x1 - curr.x1) / 2.0).floor())
+                    .min((curr.height() / 2.0).floor());
+                if rf >= 1.0 {
+                    target.fillet(
+                        transform,
+                        Rect::new(curr.x1, y, curr.x1 + rf, y + rf),
+                        2,
+                        color,
+                    );
+                }
+            }
+        }
+    }
 }
 
 // CoreText/FreeType-style optical stem darkening (per-side outline expansion in

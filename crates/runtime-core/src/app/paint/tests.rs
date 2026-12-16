@@ -538,7 +538,7 @@ fn typed_editor_selection_caret_preedit_and_rich_text() {
         painter.set_selection(2, 1, 1);
         let caret = parity(&mut painter, &scene, (180, 160), 1., Some(2), None);
         assert!(painter.caret_rect(2).is_some());
-        assert!(caret.census().rects < c.rects);
+        assert!(caret.census().rounded < c.rounded);
         painter.set_preedit(2, "事".into(), Some(3));
         parity(&mut painter, &scene, (180, 160), 1., Some(2), None);
         if mode == "password" {
@@ -3361,5 +3361,36 @@ fn fractional_dpi_keeps_inset_indicators_and_icons_optically_centered() {
             progress.rect.height(),
             "progress fill height at {scale}x"
         );
+    }
+}
+
+#[test]
+fn multiline_selection_emits_rounded_lines_and_concave_fillets_with_parity() {
+    let mut editor = node(
+        2,
+        Kind::Input,
+        Some(0),
+        &[("width", 280), ("height", 120), ("text_size", 14)],
+    );
+    editor.attrs.extra_mut().mode = "multiline".into();
+    editor.text = "glui = { path = \"../packages/glui\" }\nglui_shadcn = { path = \"../packages/glui_shadcn\" }".into();
+    let mut scene = Scene {
+        nodes: vec![node(1, Kind::Column, None, &[]), editor],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    // Select from mid line 1 (`"packages/glui" }`) to mid line 2 (`glui_shadcn = { path = "../pac`).
+    // Line 2 starts left of line 1 -> TopLeft open concave fillet (0),
+    // Line 1 ends right of line 2 -> BottomRight open concave fillet (2).
+    let start = "glui = { path = \"../".len();
+    let end = "glui = { path = \"../packages/glui\" }\nglui_shadcn = { path = \"../pac".len();
+    painter.set_selection(2, start, end);
+    for scale in [1.0, 1.75] {
+        let size = ((320. * scale) as u32, (160. * scale) as u32);
+        let list = parity(&mut painter, &scene, size, scale, Some(2), None);
+        let c = list.census();
+        assert!(c.rounded >= 2, "expected rounded selection lines at {scale}x: {c:?}");
+        assert!(c.fillets >= 2, "expected concave fillets at {scale}x: {c:?}");
     }
 }

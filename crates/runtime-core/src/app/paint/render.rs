@@ -333,6 +333,7 @@ impl Painter {
                         origin,
                         (label.to_visible(anchor), label.to_visible(caret)),
                         highlight,
+                        scale,
                     );
                 }
                 let ink = if preedit.is_none() && label.placeholder {
