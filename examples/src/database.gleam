@@ -1,4 +1,3 @@
-import example_i18n
 import gleam/float
 import gleam/int
 import gleam/list
@@ -526,7 +525,7 @@ fn result_table(model: Model, results: Results) -> glui.Node(Msg) {
     list.index_map(results.page.rows, fn(row, position) {
       data.Row(int.to_string(results.offset + position), row)
     })
-  data.table(example_i18n.chinese(), "db-results", columns, rows)
+  data.table("db-results", "没有记录", columns, rows)
   |> glui.label("SQLite 查询结果表")
   |> glui.style([s.h_px(int.max(124, model.height - 464))])
 }

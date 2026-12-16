@@ -1,4 +1,3 @@
-import example_i18n
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
@@ -7,6 +6,7 @@ import gleam/set.{type Set}
 import glui
 import glui/components as c
 import glui/data
+import glui/i18n
 import glui/style as s
 import glui/subscription
 import glui/theme
@@ -380,29 +380,26 @@ fn toolbar(model: Model) -> glui.Node(Msg) {
 }
 
 fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
-  let t = example_i18n.chinese()
   case model.mode {
     DataGrid ->
-      data.data_grid(
-        t,
-        data.Grid(
-          id: "archive-grid",
-          window: windowed,
-          columns: columns(model),
-          sortable: ["number", "batch"],
-          sort: model.sort,
-          cursor: model.cursor,
-          focus: model.focus_rows,
-          load: fn(rank) {
-            let record = catalog.at(rank, model.sort)
-            data.GridRow(
-              data.Row(record.code, record),
-              set.contains(model.selected, record.index),
-            )
-          },
-          on_action: GridEvent,
-        ),
-      )
+      data.data_grid(data.Grid(
+        id: "archive-grid",
+        empty: "没有记录",
+        window: windowed,
+        columns: columns(model),
+        sortable: ["number", "batch"],
+        sort: model.sort,
+        cursor: model.cursor,
+        focus: model.focus_rows,
+        load: fn(rank) {
+          let record = catalog.at(rank, model.sort)
+          data.GridRow(
+            data.Row(record.code, record),
+            set.contains(model.selected, record.index),
+          )
+        },
+        on_action: GridEvent,
+      ))
       |> glui.label("档案数据网格")
     Table -> {
       let page = data.page(catalog.total, model.table_page, table_size)
@@ -411,7 +408,7 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
           let record = catalog.at(rank, model.sort)
           data.Row(record.code, record)
         })
-      data.table(t, "archive-table", columns(model), rows)
+      data.table("archive-table", "没有记录", columns(model), rows)
       |> glui.label("档案分页表格")
     }
     List ->
@@ -434,8 +431,8 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       |> browse_view(model, "档案卡片网格")
     Tree ->
       data.tree_view(
-        t,
         "archive-tree",
+        "没有目录",
         tree_roots(),
         set.contains(model.expanded, _),
         model.tree_item,
@@ -613,9 +610,11 @@ fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
   let #(summary, commands) = case model.mode {
     Table -> {
       let page = data.page(catalog.total, model.table_page, table_size)
+      let assert Ok(locale) = i18n.parse("zh-Hans")
+      let labels = data.PaginationLabels("分页", "首页", "上一页", "下一页", "末页")
       #(
         range_label(page.start, page.end),
-        data.pagination(example_i18n.chinese(), "archive-page", page, OpenPage),
+        data.pagination("archive-page", locale, labels, page, OpenPage),
       )
     }
     Tree -> #(

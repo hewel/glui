@@ -1,4 +1,3 @@
-import example_i18n
 import gallery/forms.{muted}
 import gallery/specimens
 import gallery/state.{
@@ -46,11 +45,11 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     Some(notice) -> [
       shell,
       c.toast(
-        example_i18n.chinese(),
         notice.tone,
         notice.title,
         notice.body,
         "dismiss-notice",
+        "关闭通知",
         DismissNotice,
       )
         |> glui.style([
@@ -117,7 +116,7 @@ fn page(model: Model) -> glui.Node(Msg) {
     Workbench -> sections
     _ -> [
       c.breadcrumb(
-        example_i18n.chinese(),
+        "面包屑导航",
         [#("breadcrumb-workbench", "评审工作台", Navigate(Workbench))],
         title,
       ),

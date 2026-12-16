@@ -1,4 +1,3 @@
-import gleam/bit_array
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -32,6 +31,7 @@ fn menu_bar() {
     ])
   let menus = [file, edit]
   let closed = menu.menu_bar("bar", "editor")
+  expect_copy(copy(overlay.menu_bar(menus, closed, ignore)), "role", ["menubar"])
   let step = fn(state, key) { menu.menu_bar_key(state, menus, key).state }
   let active = step(closed, "F10")
   assert step(closed, "Alt") == active
@@ -79,8 +79,10 @@ fn markdown() {
   assert md.decode("[[\"ol\",\"bad\",[]]]") == Error(md.InvalidList)
   assert md.decode("[[\"text\",1,[]]]") == Error(md.InvalidElement)
   assert md.decode("[[\"unknown\",\"\",[]]]") == Error(md.InvalidElement)
-  let en = i18n.default()
-  let attrs = copy(md.view(en, doc))
+  let attrs = copy(md.view(doc))
+  let blocks =
+    md.Document([md.Quote([]), md.Fence("", [md.Text("x")]), md.Table([])])
+  expect_copy(copy(md.view(blocks)), "role", ["blockquote", "code", "table"])
   assert list.contains(attrs, #("spans", "v1;4,b"))
   assert list.contains(attrs, #("selectable", "true"))
   let links =
@@ -92,29 +94,21 @@ fn markdown() {
         md.Image([md.Text("alt")]),
       ]),
     ])
-  assert clicks(md.view(en, links)) == []
-  let assert Ok(images) =
-    i18n.catalog(i18n.en(), [
-      #("glui-markdown.image", i18n.Pattern("Picture ({title})")),
-    ])
-  let opts =
-    md.Options(i18n.with_overlay(en, images), False, Some(fn(url) { url }))
+  assert clicks(md.view(links)) == []
+  let opts = md.Options(False, Some(fn(url) { url }))
   let rendered = md.view_with(links, opts)
   assert clicks(rendered) == ["https://example.org"]
   let attrs = copy(rendered)
   assert list.contains(attrs, #("role", "link"))
   assert list.contains(attrs, #("selectable", "false"))
-  assert list.contains(attrs, #("text", "inertunsafePicture (alt)"))
+  assert list.contains(attrs, #("text", "inertunsafealt"))
   let huge =
     string.repeat("€", 24_000) <> "a" <> string.repeat("\u{301}", 26_000)
   let styled =
     list.repeat([md.Strong([md.Text("a")]), md.Emphasis([md.Text("b")])], 160)
     |> list.flatten
   let nodes =
-    md.view(
-      en,
-      md.Document([md.Paragraph(styled), md.Paragraph([md.Text(huge)])]),
-    )
+    md.view(md.Document([md.Paragraph(styled), md.Paragraph([md.Text(huge)])]))
     |> copy
   let spans =
     list.filter_map(nodes, fn(pair) {
@@ -283,20 +277,21 @@ fn overlay_controls() {
     "anchor",
     ["top,center,6,8,true,true,parent"],
   )
-  let t = i18n.default()
-  let picker = copy(c.select(t, "pick", "Pick", items, open, False, ignore))
+  let picker =
+    copy(c.select("pick", "Pick", "Choose", items, open, False, ignore))
+  expect_copy(picker, "label", ["Pick"])
+  expect_copy(picker, "description", ["Alpha"])
   expect_copy(picker, "anchor", [default])
   expect_copy(picker, "role", ["combobox", "listbox", "option"])
   expect_copy(picker, "a11y_expanded", ["true"])
-  let surface = overlay.Surface("panel", "Tools", 200, 120)
+  let surface = overlay.Surface("panel", "Tools", "Dismiss tools", 200, 120)
   let dismiss = overlay.Dismiss(Nil, Some(Nil), Nil)
-  let dialog =
-    copy(overlay.anchored_popover(t, "help", p, surface, dismiss, []))
+  let dialog = copy(overlay.anchored_popover("help", p, surface, dismiss, []))
+  expect_copy(dialog, "label", ["Dismiss tools"])
   expect_copy(dialog, "role", ["dialog"])
   expect_copy(dialog, "anchor", ["top,center,6,8,true,true,id:help"])
   let actions =
     copy(overlay.anchored_dropdown_menu(
-      t,
       "tools",
       p,
       surface,
@@ -317,7 +312,9 @@ fn live_regions() {
   expect_copy(copy(status), "a11y_live", ["polite"])
   expect_copy(copy(status), "a11y_atomic", ["true"])
   expect_copy(copy(glui.a11y_atomic(node, False)), "a11y_atomic", ["false"])
-  expect_copy(copy(glui.a11y_sort(node, "ascending")), "a11y_sort", ["ascending"])
+  expect_copy(copy(glui.a11y_sort(node, "ascending")), "a11y_sort", [
+    "ascending",
+  ])
 }
 
 pub fn main() {
@@ -382,26 +379,55 @@ pub fn main() {
 }
 
 fn localization() {
-  let en = i18n.default()
-  let assert Ok(locale) = i18n.parse("en-u-nu-arab")
-  let assert Ok(overrides) =
-    i18n.catalog(locale, [
-      #("glui-select.placeholder", i18n.Pattern("Choose")),
-      #("glui-select.value", i18n.Pattern("{value} ({title})")),
-      #("glui-data.sort-descending", i18n.Pattern("Descending: {title}")),
-      #("glui-notification.announcement", i18n.Pattern("{message} ({title})")),
-      #("glui-overlay.close", i18n.Pattern("Dismiss {title}")),
-      #("glui-lookup.range", i18n.Pattern("{start} to {end} of {total}")),
-      #("glui-resize.value", i18n.Pattern("{value} px ({title})")),
-    ])
-  let custom = i18n.with_overlay(i18n.for_locale(locale), overrides)
   let state = c.select_state(0)
-  let select = c.select(custom, "s", "Color", [], state, False, ignore)
-  assert list.contains(copy(select), #("label", "Choose (Color)"))
+  let picker = copy(c.select("s", "Color", "Choose", [], state, False, ignore))
+  expect_copy(picker, "label", ["Color"])
+  expect_copy(picker, "description", ["Choose"])
+  expect_copy(picker, "text", ["Choose"])
+  let toast = copy(c.toast(c.Info, "Saved", "Done", "close", "Dismiss", Nil))
+  expect_copy(toast, "role", ["status"])
+  expect_copy(toast, "label", ["Saved", "Dismiss"])
+  expect_copy(toast, "description", ["Done"])
+  let alert = copy(c.alert(c.Warning, "Warning", "Check"))
+  expect_copy(alert, "role", ["alert"])
+  expect_copy(alert, "label", ["Warning"])
+  expect_copy(alert, "description", ["Check"])
+  let brief =
+    copy(
+      glui.column([
+        c.select("s", "Color", "", [], state, False, ignore),
+        c.alert(c.Info, "Saved", ""),
+        c.toast(c.Info, "Saved", "", "close", "Dismiss", Nil),
+      ]),
+    )
+  assert !list.any(brief, fn(pair) { pair.0 == "description" })
+
+  let crumbs = copy(c.breadcrumb("Path", [], "Home"))
+  expect_copy(crumbs, "role", ["navigation"])
+  expect_copy(crumbs, "label", ["Path"])
+  assert !list.any(copy(c.breadcrumb("", [], "Home")), fn(pair) {
+    pair.0 == "label"
+  })
+
+  let handle =
+    copy(gestures.resize_handle(
+      "width",
+      "Panel",
+      gestures.Horizontal,
+      gestures.resize(150),
+      gestures.Limits(20, 200),
+      ignore,
+    ))
+  expect_copy(handle, "role", ["separator"])
+  expect_copy(handle, "label", ["Panel"])
+  expect_copy(handle, "a11y_value", ["150"])
+  expect_copy(handle, "a11y_min", ["20"])
+  expect_copy(handle, "a11y_max", ["200"])
 
   let grid =
     data.Grid(
       "g",
+      "Empty grid",
       data.viewport(0, 0, 40, 20),
       [data.Column("name", "Name", 160, glui.text)],
       ["name"],
@@ -409,113 +435,97 @@ fn localization() {
       0,
       False,
       fn(_) { data.GridRow(data.Row("a", "A"), False) },
-      fn(_) { Nil },
+      ignore,
     )
-  let page = data.page(25, 1, 10)
-  let viewport = overlay.Viewport(640, 480)
-  let surface = overlay.Surface("d", "Settings", 300, 200)
-  let dismiss = overlay.Dismiss(Nil, None, Nil)
+  let attrs = copy(data.data_grid(grid))
+  expect_copy(attrs, "role", ["rowgroup", "columnheader", "separator"])
+  expect_copy(attrs, "label", ["Name"])
+  expect_copy(attrs, "a11y_value", ["160"])
+  expect_copy(attrs, "a11y_min", ["1"])
+  expect_copy(attrs, "a11y_max", ["32767"])
+  expect_copy(attrs, "a11y_sort", ["ascending"])
+  let descending =
+    data.Grid(..grid, sort: Some(data.Sort("name", data.Descending)))
+  expect_copy(copy(data.data_grid(descending)), "a11y_sort", ["descending"])
+  expect_copy(copy(data.data_grid(data.Grid(..grid, sort: None))), "a11y_sort", [
+    "none",
+  ])
+  expect_copy(attrs, "text", ["Empty grid"])
+  expect_copy(copy(data.table("t", "Empty table", [], [])), "text", [
+    "Empty table",
+  ])
+  let tree = fn(empty) {
+    data.tree_view("tree", empty, [], fn(_) { False }, None, ignore)
+  }
+  expect_copy(copy(tree("Empty tree")), "text", ["Empty tree"])
+  let blank =
+    copy(
+      glui.column([
+        data.table("t", "", [], []),
+        tree(""),
+        data.data_grid(data.Grid(..grid, empty: "", columns: [])),
+      ]),
+    )
+  assert !list.any(blank, fn(pair) { pair.0 == "text" })
+
+  let assert Ok(locale) = i18n.parse("en-u-nu-arab")
+  let labels = data.PaginationLabels("分页", "首页", "上一页", "下一页", "末页")
+  let pages =
+    copy(data.pagination("p", locale, labels, data.page(25, 1, 10), ignore))
+  expect_copy(pages, "role", ["navigation"])
+  expect_copy(pages, "label", ["分页"])
+  expect_copy(pages, "text", ["٢ / ٣"])
+  expect_copy(pages, "button", ["首页", "上一页", "下一页", "末页"])
+  let symbols =
+    copy(data.pagination(
+      "p",
+      i18n.en(),
+      data.pagination_symbols(),
+      data.page(0, 0, 10),
+      ignore,
+    ))
+  expect_copy(symbols, "text", ["0 / 0"])
+  expect_copy(symbols, "button", ["«", "‹", "›", "»"])
+  assert !list.contains(symbols, #("label", ""))
+
   let options =
     list.map(["A", "B", "C", "D", "E"], fn(id) { c.Choice(id, id, id, False) })
-  let actions = forms.LookupActions(fn(_) { Nil }, fn(_) { Nil }, Nil, Nil)
+  let actions = forms.LookupActions(ignore, ignore, Nil, Nil)
   let lookup = forms.lookup("", True)
-  let defaults =
-    copy(
-      glui.column([
-        data.data_grid(en, grid),
-        data.pagination(en, "p", page, ignore),
-        data.tree_view(en, "t", [], fn(_) { False }, None, ignore),
-        c.breadcrumb(en, [], "Home"),
-        c.toast(en, c.Info, "Saved", "Done", "close", Nil),
-        overlay.dialog(en, viewport, surface, dismiss, []),
-        c.select(en, "s", "Color", [], state, False, ignore),
-        forms.repeat(forms.rows(["Item"]), fn(row) { glui.text(row.value) }),
-        forms.combo_box(
-          en,
-          "b",
-          "Find",
-          "",
-          "",
-          lookup,
-          options,
-          actions,
-          invalid: False,
-        ),
-      ]),
-    )
-  list.each(defaults, fn(item) {
-    let text = string.replace(item.1, "–", "-")
-    assert bit_array.byte_size(bit_array.from_string(text))
-      == string.length(text)
-  })
-  expect_copy(defaults, "label", [
-    "Select",
-    "Name, ascending, toggle sort",
-    "Resize Name column using the left and right arrow keys",
-    "Data rows",
-    "Pagination",
-    "Breadcrumb navigation",
-    "Saved. Done",
-    "Close notification",
-    "Close Settings",
-    "Color: Please select",
-  ])
-  expect_copy(defaults, "text", [
-    "No records",
-    "No folders",
-    "Please select",
-    "2 / 3",
-    "1–4 / 5",
-    "Item",
-  ])
-  expect_copy(defaults, "button", [
-    "First page",
-    "Previous page",
-    "Next page",
-    "Last page",
-    "Previous group",
-    "Next group",
-  ])
-
-  let localized =
-    copy(
-      glui.column([
-        data.data_grid(
-          custom,
-          data.Grid(..grid, sort: Some(data.Sort("name", data.Descending))),
-        ),
-        data.pagination(custom, "p", page, ignore),
-        c.alert(custom, c.Info, "Saved", "Done"),
-        overlay.dialog(custom, viewport, surface, dismiss, []),
-        gestures.resize_handle(
-          custom,
-          "width",
-          "Panel",
-          gestures.Horizontal,
-          gestures.resize(150),
-          gestures.Limits(0, 120),
-          ignore,
-        ),
-        forms.auto_complete(
-          custom,
-          "b",
-          "Find",
-          "",
-          "",
-          lookup,
-          options,
-          actions,
-          invalid: False,
-        ),
-      ]),
-    )
-  expect_copy(localized, "label", [
-    "Descending: Name",
-    "Done (Saved)",
-    "Dismiss Settings",
-    "١٢٠ px (Panel)",
-  ])
-  expect_copy(localized, "text", ["٢ / ٣", "١ to ٤ of ٥", "No records"])
+  list.each(
+    [
+      forms.combo_box(
+        "b",
+        "Find",
+        "",
+        "",
+        lookup,
+        options,
+        actions,
+        invalid: False,
+      ),
+      forms.auto_complete(
+        "a",
+        "Find",
+        "",
+        "",
+        lookup,
+        options,
+        actions,
+        invalid: False,
+      ),
+    ],
+    fn(control) {
+      let attrs = copy(control)
+      expect_copy(attrs, "button", ["‹", "›"])
+      expect_copy(attrs, "text", ["1–4 / 5"])
+    },
+  )
+  expect_copy(
+    copy(forms.repeat(forms.rows(["Item"]), fn(row) { glui.text(row.value) })),
+    "text",
+    ["Item"],
+  )
 }
 
 fn ignore(_: a) -> Nil {

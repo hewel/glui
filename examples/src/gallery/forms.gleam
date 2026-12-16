@@ -1,4 +1,3 @@
-import example_i18n
 import gallery/state.{
   type Draft, type Model, type Msg, Apply, Archive, Caption, ChooseFormat,
   ChooseRoom, Edit, Guests, InPerson, MainRoom, Name, Notes, Pin, Remind, Remote,
@@ -57,9 +56,9 @@ pub fn room(draft: Draft) -> glui.Node(Msg) {
     "会议地点",
     "按方向键浏览选项，按 Enter 确认。",
     c.select(
-      example_i18n.chinese(),
       "review-room",
       "会议地点",
+      "请选择",
       [
         c.Choice("main", MainRoom, state.room_name(MainRoom), False),
         c.Choice("studio", Studio, state.room_name(Studio), False),

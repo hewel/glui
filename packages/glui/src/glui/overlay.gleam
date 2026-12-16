@@ -10,7 +10,6 @@ import glui/effect
 import glui/forms
 import glui/headless/disclosure
 import glui/headless/menu as navigation
-import glui/i18n
 import glui/overlay/anchor as wire
 import glui/overlay/choices
 import glui/style as s
@@ -125,7 +124,13 @@ type Location {
 
 /// A surface's preferred size. It becomes scrollable when the viewport is smaller.
 pub type Surface {
-  Surface(id: String, title: String, width: Int, height: Int)
+  Surface(
+    id: String,
+    title: String,
+    close_label: String,
+    width: Int,
+    height: Int,
+  )
 }
 
 /// Close paths are delivered as application messages, so callers can restore the
@@ -191,38 +196,28 @@ pub fn portal(
 /// active modal and restores its invoker; request a specific initial focus with
 /// `effect.focus` or `glui.focus` on a child control.
 pub fn dialog(
-  t: i18n.Translator,
   viewport: Viewport,
   surface: Surface,
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
-  floating(t, Fixed(viewport, Center), surface, disclosure.Modal, dismiss, body)
+  floating(Fixed(viewport, Center), surface, disclosure.Modal, dismiss, body)
 }
 
 /// A right-edge modal drawer with scrollable contents and the same focus and
 /// dismissal contract as `dialog`.
 pub fn drawer(
-  t: i18n.Translator,
   viewport: Viewport,
   surface: Surface,
   dismiss: Dismiss(msg),
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
-  floating(
-    t,
-    Fixed(viewport, RightEdge),
-    surface,
-    disclosure.Modal,
-    dismiss,
-    body,
-  )
+  floating(Fixed(viewport, RightEdge), surface, disclosure.Modal, dismiss, body)
 }
 
 /// A nonmodal surface. Use `effect.focus` to enter and restore the opener on
 /// dismissal. Tab cycles within the open surface until the user dismisses it.
 pub fn popover(
-  t: i18n.Translator,
   viewport: Viewport,
   anchor: Rect,
   surface: Surface,
@@ -230,7 +225,6 @@ pub fn popover(
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
   floating(
-    t,
     Fixed(viewport, Below(anchor)),
     surface,
     disclosure.Popover,
@@ -241,7 +235,6 @@ pub fn popover(
 
 /// Follow the live bounds of a unique trigger in the same modal scope.
 pub fn anchored_popover(
-  t: i18n.Translator,
   anchor_id: String,
   placement: Placement,
   surface: Surface,
@@ -249,7 +242,6 @@ pub fn anchored_popover(
   body: List(glui.Node(msg)),
 ) -> glui.Node(msg) {
   floating(
-    t,
     Anchored(anchor_id, placement),
     surface,
     disclosure.Popover,
@@ -298,7 +290,6 @@ pub fn menu_bar_effect(
 /// Controlled in-window menu. Route global F10/Alt to `navigation.menu_bar_key`
 /// with `subscription.keys`; focused triggers and items handle keys directly.
 pub fn menu_bar(
-  t: i18n.Translator,
   menus: List(window.Menu),
   state: navigation.MenuBarState,
   change: fn(navigation.MenuBarUpdate) -> msg,
@@ -411,7 +402,6 @@ pub fn menu_bar(
   |> glui.style([s.h_px(33), s.w_percent(100), s.stretch()])
   |> glui.id(state.id)
   |> glui.role("menubar")
-  |> glui.label(i18n.text_or(t, "glui-menu.bar", "Menu bar", []))
   |> glui.listen("key_down", False, fn(key) {
     let current = case state.active == None && !navigation.activate_key(key) {
       True -> navigation.MenuBarState(..state, active: Some(0))
@@ -431,7 +421,6 @@ pub fn menu_bar(
 /// A dropdown menu anchored to a trigger. Arrow keys and Home/End move between
 /// enabled actions; Enter/Space activate an action, and Escape/Tab close the menu.
 pub fn dropdown_menu(
-  t: i18n.Translator,
   viewport: Viewport,
   anchor: Rect,
   surface: Surface,
@@ -440,20 +429,11 @@ pub fn dropdown_menu(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(
-    t,
-    Fixed(viewport, Below(anchor)),
-    surface,
-    dismiss,
-    items,
-    focus,
-    choose,
-  )
+  menu(Fixed(viewport, Below(anchor)), surface, dismiss, items, focus, choose)
 }
 
 /// Like `dropdown_menu`, but the host measures and tracks the trigger.
 pub fn anchored_dropdown_menu(
-  t: i18n.Translator,
   anchor_id: String,
   placement: Placement,
   surface: Surface,
@@ -462,20 +442,11 @@ pub fn anchored_dropdown_menu(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(
-    t,
-    Anchored(anchor_id, placement),
-    surface,
-    dismiss,
-    items,
-    focus,
-    choose,
-  )
+  menu(Anchored(anchor_id, placement), surface, dismiss, items, focus, choose)
 }
 
 /// A context menu at the point received by `context_trigger`.
 pub fn context_menu(
-  t: i18n.Translator,
   viewport: Viewport,
   x: Int,
   y: Int,
@@ -485,7 +456,7 @@ pub fn context_menu(
   focus: fn(String) -> msg,
   choose: fn(value) -> msg,
 ) -> glui.Node(msg) {
-  menu(t, Fixed(viewport, At(x, y)), surface, dismiss, items, focus, choose)
+  menu(Fixed(viewport, At(x, y)), surface, dismiss, items, focus, choose)
 }
 
 /// Focus the first enabled item, the menu itself if all are disabled, or
@@ -512,7 +483,6 @@ fn menu_item_id(surface: Surface, id: String) -> String {
 }
 
 fn menu(
-  t: i18n.Translator,
   location: Location,
   surface: Surface,
   dismiss: Dismiss(msg),
@@ -540,13 +510,12 @@ fn menu(
         }
       })
     })
-  floating(t, location, surface, disclosure.Menu, dismiss, actions)
+  floating(location, surface, disclosure.Menu, dismiss, actions)
 }
 
 /// A searchable modal action picker. Use `palette_input_id` for initial focus.
 /// Enter commits the highlighted action; arrow keys change the highlight.
 pub fn command_palette(
-  t: i18n.Translator,
   viewport: Viewport,
   surface: Surface,
   dismiss: Dismiss(msg),
@@ -558,7 +527,6 @@ pub fn command_palette(
 ) -> glui.Node(msg) {
   let input =
     forms.combo_box(
-      t,
       palette_input_id(surface),
       surface.title,
       hint,
@@ -568,7 +536,7 @@ pub fn command_palette(
       lookup_actions,
       invalid: False,
     )
-  floating(t, Fixed(viewport, Center), surface, disclosure.Modal, dismiss, [
+  floating(Fixed(viewport, Center), surface, disclosure.Modal, dismiss, [
     input,
   ])
 }
@@ -579,7 +547,6 @@ pub fn palette_input_id(surface: Surface) -> String {
 }
 
 fn floating(
-  t: i18n.Translator,
   location: Location,
   surface: Surface,
   kind: disclosure.Surface,
@@ -615,9 +582,7 @@ fn floating(
           c.icon_button(
             close_id(surface),
             "close",
-            i18n.text_or(t, "glui-overlay.close", "Close {title}", [
-              #("title", i18n.Text(surface.title)),
-            ]),
+            surface.close_label,
             False,
             dismiss.escape,
           ),

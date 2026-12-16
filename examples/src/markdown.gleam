@@ -1,8 +1,6 @@
 //// A file-backed Markdown editor with an inert CommonMark preview and a local
 //// draft that can be reopened after interruption.
 
-import example_i18n
-
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -552,7 +550,7 @@ fn preview_nodes(document: markdown.Document) -> List(glui.Node(Msg)) {
   case document {
     markdown.Document([]) -> [muted("文档为空。在左侧输入 Markdown 开始。")]
     _ -> [
-      markdown.view(example_i18n.chinese(), document),
+      markdown.view(document),
     ]
   }
 }
@@ -679,7 +677,7 @@ fn confirmation(phase: FilePhase) -> List(glui.Node(Msg)) {
     None -> []
     Some(#(title, help, action)) -> [
       c.panel([
-        c.alert(example_i18n.chinese(), c.Warning, title, help),
+        c.alert(c.Warning, title, help),
         c.button_group("文件确认", [
           c.button("file-dismiss", "返回编辑", c.Secondary, False, Dismiss),
           c.button("file-confirm", action, c.Primary, False, Confirm),
@@ -717,12 +715,7 @@ fn editor(model: Model) -> glui.Node(Msg) {
 fn preview_pane(model: Model) -> glui.Node(Msg) {
   let items = case model.preview_status, model.preview {
     RenderFailed, _ -> [
-      c.alert(
-        example_i18n.chinese(),
-        c.Warning,
-        "无法生成预览",
-        "文档仍可编辑。请减少 Markdown 的元素数量或嵌套层级后重试。",
-      ),
+      c.alert(c.Warning, "无法生成预览", "文档仍可编辑。请减少 Markdown 的元素数量或嵌套层级后重试。"),
     ]
     _, Some(rendered) -> rendered
     _, None -> [muted("正在生成预览…")]
@@ -769,20 +762,19 @@ fn footer(model: Model) -> glui.Node(Msg) {
 }
 
 fn feedback(model: Model) -> List(glui.Node(Msg)) {
-  let t = example_i18n.chinese()
   let notice = case model.notice {
     "" -> []
     message -> [muted(message) |> glui.role("status")]
   }
   let read = case model.too_large {
     True -> [
-      c.alert(t, c.Warning, "超出文档大小限制", "最多可编辑 128 KiB，超出的输入未应用。"),
+      c.alert(c.Warning, "超出文档大小限制", "最多可编辑 128 KiB，超出的输入未应用。"),
     ]
     False -> []
   }
   let write = case model.checkpoint {
     Failed -> [
-      c.alert(t, c.Danger, "草稿备份失败", "关闭前请重试草稿备份，或将正文保存到文件。"),
+      c.alert(c.Danger, "草稿备份失败", "关闭前请重试草稿备份，或将正文保存到文件。"),
       c.button("retry-draft", "重试草稿备份", c.Secondary, False, Flush),
     ]
     _ -> []

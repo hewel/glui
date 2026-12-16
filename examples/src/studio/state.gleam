@@ -1,9 +1,9 @@
-import glui/effect
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui/components as c
+import glui/effect
 import glui/forms
 import glui/forms/pickers as p
 import glui/overlay as o
@@ -425,19 +425,28 @@ pub fn venues() -> List(c.Choice(String)) {
   ]
 }
 
+fn panel_surface(
+  id: String,
+  title: String,
+  width: Int,
+  height: Int,
+) -> o.Surface {
+  o.Surface(id, title, "关闭 " <> title, width, height)
+}
+
 /// Identify and size each surface using the same values for rendering and focus.
 pub fn surface(panel: Panel) -> o.Surface {
   case panel {
-    Help -> o.Surface("studio-help", "使用指南", 320, 222)
-    Menu -> o.Surface("studio-menu", "计划操作", 240, 228)
-    Context(_, _) -> o.Surface("studio-context", "预览操作", 230, 180)
-    Drawer -> o.Surface("studio-drawer", "发布摘要", 380, 0)
-    Command -> o.Surface("studio-palette", "查找命令", 468, 350)
-    Calendar -> o.Surface("studio-calendar", "选择发布日期", 368, 412)
-    Clock -> o.Surface("studio-time", "选择发布时间", 340, 278)
-    Accent -> o.Surface("studio-color", "选择主题色", 340, 278)
-    Review -> o.Surface("studio-review", "应用发布计划", 416, 268)
-    Reset -> o.Surface("studio-reset", "恢复默认设置？", 376, 190)
+    Help -> panel_surface("studio-help", "使用指南", 320, 222)
+    Menu -> panel_surface("studio-menu", "计划操作", 240, 228)
+    Context(_, _) -> panel_surface("studio-context", "预览操作", 230, 180)
+    Drawer -> panel_surface("studio-drawer", "发布摘要", 380, 0)
+    Command -> panel_surface("studio-palette", "查找命令", 468, 350)
+    Calendar -> panel_surface("studio-calendar", "选择发布日期", 368, 412)
+    Clock -> panel_surface("studio-time", "选择发布时间", 340, 278)
+    Accent -> panel_surface("studio-color", "选择主题色", 340, 278)
+    Review -> panel_surface("studio-review", "应用发布计划", 416, 268)
+    Reset -> panel_surface("studio-reset", "恢复默认设置？", 376, 190)
   }
 }
 

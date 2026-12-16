@@ -9,7 +9,6 @@ import gleam/string
 import glui
 import glui/components as c
 import glui/effect
-import glui/i18n
 import glui/json
 import glui/style as s
 
@@ -54,15 +53,11 @@ pub type ParseError {
 }
 
 pub type Options(msg) {
-  Options(
-    translator: i18n.Translator,
-    selectable: Bool,
-    on_link: Option(fn(String) -> msg),
-  )
+  Options(selectable: Bool, on_link: Option(fn(String) -> msg))
 }
 
-pub fn options(t: i18n.Translator) -> Options(msg) {
-  Options(t, True, None)
+pub fn options() -> Options(msg) {
+  Options(True, None)
 }
 
 pub fn parse(
@@ -127,8 +122,8 @@ fn decode_element(value: json.Value) -> Result(Element, DecodeError) {
   }
 }
 
-pub fn view(t: i18n.Translator, document: Document) -> glui.Node(msg) {
-  view_with(document, options(t))
+pub fn view(document: Document) -> glui.Node(msg) {
+  view_with(document, options())
 }
 
 pub fn view_with(document: Document, options: Options(msg)) -> glui.Node(msg) {
@@ -186,9 +181,7 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
     Rule -> c.divider() |> glui.style([s.margin_y(1)])
     Quote(children) ->
       c.panel(content(children, opts, [], []))
-      |> glui.label(
-        i18n.text_or(opts.translator, "glui-markdown.quote", "Block quote", []),
-      )
+      |> glui.role("blockquote")
       |> glui.style([s.p(3), s.gap(2)])
     Fence(language, children) -> {
       let source =
@@ -200,14 +193,7 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
         "" -> [source]
         _ -> [c.badge(language, c.Neutral), source]
       })
-      |> glui.label(
-        i18n.text_or(
-          opts.translator,
-          "glui-markdown.code",
-          "Code or plain text",
-          [],
-        ),
-      )
+      |> glui.role("code")
       |> glui.style([s.p(3), s.gap(2)])
     }
     Items(first, items) ->
@@ -229,9 +215,7 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
       c.column(content(children, opts, [], []))
     Table(rows) ->
       c.column(list.map(rows, block(_, opts)))
-      |> glui.label(
-        i18n.text_or(opts.translator, "glui-markdown.table", "Table", []),
-      )
+      |> glui.role("table")
       |> glui.style([s.gap(1), s.clip(), s.rounded_px(8)])
     Row(header, cells) ->
       c.row(
@@ -328,18 +312,7 @@ fn runs(elements, opts: Options(msg), styles, url, acc) {
           |> with_style(glui.Underline)
         runs(children, opts, linked, target, acc)
       }
-      Image(children) ->
-        add(
-          acc,
-          i18n.text_or(
-            opts.translator,
-            "glui-markdown.image",
-            "[Image: {title}]",
-            [#("title", i18n.Text(plain(children)))],
-          ),
-          styles,
-          url,
-        )
+      Image(children) -> add(acc, plain(children), styles, url)
       _ -> acc
     }
   })

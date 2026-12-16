@@ -1,4 +1,3 @@
-import example_i18n
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -133,7 +132,6 @@ fn muted(value: String) -> glui.Node(msg) {
 }
 
 fn editor(model: state.Model) -> glui.Node(state.Msg) {
-  let t = example_i18n.chinese()
   let draft = model.draft
   let issues = case model.attempted {
     True -> state.issues(draft)
@@ -161,7 +159,6 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
       "负责人",
       "从策展团队中选择。",
       forms.combo_box(
-        t,
         "studio-owner",
         "负责人",
         "搜索姓名",
@@ -183,7 +180,6 @@ fn editor(model: state.Model) -> glui.Node(state.Msg) {
       "地点",
       "可直接填写其他地点。",
       forms.auto_complete(
-        t,
         "studio-venue",
         "地点",
         "搜索或填写地点",
@@ -427,14 +423,12 @@ fn published_panel(
 }
 
 fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
-  let t = example_i18n.chinese()
   let viewport = model.viewport
   let surface = state.surface(panel)
   let dismiss = o.Dismiss(state.Dismiss, Some(state.Dismiss), state.Ignore)
   case panel {
     Help ->
       o.anchored_popover(
-        t,
         "studio-guide",
         o.placement(o.Bottom),
         surface,
@@ -447,7 +441,6 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
       )
     Menu ->
       o.anchored_dropdown_menu(
-        t,
         "studio-ops",
         o.placement(o.Bottom),
         surface,
@@ -458,7 +451,6 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
       )
     Context(x, y) ->
       o.context_menu(
-        t,
         viewport,
         x,
         y,
@@ -469,7 +461,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         state.Run,
       )
     Drawer ->
-      o.drawer(t, viewport, surface, dismiss, [
+      o.drawer(viewport, surface, dismiss, [
         c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
         muted(state.schedule(model.draft)),
         facts(model.draft),
@@ -479,7 +471,6 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
       ])
     Command ->
       o.command_palette(
-        t,
         viewport,
         surface,
         dismiss,
@@ -495,7 +486,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ),
       )
     Calendar ->
-      o.dialog(t, viewport, surface, dismiss, [
+      o.dialog(viewport, surface, dismiss, [
         p.date_picker(
           "studio-day",
           p.CalendarLabels("发布日历", "上月", "下月", [
@@ -515,7 +506,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
         ),
       ])
     Clock ->
-      o.dialog(t, viewport, surface, dismiss, [
+      o.dialog(viewport, surface, dismiss, [
         p.time_picker(
           "studio-clock",
           p.ClockLabels("小时", "分钟", "请输入 0–23。", "请输入 0–59。"),
@@ -534,7 +525,7 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
           |> glui.style([s.start()]),
       ])
     Accent ->
-      o.dialog(t, viewport, surface, dismiss, [
+      o.dialog(viewport, surface, dismiss, [
         p.color_picker(
           "studio-color-value",
           "十六进制颜色",
@@ -554,29 +545,17 @@ fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
           |> glui.style([s.start()]),
       ])
     Review ->
-      o.dialog(
-        t,
-        viewport,
-        surface,
-        o.Dismiss(state.Dismiss, None, state.Ignore),
-        [
-          c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
-          muted(state.schedule(model.draft)),
-          facts(model.draft),
-          dialog_actions("studio-confirm", "确认应用", state.Confirm),
-        ],
-      )
+      o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
+        c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
+        muted(state.schedule(model.draft)),
+        facts(model.draft),
+        dialog_actions("studio-confirm", "确认应用", state.Confirm),
+      ])
     Reset ->
-      o.dialog(
-        t,
-        viewport,
-        surface,
-        o.Dismiss(state.Dismiss, None, state.Ignore),
-        [
-          muted("此操作会清空草稿修改，不会替换已应用的计划。"),
-          dialog_actions("studio-confirm-reset", "恢复默认", state.ConfirmReset),
-        ],
-      )
+      o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
+        muted("此操作会清空草稿修改，不会替换已应用的计划。"),
+        dialog_actions("studio-confirm-reset", "恢复默认", state.ConfirmReset),
+      ])
   }
 }
 

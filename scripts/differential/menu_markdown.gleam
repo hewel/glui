@@ -3,7 +3,6 @@ import gleam/string
 import glui
 import glui/effect
 import glui/headless/menu
-import glui/i18n
 import glui/markdown
 import glui/overlay
 import glui/subscription
@@ -40,11 +39,7 @@ pub fn init() {
   let document =
     markdown.Document([paragraph, markdown.Paragraph([markdown.Text(huge)])])
   #(
-    Model(
-      menu.menu_bar("bar", "editor"),
-      "initial",
-      markdown.view(i18n.default(), document),
-    ),
+    Model(menu.menu_bar("bar", "editor"), "initial", markdown.view(document)),
     effect.none(),
   )
 }
@@ -67,16 +62,13 @@ pub fn update(model: Model, msg: Msg) {
 
 pub fn view(model: Model) {
   glui.column([
-    overlay.menu_bar(i18n.default(), menus(), model.bar, Navigate),
+    overlay.menu_bar(menus(), model.bar, Navigate),
     glui.button(model.action)
       |> glui.id("editor")
       |> glui.on_click(Action("editor")),
     markdown.view_with(
       markdown.Document([markdown.Link("#section", [markdown.Text("Jump")])]),
-      markdown.Options(
-        ..markdown.options(i18n.default()),
-        on_link: Some(Action),
-      ),
+      markdown.Options(..markdown.options(), on_link: Some(Action)),
     ),
     model.article,
   ])

@@ -8,7 +8,6 @@ import glui/components/toggles
 import glui/components/tooltip
 import glui/headless/disclosure
 import glui/headless/select as selection
-import glui/i18n
 import glui/overlay/anchor
 import glui/style as s
 
@@ -276,9 +275,9 @@ pub fn select_value(state: SelectState(value)) -> value {
 }
 
 pub fn select(
-  t: i18n.Translator,
   id: String,
   title: String,
+  placeholder: String,
   options: List(Choice(value)),
   state: SelectState(value),
   disabled: Bool,
@@ -290,7 +289,7 @@ pub fn select(
     list.find(options, fn(item) { item.value == state.value })
   {
     Ok(item) -> item.label
-    Error(_) -> i18n.text_or(t, "glui-select.placeholder", "Please select", [])
+    Error(_) -> placeholder
   }
   let trigger =
     row([
@@ -304,15 +303,8 @@ pub fn select(
       spacer(),
       icon("chevron_down", ""),
     ])
-    |> control(
-      id,
-      "combobox",
-      i18n.text_or(t, "glui-select.value", "{title}: {value}", [
-        #("title", i18n.Text(title)),
-        #("value", i18n.Text(display)),
-      ]),
-      disabled || enabled == [],
-    )
+    |> control(id, "combobox", title, disabled || enabled == [])
+    |> describe(display)
     |> glui.attr("a11y_expanded", disclosure.expanded(open))
     |> glui.on("click", fn(_) { change(selection.toggle(state, enabled)) })
     |> glui.on("expand", fn(_) { change(selection.open(state, enabled)) })
@@ -533,7 +525,7 @@ pub fn tabs(
 }
 
 pub fn breadcrumb(
-  t: i18n.Translator,
+  label: String,
   items: List(#(String, String, msg)),
   current: String,
 ) -> glui.Node(msg) {
@@ -541,12 +533,16 @@ pub fn breadcrumb(
     list.flat_map(items, fn(item) {
       [link(item.0, item.1, item.2), icon("chevron_right", "")]
     })
-  row(list.append(ancestors, [label(current) |> glui.selected(True)]))
-  |> glui.attr("role", "navigation")
-  |> glui.label(
-    i18n.text_or(t, "glui-breadcrumb.label", "Breadcrumb navigation", []),
-  )
-  |> glui.style([s.gap(1), s.wrap()])
+  let nav =
+    row(
+      list.append(ancestors, [primitives.label(current) |> glui.selected(True)]),
+    )
+    |> glui.attr("role", "navigation")
+    |> glui.style([s.gap(1), s.wrap()])
+  case label {
+    "" -> nav
+    _ -> glui.label(nav, label)
+  }
 }
 
 pub fn sidebar(
@@ -579,19 +575,14 @@ pub fn sidebar(
   ])
 }
 
-fn announcement(t: i18n.Translator, title: String, message: String) -> String {
-  i18n.text_or(t, "glui-notification.announcement", "{title}. {message}", [
-    #("title", i18n.Text(title)),
-    #("message", i18n.Text(message)),
-  ])
+fn describe(node: glui.Node(msg), description: String) -> glui.Node(msg) {
+  case description {
+    "" -> node
+    _ -> glui.attr(node, "description", description)
+  }
 }
 
-pub fn alert(
-  t: i18n.Translator,
-  tone: Tone,
-  title: String,
-  message: String,
-) -> glui.Node(msg) {
+pub fn alert(tone: Tone, title: String, message: String) -> glui.Node(msg) {
   let #(surface, ink, glyph) = tone_tokens(tone)
   row([
     icon(glyph, "") |> glui.style([s.text_token(ink)]),
@@ -602,7 +593,8 @@ pub fn alert(
       |> glui.style([s.gap(1), s.min_w(0), s.grow()]),
   ])
   |> glui.attr("role", "alert")
-  |> glui.label(announcement(t, title, message))
+  |> glui.label(title)
+  |> describe(message)
   |> glui.style([
     s.w_percent(100),
     s.p(3),
@@ -640,11 +632,11 @@ pub fn tooltip_with_placement(
 }
 
 pub fn toast(
-  t: i18n.Translator,
   tone: Tone,
   title: String,
   message: String,
   dismiss_id: String,
+  close_label: String,
   dismiss: msg,
 ) -> glui.Node(msg) {
   let #(surface, ink, glyph) = tone_tokens(tone)
@@ -655,16 +647,11 @@ pub fn toast(
       text(message) |> glui.style([s.text_wrap()]),
     ])
       |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
-    icon_button(
-      dismiss_id,
-      "close",
-      i18n.text_or(t, "glui-notification.close", "Close notification", []),
-      False,
-      dismiss,
-    ),
+    icon_button(dismiss_id, "close", close_label, False, dismiss),
   ])
   |> glui.attr("role", "status")
-  |> glui.label(announcement(t, title, message))
+  |> glui.label(title)
+  |> describe(message)
   |> glui.style([
     s.p(3),
     s.rounded_px(12),

@@ -1,8 +1,6 @@
 //// A native HTTP client. Request drafts stay in memory and request errors never
 //// print submitted URLs, header values or bodies.
 
-import example_i18n
-
 import api/response
 import gleam/int
 import gleam/list
@@ -371,9 +369,9 @@ fn request_view(model: Model) -> glui.Node(Msg) {
       c.column([
         c.label("方法"),
         c.select(
-          example_i18n.chinese(),
           "method",
           "HTTP 方法",
+          "请选择",
           methods(),
           model.method,
           False,
@@ -493,15 +491,14 @@ fn methods() -> List(c.Choice(String)) {
 }
 
 fn response_view(state: RequestState) -> glui.Node(Msg) {
-  let t = example_i18n.chinese()
   let children = case state {
     Ready -> [muted("发送请求后，这里会显示状态码和响应正文。")]
     Running(_, _) -> [c.badge("正在等待响应…", c.Info) |> glui.role("status")]
     Cancelled -> [
-      c.alert(t, c.Neutral, "已取消等待", "服务器可能已经收到请求。可修改请求并再次发送。"),
+      c.alert(c.Neutral, "已取消等待", "服务器可能已经收到请求。可修改请求并再次发送。"),
     ]
     Failed(title, help) -> [
-      c.alert(t, c.Danger, title, help),
+      c.alert(c.Danger, title, help),
     ]
     Finished(code, body) -> {
       let #(status, failure) = response.status(code)

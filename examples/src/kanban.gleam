@@ -1,4 +1,3 @@
-import example_i18n
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -297,7 +296,6 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     True -> c.column([board, inspector(model)])
     False ->
       g.split_pane(
-        example_i18n.chinese(),
         "layout-splitter",
         "看板宽度",
         g.Horizontal,

@@ -7,7 +7,6 @@ import gleam/string
 import glui
 import glui/components as c
 import glui/headless/disclosure
-import glui/i18n
 import glui/overlay/choices
 import glui/style as s
 
@@ -160,7 +159,6 @@ pub type LookupActions(value, msg) {
 /// Render an editable ComboBox. Enter commits the active match, or the first
 /// enabled match while open. Remember the chosen value separately from its text.
 pub fn combo_box(
-  t: i18n.Translator,
   id: String,
   title: String,
   hint: String,
@@ -170,13 +168,12 @@ pub fn combo_box(
   actions: LookupActions(value, msg),
   invalid invalid: Bool,
 ) -> glui.Node(msg) {
-  lookup_view(t, id, title, hint, empty, state, options, actions, invalid, True)
+  lookup_view(id, title, hint, empty, state, options, actions, invalid, True)
 }
 
 /// Render an AutoComplete. Enter commits a suggestion only after arrow navigation
 /// activates it; otherwise the caller receives `submit` for the current free text.
 pub fn auto_complete(
-  t: i18n.Translator,
   id: String,
   title: String,
   hint: String,
@@ -186,22 +183,10 @@ pub fn auto_complete(
   actions: LookupActions(value, msg),
   invalid invalid: Bool,
 ) -> glui.Node(msg) {
-  lookup_view(
-    t,
-    id,
-    title,
-    hint,
-    empty,
-    state,
-    options,
-    actions,
-    invalid,
-    False,
-  )
+  lookup_view(id, title, hint, empty, state, options, actions, invalid, False)
 }
 
 fn lookup_view(
-  t: i18n.Translator,
   id: String,
   title: String,
   hint: String,
@@ -252,14 +237,13 @@ fn lookup_view(
       |> glui.style([s.text_token("muted"), s.px(2), s.py(1), s.text_wrap()]),
     ]
     True, [_, ..] -> [
-      lookup_options(t, id, title, matches, highlight, state, actions),
+      lookup_options(id, title, matches, highlight, state, actions),
     ]
   }
   c.column([editor, ..results]) |> glui.style([s.gap(1)])
 }
 
 fn lookup_options(
-  t: i18n.Translator,
   id: String,
   title: String,
   options: List(c.Choice(value)),
@@ -277,18 +261,18 @@ fn lookup_options(
       c.row([
         c.compact_button(
           id <> "-previous",
-          i18n.text_or(t, "glui-lookup.previous", "Previous group", []),
+          "‹",
           c.Quiet,
           page == 0,
           lookup_page(options, state, page - 4, actions),
         )
           |> glui.tab_index(-1),
         c.text(
-          i18n.text_or(t, "glui-lookup.range", "{start}–{end} / {total}", [
-            #("start", i18n.Integer(page + 1)),
-            #("end", i18n.Integer(int.min(count, page + 4))),
-            #("total", i18n.Integer(count)),
-          ]),
+          int.to_string(page + 1)
+          <> "–"
+          <> int.to_string(int.min(count, page + 4))
+          <> " / "
+          <> int.to_string(count),
         )
           |> glui.role("status")
           |> glui.style([
@@ -299,7 +283,7 @@ fn lookup_options(
           ]),
         c.compact_button(
           id <> "-next",
-          i18n.text_or(t, "glui-lookup.next", "Next group", []),
+          "›",
           c.Quiet,
           page + 4 >= count,
           lookup_page(options, state, page + 4, actions),

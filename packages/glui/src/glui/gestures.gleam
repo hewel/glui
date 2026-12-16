@@ -3,7 +3,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
-import glui/i18n
 import glui/style as s
 
 /// Logical pixels, relative to the associated node unless stated otherwise.
@@ -269,7 +268,6 @@ pub type Limits {
 /// A 40px hit target for resizing a neighboring surface. Arrow keys resize
 /// by 16px; Home and End reach the configured limits.
 pub fn resize_handle(
-  t: i18n.Translator,
   id: String,
   label: String,
   axis: Axis,
@@ -289,12 +287,10 @@ pub fn resize_handle(
   ])
   |> glui.id(id)
   |> glui.role("separator")
-  |> glui.label(
-    i18n.text_or(t, "glui-resize.value", "{title}: {value}", [
-      #("title", i18n.Text(label)),
-      #("value", i18n.Integer(bounded.size)),
-    ]),
-  )
+  |> glui.label(label)
+  |> glui.attr("a11y_value", int.to_string(state.size))
+  |> glui.attr("a11y_min", int.to_string(limits.min))
+  |> glui.attr("a11y_max", int.to_string(limits.max))
   |> glui.tab_index(0)
   |> glui.style([
     s.center(),
@@ -357,7 +353,6 @@ fn along(point: Point, axis: Axis) -> Int {
 /// second pane. Constrain the outer node to the available height for scrolling
 /// child panes, and choose limits appropriate to both panes' minimum sizes.
 pub fn split_pane(
-  t: i18n.Translator,
   id: String,
   label: String,
   axis: Axis,
@@ -369,7 +364,7 @@ pub fn split_pane(
 ) -> glui.Node(msg) {
   let low = int.max(0, limits.min)
   let pixels = int.clamp(state.size, low, int.max(low, limits.max))
-  let handle = resize_handle(t, id, label, axis, state, limits, change)
+  let handle = resize_handle(id, label, axis, state, limits, change)
   let flexible =
     second |> glui.style([s.grow(), s.basis_px(0), s.min_w(0), s.min_h(0)])
   case axis {
