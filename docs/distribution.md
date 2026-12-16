@@ -2,11 +2,29 @@
 
 ## Install a precompiled SDK
 
-Use the SDK archive for your OS and CPU from the `native-desktop` CI artifacts. Verify the archive's SHA-256 against `SHA256SUMS` from the same trusted build and extract the archive. There is no published update feed. The `glui` and `gluic` executables in the directory already contain the native runtime and patched compiler (`GLUI v7`); installing them does not use Cargo, Rust, Erlang, or Node.js.
+Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + `SHA256SUMS`) are published on [GitHub Releases](https://github.com/hewel/glui/releases) whenever a `v*` tag is pushed (via [`.github/workflows/release.yml`](../.github/workflows/release.yml)). The `glui` and `gluic` executables in the archive already contain the native runtime and patched compiler (`GLUI v7`); installing them does not use Cargo, Rust, Erlang, or Node.js.
+
+### One-line installer (Linux x86_64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh
+export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
+glui new counter-app
+glui test --project counter-app
+glui dev --project counter-app
+```
+
+[`scripts/install.sh`](../scripts/install.sh) resolves the latest GitHub Release (or a specific version via `--version 0.3.0` / `GLUI_VERSION`), verifies the archive against `SHA256SUMS`, installs it with `glui toolchain install`, and activates the installed version (pass `--no-activate` to keep the current version active). For offline installs, pass `--archive <tarball> --checksums <SHA256SUMS>`.
+
+### Manual archive install
+
+Download the SDK archive and `SHA256SUMS` from [GitHub Releases](https://github.com/hewel/glui/releases) (or the `native-desktop` CI artifacts for macOS/Windows development builds), verify the SHA-256 digest, extract `glui-sdk/`, and install it directly:
 
 On Linux or macOS, from the directory containing the extracted SDK:
 
 ```sh
+sha256sum -c SHA256SUMS
+tar -xzf glui-<version>-linux-x86_64.tar.gz
 ./glui-sdk/glui toolchain install ./glui-sdk
 export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
 glui new counter-app
@@ -24,6 +42,17 @@ glui new counter-app
 glui test --project counter-app
 glui dev --project counter-app
 ```
+
+### Cutting a GitHub Release
+
+Keep `Cargo.toml` (`[workspace.package].version`) and `packages/glui/gleam.toml` (`packages/glui_shadcn/gleam.toml`) on the same `MAJOR.MINOR.PATCH` version, then push a matching tag:
+
+```sh
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) verifies that the tag matches `sdk-version`, runs the workspace test suite, validates the installed SDK and Linux packagers (`bin`, `deb`, `rpm`, `appimage`), tests `scripts/install.sh` against the archive, and publishes `glui-<version>-linux-x86_64.tar.gz`, `SHA256SUMS`, and `install.sh` to GitHub Releases. Tags containing a hyphen (such as `v0.3.0-rc.1`) are marked as prereleases.
 
 The first native build may fetch the pinned `gleam_stdlib` package from Hex; project dependencies resolve normally. The SDK bundles the `glui` source package. `new` points the project at that local version so its API does not silently change when switching tools. If removing an SDK version, update any project dependencies that still refer to its `packages/glui` directory.
 

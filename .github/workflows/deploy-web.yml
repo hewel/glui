@@ -1,0 +1,81 @@
+name: deploy-web
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      web_compiler:
+        description: 'Include the in-browser WASM Gleam compiler (Playground)'
+        type: boolean
+        default: true
+      deploy:
+        description: 'Deploy built web/dist to Cloudflare Pages (requires repository secrets/vars)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      GLUI_WEB_COMPILER: ${{ (github.event_name == 'workflow_dispatch' && inputs.web_compiler == false) && '0' || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust wasm32 target and wasm-pack
+        run: |
+          rustup target add wasm32-unknown-unknown
+          if ! command -v wasm-pack >/dev/null 2>&1; then
+            cargo install wasm-pack --locked
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install fonts and fontTools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev \
+            python3-fonttools fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+
+      - name: Bootstrap patched compiler and download Gleam stdlib
+        run: |
+          compiler=$(./scripts/build.sh --compiler)
+          (cd examples && "$compiler" deps download)
+
+      - name: Build Web Showcase and Playground
+        run: ./scripts/build-web.sh
+
+      - name: Run WASM compiler parity suite
+        if: env.GLUI_WEB_COMPILER == '1'
+        run: node web/tests/compiler-parity.mjs
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Deploy to Cloudflare Pages
+        if: >-
+          (github.event_name != 'workflow_dispatch' || inputs.deploy) &&
+          vars.CLOUDFLARE_PAGES_PROJECT != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy web/dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT }} --branch=main

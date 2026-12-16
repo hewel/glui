@@ -19,16 +19,20 @@ A patched Gleam compiler (`gluic`) lowers type-checked Gleam modules directly in
 
 ## Quick Start
 
-### Option 1: Precompiled SDK
+### Option 1: Precompiled SDK (Linux x86_64)
 
-Download a precompiled SDK archive for your OS and CPU and install it with `glui toolchain install`. Installing the SDK requires no Rust, Cargo, Erlang, or Node.js. See [Build, Install & Distribute](docs/distribution.md) for platform-specific setup.
+Precompiled SDK releases are published on [GitHub Releases](https://github.com/hewel/glui/releases) (currently Linux `x86_64`; macOS and Windows can build from source below). Installing the SDK requires no Rust, Cargo, Erlang, or Node.js:
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh
+export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
 glui new counter-app
 cd counter-app
 glui test
 glui dev
 ```
+
+See [Build, Install & Distribute](docs/distribution.md) for manual SHA-256 verification, version pinning (`--version`), and offline installation.
 
 ### Option 2: Run from Source
 

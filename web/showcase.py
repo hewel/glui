@@ -73,20 +73,35 @@ def compile_examples():
     return examples, characters
 
 
+def locate(candidates, label):
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_file():
+            return path
+    searched = ', '.join(str(p) for p in candidates)
+    raise FileNotFoundError(f'Missing {label}; searched: {searched}')
+
+
 def subset_fonts(characters):
     latin = '0000-024F,0300-036F,1E00-1EFF,2000-206F,20A0-20CF,2100-27FF'
     demo = ','.join(f'{ord(c):04X}' for c in sorted(characters))
+    font_root = Path(os.environ.get('GLUI_FONT_DIR', '/usr/share/fonts'))
     fonts = {}
-    for name, file, ranges in [
-        ('latin', 'TTF/DejaVuSans.ttf', latin),
-        ('mono', 'TTF/DejaVuSansMono.ttf', latin),
-        ('cjk-demo', 'noto-cjk/NotoSansCJK-Regular.ttc', demo),
-        ('rtl', 'noto/NotoSansArabic-Regular.ttf', '0600-06FF,0750-077F,0870-08FF,200C-200F,FB50-FDFF,FE70-FEFF'),
+    for name, files, ranges in [
+        ('latin', ('TTF/DejaVuSans.ttf', 'truetype/dejavu/DejaVuSans.ttf'), latin),
+        ('mono', ('TTF/DejaVuSansMono.ttf', 'truetype/dejavu/DejaVuSansMono.ttf'), latin),
+        ('cjk-demo', ('noto-cjk/NotoSansCJK-Regular.ttc', 'opentype/noto/NotoSansCJK-Regular.ttc'), demo),
+        (
+            'rtl',
+            ('noto/NotoSansArabic-Regular.ttf', 'truetype/noto/NotoSansArabic-Regular.ttf'),
+            '0600-06FF,0750-077F,0870-08FF,200C-200F,FB50-FDFF,FE70-FEFF',
+        ),
     ]:
+        source = locate([font_root / file for file in files], f'font `{name}`')
         target = work / f'{name}.ttf'
         # Face 2 of the Noto collection is Simplified Chinese (CFF outlines).
         face = ['--font-number=2'] if name == 'cjk-demo' else []
-        subprocess.run(['pyftsubset', Path('/usr/share/fonts') / file, *face,
+        subprocess.run(['pyftsubset', source, *face,
                         f'--unicodes={ranges}', '--layout-features=*', '--no-recalc-timestamp',
                         '--drop-tables+=FFTM', f'--output-file={target}'], check=True)
         with TTFont(target) as font:
@@ -95,8 +110,32 @@ def subset_fonts(characters):
             if name == 'rtl' and not {'GSUB', 'GPOS'}.issubset(font.keys()):
                 raise ValueError('Missing Arabic shaping tables')
         fonts[name] = publish('fonts', name, 'ttf', target.read_bytes())
-    for license in ('ttf-dejavu', 'noto-fonts', 'noto-fonts-cjk'):
-        shutil.copyfile(Path('/usr/share/licenses') / license / 'LICENSE', out / 'fonts' / f'{license}.txt')
+    for license_name, candidates in [
+        (
+            'ttf-dejavu',
+            (
+                '/usr/share/licenses/ttf-dejavu/LICENSE',
+                '/usr/share/doc/fonts-dejavu-core/copyright',
+                '/usr/share/doc/fonts-dejavu/copyright',
+            ),
+        ),
+        (
+            'noto-fonts',
+            (
+                '/usr/share/licenses/noto-fonts/LICENSE',
+                '/usr/share/doc/fonts-noto-core/copyright',
+                '/usr/share/doc/fonts-noto-extra/copyright',
+            ),
+        ),
+        (
+            'noto-fonts-cjk',
+            (
+                '/usr/share/licenses/noto-fonts-cjk/LICENSE',
+                '/usr/share/doc/fonts-noto-cjk/copyright',
+            ),
+        ),
+    ]:
+        shutil.copyfile(locate(candidates, f'license `{license_name}`'), out / 'fonts' / f'{license_name}.txt')
     return fonts
 
 
@@ -117,3 +156,6 @@ if os.environ.get('GLUI_WEB_COMPILER', '1') == '1':
     manifest['compiler'] = publish_compiler()
 manifest['version'] = digest(encode(manifest))
 (out / 'manifest.json').write_bytes(encode(manifest))
+headers = Path('web/_headers')
+if headers.is_file():
+    shutil.copyfile(headers, out / '_headers')

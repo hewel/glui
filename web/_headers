@@ -1,0 +1,21 @@
+# Cloudflare Pages response headers for Glui Web Showcase & Playground
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/artifacts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/sources/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/compiler/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/priv/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/manifest.json
+  Cache-Control: public, max-age=0, must-revalidate

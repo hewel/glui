@@ -19,16 +19,20 @@
 
 ## 快速开始
 
-### 方式一：使用预编译 SDK
+### 方式一：使用预编译 SDK（Linux x86_64）
 
-下载对应操作系统与 CPU 架构的预编译 SDK 压缩包，并用 `glui toolchain install` 安装；安装和使用预编译 SDK 不需要 Rust、Cargo、Erlang 或 Node.js。完整安装步骤见 [Build, Install & Distribute](docs/distribution.md)。
+预编译 SDK 发布在 [GitHub Releases](https://github.com/hewel/glui/releases)（目前先提供 Linux `x86_64`，macOS 与 Windows 可通过下方源码方式构建）。安装和使用预编译 SDK 不需要 Rust、Cargo、Erlang 或 Node.js：
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh
+export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
 glui new counter-app
 cd counter-app
 glui test
 glui dev
 ```
+
+手动校验 `SHA256SUMS`、指定版本（`--version`）及离线安装方式见 [Build, Install & Distribute](docs/distribution.md)。
 
 ### 方式二：从源码运行
 

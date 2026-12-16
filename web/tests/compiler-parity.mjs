@@ -72,8 +72,8 @@ pub fn update(model: Int, _msg: Int) { model }
 pub fn view(_model: Int) { glui.column([glui.text("ready")]) }`
 const main = 'src/main.gleam'
 success({ [main]: 'import gleam/list\n' + app.replace('{ 0 }', '{ list.map([1, 2], fn(x) { x + 1 }) |> list.length }') })
-await example('studio')
-await example('gallery')
+await example('showcase')
+await example('data')
 
 // 04–07: one dependency snapshot must not cache stale user modules or failures.
 const model = 'src/model.gleam'
@@ -101,15 +101,15 @@ assert.deepEqual(success({ ...deleted, [model]: restored }), after)
 
 // 08: read back the actual length-delimited resource, not a substring match.
 const path = 'assets/tidal-chart.svg'
-const { privAssets } = manifest.examples.find(item => item.id === 'assets')
+const { privAssets } = manifest.examples.find(item => item.id === 'showcase')
 for (const asset of privAssets) compiler.set_asset(asset.path, await read(asset.url))
-const original = decodeAssets(await example('assets'))
+const original = decodeAssets(await example('showcase'))
 const replacement = Buffer.from('<svg/>')
 assert.ok(original.has(path))
 assert.notDeepEqual(original.get(path), replacement)
 compiler.set_asset(path, replacement)
 original.set(path, replacement)
-assert.deepEqual(decodeAssets(await example('assets')), original)
+assert.deepEqual(decodeAssets(await example('showcase')), original)
 compiler.clear_assets()
 
 // 09: validation failures are diagnostics, not traps.

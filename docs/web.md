@@ -19,7 +19,7 @@ Building the full Web Showcase & Playground locally requires:
 - `wasm-pack`
 - Node.js & `npm`
 - Python 3 with `fontTools` (`pyftsubset`)
-- System fonts installed under `/usr/share/fonts/` with corresponding license files under `/usr/share/licenses/` (`DejaVuSans.ttf`, `DejaVuSansMono.ttf`, `NotoSansCJK-Regular.ttc`, `NotoSansArabic-Regular.ttf`)
+- System fonts installed under `/usr/share/fonts/` (or `GLUI_FONT_DIR`) with corresponding license files (both Arch `/usr/share/fonts/{TTF,noto,noto-cjk}` + `/usr/share/licenses/` and Debian/Ubuntu `/usr/share/fonts/{truetype,opentype}` + `/usr/share/doc/fonts-*/copyright` layouts are detected automatically)
 
 ## Building, Running & Verifying
 
@@ -54,17 +54,42 @@ After running `./scripts/build-web.sh`, run the 12-check Node parity suite again
 node web/tests/compiler-parity.mjs
 ```
 
-This verifies compilation of catalog examples (`counter`, `studio`, `gallery`, `assets`), multi-module incremental edits and file deletions, `priv/` asset updates, permission diagnostics, deep widget nesting on the 8 MiB WASM stack, UTF-16 span accuracy with CRLF/emoji/CJK, and repeated `ArrayBuffer` transfers.
+This verifies compilation of catalog examples (`counter`, `showcase`, `data`), multi-module incremental edits and file deletions, `priv/` asset updates, permission diagnostics, deep widget nesting on the 8 MiB WASM stack, UTF-16 span accuracy with CRLF/emoji/CJK, and repeated `ArrayBuffer` transfers.
+
+## Deploying to Cloudflare Pages
+
+Because building `web/dist/` compiles two Rust WASM crates (`glui-runtime-web` and `glui-compiler-wasm`), compiles Gleam showcase packages, and subsets system CJK/Arabic fonts with `fontTools`, build `web/dist/` on Linux CI (or locally) and upload the static output to Cloudflare Pages rather than running the build inside Cloudflare's default Pages container.
+
+[`web/_headers`](../web/_headers) is copied into `web/dist/_headers` automatically by `web/showcase.py` so content-hashed bundles (`assets/`, `artifacts/`, `sources/`, `fonts/`, `compiler/`, `priv/`) are cached immutably while `manifest.json` revalidates on each deploy.
+
+### Option A: Automated deploy via GitHub Actions (Recommended)
+
+[`.github/workflows/deploy-web.yml`](../.github/workflows/deploy-web.yml) runs on `v*` release tags and manual `workflow_dispatch`, builds `web/dist/`, verifies it with `node web/tests/compiler-parity.mjs`, and deploys via `wrangler pages deploy`.
+
+1. Create a Cloudflare Pages project (Direct Upload mode) in your Cloudflare dashboard.
+2. In your GitHub repository (**Settings → Secrets and variables → Actions**), add:
+   - **Variable** `CLOUDFLARE_PAGES_PROJECT`: your Cloudflare Pages project name
+   - **Secret** `CLOUDFLARE_API_TOKEN`: API token with *Cloudflare Pages → Edit* permission
+   - **Secret** `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare account ID
+3. Push a `v*` tag or trigger **Deploy Web** manually from the Actions tab.
+
+### Option B: Manual local deploy with Wrangler
+
+```sh
+./scripts/build-web.sh
+node web/tests/compiler-parity.mjs
+npx wrangler pages deploy web/dist --project-name <your-pages-project> --branch main
+```
 
 ## Curated Catalog (`web/examples.json`)
 
-15 browser-compatible entries are published in [`web/examples.json`](../web/examples.json):
+8 browser-compatible entries are published in [`web/examples.json`](../web/examples.json):
 
-- **Core UI**: `starter`, `counter`, `assets`, `locale`, `recovery`, `standard`, `language`
-- **Rich Interactions**: `grid`, `kanban`, `design`, `studio`, `gallery`
-- **Temporary Storage**: `notepad`, `files`, `markdown`
+- **Core UI**: `starter`, `showcase`, `counter`
+- **Temporary Storage**: `todos`, `editor`
+- **Rich Interactions**: `data`, `kanban`, `canvas`
 
-Desktop-only examples that rely on raw TCP/HTTP networking, bundled SQLite, native menus/tray/shortcuts, or local filesystem tracing (`api`, `database`, `desktop`, `devtools`, `todos`)—plus the native `corners` demo—are not listed in `web/examples.json`.
+Desktop-only examples that rely on native menus, tray, or global shortcuts (`desktop`) are not listed in `web/examples.json`.
 
 ## Web Capability Boundaries
 
