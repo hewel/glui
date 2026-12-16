@@ -21,7 +21,7 @@ use super::input;
 pub(super) use super::input;
 use super::{
     App, Stage, access,
-    effects::{MAX_EVENT_DATA, WindowMessage},
+    effects::{MAX_EVENT_DATA, WindowFailure, WindowMessage},
     inspector,
     renderer::{PresentStatus, Renderer},
 };
@@ -281,16 +281,31 @@ impl ApplicationHandler for Driver {
                 }
                 continue;
             }
-            let Some(delivery) = self.native.notice(notice) else {
-                continue;
-            };
-            if let Some(surface) = self.windows.get_mut(&delivery.owner)
-                && surface.closing.is_none()
-                && permitted(&surface.app, delivery.permission)
-            {
-                let result = surface.app.platform(delivery.event, &delivery.data);
-                surface.recover(result);
-                surface.redraw();
+            match self.native.notice(notice) {
+                Some(desktop::Delivery::Event {
+                    owner,
+                    permission,
+                    event,
+                    data,
+                }) => {
+                    if let Some(surface) = self.windows.get_mut(&owner)
+                        && surface.closing.is_none()
+                        && permitted(&surface.app, permission)
+                    {
+                        let result = surface.app.platform(event, &data);
+                        surface.recover(result);
+                        surface.redraw();
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                Some(desktop::Delivery::Failure(owner, failure)) => {
+                    if let Some(surface) = self.windows.get_mut(&owner)
+                        && surface.closing.is_none()
+                    {
+                        surface.report_failure(failure);
+                    }
+                }
+                None => {}
             }
         }
         for surface in self
@@ -707,9 +722,20 @@ impl Driver {
                 surface.app.platform("tray_cleared", "")?;
             }
             "shortcut.register" => {
-                require(&surface.app, "global-shortcut")?;
-                if let Some(status) = self.native.register(from, data, wayland)? {
-                    surface.app.platform("shortcut_registered", &status)?;
+                let registration = require(&surface.app, "global-shortcut")
+                    .map_err(|error| {
+                        WindowFailure::command(
+                            command,
+                            data,
+                            "permission_denied",
+                            error.to_string(),
+                        )
+                    })
+                    .and_then(|()| self.native.register(from, data, wayland));
+                match registration {
+                    Ok(Some(status)) => surface.app.platform("shortcut_registered", &status)?,
+                    Ok(None) => {}
+                    Err(failure) => surface.report_failure(failure),
                 }
             }
             "shortcut.unregister" => {
@@ -740,6 +766,17 @@ impl Surface {
         if let Err(error) = result {
             self.report(error);
         }
+    }
+
+    fn report_failure(&mut self, failure: WindowFailure) {
+        for (name, data) in failure.events() {
+            if name == "window_error" {
+                eprintln!("{}: {data}", self.key);
+            }
+            let result = self.app.platform(name, data);
+            self.recover(result);
+        }
+        self.redraw();
     }
 
     fn report(&mut self, error: anyhow::Error) {

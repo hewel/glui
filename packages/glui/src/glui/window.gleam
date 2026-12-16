@@ -56,6 +56,11 @@ pub type Shortcut {
   Shortcut(id: String, trigger: String)
 }
 
+/// A failed shortcut registration. The ID is empty if it could not be read.
+pub type ShortcutError {
+  ShortcutError(operation: String, id: String, code: String, message: String)
+}
+
 /// Set the root node's native chrome. Transparent windows require an
 /// alpha-capable compositor and renderer; X11 selects transparency at creation.
 /// Placement restores the saved size, position (where exposed), and window mode
@@ -279,6 +284,15 @@ pub fn on_shortcut_registered(
   })
 }
 
+/// Correlate registration failures by ID. These also reach `on_error`.
+pub fn on_shortcut_error(
+  callback: fn(Result(ShortcutError, DecodeError)) -> msg,
+) -> Subscription(msg) {
+  subscription.platform("shortcut_error", fn(data) {
+    callback(parse(data, parse_shortcut_error))
+  })
+}
+
 /// Receive permission, availability, or command failures from the desktop host.
 pub fn on_error(callback: fn(String) -> msg) -> Subscription(msg) {
   subscription.platform("window_error", callback)
@@ -329,35 +343,35 @@ fn parse_display(value: json.Value) -> Result(Display, Nil) {
   use height <- then(field(value, "height", json.as_int))
   use positioned <- then(field(value, "position_supported", json.as_bool))
   use mode <- then(field(value, "mode", json.as_string))
-  Ok(Display(
-    scale,
-    width,
-    height,
-    optional(value, "x", json.as_int),
-    optional(value, "y", json.as_int),
-    positioned,
-    mode,
-    optional(value, "monitor", parse_monitor),
-  ))
+  use x <- then(optional(value, "x", json.as_int))
+  use y <- then(optional(value, "y", json.as_int))
+  use monitor <- then(optional(value, "monitor", parse_monitor))
+  Ok(Display(scale, width, height, x, y, positioned, mode, monitor))
 }
 
 fn parse_monitor(value: json.Value) -> Result(Monitor, Nil) {
   use scale <- then(field(value, "scale", float_value))
-  Ok(Monitor(
-    optional(value, "name", json.as_string),
-    optional(value, "x", json.as_int),
-    optional(value, "y", json.as_int),
-    optional(value, "width", json.as_int),
-    optional(value, "height", json.as_int),
-    scale,
-    optional(value, "refresh_millihertz", json.as_int),
-  ))
+  use name <- then(optional(value, "name", json.as_string))
+  use x <- then(optional(value, "x", json.as_int))
+  use y <- then(optional(value, "y", json.as_int))
+  use width <- then(optional(value, "width", json.as_int))
+  use height <- then(optional(value, "height", json.as_int))
+  use refresh <- then(optional(value, "refresh_millihertz", json.as_int))
+  Ok(Monitor(name, x, y, width, height, scale, refresh))
 }
 
 fn parse_shortcut(value: json.Value) -> Result(Shortcut, Nil) {
   use id <- then(field(value, "id", json.as_string))
   use trigger <- then(field(value, "trigger", json.as_string))
   Ok(Shortcut(id, trigger))
+}
+
+fn parse_shortcut_error(value: json.Value) -> Result(ShortcutError, Nil) {
+  use operation <- then(field(value, "operation", json.as_string))
+  use id <- then(field(value, "id", json.as_string))
+  use code <- then(field(value, "code", json.as_string))
+  use message <- then(field(value, "message", json.as_string))
+  Ok(ShortcutError(operation, id, code, message))
 }
 
 fn decode_monitors(value: json.Value) -> Result(List(Monitor), Nil) {
@@ -383,10 +397,13 @@ fn optional(
   value: json.Value,
   name: String,
   decode: fn(json.Value) -> Result(a, Nil),
-) -> Option(a) {
-  case field(value, name, decode) {
-    Ok(member) -> Some(member)
-    Error(_) -> None
+) -> Result(Option(a), Nil) {
+  case json.get(value, name) {
+    Error(_) | Ok(json.Null) -> Ok(None)
+    Ok(member) -> {
+      use decoded <- then(decode(member))
+      Ok(Some(decoded))
+    }
   }
 }
 

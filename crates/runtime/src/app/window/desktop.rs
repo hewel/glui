@@ -16,7 +16,8 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod portal;
 
-pub(super) use native::Native;
+use crate::app::effects::MAX_EVENT_DATA;
+pub(super) use native::{Delivery, Native};
 pub(super) use placement::Placement;
 
 pub(super) enum Notice {
@@ -209,13 +210,35 @@ impl DropTransfer {
                         !paths.is_empty(),
                         "drop contained no local UTF-8 file paths"
                     );
-                    return Ok(Some(serde_json::to_string(&paths)?));
+                    return encode_drop(&paths).map(Some);
                 }
             }
             _ => {}
         }
         Ok(None)
     }
+}
+
+fn encode_drop(paths: &[String]) -> Result<String> {
+    struct Buffer(Vec<u8>);
+
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > MAX_EVENT_DATA - self.0.len() {
+                return Err(std::io::Error::other("dropped file paths exceed 64 KiB"));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut buffer = Buffer(Vec::new());
+    serde_json::to_writer(&mut buffer, paths)?;
+    Ok(String::from_utf8(buffer.0)?)
 }
 
 fn local_drop_paths(uris: &[String]) -> Vec<String> {
@@ -232,8 +255,91 @@ fn local_drop_paths(uris: &[String]) -> Vec<String> {
 }
 
 #[cfg(test)]
+fn contract() -> std::collections::HashMap<String, String> {
+    serde_json::from_str(include_str!(
+        "../../../../../packages/glui/test/desktop_contract.json"
+    ))
+    .unwrap()
+}
+
+#[cfg(test)]
 mod tests {
-    use super::local_drop_paths;
+    use super::*;
+
+    #[test]
+    fn desktop_event_payloads_match_sdk_contract() -> Result<()> {
+        let golden = contract();
+        let monitor = Monitor {
+            name: Some("Desk".into()),
+            x: Some(-1920),
+            y: Some(0),
+            width: Some(1920),
+            height: Some(1080),
+            scale: 1.5,
+            refresh_millihertz: Some(60000),
+        };
+        let display = Display {
+            scale: 1.5,
+            width: 900,
+            height: 600,
+            x: Some(-10),
+            y: Some(20),
+            position_supported: true,
+            mode: "normal",
+            monitor: Some(monitor),
+        };
+        assert_eq!(display.encode()?, golden["display"]);
+        let unknown = Monitor {
+            name: None,
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+            scale: 2.0,
+            refresh_millihertz: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&[display.monitor.unwrap(), unknown])?,
+            golden["displays"]
+        );
+        let display = Display {
+            scale: 1.0,
+            width: 800,
+            height: 500,
+            x: None,
+            y: None,
+            position_supported: false,
+            mode: "normal",
+            monitor: None,
+        };
+        assert_eq!(display.encode()?, golden["null_display"]);
+        let mut missing = serde_json::to_value(display)?;
+        missing
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, field| !field.is_null());
+        assert_eq!(
+            missing,
+            serde_json::from_str::<serde_json::Value>(&golden["missing_display"])?
+        );
+        assert_eq!(
+            encode_drop(&["/tmp/a\"b".into(), "/tmp/雪\nline".into()])?,
+            golden["file_drop"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_drop_limit_counts_encoded_bytes_and_array_delimiters() {
+        let mut paths = ["\n".repeat((MAX_EVENT_DATA - 4) / 2)];
+        assert_eq!(encode_drop(&paths).unwrap().len(), MAX_EVENT_DATA);
+        paths[0].push('x');
+        assert_eq!(
+            encode_drop(&paths).unwrap_err().to_string(),
+            "dropped file paths exceed 64 KiB"
+        );
+        assert!(encode_drop(&["ok".into(), "雪".repeat(MAX_EVENT_DATA / 3)]).is_err());
+    }
 
     #[test]
     fn file_drop_preserves_path_boundaries_and_rejects_remote_uris() {

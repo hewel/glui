@@ -6,7 +6,7 @@ use serde::Deserialize;
 use winit::window::{Window, WindowId};
 
 use super::{Notice, SendNotice};
-use crate::app::input::valid_key;
+use crate::app::{effects::WindowFailure, input::valid_key};
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use muda::Submenu;
@@ -48,34 +48,42 @@ enum Binding {
     },
 }
 
-pub(in crate::app::window) struct Delivery {
-    pub owner: WindowId,
-    pub permission: &'static str,
-    pub event: &'static str,
-    pub data: String,
+pub(in crate::app::window) enum Delivery {
+    Event {
+        owner: WindowId,
+        permission: &'static str,
+        event: &'static str,
+        data: String,
+    },
+    #[cfg(target_os = "linux")]
+    Failure(WindowId, WindowFailure),
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Item {
     id: String,
     label: String,
     enabled: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Section {
     label: String,
     items: Vec<Item>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TraySpec {
     title: String,
     items: Vec<Item>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ShortcutSpec {
     id: String,
     description: String,
@@ -245,12 +253,18 @@ impl Native {
         Ok(())
     }
 
-    pub(in crate::app::window) fn register(
-        &mut self,
-        owner: WindowId,
-        data: &str,
-        wayland: bool,
-    ) -> Result<Option<String>> {
+    fn shortcut_request(data: &str) -> Result<(ShortcutSpec, HotKey), WindowFailure> {
+        Self::validate_shortcut(data).map_err(|error| {
+            WindowFailure::command(
+                "shortcut.register",
+                data,
+                "invalid_request",
+                format!("{error:#}"),
+            )
+        })
+    }
+
+    fn validate_shortcut(data: &str) -> Result<(ShortcutSpec, HotKey)> {
         let spec: ShortcutSpec = parse(data)?;
         ensure!(valid_key(&spec.id), "invalid shortcut ID");
         label(&spec.description)?;
@@ -266,22 +280,33 @@ impl Native {
             !key.mods.is_empty(),
             "a global shortcut needs at least one modifier"
         );
-        ensure!(
-            self.shortcuts
-                .iter()
-                .filter(|shortcut| shortcut.owner == owner)
-                .count()
-                < 16,
-            "too many shortcuts for this window"
-        );
-        ensure!(
-            !self
-                .shortcuts
-                .iter()
-                .any(|shortcut| shortcut.owner == owner && shortcut.id == spec.id),
-            "shortcut ID is already registered: {}",
-            spec.id
-        );
+        Ok((spec, key))
+    }
+
+    pub(in crate::app::window) fn register(
+        &mut self,
+        owner: WindowId,
+        data: &str,
+        wayland: bool,
+    ) -> Result<Option<String>, WindowFailure> {
+        let (spec, key) = Self::shortcut_request(data)?;
+        let failure = |code, message| WindowFailure::shortcut(&spec.id, code, message);
+        let mut count = 0;
+        for shortcut in self.shortcuts.iter().filter(|s| s.owner == owner) {
+            if shortcut.id == spec.id {
+                return Err(failure(
+                    "already_registered",
+                    "shortcut ID is already registered".into(),
+                ));
+            }
+            count += 1;
+        }
+        if count >= 16 {
+            return Err(failure(
+                "invalid_request",
+                "too many shortcuts for this window".into(),
+            ));
+        }
         #[cfg(target_os = "linux")]
         if wayland {
             let token = self.next_serial();
@@ -291,7 +316,8 @@ impl Native {
                 &spec.id,
                 spec.description,
                 key,
-            )?;
+            )
+            .map_err(|error| failure("failed", format!("{error:#}")))?;
             self.shortcuts.push(Shortcut {
                 owner,
                 id: spec.id,
@@ -305,13 +331,21 @@ impl Native {
         #[cfg(not(target_os = "linux"))]
         let _ = (&self.sender, wayland);
         if self.manager.is_none() {
-            self.manager =
-                Some(GlobalHotKeyManager::new().context("starting the system shortcut manager")?);
+            self.manager = Some(GlobalHotKeyManager::new().map_err(|error| {
+                failure(
+                    "unavailable",
+                    format!("starting the system shortcut manager: {error}"),
+                )
+            })?);
         }
         let manager = self.manager.as_ref().expect("shortcut manager initialized");
-        manager
-            .register(key)
-            .context("registering the system shortcut")?;
+        manager.register(key).map_err(|error| {
+            let code = match error {
+                global_hotkey::Error::AlreadyRegistered(_) => "already_registered",
+                _ => "failed",
+            };
+            failure(code, format!("registering the system shortcut: {error}"))
+        })?;
         let result = shortcut_status(&spec.id, &spec.accelerator);
         self.shortcuts.push(Shortcut {
             owner,
@@ -399,8 +433,11 @@ impl Native {
                         shortcut_status(&shortcut.id, &trigger),
                     ),
                     Event::Failed(error) => {
-                        self.shortcuts.swap_remove(index);
-                        ("window_error", error)
+                        let shortcut = self.shortcuts.swap_remove(index);
+                        return Some(Delivery::Failure(
+                            owner,
+                            WindowFailure::shortcut(&shortcut.id, "failed", error),
+                        ));
                     }
                 };
                 Some(delivery(owner, "global-shortcut", name, data))
@@ -433,7 +470,7 @@ fn delivery(
     event: &'static str,
     data: String,
 ) -> Delivery {
-    Delivery {
+    Delivery::Event {
         owner,
         permission,
         event,
@@ -470,4 +507,63 @@ fn desktop_icon() -> Result<tray_icon::Icon> {
         }
     }
     Ok(tray_icon::Icon::from_rgba(pixels, 24, 24)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdk_commands_and_shortcut_acknowledgement_match() {
+        let golden = super::super::contract();
+        let menu: Vec<Section> = parse(&golden["menu.set"]).unwrap();
+        assert_eq!(menu[0].label, "File");
+        assert!(menu[0].items[0].enabled);
+        let tray: TraySpec = parse(&golden["tray.set"]).unwrap();
+        assert!(!tray.items[0].enabled);
+        let (spec, _) = Native::shortcut_request(&golden["shortcut.register"]).unwrap();
+        assert_eq!(
+            shortcut_status(&spec.id, &spec.accelerator),
+            golden["shortcut_registered"]
+        );
+    }
+
+    #[test]
+    fn desktop_commands_reject_unknown_fields_even_on_items() {
+        let golden = super::super::contract();
+        let extra = |name: &str| golden[name].replacen('{', r#"{"typo":0,"#, 1);
+        assert!(parse::<Vec<Section>>(&extra("menu.set")).is_err());
+        assert!(parse::<TraySpec>(&extra("tray.set")).is_err());
+        assert!(parse::<ShortcutSpec>(&extra("shortcut.register")).is_err());
+        let typo = golden["menu.set"].replace("\"enabled\"", r#""enabeld":false,"enabled""#);
+        assert!(parse::<Vec<Section>>(&typo).is_err());
+    }
+
+    #[test]
+    fn invalid_requests_preserve_available_ids_for_both_listeners() {
+        for (request, id) in [
+            (r#"{"id":"a","description":"Show","accelerator":"D"}"#, "a"),
+            (
+                r#"{"id":"b","description":"Hide","accelerator":"not-a-key"}"#,
+                "b",
+            ),
+            (r#"{"id":"c","typo":true}"#, "c"),
+            (r#"{"id":"broken""#, ""),
+        ] {
+            let Err(failure) = Native::shortcut_request(request) else {
+                panic!("accepted {request}");
+            };
+            let mut events = failure.events();
+            let ("shortcut_error", data) = events.next().unwrap() else {
+                panic!()
+            };
+            let error: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert_eq!(error["id"], id);
+            assert_eq!(error["code"], "invalid_request");
+            let ("window_error", text) = events.next().unwrap() else {
+                panic!()
+            };
+            assert!(text.contains(id) && text.contains(error["message"].as_str().unwrap()));
+        }
+    }
 }

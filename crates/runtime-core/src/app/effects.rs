@@ -100,6 +100,57 @@ pub struct Effects<B> {
     messages: VecDeque<ScopedMessage<Value>>,
 }
 
+/// Keep both notifications in one queue slot with the same cancellation scope.
+#[derive(Debug)]
+pub struct WindowFailure {
+    message: String,
+    shortcut: Option<String>,
+}
+
+impl WindowFailure {
+    pub fn command(command: &str, data: &str, code: &str, message: String) -> Self {
+        if command != "shortcut.register" {
+            return Self {
+                message,
+                shortcut: None,
+            };
+        }
+        // Recover the ID even if another field failed strict command decoding.
+        #[derive(serde::Deserialize)]
+        struct Target {
+            id: String,
+        }
+        let target = serde_json::from_str::<Target>(data).ok();
+        Self::shortcut(target.as_ref().map_or("", |t| &t.id), code, message)
+    }
+
+    pub fn shortcut(id: &str, code: &str, mut message: String) -> Self {
+        // Invalid commands and portal diagnostics can contain arbitrary text.
+        // Leave room for JSON escapes (up to six bytes per input byte).
+        let id = if id.len() <= 256 { id } else { "" };
+        message.truncate(message.floor_char_boundary(MAX_EVENT_DATA / 8));
+        let shortcut = serde_json::json!({
+            "operation": "shortcut.register", "id": id, "code": code, "message": message
+        })
+        .to_string();
+        if !id.is_empty() {
+            message = format!("shortcut.register ({id}): {message}");
+        }
+        Self {
+            message,
+            shortcut: Some(shortcut),
+        }
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.shortcut
+            .as_deref()
+            .map(|data| ("shortcut_error", data))
+            .into_iter()
+            .chain([("window_error", self.message.as_str())])
+    }
+}
+
 struct WindowCommand {
     name: String,
     data: String,
@@ -133,7 +184,7 @@ pub struct Actions<B> {
     focus: Option<ScopedMessage<String>>,
     scrolls: Vec<ScopedMessage<Scroll>>,
     windows: VecDeque<WindowCommand>,
-    window_errors: VecDeque<ScopedMessage<String>>,
+    window_errors: VecDeque<ScopedMessage<WindowFailure>>,
     permissions: Permissions,
 }
 
@@ -345,12 +396,14 @@ impl<B: EffectBackend> Effects<B> {
                 break;
             };
             if !backend::cancelled(error.scope.as_ref()) {
-                let messages = self.platform("window_error", &error.payload, vm)?;
-                self.messages
-                    .extend(messages.into_iter().map(|payload| ScopedMessage {
-                        payload,
-                        scope: error.scope.clone(),
-                    }));
+                for (name, data) in error.payload.events() {
+                    let messages = self.platform(name, data, vm)?;
+                    self.messages
+                        .extend(messages.into_iter().map(|payload| ScopedMessage {
+                            payload,
+                            scope: error.scope.clone(),
+                        }));
+                }
             }
         }
         if self.prefer_subscription
@@ -536,20 +589,21 @@ impl TaskIdentity {
 }
 
 impl<B> Actions<B> {
-    fn window_error(&mut self, message: String, scope: Option<&Arc<Cancellation>>) {
+    fn window_error(&mut self, failure: WindowFailure, scope: Option<&Arc<Cancellation>>) {
         if self.window_errors.len() >= MAX_WINDOW_QUEUE {
             self.window_errors
                 .retain(|error| !backend::cancelled(error.scope.as_ref()));
         }
         if self.window_errors.len() < MAX_WINDOW_QUEUE {
             self.window_errors.push_back(ScopedMessage {
-                payload: message,
+                payload: failure,
                 scope: scope.cloned(),
             });
         }
     }
 
     fn window(&mut self, command: String, data: String, scope: Option<&Arc<Cancellation>>) {
+        let failure = |code: &str, message| WindowFailure::command(&command, &data, code, message);
         let permission = match command.as_str() {
             "menu.set" | "menu.clear" => Some("menu"),
             "tray.set" | "tray.clear" => Some("tray"),
@@ -557,13 +611,19 @@ impl<B> Actions<B> {
             "open" | "send" | "close" | "title" | "minimize" | "maximize" | "toggle_maximize"
             | "restore" | "fullscreen" | "focus" | "displays" => None,
             _ => {
-                self.window_error("unknown window command".into(), scope);
+                self.window_error(
+                    failure("invalid_request", "unknown window command".into()),
+                    scope,
+                );
                 return;
             }
         };
         if let Some(permission) = permission.filter(|p| !self.permissions.allows(p)) {
             self.window_error(
-                format!("window command requires the {permission} permission"),
+                failure(
+                    "permission_denied",
+                    format!("window command requires the {permission} permission"),
+                ),
                 scope,
             );
             return;
@@ -573,7 +633,10 @@ impl<B> Actions<B> {
                 .retain(|command| !backend::cancelled(command.scope.as_ref()));
         }
         if self.windows.len() >= MAX_WINDOW_QUEUE {
-            self.window_error("too many pending window commands".into(), scope);
+            self.window_error(
+                failure("unavailable", "too many pending window commands".into()),
+                scope,
+            );
         } else {
             self.windows.push_back(WindowCommand {
                 name: command,
@@ -632,6 +695,42 @@ fn platform_event_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+#[test]
+fn denied_shortcut_reaches_both_subscriptions_without_a_grant() -> Result<()> {
+    use super::{App, input::editor_package};
+    use glui_bytecode::Op;
+
+    let contract: HashMap<String, String> = serde_json::from_str(include_str!(
+        "../../../../packages/glui/test/desktop_contract.json"
+    ))?;
+    for event in ["shortcut_error", "window_error"] {
+        let mut package = editor_package();
+        let functions = &mut package.program.functions;
+        functions[0].code[0] = Op::Text(0, contract["shortcut.register"].clone());
+        functions[0].code[1] = Op::Text(1, "shortcut.register".into());
+        functions[2].code[0] = Op::Text(1, event.into());
+        let effects = Effects::with_backend(crate::session::Portable::default());
+        let mut app = App::new(package, None, 1, effects, "main", None)?;
+        app.tick_until(Instant::now())?;
+        assert!(app.effects.take_window().is_none());
+        let message = app.model.text()?;
+        if event == "shortcut_error" {
+            assert_eq!(message, contract[event]);
+            app.enable_tools();
+            app.platform(event, "live")?;
+            app.rewind(1)?;
+            app.platform(event, "deferred")?;
+            app.resume_live()?;
+            assert_eq!(app.model.text()?, "live");
+            app.tick_until(Instant::now())?;
+            assert_eq!(app.model.text()?, "deferred");
+        } else {
+            assert!(message.contains("show") && message.contains("global-shortcut"));
+        }
+    }
+    Ok(())
 }
 
 fn saturating_add(now: Instant, mut duration: Duration) -> Instant {

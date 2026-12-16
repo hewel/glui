@@ -1,0 +1,12 @@
+{
+  "display": "{\"scale\":1.5,\"width\":900,\"height\":600,\"x\":-10,\"y\":20,\"position_supported\":true,\"mode\":\"normal\",\"monitor\":{\"name\":\"Desk\",\"x\":-1920,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1.5,\"refresh_millihertz\":60000}}",
+  "null_display": "{\"scale\":1.0,\"width\":800,\"height\":500,\"x\":null,\"y\":null,\"position_supported\":false,\"mode\":\"normal\",\"monitor\":null}",
+  "missing_display": "{\"scale\":1.0,\"width\":800,\"height\":500,\"position_supported\":false,\"mode\":\"normal\"}",
+  "displays": "[{\"name\":\"Desk\",\"x\":-1920,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1.5,\"refresh_millihertz\":60000},{\"name\":null,\"x\":null,\"y\":null,\"width\":null,\"height\":null,\"scale\":2.0,\"refresh_millihertz\":null}]",
+  "file_drop": "[\"/tmp/a\\\"b\",\"/tmp/雪\\nline\"]",
+  "shortcut_registered": "{\"id\":\"show\",\"trigger\":\"Ctrl+Alt+D\"}",
+  "shortcut_error": "{\"code\":\"permission_denied\",\"id\":\"show\",\"message\":\"window command requires the global-shortcut permission\",\"operation\":\"shortcut.register\"}",
+  "menu.set": "[{\"items\":[{\"enabled\":true,\"id\":\"new\",\"label\":\"New\"}],\"label\":\"File\"}]",
+  "tray.set": "{\"items\":[{\"enabled\":false,\"id\":\"quit\",\"label\":\"Quit\"}],\"title\":\"Desk\"}",
+  "shortcut.register": "{\"accelerator\":\"Ctrl+Alt+D\",\"description\":\"Show desk\",\"id\":\"show\"}"
+}

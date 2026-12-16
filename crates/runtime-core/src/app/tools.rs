@@ -66,6 +66,7 @@ impl Tools {
         if matches!(
             name,
             "shortcut_registered"
+                | "shortcut_error"
                 | "shortcut_unregistered"
                 | "window_error"
                 | "window_opened"

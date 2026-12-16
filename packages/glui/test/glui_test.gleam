@@ -12,6 +12,7 @@ import glui/headless/menu
 import glui/headless/select
 import glui/i18n
 import glui/internal/sub
+import glui/json
 import glui/markdown as md
 import glui/overlay
 import glui/overlay/choices
@@ -146,13 +147,102 @@ fn clicks(node: glui.Node(String)) {
   }
 }
 
+@external(erlang, "file", "read_file")
+fn read_fixture(path: String) -> Result(String, Nil)
+
+fn desktop_contract() {
+  let assert Ok(source) = read_fixture("test/desktop_contract.json")
+  let assert Ok(contract) = json.parse(source)
+  fn(name) {
+    let assert Ok(json.String(data)) = json.get(contract, name)
+    data
+  }
+}
+
+fn desktop_commands() {
+  let golden = desktop_contract()
+  let menu = [window.Menu("File", [window.MenuItem("new", "New", True)])]
+  assert window.set_menu(menu) == effect.window("menu.set", golden("menu.set"))
+  let tray = [window.MenuItem("quit", "Quit", False)]
+  assert window.set_tray("Desk", tray)
+    == effect.window("tray.set", golden("tray.set"))
+  assert window.register_shortcut("show", "Show desk", "Ctrl+Alt+D")
+    == effect.window("shortcut.register", golden("shortcut.register"))
+}
+
 fn desktop_events() {
+  let golden = desktop_contract()
+  let assert sub.Platform("display", display) =
+    window.on_display(fn(result) { result })
+  let assert sub.Platform("displays", displays) =
+    window.on_displays(fn(result) { result })
+  let monitor =
+    window.Monitor(
+      Some("Desk"),
+      Some(-1920),
+      Some(0),
+      Some(1920),
+      Some(1080),
+      1.5,
+      Some(60_000),
+    )
+  assert display(golden("display"))
+    == Ok(window.Display(
+      1.5,
+      900,
+      600,
+      Some(-10),
+      Some(20),
+      True,
+      "normal",
+      Some(monitor),
+    ))
+  let unknown = window.Display(1.0, 800, 500, None, None, False, "normal", None)
+  assert display(golden("null_display")) == Ok(unknown)
+  assert display(golden("missing_display")) == Ok(unknown)
+  let partial = window.Monitor(None, None, None, None, None, 2.0, None)
+  assert displays(golden("displays")) == Ok([monitor, partial])
+  assert displays("[{\"scale\":2}]") == Ok([partial])
+  let base =
+    "{\"scale\":1,\"width\":800,\"height\":500,\"position_supported\":false,\"mode\":\"normal\","
+  list.each(
+    [
+      "\"x\":\"bad\"",
+      "\"y\":false",
+      "\"monitor\":[]",
+      "\"monitor\":{\"scale\":\"bad\"}",
+      "\"monitor\":{\"scale\":1,\"name\":42}",
+      "\"monitor\":{\"scale\":1,\"width\":false}",
+    ],
+    fn(field) {
+      assert display(base <> field <> "}") == Error(window.InvalidResponse)
+    },
+  )
+  assert display("[]") == Error(window.InvalidResponse)
+  assert displays("[null]") == Error(window.InvalidResponse)
+  assert displays("[{\"scale\":1,\"refresh_millihertz\":\"60\"}]")
+    == Error(window.InvalidResponse)
+  let assert sub.Platform("shortcut_registered", registered) =
+    window.on_shortcut_registered(fn(result) { result })
+  assert registered(golden("shortcut_registered"))
+    == Ok(window.Shortcut("show", "Ctrl+Alt+D"))
+  let assert sub.Platform("shortcut_error", failed) =
+    window.on_shortcut_error(fn(result) { result })
+  assert failed(golden("shortcut_error"))
+    == Ok(window.ShortcutError(
+      "shortcut.register",
+      "show",
+      "permission_denied",
+      "window command requires the global-shortcut permission",
+    ))
+  assert failed("{\"id\":\"show\"}") == Error(window.InvalidResponse)
   let assert sub.Platform("file_drop", drop) =
     window.on_file_drop(fn(result) { result })
   let assert Error(window.MalformedJson(reason)) = drop("[")
   assert reason != ""
   assert drop("[1]") == Error(window.InvalidResponse)
   assert drop("[\"a\",\"b\"]") == Ok(["a", "b"])
+  assert drop(golden("file_drop")) == Ok(["/tmp/a\"b", "/tmp/雪\nline"])
 }
 
 fn contrast() {
@@ -321,6 +411,7 @@ pub fn main() {
   i18n_test.run()
   menu_bar()
   markdown()
+  desktop_commands()
   desktop_events()
   contrast()
   system_accent()
