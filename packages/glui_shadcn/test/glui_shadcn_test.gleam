@@ -1,5 +1,6 @@
 import base_test
 import boolean_controls_test
+import combobox_command_test
 import gleam/list
 import gleam/option.{Some}
 import glui/style as s
@@ -23,6 +24,7 @@ pub fn main() {
   groups_test.run()
   surfaces_test.run()
   select_menu_test.run()
+  combobox_command_test.run()
 }
 
 fn scales() {
