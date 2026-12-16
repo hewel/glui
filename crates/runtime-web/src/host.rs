@@ -4,12 +4,14 @@ use crate::{
 };
 use anyhow::{Error, Result};
 use glui_runtime_core::{
-    Duration, ElementState, InputEvent, Instant, MouseButton, Package, PointerKind, Session,
-    Viewport, WakePlan,
+    Cursor, Duration, EventOutcome, HostAction, InputEvent, Instant, Package, Session, Viewport,
+    WakePlan,
 };
 
 pub struct WebHost {
     session: Session,
+    cursor: Cursor,
+    active: bool,
     canvas: CpuCanvas,
     fonts: SiteFonts,
     pub(crate) epoch: u64,
@@ -17,15 +19,17 @@ pub struct WebHost {
     paused: Duration,
 }
 
-fn stage(bytes: &[u8], view: Viewport) -> Result<Session> {
+fn stage(bytes: &[u8], view: Viewport, active: bool) -> Result<Session> {
     let package = Package::decode(bytes).map_err(Error::msg)?;
-    Session::stage(package, view, true, None, false)
+    Session::stage(package, view, active, None, false)
 }
 
 impl WebHost {
     pub fn new(bytes: &[u8], width: f64, height: f64, dpr: f64) -> Result<Self> {
         Ok(Self {
-            session: stage(bytes, viewport(width, height, dpr)?)?,
+            session: stage(bytes, viewport(width, height, dpr)?, true)?,
+            cursor: Cursor::Default,
+            active: true,
             canvas: CpuCanvas::default(),
             fonts: SiteFonts::default(),
             epoch: 0,
@@ -35,9 +39,11 @@ impl WebHost {
     }
 
     pub fn replace_package(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut candidate = stage(bytes, self.session.viewport())?;
+        let mut candidate = stage(bytes, self.session.viewport(), self.active)?;
         self.fonts.apply(&mut candidate);
+        self.session.cancel_pointer()?;
         self.session = candidate;
+        self.cursor = Cursor::Default;
         self.epoch += 1;
         self.paused = Duration::ZERO;
         self.hidden_since = self.hidden_since.map(|_| Instant::now());
@@ -53,6 +59,7 @@ impl WebHost {
         let old = self.session.viewport();
         if next.size != old.size || next.scale != old.scale {
             self.session.set_viewport(next)?;
+            self.drain_actions();
         }
         Ok(())
     }
@@ -73,8 +80,7 @@ impl WebHost {
     }
 
     pub fn wake_plan(&mut self, now: Instant) -> WakePlan {
-        // Unhandled window actions would otherwise keep an immediate deadline alive.
-        self.session.drain_actions();
+        self.drain_actions();
         if self.hidden_since.is_some() {
             return WakePlan::default();
         }
@@ -86,18 +92,36 @@ impl WebHost {
         plan
     }
 
-    pub fn pointer(&mut self, x: f64, y: f64, state: ElementState) -> Result<()> {
-        self.session.handle(InputEvent::PointerButton {
-            position: (x, y).into(),
-            kind: PointerKind::Mouse,
-            button: MouseButton::Left,
-            state,
-        })?;
-        Ok(())
+    pub fn viewport(&self) -> Viewport {
+        self.session.viewport()
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+
+    fn drain_actions(&mut self) {
+        drain_actions(&mut self.session, &mut self.cursor);
+    }
+
+    pub fn handle(&mut self, event: InputEvent<'_>) -> Result<EventOutcome> {
+        if let InputEvent::Focused(active) = event {
+            self.active = active;
+        }
+        let outcome = self.session.handle(event);
+        self.drain_actions();
+        outcome
+    }
+
+    pub fn cancel_pointer(&mut self) -> Result<()> {
+        let result = self.session.cancel_pointer();
+        self.drain_actions();
+        result
     }
 
     pub fn pump(&mut self, now: Instant) -> Result<()> {
         self.session.pump(now)?;
+        self.drain_actions();
         Ok(())
     }
 
@@ -106,17 +130,29 @@ impl WebHost {
             return Ok(None);
         }
         let plan = self.session.pump(now)?;
+        self.drain_actions();
         // Deadlines use wall time, but animation time excludes hidden intervals.
         if plan.wants_frame {
             self.session.frame(now - self.paused)?;
+            self.drain_actions();
         } else if !plan.redraw {
             return Ok(None);
         }
-        Ok(Some(self.canvas.render(self.session.prepare_frame()?)))
+        let pixels = self.canvas.render(self.session.prepare_frame()?);
+        drain_actions(&mut self.session, &mut self.cursor);
+        Ok(Some(pixels))
     }
 
     pub fn inspect(&self) -> String {
         self.session.inspect().to_string()
+    }
+}
+
+fn drain_actions(session: &mut Session, cursor: &mut Cursor) {
+    for action in session.drain_actions() {
+        if let HostAction::SetCursor(next) = action {
+            *cursor = next;
+        }
     }
 }
 

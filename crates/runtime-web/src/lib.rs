@@ -2,6 +2,8 @@
 mod canvas;
 mod fonts;
 mod host;
+#[cfg(any(target_arch = "wasm32", test))]
+mod input;
 pub use host::WebHost;
 
 #[cfg(target_arch = "wasm32")]
@@ -11,8 +13,8 @@ pub use browser::WebApp;
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::{WebHost, canvas, scheduler::Scheduler};
-    use glui_runtime_core::{ElementState, Instant};
+    use super::{WebHost, canvas, input, scheduler::Scheduler};
+    use glui_runtime_core::Instant;
     use std::{
         cell::RefCell,
         rc::{Rc, Weak},
@@ -20,8 +22,8 @@ mod browser {
     };
     use wasm_bindgen::prelude::*;
     use web_sys::{
-        CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement, PointerEvent, Window,
-        console,
+        AddEventListenerOptions, CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement,
+        PointerEvent, WheelEvent, Window, console,
     };
 
     type Shared = Rc<RefCell<Browser>>;
@@ -52,7 +54,15 @@ mod browser {
             handler: impl Fn(Event) + 'static,
         ) -> Result<Self, JsValue> {
             let callback = Closure::<dyn Fn(Event)>::own_aborting(handler);
-            target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
+            let options = AddEventListenerOptions::new();
+            if name == "wheel" {
+                options.set_passive(false);
+            }
+            target.add_event_listener_with_callback_and_add_event_listener_options(
+                name,
+                callback.as_ref().unchecked_ref(),
+                &options,
+            )?;
             Ok(Self {
                 target: target.clone(),
                 name,
@@ -72,6 +82,9 @@ mod browser {
 
     struct Browser {
         host: WebHost,
+        input: input::Input,
+        original_cursor: String,
+        original_touch_action: String,
         canvas: HtmlCanvasElement,
         context: CanvasRenderingContext2d,
         window: Window,
@@ -109,7 +122,11 @@ mod browser {
         }
 
         fn schedule(&mut self) -> Result<(), JsValue> {
-            self.scheduler.sync(self.host.wake_plan(Instant::now()))
+            let plan = self.host.wake_plan(Instant::now());
+            if let Some(name) = self.input.cursor_change(self.host.cursor()) {
+                self.canvas.style().set_property("cursor", name)?;
+            }
+            self.scheduler.sync(plan)
         }
 
         fn sync_size(&mut self) -> Result<(), JsValue> {
@@ -134,18 +151,60 @@ mod browser {
             self.schedule()
         }
 
-        fn pointer(&mut self, event: &PointerEvent, state: ElementState) -> Result<(), JsValue> {
-            if !event.is_primary() || event.button() != 0 {
-                return Ok(());
+        fn release(&self, pointer: input::Pointer) {
+            let _ = self.canvas.release_pointer_capture(pointer.id);
+        }
+
+        fn focus(&mut self, active: bool) -> Result<(), JsValue> {
+            let previous = self.input.capture;
+            let result = self.input.focus(&mut self.host, active);
+            if !active && let Some(pointer) = previous {
+                self.release(pointer);
             }
-            let rect = self.canvas.get_bounding_client_rect();
-            let (w, h) = self.host.size();
-            if rect.width() == 0. || rect.height() == 0. || w == 0 || h == 0 {
-                return Ok(());
+            result.map_err(error)?;
+            self.schedule()
+        }
+
+        fn pointer(&mut self, name: &str, event: &PointerEvent) -> Result<(), JsValue> {
+            let pointer = input::Pointer::new(
+                event.pointer_id(),
+                event.pointer_type() == "touch",
+                event.button(),
+            );
+            let (point, modifiers) = input::sample(&self.host, &self.canvas, event);
+            let previous = self.input.capture;
+            let result = self
+                .input
+                .pointer(&mut self.host, name, pointer, point, modifiers);
+            match (previous, self.input.capture) {
+                (None, Some(p)) => {
+                    // Synthetic events need not have a live browser pointer.
+                    let _ = self.canvas.set_pointer_capture(p.id);
+                }
+                (Some(p), None) => self.release(p),
+                _ => {}
             }
-            let x = (f64::from(event.client_x()) - rect.left()) * f64::from(w) / rect.width();
-            let y = (f64::from(event.client_y()) - rect.top()) * f64::from(h) / rect.height();
-            self.host.pointer(x, y, state).map_err(error)?;
+            if result.map_err(error)?.prevent_default {
+                event.prevent_default();
+            }
+            self.schedule()
+        }
+
+        fn wheel(&mut self, event: &WheelEvent) -> Result<(), JsValue> {
+            let (point, modifiers) = input::sample(&self.host, &self.canvas, event);
+            let Some(point) = point else { return Ok(()) };
+            let outcome = input::wheel(
+                &mut self.host,
+                point,
+                modifiers,
+                event.delta_mode(),
+                event.delta_x(),
+                event.delta_y(),
+            )
+            .map_err(error)?;
+            if outcome.prevent_default {
+                event.prevent_default();
+            }
             self.schedule()
         }
     }
@@ -190,10 +249,16 @@ mod browser {
                 .get_context("2d")?
                 .ok_or_else(|| JsError::new("Canvas2D unavailable"))?
                 .dyn_into()?;
+            let style = canvas.style();
+            let original_cursor = style.get_property_value("cursor")?;
+            let original_touch_action = style.get_property_value("touch-action")?;
             let app = Rc::new_cyclic(|weak| {
                 RefCell::new(Browser {
                     scheduler: Browser::scheduler(&window, weak.clone(), host.epoch),
                     host,
+                    input: input::Input::default(),
+                    original_cursor,
+                    original_touch_action,
                     window,
                     canvas: canvas.clone(),
                     context,
@@ -202,16 +267,57 @@ mod browser {
             });
             {
                 let mut browser = app.borrow_mut();
-                for (name, state) in [
-                    ("pointerdown", ElementState::Pressed),
-                    ("pointerup", ElementState::Released),
+                for name in [
+                    "pointerenter",
+                    "pointermove",
+                    "pointerdown",
+                    "pointerup",
+                    "pointerleave",
+                    "pointercancel",
+                    "lostpointercapture",
                 ] {
                     let weak = Rc::downgrade(&app);
+                    let target = canvas.clone();
                     browser
                         .listeners
                         .push(Listener::new(&canvas, name, move |event| {
-                            dispatch(&weak, |b| b.pointer(event.unchecked_ref(), state));
+                            let event: &PointerEvent = event.unchecked_ref();
+                            if !event.is_primary() && name != "lostpointercapture" {
+                                return;
+                            }
+                            if name == "pointerdown" {
+                                // focus() can synchronously invoke our own listener.
+                                // Do this before borrowing Browser through dispatch.
+                                let _ = target.focus();
+                            }
+                            dispatch(&weak, |b| b.pointer(name, event));
                         })?);
+                }
+                let weak = Rc::downgrade(&app);
+                browser
+                    .listeners
+                    .push(Listener::new(&canvas, "wheel", move |event| {
+                        dispatch(&weak, |b| b.wheel(event.unchecked_ref()));
+                    })?);
+                let window = browser.window.clone();
+                for (name, active) in [("focus", true), ("blur", false)] {
+                    for target in [canvas.as_ref() as &EventTarget, window.as_ref()] {
+                        let weak = Rc::downgrade(&app);
+                        let canvas = canvas.clone();
+                        let doc = document.clone();
+                        let is_window = target == window.as_ref() as &EventTarget;
+                        browser
+                            .listeners
+                            .push(Listener::new(target, name, move |_| {
+                                if active
+                                    && is_window
+                                    && doc.active_element().as_ref() != Some(canvas.as_ref())
+                                {
+                                    return;
+                                }
+                                dispatch(&weak, |b| b.focus(active));
+                            })?);
+                    }
                 }
                 let weak = Rc::downgrade(&app);
                 let doc = document.clone();
@@ -221,6 +327,8 @@ mod browser {
                         dispatch(&weak, |b| b.visibility(!doc.hidden()));
                     })?);
                 browser.sync_size()?;
+                // Keep single-finger drags in GLUI, without disabling pinch zoom.
+                style.set_property("touch-action", "pinch-zoom")?;
             }
             Ok(Self { app: Some(app) })
         }
@@ -242,6 +350,9 @@ mod browser {
             let app = self.live()?;
             let mut b = app.borrow_mut();
             b.host.replace_package(bytes).map_err(error)?;
+            if let Some(pointer) = b.input.capture.take() {
+                b.release(pointer);
+            }
             b.scheduler = Browser::scheduler(&b.window, Rc::downgrade(app), b.host.epoch);
             b.schedule()
         }
@@ -256,7 +367,18 @@ mod browser {
 
         pub fn dispose(&mut self) {
             if let Some(app) = self.app.take() {
-                app.borrow_mut().host.epoch += 1;
+                let mut b = app.borrow_mut();
+                b.host.epoch += 1;
+                b.listeners.clear();
+                if let Some(pointer) = b.input.capture.take() {
+                    b.release(pointer);
+                    if let Err(err) = b.host.cancel_pointer() {
+                        console::error_1(&error(err));
+                    }
+                }
+                let style = b.canvas.style();
+                let _ = style.set_property("cursor", &b.original_cursor);
+                let _ = style.set_property("touch-action", &b.original_touch_action);
             }
         }
     }

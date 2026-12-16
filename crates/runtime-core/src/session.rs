@@ -140,6 +140,16 @@ impl Session {
         Ok(outcome)
     }
 
+    /// Cancel an interrupted grab without synthesizing a release or changing focus.
+    pub fn cancel_pointer(&mut self) -> Result<()> {
+        self.input
+            .cancel_pointer(&mut self.app, self.host.viewport.scale)?;
+        self.dirty = true;
+        self.input.settle(&mut self.app, &self.host)?;
+        self.input.sync_cursor(&self.app, &self.host);
+        Ok(())
+    }
+
     pub fn drain_actions(&mut self) -> Vec<HostAction> {
         let mut actions = self.host.actions.take();
         while let Some((name, data)) = self.app.effects.take_window() {
