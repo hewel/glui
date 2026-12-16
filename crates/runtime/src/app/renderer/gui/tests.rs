@@ -226,6 +226,105 @@ fn retained_curve_changes_update_only_the_affected_record() {
 }
 
 #[test]
+#[ignore = "requires GLUI_COMPILER pointing to the built Gleam fork"]
+fn compiled_corner_styles_match_static_and_dynamic_shoulders() -> anyhow::Result<()> {
+    use glui_bytecode::{Modifier, Package, StyleField, StyleRule, StyleSource, StyleValue};
+    use glui_runtime_core::{
+        ElementState, InputEvent, MouseButton, PointerKind, Session, Viewport,
+    };
+    use std::{fs, path::Path, process::Command};
+
+    let compiler = fs::canonicalize(std::env::var("GLUI_COMPILER")?)?;
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let temp = tempfile::tempdir()?;
+    let project = temp.path();
+    fs::create_dir(project.join("src"))?;
+    let sdk = repo.join("packages/glui").canonicalize()?;
+    for file in ["gleam.toml", "manifest.toml"] {
+        let config = fs::read_to_string(repo.join("examples").join(file))?;
+        fs::write(
+            project.join(file),
+            config.replace("\"../packages/glui\"", &format!("{sdk:?}")),
+        )?;
+    }
+    fs::write(
+        project.join("src/main.gleam"),
+        r#"import glui
+import glui/style as s
+
+pub fn init() { False }
+pub fn update(toggled: Bool, _msg: Nil) { !toggled }
+pub fn view(toggled: Bool) {
+  glui.row([
+    glui.column([]) |> glui.style([
+      s.w_px(100), s.h_px(100), s.bg(0), s.rounded_px(24),
+      s.corners_continuous(), s.hover([s.corners_round()]),
+    ]),
+    glui.column([]) |> glui.on("click", fn(_) { Nil }) |> glui.style([
+      s.w_px(100), s.h_px(100), s.bg(0), s.rounded_px(24),
+      case toggled {
+        True -> s.corners_continuous()
+        False -> s.corners_round()
+      },
+    ]),
+  ]) |> glui.style([s.bg(0xffffff), s.start()])
+}"#,
+    )?;
+    let status = Command::new(compiler)
+        .current_dir(project)
+        .env("GLUI_ENTRY", "main")
+        .arg("check")
+        .status()?;
+    assert!(status.success());
+    let package = Package::decode(&fs::read(project.join("application.glui"))?)
+        .map_err(anyhow::Error::msg)?;
+    let base = StyleRule::default();
+    for (rule, mode) in [(base, 1), (base.and("hover", 0).unwrap(), 0)] {
+        assert!(package.template.styles.iter().any(|style| {
+            style.declarations.iter().any(|d| {
+                d.rule == rule
+                    && d.value == StyleValue::Number(StyleField::CornerShape, [mode, 0, 0, 0])
+            })
+        }));
+    }
+    assert!(package.template.subs[0].sites.iter().any(|site| {
+        site.modifiers
+            .iter()
+            .any(|m| matches!(m, Modifier::Style(StyleSource::Dynamic(_))))
+    }));
+
+    let size = (200, 100);
+    let mut session = Session::new(package, Viewport { size, scale: 1. })?;
+    let (handle, mut pipeline) = setup().expect("compiled GPU test requires a wgpu adapter");
+    let mut list = PaintList::default();
+    let mut cpu = VelloCpuImageRenderer::new(size.0, size.1);
+    let mut pixels = Vec::new();
+    for (step, toggled) in [false, true, false].into_iter().enumerate() {
+        if step != 0 {
+            for state in [ElementState::Pressed, ElementState::Released] {
+                session.handle(InputEvent::PointerButton {
+                    position: (150., 50.).into(),
+                    kind: PointerKind::Mouse,
+                    button: MouseButton::Left,
+                    state,
+                })?;
+            }
+        }
+        session.prepare_frame()?.record_into(&mut list);
+        let check = |rgba: &[u8]| {
+            let left = &rgba[16 * 4..32 * 4];
+            let right = &rgba[116 * 4..132 * 4];
+            assert_eq!(left == right, toggled);
+        };
+        cpu.reset();
+        cpu.render_to_vec(|scene| list.lower_to(scene), &mut pixels);
+        check(&pixels);
+        check(&offscreen(&handle, &mut pipeline, &mut list, size));
+    }
+    Ok(())
+}
+
+#[test]
 fn continuous_corner_matches_supersampled_area() {
     let Some((handle, mut pipeline)) = setup() else {
         return;

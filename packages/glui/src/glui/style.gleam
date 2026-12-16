@@ -152,6 +152,16 @@ pub fn rounded_right(px: Int) -> Style {
   rounded_corners(0, px, px, 0)
 }
 
+/// Use circular corner arcs (the default).
+pub fn corners_round() -> Style {
+  value("corner_shape", 0)
+}
+
+/// Use continuous corners that ease smoothly into straight edges.
+pub fn corners_continuous() -> Style {
+  value("corner_shape", 1)
+}
+
 /// Pack four byte channels as 0xRRGGBBAA for RGBA paints, not RGB helpers.
 pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Int {
   r * 16_777_216 + g * 65_536 + b * 256 + a

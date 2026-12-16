@@ -376,6 +376,129 @@ fn v6_stages_valid_scopes_and_rejects_invalid_graphs_before_init() {
 }
 
 #[test]
+fn dynamic_corner_shape_updates_click_target_and_recorded_pixels() -> anyhow::Result<()> {
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+    use glui_bytecode::{
+        Content, Kind, Modifier, Site, Slot, SlotKind, Style, StyleRule, StyleSource, Utility,
+    };
+    use glui_runtime_core::{
+        ElementState, InputEvent, MouseButton, PaintList, PointerKind, Session, Viewport,
+    };
+
+    let mut package = fixture();
+    let program = &mut package.program;
+    program.functions[0].code = vec![Op::Int(0, 0), Op::Return(0)];
+    program.functions[1].code = vec![Op::Int(1, 1), Op::Sub(0, 1, 0), Op::Return(0)];
+    for (name, code) in [
+        ("click", vec![Op::Return(0)]),
+        (
+            "corners",
+            vec![
+                Op::Text(1, "corner_shape".into()),
+                Op::Int(2, 0),
+                Op::MakeVariant(3, Utility::Property as u16, vec![1, 0, 2, 2, 2]),
+                Op::List(3, vec![3], None),
+                Op::Return(3),
+            ],
+        ),
+    ] {
+        program.slots.push(Slot {
+            function: program.functions.len().try_into()?,
+            kind: SlotKind::Binding,
+            owner: 0,
+            inputs: vec![],
+            reads: None,
+        });
+        program.functions.push(Function {
+            name: name.into(),
+            arity: 1,
+            registers: 4,
+            locations: vec![],
+            code,
+        });
+    }
+    // The dynamic round declaration must override a static continuous base.
+    let mut style = Style::default();
+    for (name, value) in [
+        ("width", 100),
+        ("height", 100),
+        ("background", 0),
+        ("radius", 24),
+        ("corner_shape", 1),
+    ] {
+        style
+            .property(StyleRule::default(), name, [value, 0, 0, 0])
+            .unwrap();
+    }
+    package.template.styles = vec![Style::default(), style];
+    for (kind, style, parent, click, modifiers) in [
+        (Kind::Column, 0, None, None, vec![]),
+        (
+            Kind::Button,
+            1,
+            Some(0),
+            Some(0),
+            vec![Modifier::Style(StyleSource::Dynamic(1))],
+        ),
+    ] {
+        package.template.subs[0].sites.push(Site {
+            parent,
+            content: Content::Element {
+                kind,
+                style,
+                text: String::new(),
+                placeholder: String::new(),
+                binding: None,
+                click,
+                input: None,
+            },
+            modifiers,
+        });
+    }
+    let view = Viewport {
+        size: (100, 100),
+        scale: 1.,
+    };
+    let package = Package::decode(&package.encode()?).map_err(anyhow::Error::msg)?;
+    let mut session = Session::new(package, view)?;
+    let mut list = PaintList::default();
+    let mut renderer = VelloCpuImageRenderer::new(100, 100);
+    let mut pixels = Vec::new();
+    let mut shoulder = |session: &mut Session| -> anyhow::Result<_> {
+        session.prepare_frame()?.record_into(&mut list);
+        renderer.reset();
+        renderer.render_to_vec(|scene| list.lower_to(scene), &mut pixels);
+        Ok(<[u8; 64]>::try_from(&pixels[16 * 4..32 * 4])?)
+    };
+    let click = |session: &mut Session, position: kurbo::Point| -> anyhow::Result<()> {
+        for state in [ElementState::Pressed, ElementState::Released] {
+            session.handle(InputEvent::PointerButton {
+                position,
+                kind: PointerKind::Mouse,
+                button: MouseButton::Left,
+                state,
+            })?;
+        }
+        Ok(())
+    };
+
+    let round = shoulder(&mut session)?;
+    // Just inside the circular tangent, but outside the continuous shoulder.
+    let tangent = kurbo::Point::new(24., 0.1);
+    click(&mut session, tangent)?;
+    assert_eq!(session.inspect()["model"], "1");
+    let continuous = shoulder(&mut session)?;
+    assert_ne!(round, continuous);
+    click(&mut session, tangent)?;
+    assert_eq!(session.inspect()["model"], "1");
+    click(&mut session, kurbo::Point::new(50., 50.))?;
+    assert_eq!(session.inspect()["model"], "0");
+    assert_eq!(shoulder(&mut session)?, round);
+    Ok(())
+}
+
+#[test]
 fn native_snapshot_matches_pixel_geometry_after_resize() {
     use glui_bytecode::{Content, Kind, Site, Style, StyleRule};
     let directory = tempfile::tempdir().unwrap();

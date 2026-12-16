@@ -330,6 +330,43 @@ mod tests {
     }
 
     #[test]
+    fn hover_repaints_continuous_shoulders_on_canvas() -> Result<()> {
+        use glui_bytecode::StyleRule;
+        use glui_runtime_core::PointerKind;
+
+        let mut package = editor_package();
+        let style = &mut package.template.styles[0];
+        let base = StyleRule::default();
+        style.property(base, "background", [0; 4]).unwrap();
+        style.property(base, "radius", [24, 0, 0, 0]).unwrap();
+        style.property(base, "corner_shape", [0; 4]).unwrap();
+        style
+            .property(base.and("hover", 0).unwrap(), "corner_shape", [1, 0, 0, 0])
+            .unwrap();
+
+        let mut host = WebHost::new(&package.encode()?, 100., 100., 1.)?;
+        let shoulder = |host: &mut WebHost| -> Result<_> {
+            let rgba = host.paint(Instant::now())?.expect("expected repaint");
+            // A continuous black panel exposes more white canvas near the tangent.
+            let strip = &rgba[16 * 4..32 * 4];
+            Ok(strip.iter().copied().map(u32::from).sum::<u32>())
+        };
+        let round = shoulder(&mut host)?;
+        host.handle(InputEvent::PointerMoved {
+            position: (50., 50.).into(),
+            kind: PointerKind::Mouse,
+        })?;
+        let continuous = shoulder(&mut host)?;
+        assert!(continuous > round);
+        host.handle(InputEvent::PointerLeft {
+            position: None,
+            kind: PointerKind::Mouse,
+        })?;
+        assert_eq!(shoulder(&mut host)?, round);
+        Ok(())
+    }
+
+    #[test]
     fn sandbox_reload_reset_and_project_isolation() -> Result<()> {
         let path = "review/preview.txt";
         let write = effect_package(Effect::WriteFile, path, Some("preview"), None).encode()?;
