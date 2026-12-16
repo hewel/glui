@@ -19,13 +19,22 @@ For a detailed walkthrough of how model changes flow to individual UI bindings, 
 | `crates/runtime/` | `glui`: desktop runtime (`winit`, `wgpu-gui` / `vello-gpu` / CPU renderers, AccessKit, sandboxed effects, `HostRegistry`, `sidecar`), local IPC inspector, headless `.smoke`/`bench`/`snapshot`, CLI, and OS packaging |
 | `crates/runtime-web/` | `glui-runtime-web`: WebAssembly browser host (`WebApp`, `WebHost`, `MemoryStorage`, `WebCapabilities`) rendering to `<canvas>` 2D via `anyrender_vello_cpu` |
 | `compiler/` | Upstream Gleam version/checksum pin (`gleam.lock`), minimal upstream patch (`gleam.patch`), native view/bytecode lowering passes, in-memory `CompileSession`, and WASM compiler bindings (`compiler/wasm/`) |
-| `packages/glui/` | Gleam SDK package (`glui`, `glui/style`, `glui/components`, `glui/headless/*`, `glui/overlay`, `glui/forms`, `glui/data`, `glui/i18n`, `glui/effect`, etc.) and Gleam unit tests |
+| `packages/glui/` | Core Gleam SDK, zero-style `glui/headless/*` primitives, and Gleam unit tests |
+| `packages/glui_shadcn/` | Optional styled components and theme presets; depends on `glui`, never the reverse |
 | `examples/` | 20 runnable example apps (`src/`), Fluent catalogs (`locales/`), bundled media (`priv/assets/`), and entry-matched smoke tests (`test/*.smoke`) |
 | `templates/starter/` | Minimal standalone counter project (`src/main.gleam`, `test/main.smoke`) scaffolded by `glui new` |
 | `web/` | Vite + TypeScript Web Showcase, CodeMirror 6 in-browser Playground, font subsetting/packaging script (`showcase.py`), and WASM compiler parity tests |
 | `scripts/` | Checkout bootstrap (`build.sh`), Gleam fork preparation (`prepare-gleam.sh`), SDK staging (`stage-sdk.sh`), Web/WASM builds (`build-web.sh`), and compiler differential verification (`check-compiler.sh`, `differential/`) |
 | `glui` | Root POSIX shell wrapper that builds the checkout compiler/runtime and dispatches SDK commands |
 | `docs/` | Technical architecture, reactivity, effects/security, i18n, testing/debugging, web, and distribution guides |
+
+## Component Layers
+
+1. **Core** supplies nodes (`glui`), styling (`glui/style`, `glui/theme`), positioning (`glui/anchor`), and resources (`glui/assets`). `glui/data` handles virtualization and viewport math; `glui/markdown` parses CommonMark. Form logic lives in `glui/validation`, `glui/rows`, `glui/date`, `glui/time`, and `glui/color`, independent of how fields are drawn.
+2. **Headless behavior** ships in the same package under [`glui/headless/`](../packages/glui/src/glui/headless/). `part`, `collection`, `navigation`, `typeahead`, `disclosure`, `presence`, and `layer` support controls (`checkbox`, `switch`, `toggle`, `collapsible`, `radio_group`, `tabs`, `toggle_group`, `slider`, `accordion`) and floating or composite widgets (`tooltip`, `popover`, `dialog`, `toast`, `select`, `menu`, `menubar`, `combobox`, `command`). `ui` coordinates related controls within one application domain. None of these modules chooses a visual theme.
+3. **Styled presets** live in [`glui_shadcn`](../packages/glui_shadcn/). Its roughly 40 accessible components use core nodes for presentation and headless primitives for interaction rather than implementing a second set of state machines. Semantic tokens and theme presets set shared defaults; ADT variants and typed style slots customize individual components.
+
+See [Components](components.md) for package setup, Elm-style state management, and migration.
 
 ## Compiler Integration & ABI Compatibility
 

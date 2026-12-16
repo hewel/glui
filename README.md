@@ -111,14 +111,18 @@ All 20 runnable entries live under [examples/src/](examples/src/) with matching 
 
 ## SDK Modules
 
-The Gleam SDK package lives in [packages/glui/src/](packages/glui/src/):
+The SDK has three layers in two packages. [Core](packages/glui/src/) provides nodes and utilities. Its [headless primitives](packages/glui/src/glui/headless/) add keyboard, focus, and accessibility behavior without styling. The optional [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) package builds around 40 accessible components on that behavior, with semantic tokens, theme presets, ADT variants, and typed slot styles.
 
 | Area | Modules |
 | --- | --- |
 | Core & Styling | [`glui`](packages/glui/src/glui.gleam) · [`glui/style`](packages/glui/src/glui/style.gleam) · [`glui/theme`](packages/glui/src/glui/theme.gleam) |
-| Components & Headless UI | [`glui/components`](packages/glui/src/glui/components.gleam) (`inputs`, `primitives`, `slider`, `toggles`, `tooltip`) · [`glui/headless/disclosure`](packages/glui/src/glui/headless/disclosure.gleam) · [`glui/headless/menu`](packages/glui/src/glui/headless/menu.gleam) · [`glui/headless/select`](packages/glui/src/glui/headless/select.gleam) |
-| Overlays, Forms & Data | [`glui/overlay`](packages/glui/src/glui/overlay.gleam) (`anchor`, `choices`) · [`glui/forms`](packages/glui/src/glui/forms.gleam) · [`glui/forms/pickers`](packages/glui/src/glui/forms/pickers.gleam) · [`glui/data`](packages/glui/src/glui/data.gleam) |
-| Media, Graphics & Rich Text | [`glui/assets`](packages/glui/src/glui/assets.gleam) · [`glui/canvas`](packages/glui/src/glui/canvas.gleam) · [`glui/gestures`](packages/glui/src/glui/gestures.gleam) · [`glui/motion`](packages/glui/src/glui/motion.gleam) · [`glui/markdown`](packages/glui/src/glui/markdown.gleam) |
+| Placement, virtualization & parsing | `glui/anchor` · `glui/data` (viewport and paging math) · `glui/markdown` (CommonMark parser) |
+| Form data | `glui/validation` · `glui/rows` · `glui/date` · `glui/time` · `glui/color` |
+| Headless foundations (`glui/headless/`) | `part`, `collection`, `navigation`, `typeahead`, `disclosure`, `presence`, `layer`, `ui` |
+| Headless controls | `checkbox`, `switch`, `toggle`, `collapsible`, `radio_group`, `tabs`, `toggle_group`, `slider`, `accordion` |
+| Headless layers & choices | `tooltip`, `popover`, `dialog`, `toast`, `select`, `menu`, `menubar`, `combobox`, `command` |
+| Styled presets (`glui_shadcn/`) | `tokens`, `theme`, `button`, `field`, `select`, `dropdown_menu`, `date_picker`, `data_grid`, `markdown`, and more |
+| Media, Graphics & Rich Text | [`glui/assets`](packages/glui/src/glui/assets.gleam) · [`glui/canvas`](packages/glui/src/glui/canvas.gleam) · [`glui/gestures`](packages/glui/src/glui/gestures.gleam) · [`glui/motion`](packages/glui/src/glui/motion.gleam) |
 | Effects, Platform & Utilities | [`glui/effect`](packages/glui/src/glui/effect.gleam) · [`glui/subscription`](packages/glui/src/glui/subscription.gleam) · [`glui/native`](packages/glui/src/glui/native.gleam) · [`glui/window`](packages/glui/src/glui/window.gleam) · [`glui/i18n`](packages/glui/src/glui/i18n.gleam) · [`glui/json`](packages/glui/src/glui/json.gleam) · [`glui/iterator`](packages/glui/src/glui/iterator.gleam) |
 
 ## Documentation
@@ -126,6 +130,7 @@ The Gleam SDK package lives in [packages/glui/src/](packages/glui/src/):
 | Guide | Covers |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Compilation pipeline (`GLUI v6`), workspace crates, compiler patch, local verification & upstream Gleam upgrades |
+| [Components](docs/components.md) | Package setup, state ownership, custom visuals, keyed rows, and migration |
 | [Compile-Time Reactivity](docs/reactivity.md) | Templates, `SubTemplate`, `Derived` slots, `Branch`/`Keyed`, read summaries, runtime scheduling, and `glui dump` |
 | [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effects & subscriptions, the 13 capabilities, sandbox storage, `HostRegistry`, `sidecar`, and custom runtime modules |
 | [Internationalization (i18n)](docs/i18n.md) | `glui i18n` Fluent (`.ftl`) codegen, CLDR pluralization, number formatting, and RTL support |

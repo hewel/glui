@@ -108,14 +108,18 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 
 ## SDK 模块索引
 
-Gleam SDK 源码位于 [packages/glui/src/](packages/glui/src/)：
+Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提供节点与工具；同一包中的[无样式原语](packages/glui/src/glui/headless/)负责键盘交互、焦点管理与无障碍语义。可选的独立包 [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) 复用这些交互行为，提供约 40 个支持无障碍的预设组件，可通过语义化设计令牌、主题预设、代数数据类型（ADT）定义的变体和类型安全的插槽样式定制外观。
 
 | 分类 | 模块 |
 | --- | --- |
 | 核心与样式 | [`glui`](packages/glui/src/glui.gleam) · [`glui/style`](packages/glui/src/glui/style.gleam) · [`glui/theme`](packages/glui/src/glui/theme.gleam) |
-| 组件与无头状态机 | [`glui/components`](packages/glui/src/glui/components.gleam)（`inputs`、`primitives`、`slider`、`toggles`、`tooltip`）· [`glui/headless/disclosure`](packages/glui/src/glui/headless/disclosure.gleam) · [`glui/headless/menu`](packages/glui/src/glui/headless/menu.gleam) · [`glui/headless/select`](packages/glui/src/glui/headless/select.gleam) |
-| 浮层、表单与数据 | [`glui/overlay`](packages/glui/src/glui/overlay.gleam)（`anchor`、`choices`）· [`glui/forms`](packages/glui/src/glui/forms.gleam) · [`glui/forms/pickers`](packages/glui/src/glui/forms/pickers.gleam) · [`glui/data`](packages/glui/src/glui/data.gleam) |
-| 媒体、图形与富文本 | [`glui/assets`](packages/glui/src/glui/assets.gleam) · [`glui/canvas`](packages/glui/src/glui/canvas.gleam) · [`glui/gestures`](packages/glui/src/glui/gestures.gleam) · [`glui/motion`](packages/glui/src/glui/motion.gleam) · [`glui/markdown`](packages/glui/src/glui/markdown.gleam) |
+| 定位、虚拟化与解析 | `glui/anchor` · `glui/data`（视口与分页计算）· `glui/markdown`（CommonMark 解析器） |
+| 表单数据 | `glui/validation` · `glui/rows` · `glui/date` · `glui/time` · `glui/color` |
+| 无样式基础模块（`glui/headless/`） | `part`、`collection`、`navigation`、`typeahead`、`disclosure`、`presence`、`layer`、`ui` |
+| 无样式控件 | `checkbox`、`switch`、`toggle`、`collapsible`、`radio_group`、`tabs`、`toggle_group`、`slider`、`accordion` |
+| 无样式浮层与选择控件 | `tooltip`、`popover`、`dialog`、`toast`、`select`、`menu`、`menubar`、`combobox`、`command` |
+| 预设样式（`glui_shadcn/`） | `tokens`、`theme`、`button`、`field`、`select`、`dropdown_menu`、`date_picker`、`data_grid`、`markdown` 等 |
+| 媒体、图形与富文本 | [`glui/assets`](packages/glui/src/glui/assets.gleam) · [`glui/canvas`](packages/glui/src/glui/canvas.gleam) · [`glui/gestures`](packages/glui/src/glui/gestures.gleam) · [`glui/motion`](packages/glui/src/glui/motion.gleam) |
 | 副作用、平台与工具 | [`glui/effect`](packages/glui/src/glui/effect.gleam) · [`glui/subscription`](packages/glui/src/glui/subscription.gleam) · [`glui/native`](packages/glui/src/glui/native.gleam) · [`glui/window`](packages/glui/src/glui/window.gleam) · [`glui/i18n`](packages/glui/src/glui/i18n.gleam) · [`glui/json`](packages/glui/src/glui/json.gleam) · [`glui/iterator`](packages/glui/src/glui/iterator.gleam) |
 
 ## 文档导航（英文）
@@ -125,6 +129,7 @@ Gleam SDK 源码位于 [packages/glui/src/](packages/glui/src/)：
 | 文档 | 内容 |
 | --- | --- |
 | [Architecture](docs/architecture.md) | `GLUI v6` 编译管线、工作区 crate 分工、编译器补丁、本地验证与上游 Gleam 升级 |
+| [Components](docs/components.md) | 依赖配置、组件状态管理、外观定制、带键列表与迁移指南 |
 | [Compile-Time Reactivity](docs/reactivity.md) | 模板、`SubTemplate`、`Derived` 槽位、`Branch`/`Keyed`、字段读取摘要、运行时调度与 `glui dump` |
 | [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effect 与订阅、13 项权限清单、沙箱存储、`HostRegistry`、`sidecar` 与定制运行时扩展 |
 | [Internationalization (i18n)](docs/i18n.md) | `glui i18n` Fluent（`.ftl`）代码生成、CLDR 复数规则、数字格式与 RTL 支持 |
