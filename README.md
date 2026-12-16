@@ -37,10 +37,10 @@ Building from a source checkout requires Rust, Cargo, a native C/system toolchai
 From the repository root, `./glui` builds the patched compiler and runtime automatically and defaults to `examples/` (entry `todos`):
 
 ```sh
-./glui run --entry gallery
-./glui dev --entry grid
+./glui run --entry showcase
+./glui dev --entry data
 ./glui test --entry kanban
-./glui snapshot design.png --entry design
+./glui snapshot canvas.png --entry canvas
 ```
 
 To scaffold a standalone project from [templates/starter/](templates/starter/) without copying the full examples suite:
@@ -84,7 +84,7 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 
 - `init` returns the initial `Model`, `update(model, msg)` returns the next `Model` (or `#(Model, effect.Effect(Msg))` when running side effects), and `view(model)` describes the UI.
 - Components are ordinary Gleam functions returning `glui.Node(msg)`.
-- Spacing and sizing utilities use a 4 logical-pixel grid (`s.p(6)` = 24px); `*_px` utilities specify exact logical pixels. `s.w_percent(100)` sizes relative to the parent width and `s.grow()` allocates remaining flex space.
+- Spacing and sizing utilities use increments of 4 logical pixels (`s.p(6)` = 24px); `*_px` utilities specify exact logical pixels. `s.w_percent(100)` sizes relative to the parent width and `s.grow()` allocates remaining flex space.
 - Dynamic lists use `glui.keyed_list` / `glui.keyed_list_by` with stable sibling-unique keys.
 - Saving a file in `dev` recompiles changed modules and preserves model state when the model schema is unchanged, contains no closures, and has no pending effects; otherwise the app re-initializes cleanly.
 - Use `glui check` for type + native-backend validation, `glui lsp` for editor integration, `glui diagnostics` for structured JSON diagnostics (0-based line and UTF-16 column), and `glui preview` as an alias for `dev`.
@@ -93,25 +93,24 @@ To see exactly which bindings re-evaluate when `model.count` changes, read [Comp
 
 ## Examples
 
-All 20 runnable entries live under [examples/src/](examples/src/) with matching smoke tests in [examples/test/](examples/test/). Run any entry with `./glui run --entry <name>` or test all of them with `./glui test`:
+Run any of the eight [examples](examples/src/) with `./glui run --entry <name>` or run all [smoke tests](examples/test/) with `./glui test`.
 
-| Entries | What to try |
+| Entry | What to try |
 | --- | --- |
-| `todos` *(default)*, `counter`, `notepad` | Local persistence, `prevent_close`, task import, file editing, minimal counter |
-| `gallery`, `studio` | Theme switching, form validation, repeating rows, pickers, `Ctrl+K` command palette |
-| `grid`, `kanban` | Virtualized 100k-row data grid (`End` to jump), tables/trees, drag-and-drop & keyboard reorder |
-| `design`, `corners`, `assets` | Vector canvas pan/zoom & springs, round vs. continuous corners, bundled images & custom fonts |
-| `files`, `markdown` | Sandboxed directory/file manager, split-pane CommonMark preview with background parsing |
-| `api`, `database` | HTTP client with cancellation, bundled SQLite statements & paginated queries |
-| `desktop`, `locale` | Multi-window, native menus, tray, global shortcuts, file drop, Fluent i18n, RTL & high contrast |
-| `devtools`, `recovery` | JSON trace & node tree viewer, panic and permission-error isolation boundaries |
-| `language`, `standard` | Gleam VM binary pattern matching showcase, stdlib/JSON/iterator parity check (`gleam run -m standard`) |
+| `showcase` | Explore all 48 `glui_shadcn` components in light, dark and high-contrast themes. Press `Ctrl+K` to jump to a section. |
+| `counter` | Learn Elm’s Model–View–Update (MVU) loop with a minimal counter. |
+| `todos` *(default)* | Manage tasks with local persistence and reactive keyed lists. |
+| `editor` | Edit Markdown notes in a split pane, switch themes and protect unsaved changes with `prevent_close`. |
+| `data` | Explore 100,000 rows with a virtualized DataGrid, Table, List and Tree. |
+| `kanban` | Drag tasks between columns and resize the board’s panes. |
+| `canvas` | Compare spring and tween animations on an interactive vector canvas. |
+| `desktop` | Try native OS menus, the system tray, global shortcuts, clipboard, file picker and notifications. |
 
-15 browser-compatible entries are also available in the Web Showcase & Playground; see [Web Showcase & Playground](docs/web.md).
+The [Web Showcase & Playground](docs/web.md) includes the seven browser-compatible examples plus `starter` in place of the native-only `desktop` example.
 
 ## SDK Modules
 
-The SDK has three layers in two packages. [Core](packages/glui/src/) provides nodes and utilities. Its [headless primitives](packages/glui/src/glui/headless/) add keyboard, focus, and accessibility behavior without styling. The optional [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) package builds around 40 accessible components on that behavior, with semantic tokens, theme presets, ADT variants, and typed slot styles.
+The SDK has three layers in two packages. [Core](packages/glui/src/) provides nodes and utilities. Its [headless primitives](packages/glui/src/glui/headless/) add keyboard, focus, and accessibility behavior without styling. The optional [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) package builds 48 accessible components on that behavior, with semantic tokens, theme presets, ADT variants, and typed slot styles.
 
 | Area | Modules |
 | --- | --- |
@@ -134,7 +133,7 @@ The SDK has three layers in two packages. [Core](packages/glui/src/) provides no
 | [Compile-Time Reactivity](docs/reactivity.md) | Templates, `SubTemplate`, `Derived` slots, `Branch`/`Keyed`, read summaries, runtime scheduling, and `glui dump` |
 | [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effects & subscriptions, the 13 capabilities, sandbox storage, `HostRegistry`, `sidecar`, and custom runtime modules |
 | [Internationalization (i18n)](docs/i18n.md) | `glui i18n` Fluent (`.ftl`) codegen, CLDR pluralization, number formatting, and RTL support |
-| [Testing, Debugging & Performance](docs/testing-and-debugging.md) | Inspector hotkeys, time-travel, DevTools, IPC inspector, `.smoke` tests, rendering backends, `GLUI_PERF`, and env vars |
+| [Testing, Debugging & Performance](docs/testing-and-debugging.md) | Inspector hotkeys, time-travel, snapshot export, IPC inspector, `.smoke` tests, rendering backends, `GLUI_PERF`, and env vars |
 | [Web Showcase & Playground](docs/web.md) | `glui-runtime-web`, WASM compiler worker, CodeMirror 6 playground, parity tests, and web capability limits |
 | [Build, Install & Distribute](docs/distribution.md) | Precompiled SDK installation, `glui toolchain`, OS installers (`bin`/`exe`/`app`/`appimage`/`deb`/`rpm`), signing, and Hex export |
 

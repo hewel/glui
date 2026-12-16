@@ -5,74 +5,48 @@
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [420, 300]
   },
   {
+    "id": "showcase", "title": "Component catalog", "description": "Try all 48 glui_shadcn components, switch themes or press Ctrl+K to jump to a section.",
+    "group": "Core UI", "project": "examples", "entry": "showcase",
+    "files": [
+      "src/showcase.gleam", "src/showcase/data_section.gleam", "src/showcase/forms.gleam",
+      "src/showcase/menus.gleam", "src/showcase/navigation.gleam", "src/showcase/overlays.gleam",
+      "src/showcase/overview.gleam", "src/showcase/pickers.gleam", "src/showcase/state.gleam"
+    ],
+    "priv": ["assets/tidal-chart.svg"],
+    "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1180, 840]
+  },
+  {
     "id": "counter", "title": "Counter", "description": "Follow a button press from message to model update.",
-    "group": "Core UI", "project": "examples", "entry": "counter", "files": ["src/counter.gleam", "src/lui_theme.gleam"],
+    "group": "Core UI", "project": "examples", "entry": "counter", "files": ["src/counter.gleam"],
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [420, 300]
   },
   {
-    "id": "assets", "title": "Assets", "description": "Inspect packaged images and font families.",
-    "group": "Core UI", "project": "examples", "entry": "assets", "files": ["src/assets.gleam", "src/lui_theme.gleam"],
-    "priv": ["assets/glui-grid.ttf", "assets/tidal-chart.jpg", "assets/tidal-chart.png", "assets/tidal-chart.svg", "assets/tidal-chart.webp"],
-    "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [940, 720]
+    "id": "todos", "title": "My tasks", "description": "Add, filter and reorder tasks. Switching examples clears saved tasks.",
+    "group": "Temporary Storage", "project": "examples", "entry": "todos",
+    "files": [
+      "src/todos.gleam", "src/todos/controls.gleam", "src/todos/task_import.gleam",
+      "src/todos/task_store.gleam", "src/todos/tasks.gleam"
+    ],
+    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": true, "clipboardWrite": false}, "viewport": [560, 704]
   },
   {
-    "id": "locale", "title": "Locale", "description": "Change the language and guest count to compare plural forms and text direction.",
-    "group": "Core UI", "project": "examples", "entry": "locale", "files": ["src/locale.gleam", "src/example_messages.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo", "rtl"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [826, 696]
+    "id": "editor", "title": "Editor", "description": "Write notes and preview Markdown side by side. Switching examples clears saved notes.",
+    "group": "Temporary Storage", "project": "examples", "entry": "editor", "files": ["src/editor.gleam"],
+    "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": true, "clipboardWrite": false}, "viewport": [1120, 740]
   },
   {
-    "id": "recovery", "title": "Recovery", "description": "Trigger a failure or denied write and check the counter afterwards.",
-    "group": "Core UI", "project": "examples", "entry": "recovery", "files": ["src/recovery.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [580, 370]
+    "id": "data", "title": "Data", "description": "Filter 100,000 sample surveys and compare DataGrid, Table, List and Tree views.",
+    "group": "Rich Interactions", "project": "examples", "entry": "data", "files": ["src/data.gleam", "src/data/catalog.gleam"],
+    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1040, 720]
   },
   {
-    "id": "standard", "title": "Standard library", "description": "Run Gleam collection, number and string operations.",
-    "group": "Core UI", "project": "examples", "entry": "standard", "files": ["src/standard.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [680, 520]
-  },
-  {
-    "id": "language", "title": "Language", "description": "See how Gleam decodes a binary packet with pattern matching.",
-    "group": "Core UI", "project": "examples", "entry": "language", "files": ["src/language.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "mono"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}
-  },
-  {
-    "id": "grid", "title": "Data grid", "description": "Sort and browse a catalog of cities.",
-    "group": "Rich Interactions", "project": "examples", "entry": "grid", "files": ["src/grid.gleam", "src/grid/catalog.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1032, 724]
-  },
-  {
-    "id": "kanban", "title": "Kanban", "description": "Drag tasks between columns on the board.",
-    "group": "Rich Interactions", "project": "examples", "entry": "kanban", "files": ["src/kanban.gleam", "src/lui_theme.gleam"],
+    "id": "kanban", "title": "Task board", "description": "Drag cards between columns and resize the panes.",
+    "group": "Rich Interactions", "project": "examples", "entry": "kanban", "files": ["src/kanban.gleam"],
     "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1180, 720]
   },
   {
-    "id": "design", "title": "Design", "description": "Explore the vector poster with pan and zoom gestures.",
-    "group": "Rich Interactions", "project": "examples", "entry": "design", "files": ["src/design.gleam", "src/design/art.gleam", "src/design/chart.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1120, 748]
-  },
-  {
-    "id": "studio", "title": "Studio", "description": "Plan a release with date, time and color pickers.",
-    "group": "Rich Interactions", "project": "examples", "entry": "studio", "files": ["src/studio.gleam", "src/studio/state.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1080, 780]
-  },
-  {
-    "id": "gallery", "title": "Component gallery", "description": "Explore form controls and copy a review summary.",
-    "group": "Rich Interactions", "project": "examples", "entry": "gallery", "files": ["src/gallery.gleam", "src/gallery/forms.gleam", "src/gallery/specimens.gleam", "src/gallery/state.gleam", "src/gallery/workbench.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": true}, "viewport": [1168, 792]
-  },
-  {
-    "id": "notepad", "title": "Notepad", "description": "Write a note and restart to reopen it. Switching examples clears temporary files.",
-    "group": "Temporary Storage", "project": "examples", "entry": "notepad", "files": ["src/notepad.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": true, "clipboardWrite": false}, "viewport": [744, 540]
-  },
-  {
-    "id": "files", "title": "Files", "description": "Manage files in memory. Switching examples clears temporary files.",
-    "group": "Temporary Storage", "project": "examples", "entry": "files", "files": ["src/files.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": true, "clipboardWrite": false}, "viewport": [1080, 720]
-  },
-  {
-    "id": "markdown", "title": "Markdown", "description": "Edit and preview Markdown. Switching examples clears temporary files.",
-    "group": "Temporary Storage", "project": "examples", "entry": "markdown", "files": ["src/markdown.gleam", "src/lui_theme.gleam"],
-    "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": true, "clipboardWrite": false}, "viewport": [1120, 750]
+    "id": "canvas", "title": "Canvas", "description": "Explore a vector canvas and compare spring and tween animations.",
+    "group": "Rich Interactions", "project": "examples", "entry": "canvas", "files": ["src/canvas.gleam"],
+    "fonts": ["latin", "cjk-demo"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [1080, 720]
   }
 ]

@@ -40,10 +40,7 @@ cargo check --locked --no-default-features
   ```sh
   ./scripts/check-compiler.sh
   ```
-- **Example Fluent catalogs (`examples/locales/`)**:
-  ```sh
-  ./glui i18n --input examples/locales --output examples/src/example_messages.gleam --default en --check
-  ```
+- **Examples**: Run the matching smoke test, for example `./glui test --entry showcase`. For browser examples, keep source files, bundled assets and capabilities in [web/examples.json](web/examples.json) in sync with the entry.
 - **Web runtime, WASM compiler, or `web/` frontend**:
   ```sh
   ./scripts/build-web.sh

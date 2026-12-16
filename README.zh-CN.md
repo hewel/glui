@@ -37,10 +37,10 @@ glui dev
 在仓库根目录执行 `./glui` 会自动编译编译器与运行时，默认指向 `examples/`（默认入口为 `todos`）：
 
 ```sh
-./glui run --entry gallery
-./glui dev --entry grid
+./glui run --entry showcase
+./glui dev --entry data
 ./glui test --entry kanban
-./glui snapshot design.png --entry design
+./glui snapshot canvas.png --entry canvas
 ```
 
 要基于独立的 [templates/starter/](templates/starter/) 创建新项目（不会复制整个示例工程）：
@@ -90,25 +90,24 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 
 ## 示例一览
 
-全部 20 个可运行入口位于 [examples/src/](examples/src/)，对应烟雾测试位于 [examples/test/](examples/test/)。可用 `./glui run --entry <入口名>` 运行，或用 `./glui test` 执行全部测试：
+用 `./glui run --entry <入口名>` 运行以下八个[示例](examples/src/)中的任意一个，或用 `./glui test` 执行全部[烟雾测试](examples/test/)。
 
 | 入口 | 演示内容 |
 | --- | --- |
-| `todos` *（默认）*、`counter`、`notepad` | 本地持久化、`prevent_close`、任务导入、文件编辑、极简计数器 |
-| `gallery`、`studio` | 主题切换、动态表单校验、重复行、日期/时间/颜色选择器、`Ctrl+K` 命令面板 |
-| `grid`、`kanban` | 十万行虚拟化数据网格（`End` 跳转）、表格/树视图、拖拽与键盘排序 |
-| `design`、`corners`、`assets` | 矢量画布平移缩放与弹簧动画、普通圆角与连续圆角对比、内嵌图片与自定义字体 |
-| `files`、`markdown` | 沙箱目录与文件管理、后台解析的左右分栏 CommonMark 编辑器 |
-| `api`、`database` | 可取消 HTTP 客户端、内置 SQLite 语句执行与分页浏览 |
-| `desktop`、`locale` | 多窗口、系统菜单、托盘、全局快捷键、文件拖放、Fluent 多语言、RTL 与高对比度 |
-| `devtools`、`recovery` | JSON 轨迹与节点树检查器、panic 与权限错误隔离恢复 |
-| `language`、`standard` | Gleam 二进制模式匹配演示、标准库/JSON/迭代器原生与 Erlang 一致性校验 |
+| `showcase` | 交互体验全部 48 个 `glui_shadcn` 组件，切换浅色、深色和高对比度主题，按 `Ctrl+K` 跳转到指定章节。 |
+| `counter` | 通过极简计数器了解 Elm 的模型、视图与更新（MVU）循环。 |
+| `todos` *（默认）* | 管理任务，体验本地持久化和带键列表的响应式更新。 |
+| `editor` | 分栏编辑和预览 Markdown 笔记，切换主题，用 `prevent_close` 防止未保存的修改丢失。 |
+| `data` | 通过虚拟化 DataGrid、表格（Table）、列表（List）和树视图（Tree）浏览十万行数据。 |
+| `kanban` | 在任务看板的各列之间拖放卡片，调整分栏大小。 |
+| `canvas` | 在交互式矢量画布上对比弹簧动画和补间动画。 |
+| `desktop` | 体验原生系统菜单、托盘、全局快捷键、剪贴板、文件选择器和通知。 |
 
-其中 15 个适合浏览器运行的示例还包含在 Web Showcase & Playground 中，详见 [Web Showcase & Playground](docs/web.md)。
+[Web Showcase & Playground](docs/web.md) 收录了其中七个兼容浏览器的示例，并用 `starter` 替代仅限桌面端的 `desktop`。
 
 ## SDK 模块索引
 
-Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提供节点与工具；同一包中的[无样式原语](packages/glui/src/glui/headless/)负责键盘交互、焦点管理与无障碍语义。可选的独立包 [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) 复用这些交互行为，提供约 40 个支持无障碍的预设组件，可通过语义化设计令牌、主题预设、代数数据类型（ADT）定义的变体和类型安全的插槽样式定制外观。
+Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提供节点与工具；同一包中的[无样式原语](packages/glui/src/glui/headless/)负责键盘交互、焦点管理与无障碍语义。可选的独立包 [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) 复用这些交互行为，提供 48 个支持无障碍的预设组件，可通过语义化设计令牌、主题预设、代数数据类型（ADT）定义的变体和类型安全的插槽样式定制外观。
 
 | 分类 | 模块 |
 | --- | --- |
@@ -133,7 +132,7 @@ Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提
 | [Compile-Time Reactivity](docs/reactivity.md) | 模板、`SubTemplate`、`Derived` 槽位、`Branch`/`Keyed`、字段读取摘要、运行时调度与 `glui dump` |
 | [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effect 与订阅、13 项权限清单、沙箱存储、`HostRegistry`、`sidecar` 与定制运行时扩展 |
 | [Internationalization (i18n)](docs/i18n.md) | `glui i18n` Fluent（`.ftl`）代码生成、CLDR 复数规则、数字格式与 RTL 支持 |
-| [Testing, Debugging & Performance](docs/testing-and-debugging.md) | 检查器快捷键、时间旅行、DevTools、IPC 检查器、`.smoke` 测试、渲染后端、`GLUI_PERF` 与环境变量 |
+| [Testing, Debugging & Performance](docs/testing-and-debugging.md) | 检查器快捷键、时间旅行、快照导出、IPC 检查器、`.smoke` 测试、渲染后端、`GLUI_PERF` 与环境变量 |
 | [Web Showcase & Playground](docs/web.md) | `glui-runtime-web`、WASM 编译器 Worker、CodeMirror 6 Playground、一致性测试与 Web 能力边界 |
 | [Build, Install & Distribute](docs/distribution.md) | 预编译 SDK 安装、`glui toolchain`、安装包构建（`bin`/`exe`/`app`/`appimage`/`deb`/`rpm`）、签名与 Hex 导出 |
 

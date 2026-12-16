@@ -1,6 +1,6 @@
 # Testing, Debugging & Performance
 
-Glui includes an in-window inspector with time-travel replay, a standalone DevTools trace viewer, a read-only local IPC inspector, a headless `.smoke` test runner with AccessKit and pixel assertions, and frame/stage performance instrumentation.
+Glui includes an in-window inspector with time-travel replay, JSON snapshot export, a read-only local IPC inspector, a headless `.smoke` test runner with AccessKit and pixel assertions, and frame/stage performance instrumentation.
 
 ## In-Window Inspector & Time-Travel
 
@@ -21,23 +21,18 @@ Developer tools are enabled automatically in `glui dev` (and `glui preview`), or
 - **Privacy masking**: Nodes marked `a11y_private` or `mode("password")` have their text masked as `"[private]"` in inspector snapshots, and error diagnostics on trees containing private nodes redact detailed text. Model summaries report string byte lengths (`String(<len> B)`) rather than raw contents, though node IDs are exported—do not put secrets or PII in node `id`s.
 - **Opt-in crash/runtime reports**: Set `GLUI_REPORT_DIR` to retain up to 8 rotating JSON diagnostic reports (`glui-0.json`..`glui-7.json`, without model payloads or user paths).
 
-## Snapshot Export & DevTools
+## Snapshot Export
 
-Export a one-shot headless snapshot JSON with:
+Export a one-shot headless snapshot of the component catalog as JSON:
 
 ```sh
-./glui inspect --entry gallery
+./glui inspect --entry showcase
 ```
 
-You can paste the output into [`examples/src/devtools.gleam`](../examples/src/devtools.gleam) (`./glui run --entry devtools`), or stream `F11` exports live from another window by sharing `GLUI_DATA_DIR` and setting `GLUI_TRACE_FILE` (the filename must be `trace.json`):
+To capture an interactive state, start the editor with a trace path, make a change and press `F11`. Open the resulting `trace.json` in a JSON viewer.
 
 ```sh
-export GLUI_DATA_DIR="$(mktemp -d)"
-GLUI_TRACE_FILE="$GLUI_DATA_DIR/glui_examples.devtools/files/trace.json" \
-  ./glui dev --entry gallery
-
-# In a second terminal using the same GLUI_DATA_DIR:
-./glui run --entry devtools
+GLUI_TRACE_FILE="$PWD/trace.json" ./glui dev --entry editor
 ```
 
 ## Local Read-Only IPC Inspector
@@ -58,7 +53,7 @@ Limits: four clients, one outstanding request per client, 16 KiB requests, 512 K
 
 ## Headless `.smoke` Tests
 
-`glui test` compiles and executes `test/**/*.smoke` in lexicographical order (or `test/<entry>.smoke` when given `--entry`). Each scenario runs in an isolated temporary storage directory (overridable via `GLUI_SMOKE_DIR`), and `restart` reloads the app against that same directory. See [`examples/test/counter.smoke`](../examples/test/counter.smoke), [`examples/test/database.smoke`](../examples/test/database.smoke), and [`examples/test/kanban.smoke`](../examples/test/kanban.smoke).
+`glui test` compiles and executes `test/**/*.smoke` in lexicographical order (or `test/<entry>.smoke` when given `--entry`). Each scenario runs in an isolated temporary storage directory (overridable via `GLUI_SMOKE_DIR`), and `restart` reloads the app against that same directory. See [`examples/test/counter.smoke`](../examples/test/counter.smoke), [`examples/test/todos.smoke`](../examples/test/todos.smoke), and [`examples/test/kanban.smoke`](../examples/test/kanban.smoke).
 
 Blank lines and `#` comments are ignored. Multi-argument commands separate fields with ` | `. Every action (except `wait`, `await_idle`, and pure assertions) steps a 16 ms frame and paints offscreen via the CPU renderer.
 
@@ -125,8 +120,8 @@ On supported Vulkan devices, `vello-gpu` caches compiled pipelines under `glui/p
 ### Interactive Profiling (`GLUI_PERF`)
 
 ```sh
-GLUI_PERF=1 ./glui run --entry grid
-GLUI_PERF=json ./glui run --entry grid
+GLUI_PERF=1 ./glui run --entry data
+GLUI_PERF=json ./glui run --entry data
 ```
 
 - Every **120** presentations, reports batch `frame` and `input` percentiles (`P50`, `P95`, `P99`, `max`).
@@ -145,7 +140,7 @@ Use separate absolute paths for each stream. Files are appended as NDJSON (one J
 ### Headless Offscreen Benchmark (`glui bench`)
 
 ```sh
-./glui bench --entry grid
+./glui bench --entry data
 ```
 
 Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hover interaction, and prints JSON medians/P95/max and stage timings.
@@ -174,7 +169,7 @@ Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hov
 | `GLUI_SLOT_TRACE` | `-` (`stderr`) or absolute file path for per-turn JSON slot reactivity traces |
 | `GLUI_REACTIVITY_REPORT` | `-`, `1`, or absolute file path for compiler reactivity fallback JSON |
 | `GLUI_FORCE_FRAGMENT` | Set `1` to force fragment lowering in the compiler (differential testing) |
-| `GLUI_DATA_DIR` | Override sandbox storage root for `filesystem` and `database` effects |
+| `GLUI_DATA_DIR` | Override the sandbox storage root for files and SQLite databases |
 | `GLUI_SMOKE_DIR` | Override storage directory for headless `smoke`/`inspect`/`snapshot`/`bench` |
 | `GLUI_SIDECAR_DIR` | Directory containing trusted native helper executables for `effect.sidecar` |
 | `GLUI_LOCALE` | Override host locale reported to `i18n.system_locale` |

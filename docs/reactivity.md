@@ -6,14 +6,18 @@ Instead, the compiler lowers recognizable UI structure into static templates (`S
 
 ## From Click to Patch
 
-Take [`examples/src/counter.gleam`](../examples/src/counter.gleam) (styles omitted for brevity):
+Take [`examples/src/counter.gleam`](../examples/src/counter.gleam) (styles omitted):
 
 ```gleam
 pub fn view(model: Model) -> glui.Node(Msg) {
   glui.column([
-    glui.text("计数器"),
+    glui.text("Counter"),
     glui.text(int.to_string(model.count)),
-    glui.button("增加") |> glui.on_click(Increment),
+    glui.row([
+      button.outline("Decrement", Decrement),
+      button.secondary("Reset", Reset),
+      button.button("Increment", Increment),
+    ]),
   ])
 }
 ```
@@ -22,9 +26,9 @@ Each node position inside a template is a **Site**. One site can reference multi
 
 | UI expression | Lowered representation | When `count` changes from `0` to `1` |
 | --- | --- | --- |
-| `"计数器"` | Static text on `Element` site | Not evaluated |
+| `"Counter"` | Static text on `Element` site | Not evaluated |
 | `int.to_string(model.count)` | `Binding` slot reading `fields [0]` (`count`) | Evaluates to `"1"` and updates the text node |
-| `"增加"` | Static button label on `Element` site | Not evaluated |
+| `"Increment"` | Static button label on `Element` site | Not evaluated |
 | `Increment` | `constant` `Click` binding slot | Reused without re-evaluation |
 
 When the button is clicked, the runtime dispatches `Increment` to `update`. **Changes in the model—not the message constructor—determine what updates.** If `count` is already `0` and the user clicks Reset, `update` still runs, but the runtime verifies that field `0` did not change and skips the text binding.
@@ -36,26 +40,10 @@ From the repository root, inspect any example's lowered `GLUI v6` package:
 ```sh
 ./glui dump --entry counter
 ./glui dump --entry todos
-./glui dump --entry grid
+./glui dump --entry data
 ```
 
-For `counter`, the template and slot section looks like this:
-
-```text
-GLUI v6: Glui · Counter (420×300), 7 sites, 6 styles, 4 bindings
-sub 0: params=0
-site 0: parent=None Element { kind: Column, style: 0, text: "", placeholder: "", binding: None, click: None, input: None }
-site 1: parent=Some(0) Element { kind: Text, style: 1, text: "计数器", placeholder: "", binding: None, click: None, input: None }
-site 2: parent=Some(0) Element { kind: Text, style: 2, text: "", placeholder: "", binding: Some(0), click: None, input: None }
-site 3: parent=Some(0) Element { kind: Row, style: 3, text: "", placeholder: "", binding: None, click: None, input: None }
-site 4: parent=Some(3) Element { kind: Button, style: 4, text: "减少", placeholder: "", binding: None, click: Some(1), input: None }
-site 5: parent=Some(3) Element { kind: Button, style: 4, text: "归零", placeholder: "", binding: None, click: Some(2), input: None }
-site 6: parent=Some(3) Element { kind: Button, style: 5, text: "增加", placeholder: "", binding: None, click: Some(3), input: None }
-slot 0: fn 2 (fields [0]) owner=0
-slot 1: fn 3 (constant) owner=0
-slot 2: fn 4 (constant) owner=0
-slot 3: fn 5 (constant) owner=0
-```
+For `counter`, find the `Text` site with a `binding` rather than a static label. Follow its binding number to the corresponding `slot` line. The `fields [0]` read set refers to `Model.count`, the first field of the model.
 
 ### Reading `dump` Output
 
@@ -92,7 +80,7 @@ A `Fragment` can still depend on a single field (`fields [12, 13]`), and a singl
 [`compiler/view.rs`](../compiler/view.rs) analyzes the type-checked `view` expression:
 
 - **Primitive nodes & modifiers**: Recognizes `glui.column`, `row`, `text`, `button`, `input`, static/dynamic attributes (`id`, `role`, `label`, `disabled`, `selected`, `attr`, etc.), event handlers (`on_click`, `listen`), and style lists. Mixed style lists (`[static1, dynamic, static2]`) are split into `Static` and `Dynamic` style modifiers while preserving cascade order.
-- **Component/helper expansion**: Non-recursive user functions returning `glui.Node` (such as `c.button`, `c.input`, and custom view helpers) are inlined into templates up to expansion bounds (wrapper depth 8, 64 subtemplate scopes, expansion fuel 8192). Strict scalar arguments that are reused or may trap are lifted into `Derived` slots when deterministic to preserve Gleam's left-to-right evaluation semantics.
+- **Component/helper expansion**: Non-recursive user functions returning `glui.Node` (such as `button.button` and custom view helpers) are inlined into templates up to expansion bounds (wrapper depth 8, 64 subtemplate scopes, expansion fuel 8192). Strict scalar arguments that are reused or may trap are lifted into `Derived` slots when deterministic to preserve Gleam's left-to-right evaluation semantics.
 - **Local `let` bindings (`Derived` slots)**: Multi-statement `view` functions and blocks starting with irrefutable `let` bindings no longer force the root into a `Fragment`. Single-use `Node` locals alias structurally, constant locals fold, and shared or non-total deterministic locals become `SlotKind::Derived` slots that feed downstream slots via `SlotInput::Derived`.
 - **Conditionals (`Branch`)**: `case` expressions producing a `Node` or `List(Node)` compile into `Content::Branch`. Each arm becomes its own `SubTemplate`, and live pattern-bound variables become `Param` inputs—so inactive arms never evaluate.
 - **Keyed lists (`Keyed`)**: `glui.keyed_list` and `glui.keyed_list_by` compile into `Content::Keyed` with a dedicated row `SubTemplate` (`params=1`) whose item is passed as `Param`. If a named row renderer cannot be split structurally, only the row body falls back to a row-level `Fragment` while preserving keyed reconciliation.
@@ -112,20 +100,20 @@ Falling back to `Fragment` preserves exact Gleam semantics—it is not a compila
 [`compiler/lower/emit.rs`](../compiler/lower/emit.rs) and [`compiler/lower/summaries.rs`](../compiler/lower/summaries.rs) track model field reads statically:
 
 - **Direct field projections**: For single-constructor records and tuples (`Projection::Total`), accessing `model.count` or destructuring `model` records only the accessed top-level field index (`fields [0]`). Nested accesses like `model.user.name` record the top-level field (`user`).
-- **Cross-function read summaries**: Passing a projectable `model` directly to a known named function (for example, `viewport(model)` in `grid.gleam`) does **not** degrade to `whole model`. The compiler builds the call graph of reachable named functions, computes strongly connected components, and propagates exact parameter field reads backward through acyclic functions.
+- **Cross-function read summaries**: Passing a projectable `model` directly to a known named function (for example, `viewport(model)` in `data.gleam`) does **not** degrade to `whole model`. The compiler builds the call graph of reachable named functions, computes strongly connected components, and propagates exact parameter field reads backward through acyclic functions.
 - **When a slot degrades to `whole model`**:
   - The model type has multiple constructors or undergoes a variant match.
   - `model` is captured inside a closure, returned, stored in a data structure, passed to an indirect call or builtin/native function, or passed through a recursive cycle.
 
 Unlike runtime signals, static analysis is sound over all control-flow paths: all arms of a `case` inside a slot contribute to its static read set even if only one arm executes on a given update. Glui may over-approximate dependencies, never drop a real one.
 
-### Comparing Real Examples (`counter`, `todos`, `grid`)
+### Comparing Examples
 
-| Example | Real `GLUI v6` `dump` summary | What it illustrates |
-| --- | --- | --- |
-| [`counter`](../examples/src/counter.gleam) | `7 sites, 6 styles, 4 bindings` | Static structure; only `slot 0` reads `fields [0]` (`count`), and all three buttons have `constant` click slots. |
-| [`todos`](../examples/src/todos.gleam) | `38 sites, 27 styles, 46 bindings, 5 derived` across 14 subtemplates (`sub 0`..`sub 13`), **0 `whole model` slots** | `c.input` / `c.button` inline cleanly into `Element` sites; `slot 21` (`derived`, `fields [0, 3, 4]`) computes `tasks.visible(...)` once and feeds both the empty-state `Branch` selector (`slot 22`) and `Keyed` list (`slot 26`); `sub 5` is the row template taking `Param { owner: 5, index: 0 }`. |
-| [`grid`](../examples/src/grid.gleam) | `30 sites, 18 styles, 31 bindings, 4 derived` across 6 subtemplates (`sub 0`..`sub 5`) | `let windowed = viewport(model)` compiles to `slot 0: derived (fields [0, 1, 2, 3])` via cross-function read summaries; `model.mode` compiles to a 5-arm `Branch`; only the 4 virtualized data-widget arms (`sub 1`..`sub 4`) use `whole model` fragments, while the tree arm (`sub 5`) reads `fields [12, 13]` and the chrome/toolbar/footer update via fine-grained bindings and `Derived(0)`. |
+| Example | What to look for in `glui dump` |
+| --- | --- |
+| [`counter`](../examples/src/counter.gleam) | Compare the count’s `fields [0]` binding with the `constant` click messages. |
+| [`todos`](../examples/src/todos.gleam) | Follow `tasks.visible(...)` through the empty-state `Branch` and the `Keyed` list. Each row uses the task ID as its key. |
+| [`data`](../examples/src/data.gleam) | Trace `let windowed = viewport(model)` back to the fields the helper reads: `mode`, `index`, `scroll` and `height`. Compare those dependencies with the search input’s `query` binding. |
 
 ## Runtime Planning, Cutoffs, and Publishing
 
