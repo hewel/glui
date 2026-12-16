@@ -91,27 +91,8 @@ impl Painter {
             .intersect(self.bounds)
     }
 
-    pub(super) fn motion_hint(&self, mut id: NodeId) -> MotionHint {
-        if !self.animations.has_presentation() {
-            return MotionHint::Static;
-        }
-        // Paint order can raise popups past siblings. Follow the transform
-        // ancestry rather than assuming the preceding batch is the parent.
-        let mut motion = MotionHint::Static;
-        loop {
-            motion = motion.max(self.animations.local_motion(id));
-            let item = &self.nodes[&id];
-            if motion == MotionHint::GeneralTransform || item.anchor_attr.is_some() {
-                break;
-            }
-            let Some(parent) = item.parent else { break };
-            id = parent;
-        }
-        motion
-    }
-
     fn effective_ink(&self, item: &PaintedNode) -> Color {
-        if self.animations.has_presentation() {
+        if self.animations.has_active_ink() {
             let mut cursor = item;
             loop {
                 if let Some(ink) = self.presented(cursor).ink_override() {
@@ -162,15 +143,16 @@ impl Painter {
             let item = self.nodes.get_slot(entry.slot, entry.id);
             let node = &scene.nodes[item.index];
             // A raised popup may follow a deeper sibling's open paint layers.
-            while layers.last().is_some_and(|(depth, ancestor)| {
+            while layers.last().is_some_and(|&slot| {
+                let ancestor = &self.nodes[slot];
                 item.anchor_attr.is_some()
                     || Some(item.index) == self.modal
-                    || *depth >= item.depth
-                    || (item.popup && self.nodes[ancestor].index > item.index)
+                    || ancestor.depth >= item.depth
+                    || (item.popup && ancestor.index > item.index)
             }) {
-                self.finish_node(layers.pop().unwrap().1, target, scale);
+                self.finish_node(&self.nodes[layers.pop().unwrap()], target, scale);
             }
-            target.node(Some(node.id), self);
+            target.node(Some(node.id), item.motion_hint);
             let opacity = self.presented(item).opacity();
             if let Some(opacity) = opacity {
                 target.opacity(opacity, self.opacity_bounds(item, scale));
@@ -211,18 +193,19 @@ impl Painter {
                 || item.style.ring.is_some()
                 || (self.interaction.focus_visible && self.interaction.focused == Some(entry.id))
             {
-                layers.push((item.depth, entry.id));
+                layers.push(entry.slot);
             }
         }
-        while let Some((_, id)) = layers.pop() {
-            self.finish_node(id, target, scale);
+        while let Some(slot) = layers.pop() {
+            self.finish_node(&self.nodes[slot], target, scale);
         }
         self.layers = layers;
         if let Some(ghost) = self.drag_ghost
-            && self.nodes.contains_key(&ghost.source)
+            && let Some(source) = self.nodes.get(&ghost.source)
         {
             let origin = (ghost.position - ghost.origin * scale).round();
-            target.node(Some(ghost.source), self);
+            let motion = source.motion_hint;
+            target.node(Some(ghost.source), motion);
             target.opacity(0.85, self.bounds);
             self.paint_preview(
                 scene,
@@ -230,10 +213,11 @@ impl Painter {
                 target,
                 scale,
                 Affine::translate(origin.to_vec2()),
+                motion,
             );
             target.pop_opacity();
         }
-        target.node(None, self);
+        target.node(None, MotionHint::Static);
         self.paint_diagnostic(target, scale);
     }
 
@@ -246,12 +230,14 @@ impl Painter {
         target: &mut impl Target,
         scale: f64,
         transform: Affine,
+        motion: MotionHint,
     ) {
         let item = self.nodes.get_mut(&id).unwrap();
+        item.motion_hint = motion;
         item.fit_label(&mut self.shaper, scale);
         let item = &self.nodes[&id];
         let node = &scene.nodes[item.index];
-        target.node(Some(id), self);
+        target.node(Some(id), item.motion_hint);
         if let Some(opacity) = self.presented(item).opacity() {
             target.opacity(opacity, self.bounds);
         }
@@ -278,17 +264,25 @@ impl Painter {
                         .intersect(self.bounds),
                 )
             {
+                let child_motion = if positive(child.clip) {
+                    child.motion_hint
+                } else if self.animations.has_active_transform() {
+                    motion.max(self.animations.local_motion(child_id))
+                } else {
+                    MotionHint::Static
+                };
                 self.paint_preview(
                     scene,
                     child_id,
                     target,
                     scale,
                     base * self.local_transform(child, scale),
+                    child_motion,
                 );
             }
             index = next;
         }
-        self.finish_layer(node.id, target, scale, transform, clipped, shape);
+        self.finish_layer(&self.nodes[&id], target, scale, transform, clipped, shape);
     }
 
     fn paint_layer(
@@ -309,9 +303,8 @@ impl Painter {
                 || item.style.gradient.is_some()
                 || item.style.border != [0.0; 4]
                 || self.presented(item).opacity().is_some())
-            && !(item.asset.is_some()
-                && self.animations.has_presentation()
-                && !item.style.local_ink);
+            && !(item.asset.is_some() && self.animations.has_active_ink() && !item.style.local_ink)
+            && !self.animations.is_paint_animating(node.id);
         if !cached {
             self.paint_node(node, item, target, scale, transform);
             return;

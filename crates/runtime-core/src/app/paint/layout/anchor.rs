@@ -4,7 +4,7 @@ use kurbo::{Affine, Rect, Vec2};
 
 use super::{NodeId, Painter, Scene, positive};
 use crate::app::events::{Align, Anchor, AnchorWidth, Placement, Side};
-use crate::app::paint::NodeRef;
+use crate::app::paint::{NodeRef, list::MotionHint};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum AnchorFailure {
@@ -451,7 +451,8 @@ impl Painter {
             if tooltip {
                 std::mem::swap(&mut self.visible, &mut self.anchors.tooltips);
             }
-            self.collect_visible(range, base, scale);
+            // Portal placement replaces the logical parent's transform.
+            self.collect_visible(range, base, scale, MotionHint::Static);
             if tooltip {
                 std::mem::swap(&mut self.visible, &mut self.anchors.tooltips);
             }

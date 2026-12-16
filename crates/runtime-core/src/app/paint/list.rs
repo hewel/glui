@@ -244,7 +244,7 @@ impl PaintList {
 
 /// Static dispatch keeps the immediate path on the original backend and caches.
 pub(super) trait Target {
-    fn node(&mut self, _id: Option<NodeId>, _painter: &Painter) {}
+    fn node(&mut self, _id: Option<NodeId>, _motion: MotionHint) {}
     fn background(&mut self, viewport: Rect, color: Option<Color>);
     fn cached_node(
         &mut self,
@@ -445,9 +445,9 @@ impl<S: PaintScene> Target for S {
 }
 
 impl Target for PaintList {
-    fn node(&mut self, id: Option<NodeId>, painter: &Painter) {
+    fn node(&mut self, id: Option<NodeId>, motion: MotionHint) {
         self.node = id;
-        self.motion = id.map_or(MotionHint::Static, |id| painter.motion_hint(id));
+        self.motion = motion;
     }
     fn background(&mut self, viewport: Rect, color: Option<Color>) {
         self.viewport = viewport;

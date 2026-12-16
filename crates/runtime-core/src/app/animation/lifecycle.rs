@@ -169,6 +169,7 @@ impl AnimationRuntime {
             }
         } else if reduced {
             if let Some(clip) = self.clips.remove(&node) {
+                self.channels.remove(&clip.sample);
                 clip.invalidate(node, &mut self.dirty);
                 profile.count(|c| c.animation_tracks_cancelled += 1);
             }
@@ -220,7 +221,7 @@ impl AnimationRuntime {
                 )
             } else {
                 if held.is_some() || active {
-                    remove_override(&mut self.presentation, key);
+                    remove_override(&mut self.presentation, &mut self.channels, key);
                     mark(&mut self.dirty, key);
                 }
                 continue;
@@ -236,16 +237,18 @@ impl AnimationRuntime {
             mark(&mut self.dirty, key);
             if reduced || timing.duration_ms() == 0 {
                 if target.is_some() {
-                    track.present(
+                    self.channels.present(
+                        &track,
                         track.end_at,
                         property,
                         self.presentation.entry(node).or_default(),
                     );
                 } else {
-                    remove_override(&mut self.presentation, key);
+                    remove_override(&mut self.presentation, &mut self.channels, key);
                 }
             } else {
-                track.present(
+                self.channels.present(
+                    &track,
                     self.now,
                     property,
                     self.presentation.entry(node).or_default(),
@@ -257,9 +260,7 @@ impl AnimationRuntime {
                 });
             }
         }
-        if let Some(clip) = self.clips.get_mut(&node) {
-            self.lifecycle.mask_exit_channels(node, clip);
-        }
+        self.mask_clip(node);
     }
 
     pub(super) fn finish(&mut self, scene: &Scene) -> Vec<LifecycleCompletion> {

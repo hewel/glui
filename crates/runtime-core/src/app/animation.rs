@@ -40,6 +40,7 @@ pub(crate) struct AnimationRuntime {
     collapses: FastMap<NodeId, layout_motion::Scalar>,
     clips: FastMap<NodeId, ActiveClip>,
     presentation: FastMap<NodeId, PresentationOverride>,
+    channels: ChannelCounts,
     pub dirty: FastMap<NodeId, Dirty>,
     lifecycle: lifecycle::Lifecycles,
 }
@@ -58,9 +59,50 @@ impl Dirty {
     }
 }
 
-fn remove_override(map: &mut FastMap<NodeId, PresentationOverride>, key: TrackKey) {
+// Count samples, not nodes: a clip and a transition can coexist on one node.
+// Ink includes held exit values, while paint and transform count only motion.
+#[derive(Default)]
+struct ChannelCounts {
+    ink: usize,
+    transform: usize,
+    paint: usize,
+}
+
+impl ChannelCounts {
+    fn add(&mut self, sample: &PresentationOverride) {
+        self.ink += sample.ink.is_some() as usize;
+        self.transform += sample.transforms() as usize;
+        self.paint += sample.paints() as usize;
+    }
+
+    fn remove(&mut self, sample: &PresentationOverride) {
+        self.ink -= sample.ink.is_some() as usize;
+        self.transform -= sample.transforms() as usize;
+        self.paint -= sample.paints() as usize;
+    }
+
+    fn present(
+        &mut self,
+        track: &ActiveTrack,
+        now: Duration,
+        property: glui_bytecode::MotionProperty,
+        sample: &mut PresentationOverride,
+    ) {
+        self.remove(sample);
+        track.present(now, property, sample);
+        self.add(sample);
+    }
+}
+
+fn remove_override(
+    map: &mut FastMap<NodeId, PresentationOverride>,
+    channels: &mut ChannelCounts,
+    key: TrackKey,
+) {
     let entry = map.get_mut(&key.node).unwrap();
+    channels.remove(entry);
     entry.clear(key.property);
+    channels.add(entry);
     if *entry == PresentationOverride::default() {
         map.remove(&key.node);
     }
@@ -68,38 +110,59 @@ fn remove_override(map: &mut FastMap<NodeId, PresentationOverride>, key: TrackKe
 
 impl AnimationRuntime {
     pub fn presented<'a>(&'a self, node: NodeId, style: &'a Resolved) -> Presented<'a> {
+        if !self.has_presentation() {
+            return Presented {
+                style,
+                overrides: None,
+                clip: None,
+            };
+        }
         Presented {
             style,
-            overrides: self.presentation.get(&node),
-            clip: self.clips.get(&node).map(|clip| &clip.sample),
+            overrides: self.overrides(node),
+            clip: self.clip_sample(node),
         }
     }
 
-    pub fn local_motion(&self, node: NodeId) -> super::paint::list::MotionHint {
-        use super::paint::list::MotionHint::*;
-        use glui_bytecode::MotionProperty::{Rotate, Scale, Translate};
+    fn overrides(&self, node: NodeId) -> Option<&PresentationOverride> {
+        (!self.presentation.is_empty())
+            .then(|| self.presentation.get(&node))
+            .flatten()
+    }
 
-        let p = self.presentation.get(&node);
-        let clip = self.clips.get(&node).map(|c| &c.sample);
-        let active = |property| {
-            self.tracks
-                .get(&TrackKey { node, property })
-                .is_some_and(|track| self.now >= track.start_at)
-        };
-        if clip.is_some_and(|p| p.rotate.is_some() || p.scale.is_some())
-            || p.is_some_and(|p| {
-                (p.rotate.is_some() && active(Rotate)) || (p.scale.is_some() && active(Scale))
-            })
-        {
-            GeneralTransform
-        } else if clip.is_some_and(|p| p.translate.is_some())
-            || p.is_some_and(|p| p.flip.is_some())
-            || (p.is_some_and(|p| p.translate.is_some()) && active(Translate))
-        {
-            PureTranslate
-        } else {
-            Static
-        }
+    fn clip_sample(&self, node: NodeId) -> Option<&PresentationOverride> {
+        (!self.clips.is_empty())
+            .then(|| self.clips.get(&node))
+            .flatten()
+            .map(|clip| &clip.sample)
+    }
+
+    pub fn has_active_transform(&self) -> bool {
+        self.channels.transform != 0 || !self.flip_tracks.is_empty()
+    }
+
+    pub fn has_active_ink(&self) -> bool {
+        self.channels.ink != 0
+    }
+
+    pub fn is_paint_animating(&self, node: NodeId) -> bool {
+        self.channels.paint != 0
+            && (self
+                .overrides(node)
+                .is_some_and(PresentationOverride::paints)
+                || self
+                    .clip_sample(node)
+                    .is_some_and(PresentationOverride::paints))
+    }
+
+    pub fn local_motion(&self, node: NodeId) -> super::paint::list::MotionHint {
+        use super::paint::list::MotionHint::Static;
+        self.overrides(node)
+            .map_or(Static, PresentationOverride::motion)
+            .max(
+                self.clip_sample(node)
+                    .map_or(Static, PresentationOverride::motion),
+            )
     }
 
     pub fn has_presentation(&self) -> bool {
@@ -145,16 +208,18 @@ impl AnimationRuntime {
             for (key, track) in self.tracks.drain() {
                 mark(&mut self.dirty, key);
                 if track.exit.is_some() {
-                    track.present(
+                    self.channels.present(
+                        &track,
                         track.end_at,
                         key.property,
                         self.presentation.get_mut(&key.node).unwrap(),
                     );
                 } else {
-                    remove_override(&mut self.presentation, key);
+                    remove_override(&mut self.presentation, &mut self.channels, key);
                 }
             }
             for (node, clip) in self.clips.drain() {
+                self.channels.remove(&clip.sample);
                 clip.invalidate(node, &mut self.dirty);
                 profile.count(|c| c.animation_tracks_cancelled += 1);
             }
@@ -167,13 +232,13 @@ impl AnimationRuntime {
             let live = scene.index.contains_key(&key.node);
             if !live {
                 profile.count(|c| c.animation_tracks_cancelled += 1);
-                self.presentation.remove(&key.node);
             }
             live
         });
-        self.clips.retain(|node, _| {
+        self.clips.retain(|node, clip| {
             let live = scene.index.contains_key(node);
             if !live {
+                self.channels.remove(&clip.sample);
                 profile.count(|c| c.animation_tracks_cancelled += 1);
             }
             live
@@ -193,8 +258,13 @@ impl AnimationRuntime {
                 (count - self.reveals.len() - self.collapses.len()) as u64
         });
         self.lifecycle.retain_scene(scene);
-        self.presentation
-            .retain(|node, _| scene.index.contains_key(node));
+        self.presentation.retain(|node, sample| {
+            let live = scene.index.contains_key(node);
+            if !live {
+                self.channels.remove(sample);
+            }
+            live
+        });
         self.dirty.retain(|node, _| scene.index.contains_key(node));
     }
 
@@ -220,7 +290,8 @@ impl AnimationRuntime {
                 continue;
             }
             let track = ActiveTrack::enter(property, style, from, timing, self.now);
-            track.present(
+            self.channels.present(
+                &track,
                 self.now,
                 property,
                 self.presentation.entry(node).or_default(),
@@ -240,9 +311,9 @@ impl AnimationRuntime {
         new: &Resolved,
         profile: &FrameProfile,
     ) {
-        if self.reduced
+        if (old.motion.is_none() && new.motion.is_none())
+            || self.reduced
             || self.force_reduced(node)
-            || (old.motion.is_none() && new.motion.is_none())
         {
             return;
         }
@@ -250,6 +321,7 @@ impl AnimationRuntime {
         let after = new.motion.as_ref().and_then(|m| m.animation.as_ref());
         if before != after {
             if let Some(clip) = self.clips.remove(&node) {
+                self.channels.remove(&clip.sample);
                 clip.invalidate(node, &mut self.dirty);
                 profile.count(|c| c.animation_tracks_cancelled += 1);
             }
@@ -259,12 +331,12 @@ impl AnimationRuntime {
             && let Some(clip) = self.clips.get_mut(&node)
         {
             clip.invalidate(node, &mut self.dirty);
+            self.channels.remove(&clip.sample);
             clip.resolve(new, self.now);
+            self.channels.add(&clip.sample);
             clip.invalidate(node, &mut self.dirty);
         }
-        if let Some(clip) = self.clips.get_mut(&node) {
-            self.lifecycle.mask_exit_channels(node, clip);
-        }
+        self.mask_clip(node);
         for property in PROPERTIES {
             let key = TrackKey { node, property };
             if self.lifecycle.exits.contains_key(&key) {
@@ -284,13 +356,14 @@ impl AnimationRuntime {
             }
             let Some(timing) = timing else {
                 if previous.is_some() {
-                    remove_override(&mut self.presentation, key);
+                    remove_override(&mut self.presentation, &mut self.channels, key);
                     mark(&mut self.dirty, key);
                 }
                 continue;
             };
             let track = ActiveTrack::new(property, old, new, timing, self.now, previous);
-            track.present(
+            self.channels.present(
+                &track,
                 self.now,
                 property,
                 self.presentation.entry(node).or_default(),
@@ -315,6 +388,7 @@ impl AnimationRuntime {
         self.advance_flips(profile);
         self.advance_layout_motion(profile);
         self.clips.retain(|&node, clip| {
+            self.channels.remove(&clip.sample);
             clip.invalidate(node, &mut self.dirty);
             profile.count(|c| c.animation_tracks_sampled += 1);
             if !clip.advance(self.now) {
@@ -324,6 +398,7 @@ impl AnimationRuntime {
             if !self.lifecycle.exits.is_empty() {
                 self.lifecycle.mask_exit_channels(node, clip);
             }
+            self.channels.add(&clip.sample);
             true
         });
         self.tracks.retain(|&key, track| {
@@ -335,7 +410,8 @@ impl AnimationRuntime {
             profile.count(|c| c.animation_tracks_sampled += 1);
             if self.now >= track.end_at {
                 if let Some(ticket) = track.exit {
-                    track.present(
+                    self.channels.present(
+                        track,
                         track.end_at,
                         key.property,
                         self.presentation.get_mut(&key.node).unwrap(),
@@ -343,12 +419,13 @@ impl AnimationRuntime {
                     self.lifecycle.completed(ticket, track.end_at);
                 } else {
                     // Removing the sample exposes the exact target, including None.
-                    remove_override(&mut self.presentation, key);
+                    remove_override(&mut self.presentation, &mut self.channels, key);
                 }
                 profile.count(|c| c.animation_completed += 1);
                 return false;
             }
-            track.present(
+            self.channels.present(
+                track,
                 self.now,
                 key.property,
                 self.presentation.get_mut(&key.node).unwrap(),

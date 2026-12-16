@@ -158,6 +158,9 @@ impl From<&glui_bytecode::Style> for Style {
 // After verification, replace package-local indices before any layer reaches
 // the thread-local interner. Shared references compare and hash by content.
 pub(super) fn link_keyframes(template: &mut glui_bytecode::Template) {
+    if template.keyframes.is_empty() {
+        return;
+    }
     let clips: Vec<_> = std::mem::take(&mut template.keyframes)
         .into_iter()
         .map(Arc::new)

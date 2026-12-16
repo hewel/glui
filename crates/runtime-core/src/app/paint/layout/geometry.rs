@@ -1,7 +1,7 @@
 use kurbo::{Affine, Point, Rect, Vec2};
 
 use super::{Kind, NodeId, PaintedNode, Painter, Resolved, Scene, TextWrap};
-use crate::app::paint::{NodeRef, Shaper, text};
+use crate::app::paint::{NodeRef, Shaper, list::MotionHint, text};
 
 pub(in crate::app::paint) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
     content_rect_parts(item.rect, &item.style, scale)
@@ -173,6 +173,27 @@ impl Painter {
         transform
     }
 
+    // Detached modals and drag previews can start below a culled branch.
+    // Stop at the first projected ancestor, just as for world_transform.
+    pub(in crate::app::paint) fn projected_motion(&self, item: &PaintedNode) -> MotionHint {
+        let mut item = item;
+        if !self.animations.has_active_transform() {
+            return MotionHint::Static;
+        }
+        let mut motion = MotionHint::Static;
+        while !positive(item.clip) {
+            motion = motion.max(self.animations.local_motion(self.order[item.index]));
+            if motion == MotionHint::GeneralTransform || item.anchor_attr.is_some() {
+                return motion;
+            }
+            let Some(parent) = item.parent else {
+                return motion;
+            };
+            item = &self.nodes[&parent];
+        }
+        motion.max(item.motion_hint)
+    }
+
     pub(in crate::app::paint) fn update_visible(&mut self, scene: Option<&Scene>) {
         self.anchor_reflow = false;
         self.projection = self.projection.wrapping_add(1);
@@ -184,7 +205,12 @@ impl Painter {
                 item.clip = Rect::ZERO;
             }
         }
-        self.collect_visible(0..self.order.len(), Affine::IDENTITY, scale);
+        self.collect_visible(
+            0..self.order.len(),
+            Affine::IDENTITY,
+            scale,
+            MotionHint::Static,
+        );
         // Outside anchors are blocked by resolve_anchors. Collect the active
         // modal after all base content, including legacy absolute popups.
         if let Some(start) = self.modal.filter(|&i| i != 0) {
@@ -194,7 +220,8 @@ impl Painter {
             if modal.anchor_attr.is_none() {
                 let parent = &self.nodes[&modal.parent.unwrap()];
                 let base = self.world_transform(parent) * Affine::translate(-parent.scroll);
-                self.collect_visible(start..modal.subtree_end, base, scale);
+                let motion = self.projected_motion(parent);
+                self.collect_visible(start..modal.subtree_end, base, scale, motion);
             }
         }
         self.position_overlays(scene, scale);
@@ -213,11 +240,13 @@ impl Painter {
         range: std::ops::Range<usize>,
         base: Affine,
         scale: f64,
+        parent_motion: MotionHint,
     ) {
         let mut popups = Vec::new();
         let mut index = range.start;
         let mut cached_parent = None;
-        let mut inherited = (Affine::IDENTITY, self.bounds, None);
+        let mut inherited = (Affine::IDENTITY, self.bounds, None, MotionHint::Static);
+        let moving = self.animations.has_active_transform();
         while index < range.end {
             let id = self.order[index];
             let slot = self.order_slots[index];
@@ -228,8 +257,8 @@ impl Painter {
                 index = current.subtree_end;
                 continue;
             }
-            let (base, clip, clip_parent) = if index == range.start {
-                (base, self.bounds, None)
+            let (base, clip, clip_parent, motion) = if index == range.start {
+                (base, self.bounds, None, parent_motion)
             } else {
                 // Culled subtrees often leave a long run of siblings.
                 if current.parent != cached_parent {
@@ -242,6 +271,7 @@ impl Painter {
                                 base,
                                 parent.clip.intersect(parent.visual_rect),
                                 cached_parent,
+                                parent.motion_hint,
                             )
                         } else {
                             let chain = if self.motion_clip(parent).is_some() {
@@ -249,10 +279,10 @@ impl Painter {
                             } else {
                                 parent.clip_parent
                             };
-                            (base, parent.clip, chain)
+                            (base, parent.clip, chain, parent.motion_hint)
                         }
                     } else {
-                        (Affine::IDENTITY, self.bounds, None)
+                        (Affine::IDENTITY, self.bounds, None, MotionHint::Static)
                     };
                 }
                 inherited
@@ -286,6 +316,11 @@ impl Painter {
             self.visible.push(NodeRef { id, slot });
             let item = self.nodes.get_slot_mut(slot, id);
             item.transform = transform;
+            item.motion_hint = if moving && motion != MotionHint::GeneralTransform {
+                motion.max(self.animations.local_motion(id))
+            } else {
+                motion
+            };
             item.inverse = inverse;
             item.visual_rect = transform.transform_rect_bbox(item.rect);
             item.clip = clip;

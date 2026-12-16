@@ -460,10 +460,9 @@ impl Painter {
 
     // Scrollbars belong inside the child clip, rings outside it. Both are
     // composited with the node, before popping its opacity layer.
-    pub(super) fn finish_node(&self, id: NodeId, target: &mut impl Target, scale: f64) {
-        let item = &self.nodes[&id];
+    pub(super) fn finish_node(&self, item: &PaintedNode, target: &mut impl Target, scale: f64) {
         self.finish_layer(
-            id,
+            item,
             target,
             scale,
             item.transform,
@@ -474,15 +473,15 @@ impl Painter {
 
     pub(super) fn finish_layer(
         &self,
-        id: NodeId,
+        item: &PaintedNode,
         target: &mut impl Target,
         scale: f64,
         transform: Affine,
         clipped: bool,
         shape: BoxShape,
     ) {
-        target.node(Some(id), self);
-        let item = &self.nodes[&id];
+        let id = self.order[item.index];
+        target.node(Some(id), item.motion_hint);
         let style = &item.style;
         if item.has_scrollbars() {
             let hover = self

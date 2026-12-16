@@ -129,6 +129,16 @@ impl ActiveClip {
 }
 
 impl AnimationRuntime {
+    pub(super) fn mask_clip(&mut self, node: NodeId) {
+        if !self.lifecycle.exits.is_empty()
+            && let Some(clip) = self.clips.get_mut(&node)
+        {
+            self.channels.remove(&clip.sample);
+            self.lifecycle.mask_exit_channels(node, clip);
+            self.channels.add(&clip.sample);
+        }
+    }
+
     pub fn reduced(&self) -> bool {
         self.reduced
     }
@@ -153,7 +163,10 @@ impl AnimationRuntime {
         }
         clip.invalidate(node, &mut self.dirty);
         self.lifecycle.mask_exit_channels(node, &mut clip);
-        self.clips.insert(node, clip);
+        self.channels.add(&clip.sample);
+        if let Some(previous) = self.clips.insert(node, clip) {
+            self.channels.remove(&previous.sample);
+        }
         profile.count(|c| {
             c.animation_tracks_started += 1;
             c.animation_tracks_sampled += 1;

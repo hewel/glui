@@ -83,6 +83,7 @@ struct PaintedNode {
     // Local ink, never used for pointer or scroll geometry.
     paint_bounds: Cell<Rect>,
     transform: Affine,
+    motion_hint: list::MotionHint,
     inverse: Affine,
     visual_rect: Rect,
     clip: Rect,
@@ -144,6 +145,7 @@ impl PaintedNode {
             subtree_bounds: Cell::new(Rect::ZERO),
             paint_bounds: Cell::new(Rect::ZERO),
             transform: Affine::IDENTITY,
+            motion_hint: list::MotionHint::Static,
             inverse: Affine::IDENTITY,
             visual_rect: Rect::ZERO,
             clip: Rect::ZERO,
@@ -279,7 +281,7 @@ pub struct Painter {
     anchor_reflow: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub layout_runs: usize,
-    layers: Vec<(u16, NodeId)>,
+    layers: Vec<Slot>,
     assets: AssetCache,
     resources: Arc<ProjectResources>,
     resource_generation: Option<u64>,
@@ -689,6 +691,13 @@ impl Painter {
             self.update_visible(Some(scene));
         }
         self.apply_presentation();
+        if let Some(ghost) = self.drag_ghost
+            && let Some(source) = self.nodes.get(&ghost.source)
+            && !positive(source.clip)
+        {
+            let slot = self.order_slots[source.index];
+            self.nodes[slot].motion_hint = self.projected_motion(source);
+        }
         if std::mem::take(&mut self.editor_dirty) {
             self.prepare_editor(scene, scale);
         }

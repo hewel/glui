@@ -247,6 +247,9 @@ impl ActiveTrack {
     pub fn present(&self, now: Duration, property: MotionProperty, out: &mut PresentationOverride) {
         self.first
             .write(self.sides.as_deref(), self.sample(now), property, out);
+        if now < self.start_at || now >= self.end_at {
+            out.active &= !(1 << property.index());
+        }
     }
 }
 
@@ -259,6 +262,7 @@ impl Segment {
         out: &mut PresentationOverride,
     ) {
         let value = |i| self.channel(&sample, i).0;
+        out.active |= 1 << property.index();
         match property {
             Opacity => out.opacity = Some(value(0).clamp(0., 1.)),
             Translate => out.translate = Some((value(0), value(1))),

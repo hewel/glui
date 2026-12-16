@@ -249,6 +249,9 @@ mod transitions {
             (v.rotate(), v.opacity(), v.translate().0)
         };
         assert_eq!(sample(&mut p, &scene, 100).0, 90.);
+        assert!(p.animations.has_active_transform());
+        assert!(p.animations.is_paint_animating(2));
+        assert!(!p.animations.has_active_ink());
         let c = profile.take();
         assert_eq!(
             (
@@ -283,6 +286,8 @@ mod transitions {
         assert_eq!(profile.take().animation_completed, 0);
         p.set_reduced_motion(true);
         assert_eq!(sample(&mut p, &scene, 2200).0, 0.);
+        assert!(!p.animations.has_active_transform());
+        assert!(!p.animations.is_paint_animating(2));
     }
 
     #[test]
@@ -399,6 +404,70 @@ mod transitions {
         assert_eq!(profile.take().animation_completed, 4);
     }
 
+    fn hover_pixels(painter: &mut Painter, scene: &Scene) -> Vec<u8> {
+        use anyrender::ImageRenderer;
+        use anyrender_vello_cpu::VelloCpuImageRenderer;
+        let mut pixels = Vec::new();
+        VelloCpuImageRenderer::new(SIZE.0, SIZE.1).render_to_vec(
+            |target| painter.paint(scene, target, SIZE, 1., Some(2), None, None),
+            &mut pixels,
+        );
+        pixels
+    }
+
+    #[test]
+    fn unrelated_translation_preserves_inherited_ink_icon_cache() {
+        let mut scene = button(&[(Translate, "translate", 0, 20)]);
+        let mut icon = node(3, Kind::Column, Some(0), &[("width", 32), ("height", 32)]);
+        icon.attrs.extra_mut().image = "icon:check".into();
+        scene.nodes.push(icon);
+        scene.reindex();
+        let mut p = Painter::default();
+        p.prepare(&scene, SIZE, 1.);
+        p.set_hover(Some(2));
+        p.prepare(&scene, SIZE, 1.);
+        assert!(!p.nodes[&3].style.local_ink);
+        let mut commands = None;
+        for ms in [25, 50, 75] {
+            p.advance(at(ms));
+            hover_pixels(&mut p, &scene);
+            assert!(p.animations.has_active_transform());
+            assert!(!p.animations.has_active_ink());
+            let cached = p.nodes[&3].fragment.borrow();
+            let recorded = &cached.as_ref().unwrap().2.commands;
+            assert!(!recorded.is_empty());
+            assert_eq!(
+                *commands.get_or_insert(recorded.as_ptr()),
+                recorded.as_ptr()
+            );
+        }
+    }
+
+    #[test]
+    fn opacity_paints_directly_until_settled() {
+        let panel = |from, to| {
+            let mut scene = button(&[
+                (Opacity, "opacity", from, to),
+                (Background, "background", 0xff0000, 0xff0000),
+            ]);
+            scene.nodes[1].kind = Kind::Column;
+            scene
+        };
+        let reference = hover_pixels(&mut Painter::default(), &panel(50, 50));
+        for (target, ms) in [(0, 50), (50, 100)] {
+            let scene = panel(100, target);
+            let mut p = Painter::default();
+            p.prepare(&scene, SIZE, 1.);
+            p.set_hover(Some(2));
+            p.prepare(&scene, SIZE, 1.);
+            p.advance(at(ms));
+            assert!(hover_pixels(&mut p, &scene) == reference);
+            assert_eq!(p.nodes[&2].fragment.borrow().is_some(), ms == 100);
+            assert!(!p.animations.has_active_transform());
+            assert!(!p.animations.has_active_ink());
+        }
+    }
+
     #[test]
     fn batch_motion_inherits_active_transforms_and_clears_at_rest() {
         use super::list::MotionHint::*;
@@ -410,12 +479,37 @@ mod transitions {
         ] {
             let mut scene = button(&[property]);
             scene.nodes[1].kind = Kind::Column;
-            scene.nodes.push(node(
-                3,
+            let box_style = [("width", 20), ("height", 20), ("background", 0xff0000)];
+            scene.nodes.push(node(3, Kind::Column, Some(1), &box_style));
+            scene.nodes.push(node(4, Kind::Column, Some(2), &box_style));
+            let mut popup = node(
+                6,
                 Kind::Column,
                 Some(1),
-                &[("width", 20), ("height", 20), ("background", 0xff0000)],
-            ));
+                &[
+                    ("position", 1),
+                    ("width", 12),
+                    ("height", 12),
+                    ("background", 0xff00),
+                ],
+            );
+            popup.attrs.extra_mut().role = "listbox".into();
+            scene.nodes.push(popup);
+            let mut overlay = node(7, Kind::Column, Some(1), &box_style);
+            scene.nodes[1].attrs.id = "trigger".into();
+            let mut budget =
+                crate::app::budget::Budget::new(1, crate::app::budget::retained_bytes(&overlay))
+                    .unwrap();
+            overlay
+                .attrs
+                .set(
+                    "anchor",
+                    "bottom,start,4,8,true,true,id:trigger",
+                    &mut budget,
+                )
+                .unwrap();
+            scene.nodes.push(overlay);
+            scene.nodes.push(node(5, Kind::Column, Some(0), &box_style));
             scene.reindex();
             let mut painter = Painter::default();
             let mut list = PaintList::default();
@@ -425,8 +519,11 @@ mod transitions {
             for (ms, hint) in [(50, expected), (100, Static)] {
                 painter.advance(at(ms));
                 painter.paint_list(&scene, &mut list, SIZE, 1., Some(2), None, None);
-                let child = list.batches.iter().find(|b| b.node_id == Some(3)).unwrap();
-                assert_eq!(child.motion, hint);
+                for (id, motion) in [(3, hint), (4, hint), (5, Static), (6, hint), (7, Static)] {
+                    let mut batches = list.batches.iter().filter(|b| b.node_id == Some(id));
+                    assert_eq!(batches.next().unwrap().motion, motion);
+                    assert!(batches.all(|batch| batch.motion == motion));
+                }
             }
         }
     }
@@ -475,6 +572,8 @@ mod transitions {
         painter.advance(at(50));
         let mut list = PaintList::default();
         painter.paint_list(&scene, &mut list, SIZE, 1., Some(2), None, None);
+        assert!(painter.animations.has_active_ink());
+        assert!(!painter.animations.has_active_transform());
         for color in [
             Color::new([0.5, 0., 0.5, 1.]),
             Color::from_rgb8(0, 255, 0),
@@ -495,6 +594,8 @@ mod transitions {
             ),
             (0, 0, 0, 1)
         );
+        painter.advance(at(100));
+        assert!(!painter.animations.has_active_ink());
     }
 
     #[test]

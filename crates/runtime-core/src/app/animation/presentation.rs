@@ -4,6 +4,8 @@ use peniko::Color;
 
 #[derive(Default, PartialEq)]
 pub(crate) struct PresentationOverride {
+    // Delayed tracks and held exit endpoints have samples but aren't moving.
+    pub(super) active: u8,
     pub opacity: Option<f32>,
     pub translate: Option<(f32, f32)>,
     pub flip: Option<(f32, f32)>,
@@ -17,8 +19,32 @@ pub(crate) struct PresentationOverride {
 }
 
 impl PresentationOverride {
+    const TRANSLATE: u8 = 1 << MotionProperty::Translate.index();
+    const GENERAL: u8 =
+        (1 << MotionProperty::Rotate.index()) | (1 << MotionProperty::Scale.index());
+
+    pub(super) fn motion(&self) -> crate::app::paint::list::MotionHint {
+        use crate::app::paint::list::MotionHint::*;
+        if self.active & Self::GENERAL != 0 {
+            GeneralTransform
+        } else if self.active & Self::TRANSLATE != 0 || self.flip.is_some() {
+            PureTranslate
+        } else {
+            Static
+        }
+    }
+
+    pub(super) fn transforms(&self) -> bool {
+        self.active & (Self::TRANSLATE | Self::GENERAL) != 0
+    }
+
+    pub(super) fn paints(&self) -> bool {
+        self.active & !(Self::TRANSLATE | Self::GENERAL) != 0
+    }
+
     pub(super) fn clear(&mut self, property: MotionProperty) {
         use MotionProperty::*;
+        self.active &= !(1 << property.index());
         match property {
             Opacity => self.opacity = None,
             Translate => self.translate = None,
