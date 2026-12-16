@@ -69,33 +69,33 @@ pub fn decode(raw: String) -> Result(#(List(Task), Bool), Nil) {
 
 pub fn import_titles(body: String) -> Result(List(String), String) {
   case string.code_unit_size(body) <= max_bytes {
-    False -> Error("导入文件最大 64 KiB")
+    False -> Error("Choose a file no larger than 64 KiB.")
     True -> parse_titles(body)
   }
 }
 
 fn parse_titles(body: String) -> Result(List(String), String) {
   case json.parse(body) {
-    Ok(json.Array([])) -> Error("列表里没有任务")
+    Ok(json.Array([])) -> Error("The list is empty.")
     Ok(json.Array(items)) ->
       case list.length(items) > 250 {
-        True -> Error("单次最多导入 250 条任务")
+        True -> Error("Import up to 250 tasks at a time.")
         False ->
           list.try_map(items, fn(item) {
             case item {
               json.String(value) ->
                 case string.trim(value) {
-                  "" -> Error("任务名称不能为空")
+                  "" -> Error("Task names cannot be blank.")
                   title ->
                     case string.code_unit_size(title) <= max_title {
                       True -> Ok(title)
-                      False -> Error("任务名称最大 512 字节")
+                      False -> Error("Task names cannot exceed 512 bytes.")
                     }
                 }
-              _ -> Error("每条任务都需要是文本")
+              _ -> Error("Each task must be a string.")
             }
           })
       }
-    _ -> Error("需要 JSON 字符串数组，例如 [\"整理笔记\"]")
+    _ -> Error("Use a JSON array of strings, such as [\"Sort notes\"].")
   }
 }

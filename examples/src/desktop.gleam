@@ -14,10 +14,10 @@ import glui_shadcn/label
 import glui_shadcn/layout
 import glui_shadcn/separator
 import glui_shadcn/switch
+import glui_shadcn/theme
 import glui_shadcn/typography
-import lui_theme
 
-pub const window = #("桌面工作台", 860, 730)
+pub const window = #("Desktop tools", 860, 730)
 
 pub const permissions = [
   "menu", "tray", "global-shortcut", "file_drop", "clipboard", "notifications",
@@ -75,7 +75,16 @@ pub type Msg {
 
 pub fn init() -> #(Model, Effect(Msg)) {
   #(
-    Model("main", None, [], "", "拖入文件，或用系统文件选择器选择。", False, False, False),
+    Model(
+      "main",
+      None,
+      [],
+      "",
+      "Drop files here or choose a file.",
+      False,
+      False,
+      False,
+    ),
     effect.none(),
   )
 }
@@ -93,18 +102,18 @@ pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
     desktop.on_shortcut_registered(ShortcutRegistered),
     desktop.on_error(Failed),
     subscription.platform("shortcut_unregistered", ShortcutReleased),
-    subscription.platform("menu_set", fn(_) { Report("系统菜单已安装。") }),
-    subscription.platform("tray_set", fn(_) { Report("托盘图标已显示。") }),
-    subscription.platform("tray_cleared", fn(_) { Report("托盘图标已移除。") }),
+    subscription.platform("menu_set", fn(_) { Report("Window menu added.") }),
+    subscription.platform("tray_set", fn(_) { Report("Tray icon shown.") }),
+    subscription.platform("tray_cleared", fn(_) { Report("Tray icon removed.") }),
     subscription.close(CloseRequested),
   ])
 }
 
 fn actions() -> List(desktop.MenuItem) {
   [
-    desktop.MenuItem("preview", "打开透明预览", True),
-    desktop.MenuItem("displays", "读取显示器", True),
-    desktop.MenuItem("close", "关闭此窗口", True),
+    desktop.MenuItem("preview", "Open transparent preview", True),
+    desktop.MenuItem("displays", "List displays", True),
+    desktop.MenuItem("close", "Close window", True),
   ]
 }
 
@@ -121,57 +130,69 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     | ShortcutRegistered(Error(error)) ->
       case error {
         desktop.MalformedJson(reason) -> failed(model, reason)
-        desktop.InvalidResponse -> failed(model, "原生桌面响应无效")
+        desktop.InvalidResponse ->
+          failed(model, "Invalid response from the desktop")
       }
     Failed(error) -> failed(model, error)
     Displays(Ok(monitors)) ->
-      report(model, "已读取 " <> int.to_string(list.length(monitors)) <> " 台显示器。")
+      report(model, "Displays found: " <> int.to_string(list.length(monitors)))
     Dropped(Ok(paths)) -> selected(model, paths)
     Open(id) -> #(
-      Model(..model, status: "正在打开子窗口…", warning: False),
+      Model(..model, status: "Opening window…", warning: False),
       desktop.open(id),
     )
-    Opened(id) -> report(model, "已打开：" <> title(id))
+    Opened(id) -> report(model, "Opened: " <> title(id))
     Minimize -> #(model, desktop.minimize())
     Maximize -> #(model, desktop.toggle_maximize())
     Fullscreen -> #(model, desktop.fullscreen(!is_fullscreen(model.display)))
     Close -> #(model, desktop.close())
     CloseRequested ->
       case model.lock_close {
-        True -> report(model, "此窗口受保护。关闭保护后可重试。")
+        True -> report(model, "Turn off close protection to close this window.")
         False -> #(model, effect.none())
       }
     LockClose(locked) ->
       report(Model(..model, lock_close: locked), case locked {
-        True -> "已保护此窗口。"
-        False -> "此窗口可关闭。"
+        True -> "Close protection is on."
+        False -> "Close protection is off."
       })
     DisplaysRequest -> #(model, desktop.query_displays())
-    MenuInstall -> #(model, desktop.set_menu([desktop.Menu("窗口", actions())]))
-    TrayInstall -> #(model, desktop.set_tray("桌面工作台", actions()))
+    MenuInstall -> #(
+      model,
+      desktop.set_menu([desktop.Menu("Window", actions())]),
+    )
+    TrayInstall -> #(model, desktop.set_tray("Desktop tools", actions()))
     TrayRemove -> #(model, desktop.clear_tray())
     Action("preview") -> #(
-      Model(..model, status: "系统菜单：打开透明预览。", warning: False),
+      Model(..model, status: "Opening transparent preview…", warning: False),
       desktop.open("preview"),
     )
     Action("displays") -> #(model, desktop.query_displays())
     Action("close") -> #(model, desktop.close())
     Action(_) -> #(model, effect.none())
     ShortcutBind -> #(
-      Model(..model, status: "正在请求系统快捷键…", warning: False),
-      desktop.register_shortcut("preview", "打开桌面预览", "Ctrl+Alt+D"),
+      Model(..model, status: "Registering global shortcut…", warning: False),
+      desktop.register_shortcut(
+        "preview",
+        "Open transparent preview",
+        "Ctrl+Alt+D",
+      ),
     )
     ShortcutRelease -> #(model, desktop.unregister_shortcut("preview"))
     ShortcutRegistered(Ok(desktop.Shortcut(_, trigger))) ->
-      report(Model(..model, shortcut: True), "系统快捷键已绑定：" <> trigger)
-    ShortcutReleased(_) -> report(Model(..model, shortcut: False), "系统快捷键已释放。")
+      report(
+        Model(..model, shortcut: True),
+        "Global shortcut registered: " <> trigger,
+      )
+    ShortcutReleased(_) ->
+      report(Model(..model, shortcut: False), "Global shortcut removed.")
     ShortcutUsed(_) -> #(
-      Model(..model, status: "系统快捷键已触发。", warning: False),
+      Model(..model, status: "Global shortcut activated.", warning: False),
       desktop.open("preview"),
     )
     Pick -> #(model, native.pick_file(Picked))
     Picked(Ok(path)) -> selected(model, [path])
-    Picked(Error(effect.NotFound)) -> report(model, "未选择文件。")
+    Picked(Error(effect.NotFound)) -> report(model, "No file selected.")
     Picked(Error(error))
     | Copied(Error(error))
     | Pasted(Error(error))
@@ -179,21 +200,24 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Copy ->
       case model.files {
         [first, ..] -> #(model, effect.write_clipboard(first, Copied))
-        [] -> #(model, effect.write_clipboard("桌面工作台", Copied))
+        [] -> #(model, effect.write_clipboard("Desktop tools", Copied))
       }
-    Copied(Ok(_)) -> report(model, "已复制到系统剪贴板。")
+    Copied(Ok(_)) -> report(model, "Copied to clipboard.")
     Paste -> #(model, effect.read_clipboard(Pasted))
-    Pasted(Ok(text)) -> report(Model(..model, clipboard: text), "已读取系统剪贴板。")
+    Pasted(Ok(text)) ->
+      report(Model(..model, clipboard: text), "Read clipboard contents.")
     Notify -> #(
       model,
-      native.notify("桌面工作台", "系统通知已送达。", fn(result) {
-        NativeDone("系统已接收通知。", result)
-      }),
+      native.notify(
+        "Desktop tools",
+        "This is a test notification from Glui.",
+        fn(result) { NativeDone("Notification sent.", result) },
+      ),
     )
     Link -> #(
       model,
       native.open_link("https://gleam.run/", fn(result) {
-        NativeDone("链接已交给默认浏览器。", result)
+        NativeDone("Sent the link to your default browser.", result)
       }),
     )
     NativeDone(message, Ok(_)) | Report(message) -> report(model, message)
@@ -209,9 +233,9 @@ fn is_fullscreen(display: Option(desktop.Display)) -> Bool {
 
 fn title(id: String) -> String {
   case id {
-    "main" -> "桌面工作台"
-    "preview" -> "透明预览"
-    _ -> "系统边框窗口"
+    "main" -> "Desktop tools"
+    "preview" -> "Transparent preview"
+    _ -> "Native title bar"
   }
 }
 
@@ -221,11 +245,11 @@ fn report(model: Model, status: String) -> #(Model, Effect(Msg)) {
 
 fn effect_message(error: effect.Error) -> String {
   case error {
-    effect.NotFound -> "未找到"
-    effect.InvalidPath -> "路径无效"
-    effect.PermissionDenied -> "权限不足"
-    effect.Timeout -> "请求超时"
-    effect.AlreadyExists -> "已存在"
+    effect.NotFound -> "Not found"
+    effect.InvalidPath -> "Invalid path"
+    effect.PermissionDenied -> "Permission denied"
+    effect.Timeout -> "Request timed out"
+    effect.AlreadyExists -> "Already exists"
     effect.Network(message)
     | effect.Io(message)
     | effect.Clipboard(message)
@@ -236,29 +260,29 @@ fn effect_message(error: effect.Error) -> String {
 }
 
 fn failed(model: Model, status: String) -> #(Model, Effect(Msg)) {
-  #(Model(..model, status: "未完成：" <> status, warning: True), effect.none())
+  #(Model(..model, status: "Error: " <> status, warning: True), effect.none())
 }
 
 fn selected(model: Model, paths: List(String)) -> #(Model, Effect(Msg)) {
   report(
     Model(..model, files: paths),
-    "已接收 " <> int.to_string(list.length(paths)) <> " 个文件。",
+    "Files received: " <> int.to_string(list.length(paths)),
   )
 }
 
 fn support(display: Option(desktop.Display)) -> String {
   case display {
-    None -> "等待系统提供显示器信息。"
+    None -> "Waiting for display information…"
     Some(display) -> {
       let name = case display.monitor {
         Some(desktop.Monitor(name: Some(name), ..)) -> name
-        _ -> "当前显示器"
+        _ -> "Current display"
       }
       let position = case display.position_supported, display.x, display.y {
         True, Some(x), Some(y) ->
-          "位置 " <> int.to_string(x) <> ", " <> int.to_string(y)
-        True, _, _ -> "位置由系统安排"
-        False, _, _ -> "位置由 Wayland 合成器管理"
+          "Position: " <> int.to_string(x) <> ", " <> int.to_string(y)
+        True, _, _ -> "System-managed position"
+        False, _, _ -> "Wayland controls window placement"
       }
       name
       <> " · "
@@ -299,9 +323,9 @@ fn titlebar(model: Model) -> glui.Node(Msg) {
       |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> desktop.drag_region()
       |> glui.style([s.grow(), s.h_px(48), s.px(3)]),
-    quiet("minimize", "最小化", Minimize),
-    quiet("maximize", "最大化 / 还原", Maximize),
-    quiet("close", "关闭", Close),
+    quiet("minimize", "Minimize", Minimize),
+    quiet("maximize", "Maximize / restore", Maximize),
+    quiet("close", "Close", Close),
   ])
   |> glui.style([s.gap(3), s.items_center(), s.start()])
   |> glui.style([s.gap(1), s.px(3), s.bg_token("subtle")])
@@ -309,7 +333,8 @@ fn titlebar(model: Model) -> glui.Node(Msg) {
 
 fn selection(files: List(String)) -> glui.Node(Msg) {
   case files {
-    [] -> typography.text("未选择文件") |> glui.style([s.text_token("muted")])
+    [] ->
+      typography.text("No file selected") |> glui.style([s.text_token("muted")])
     [first, ..] -> typography.text(first) |> glui.style([s.text_wrap()])
   }
 }
@@ -317,54 +342,54 @@ fn selection(files: List(String)) -> glui.Node(Msg) {
 fn main_content(model: Model) -> glui.Node(Msg) {
   layout.column([
     layout.column([
-      typography.heading(1, "桌面工作台"),
+      typography.heading(1, "Desktop tools"),
       typography.text(support(model.display))
         |> glui.style([s.text_token("muted"), s.text_wrap()]),
       button.button_group([
-        button.button("打开透明预览", Open("preview"))
+        button.button("Open transparent preview", Open("preview"))
           |> glui.id("open-preview")
           |> glui.role("button")
-          |> glui.label("打开透明预览")
+          |> glui.label("Open transparent preview")
           |> glui.tab_index(0),
-        button.secondary("打开系统边框窗口", Open("reference"))
+        button.secondary("Open window with native title bar", Open("reference"))
           |> glui.id("open-reference")
           |> glui.role("button")
-          |> glui.label("打开系统边框窗口")
+          |> glui.label("Open window with native title bar")
           |> glui.tab_index(0),
-        quiet("displays", "读取显示器", DisplaysRequest),
+        quiet("displays", "List displays", DisplaysRequest),
         quiet(
           "fullscreen",
           case is_fullscreen(model.display) {
-            True -> "退出全屏"
-            False -> "全屏"
+            True -> "Exit full screen"
+            False -> "Full screen"
           },
           Fullscreen,
         ),
       ])
-        |> glui.label("窗口操作")
+        |> glui.label("Window controls")
         |> glui.style([s.wrap(), s.gap(2)]),
     ])
       |> glui.style([s.gap(3), s.stretch(), s.start()]),
     card.card([
-      typography.heading(2, "文件与剪贴板"),
+      typography.heading(2, "Files and clipboard"),
       selection(model.files),
       button.button_group([
-        button.secondary("选择文件", Pick)
+        button.secondary("Choose file", Pick)
           |> glui.id("pick")
           |> glui.role("button")
-          |> glui.label("选择文件")
+          |> glui.label("Choose file")
           |> glui.tab_index(0),
         quiet(
           "copy",
           case model.files {
-            [] -> "复制工作台名称"
-            _ -> "复制路径"
+            [] -> "Copy app name"
+            _ -> "Copy file path"
           },
           Copy,
         ),
-        quiet("paste", "读取剪贴板", Paste),
+        quiet("paste", "Read clipboard", Paste),
       ])
-        |> glui.label("文件操作")
+        |> glui.label("File actions")
         |> glui.style([s.wrap(), s.gap(2)]),
       case model.clipboard {
         "" -> glui.row([])
@@ -374,15 +399,15 @@ fn main_content(model: Model) -> glui.Node(Msg) {
     ])
       |> glui.style([s.p(5), s.gap(3)]),
     layout.column([
-      typography.heading(2, "系统集成"),
+      typography.heading(2, "System integrations"),
       button.button_group([
-        quiet("menu", "安装菜单", MenuInstall),
-        quiet("tray", "显示托盘", TrayInstall),
-        quiet("tray-remove", "移除托盘", TrayRemove),
+        quiet("menu", "Add menu", MenuInstall),
+        quiet("tray", "Show tray icon", TrayInstall),
+        quiet("tray-remove", "Remove tray icon", TrayRemove),
         button.ghost(
           case model.shortcut {
-            True -> "释放快捷键"
-            False -> "绑定快捷键"
+            True -> "Remove shortcut"
+            False -> "Register Ctrl+Alt+D"
           },
           case model.shortcut {
             True -> ShortcutRelease
@@ -392,16 +417,22 @@ fn main_content(model: Model) -> glui.Node(Msg) {
           |> glui.id("shortcut")
           |> glui.role("button")
           |> glui.label(case model.shortcut {
-            True -> "释放快捷键"
-            False -> "绑定快捷键"
+            True -> "Remove shortcut"
+            False -> "Register Ctrl+Alt+D"
           })
           |> glui.tab_index(0),
-        quiet("notify", "发送通知", Notify),
-        quiet("link", "打开 Gleam 网站", Link),
+        quiet("notify", "Send notification", Notify),
+        quiet("link", "Visit gleam.run", Link),
       ])
-        |> glui.label("系统菜单与通知")
+        |> glui.label("System menu and notifications")
         |> glui.style([s.wrap(), s.gap(2)]),
-      switch.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
+      switch.switch(
+        "lock",
+        "Close protection",
+        model.lock_close,
+        False,
+        LockClose,
+      ),
     ])
       |> glui.style([s.gap(3), s.stretch(), s.start()]),
   ])
@@ -420,15 +451,23 @@ fn child_content(model: Model) -> glui.Node(Msg) {
   layout.column([
     typography.heading(1, title(model.id)),
     typography.text(case model.id {
-      "preview" -> "此窗口的圆角外侧应显示桌面或后方窗口。"
-      _ -> "此窗口使用系统标题栏，与主窗口各自保存大小与位置。"
+      "preview" ->
+        "You should see the desktop or other windows through the rounded corners."
+      _ ->
+        "This window uses the system title bar and remembers its own size and position."
     })
       |> glui.style([s.text_wrap()]),
     typography.text(support(model.display))
       |> glui.style([s.text_token("muted"), s.text_wrap()]),
     separator.separator(),
-    switch.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
-    quiet("child-close", "关闭此窗口", Close),
+    switch.switch(
+      "lock",
+      "Close protection",
+      model.lock_close,
+      False,
+      LockClose,
+    ),
+    quiet("child-close", "Close window", Close),
     case model.files {
       [] -> glui.row([])
       _ -> selection(model.files)
@@ -477,5 +516,5 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       False -> s.p(0)
     },
   ])
-  |> lui_theme.dark()
+  |> glui.style([theme.dark(), ..theme.apply_palette(theme.neutral_dark())])
 }

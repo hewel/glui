@@ -35,7 +35,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), List(String)) {
         Editing(value, _) -> {
           let url = string.trim(value)
           case url {
-            "" -> #(Editing(value, "请输入网址"), effect.none(), [])
+            "" -> #(Editing(value, "Enter a URL."), effect.none(), [])
             _ -> {
               let request =
                 effect.Request(
@@ -59,12 +59,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), List(String)) {
       case model {
         Fetching(url) -> {
           let titles = case result {
-            Error(_) -> Error("请求失败，请检查网址或网络后重试")
+            Error(_) ->
+              Error("Check the URL and your connection, then try again.")
             Ok(response) ->
               case response.status {
                 status if status >= 200 && status < 300 ->
                   task_store.import_titles(response.body)
-                status -> Error("服务器返回 HTTP " <> int.to_string(status))
+                status ->
+                  Error("The server returned HTTP " <> int.to_string(status))
               }
           }
           case titles {
@@ -80,7 +82,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), List(String)) {
 pub fn view(model: Model) -> glui.Node(Msg) {
   case model {
     Closed ->
-      controls.text_action("从网址导入", Open, 22)
+      controls.text_action("Import from URL", Open, 30)
       |> glui.id("import")
       |> glui.style([s.align_right()])
     Editing(url, error) ->
@@ -88,7 +90,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         layout.row([
           input.input_with(
             input.Config(
-              ..input.config("address", "任务列表网址", url, Address),
+              ..input.config("address", "Task list URL", url, Address),
               placeholder: "https://…/tasks.json",
               invalid: error != "",
               on_submit: Some(Fetch),
@@ -96,12 +98,15 @@ pub fn view(model: Model) -> glui.Node(Msg) {
             input.styles(),
           )
             |> glui.style([s.w(81)]),
-          button.button("导入", Fetch) |> controls.compact(20),
-          controls.quiet("取消", Close, 19),
+          button.button("Import", Fetch) |> controls.compact(20),
+          controls.quiet("Cancel", Close, 19),
         ])
           |> glui.style([s.items_center(), s.gap(2)]),
         case error {
-          "" -> typography.muted("导入 JSON 字符串数组，保留现有任务。")
+          "" ->
+            typography.muted(
+              "Import a JSON array of strings. Existing tasks stay on the list.",
+            )
           _ ->
             glui.text(error)
             |> glui.role("alert")
@@ -111,8 +116,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       |> glui.style([s.start(), s.gap(2)])
     Fetching(_) ->
       layout.row([
-        glui.text("正在获取任务…") |> glui.style([s.start(), s.w(104)]),
-        controls.quiet("取消", Close, 20),
+        glui.text("Fetching tasks…") |> glui.style([s.start(), s.w(104)]),
+        controls.quiet("Cancel", Close, 20),
       ])
   }
 }

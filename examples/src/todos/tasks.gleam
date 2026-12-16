@@ -1,6 +1,6 @@
-import glui/effect.{type Effect}
 import gleam/list
 import gleam/string
+import glui/effect.{type Effect}
 import todos/task_import
 import todos/task_store.{type Task, Task}
 
@@ -69,17 +69,29 @@ fn load(model: Model, result: Result(String, effect.Error)) -> Model {
       Model(
         ..model,
         tasks: [
-          Task(3, "整理本周的设计反馈", False),
-          Task(2, "确认下次评审时间", False),
-          Task(1, "更新项目文档", True),
+          Task(3, "Sort design feedback", False),
+          Task(2, "Schedule the next review", False),
+          Task(1, "Update project docs", True),
         ],
         next_id: 4,
         storage: Ready,
       )
-    Error(_) -> Model(..model, storage: ReadFailed("读取失败，请关闭其他实例或检查本地存储权限"))
+    Error(_) ->
+      Model(
+        ..model,
+        storage: ReadFailed(
+          "Cannot load tasks. Close other copies or check file permissions.",
+        ),
+      )
     Ok(raw) ->
       case task_store.decode(raw) {
-        Error(_) -> Model(..model, storage: ReadFailed("任务文件格式有误，未覆盖原文件"))
+        Error(_) ->
+          Model(
+            ..model,
+            storage: ReadFailed(
+              "Invalid task file. The original file is unchanged.",
+            ),
+          )
         Ok(#(items, newest)) -> {
           let next_id = case items {
             [] -> 1
@@ -136,7 +148,10 @@ fn add_titles(
     list.length(model.tasks) + count > task_store.max_rows
     || model.next_id + count > 9_007_199_254_740_991
   {
-    True -> #(Model(..model, notice: "任务数量已达上限，未添加"), effect.none())
+    True -> #(
+      Model(..model, notice: "Task limit reached. No tasks added."),
+      effect.none(),
+    )
     False -> {
       let next = list.fold(titles, model, append)
       let contents = task_store.encode(next.tasks, next.newest_first)
@@ -145,7 +160,13 @@ fn add_titles(
         string.code_unit_size(contents) + list.length(next.tasks) + 1
         > task_store.max_bytes
       {
-        True -> #(Model(..model, notice: "任务文件最大 64 KiB，未添加"), effect.none())
+        True -> #(
+          Model(
+            ..model,
+            notice: "Task file would exceed 64 KiB. No tasks added.",
+          ),
+          effect.none(),
+        )
         False ->
           persist(
             case clear_draft {
@@ -189,7 +210,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     NewTask -> #(model, effect.focus("draft"))
     Edit(text) ->
       case string.code_unit_size(text) > task_store.max_title {
-        True -> #(Model(..model, notice: "任务名称最大 512 字节，未修改"), effect.none())
+        True -> #(
+          Model(..model, notice: "Task names cannot exceed 512 bytes."),
+          effect.none(),
+        )
         False -> #(Model(..model, draft: text, notice: ""), effect.none())
       }
     Add ->

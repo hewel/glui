@@ -12,11 +12,11 @@ import glui_shadcn/card
 import glui_shadcn/label
 import glui_shadcn/layout
 import glui_shadcn/separator
+import glui_shadcn/theme
 import glui_shadcn/typography
-import lui_theme
 
 /// Title and initial size of the independent Kanban example.
-pub const window = #("任务看板", 1180, 720)
+pub const window = #("Task board", 1180, 720)
 
 type Stage {
   Backlog
@@ -72,15 +72,37 @@ pub opaque type Msg {
 fn starting_board() -> List(Lane) {
   [
     Lane(Backlog, [
-      Card(1, "整理访谈摘要", "汇总访谈记录中的关键意见。"),
-      Card(2, "核对页面文案", "统一提示、按钮与空状态的用词。"),
-      Card(3, "准备发布清单", "列出发布前需要确认的事项。"),
+      Card(
+        1,
+        "Summarize interviews",
+        "Pull key themes from the interview notes.",
+      ),
+      Card(
+        2,
+        "Review UI copy",
+        "Check that labels, hints and empty states use consistent terms.",
+      ),
+      Card(
+        3,
+        "Draft release checklist",
+        "List the checks to run before launch.",
+      ),
     ]),
     Lane(Active, [
-      Card(4, "校验交互原型", "走查原型里的主要操作路径。"),
-      Card(5, "更新组件样式", "按评审结果修订组件库。"),
+      Card(4, "Test prototype", "Walk through the main user flows."),
+      Card(
+        5,
+        "Update styles",
+        "Apply review feedback to the component library.",
+      ),
     ]),
-    Lane(Done, [Card(6, "确认验收标准", "与团队确认本轮评审范围。")]),
+    Lane(Done, [
+      Card(
+        6,
+        "Agree on criteria",
+        "Confirm what the team will review this round.",
+      ),
+    ]),
   ]
 }
 
@@ -109,7 +131,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, effect.Effect(Msg)) {
         refocus: None,
         dragging: None,
         over: None,
-        notice: "已恢复初始看板。",
+        notice: "Board reset.",
       )
     Select(id) -> Model(..model, selected: Some(id), refocus: None)
     Divider(pane) -> Model(..model, pane: pane)
@@ -122,16 +144,17 @@ pub fn update(model: Model, message: Msg) -> #(Model, effect.Effect(Msg)) {
         refocus: None,
         dragging: Some(id),
         over: None,
-        notice: "拖动中；按 Esc 取消。",
+        notice: "Dragging a card. Press Esc to cancel.",
       )
     Drag(_, g.Moved(_)) -> model
     Drag(id, g.Ended(_)) ->
       case model.dragging == Some(id) {
-        True -> Model(..model, dragging: None, over: None, notice: "未移动卡片。")
+        True ->
+          Model(..model, dragging: None, over: None, notice: "Card not moved.")
         False -> model
       }
     Drag(_, g.Cancelled(_)) ->
-      Model(..model, dragging: None, over: None, notice: "已取消拖动。")
+      Model(..model, dragging: None, over: None, notice: "Drag canceled.")
     Drop(target, g.DragEntered(source, _)) ->
       case model.dragging {
         Some(id) ->
@@ -169,9 +192,9 @@ fn key(card: Card) -> Int {
 
 fn title(stage: Stage) -> String {
   case stage {
-    Backlog -> "待处理"
-    Active -> "进行中"
-    Done -> "已完成"
+    Backlog -> "Backlog"
+    Active -> "In progress"
+    Done -> "Done"
   }
 }
 
@@ -233,7 +256,8 @@ fn keyboard_move(model: Model, id: Int, direction: Direction) -> Model {
     Ok(#(lane, _, index)) ->
       case step(lane, index, direction) {
         Some(target) -> place(model, id, target)
-        None -> Model(..model, notice: "已经在该方向的边界。")
+        None ->
+          Model(..model, notice: "Cannot move any farther in that direction.")
       }
     Error(_) -> model
   }
@@ -275,19 +299,24 @@ fn place(model: Model, id: Int, target: Target) -> Model {
             refocus: Some(id),
             dragging: None,
             over: None,
-            notice: "已将「"
+            notice: "Moved “"
               <> card.title
-              <> "」移至"
+              <> "” to "
               <> title(lane.stage)
-              <> "，第 "
+              <> ", position "
               <> int.to_string(index + 1)
-              <> " 项。",
+              <> ".",
           )
         Error(_) -> model
       }
     }
     Error(_) ->
-      Model(..model, dragging: None, over: None, notice: "目标已不可用；卡片未移动。")
+      Model(
+        ..model,
+        dragging: None,
+        over: None,
+        notice: "Card not moved. The destination is no longer available.",
+      )
   }
 }
 
@@ -306,7 +335,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     False ->
       g.split_pane(
         "layout-splitter",
-        "看板宽度",
+        "Board width",
         g.Horizontal,
         model.pane,
         g.Limits(610, model.width - 340),
@@ -317,20 +346,21 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   }
   layout.column([
     layout.row([
-      typography.heading(1, "任务看板"),
-      button.secondary("恢复初始顺序", Reset)
+      typography.heading(1, "Task board"),
+      button.secondary("Reset board", Reset)
         |> glui.id("reset-board")
         |> glui.role("button")
-        |> glui.label("恢复初始顺序")
+        |> glui.label("Reset board")
         |> glui.tab_index(0),
     ])
       |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.between(), s.wrap()]),
-    secondary("拖动卡片到另一张卡片上方，或放到列末尾。"),
+    secondary("Drop a card above another card or at the end of a column."),
     content,
     separator.separator(),
     secondary(case model.notice {
-      "" -> "通过 Tab 选中卡片；上下键改序，左右键换列。"
+      "" ->
+        "Tab to a card. Use Up and Down to reorder it, or Left and Right to change columns."
       notice -> notice
     })
       |> glui.role("status"),
@@ -347,14 +377,14 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.text_token("text"),
     s.at_max_width(674, [s.p(4)]),
   ])
-  |> lui_theme.dark()
+  |> glui.style([theme.dark(), ..theme.apply_palette(theme.neutral_dark())])
 }
 
 fn lane_view(model: Model, lane: Lane) -> glui.Node(Msg) {
   let tail = Target(lane.stage, None)
   let append_text = case lane.cards {
-    [] -> "将卡片移到此列"
-    _ -> "放到列末尾"
+    [] -> "Drop a card here"
+    _ -> "Drop at end"
   }
   let append =
     layout.row([secondary(append_text)])
@@ -466,24 +496,22 @@ fn inspector(model: Model) -> glui.Node(Msg) {
     None -> Error(Nil)
   }
   let body = case detail {
-    Error(_) -> [secondary("选中卡片后可查看详情，也可用按钮调整位置。")]
+    Error(_) -> [secondary("Select a card to see its details or move it.")]
     Ok(#(lane, card, index)) -> [
       typography.heading(3, card.title),
-      secondary(
-        title(lane.stage) <> " · 第 " <> int.to_string(index + 1) <> " 项",
-      ),
+      secondary(title(lane.stage) <> " · Position " <> int.to_string(index + 1)),
       secondary(card.description),
       button.button_group([
-        move_button(lane, card.id, index, Earlier, "move-up", "上移"),
-        move_button(lane, card.id, index, Later, "move-down", "下移"),
+        move_button(lane, card.id, index, Earlier, "move-up", "Move up"),
+        move_button(lane, card.id, index, Later, "move-down", "Move down"),
       ])
-        |> glui.label("移到列中位置")
+        |> glui.label("Reorder card")
         |> glui.style([s.wrap(), s.gap(2)]),
       button.button_group([
-        move_button(lane, card.id, index, Backward, "move-left", "移到上一列"),
-        move_button(lane, card.id, index, Forward, "move-right", "移到下一列"),
+        move_button(lane, card.id, index, Backward, "move-left", "Move left"),
+        move_button(lane, card.id, index, Forward, "move-right", "Move right"),
       ])
-        |> glui.label("移动到其他列")
+        |> glui.label("Change columns")
         |> glui.style([s.wrap(), s.gap(2)]),
     ]
   }
@@ -491,16 +519,15 @@ fn inspector(model: Model) -> glui.Node(Msg) {
     True -> [
       separator.separator(),
       secondary(
-        "看板宽度 "
+        "Board width "
         <> int.to_string(int.clamp(g.size(model.pane), 610, model.width - 340))
         <> " px",
       ),
     ]
     False -> []
   }
-  card.card([typography.heading(2, "卡片详情"), ..list.append(body, info)])
-  |> glui.style([s.p(5), s.gap(3)])
-  |> lui_theme.card_corners()
+  card.card([typography.heading(2, "Card details"), ..list.append(body, info)])
+  |> glui.style([s.p(5), s.gap(3), s.rounded_px(8), s.corners_continuous()])
 }
 
 fn move_button(

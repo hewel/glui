@@ -1,74 +1,74 @@
-see 1 / 3 已完成
-pin 确认下次评审时间
+see 1 of 3 complete
+pin Schedule the next review
 submit
 initial
-input 发布候选版本
-see 发布候选版本
+input Ship the release candidate
+see Ship the release candidate
 changed
-stable 确认下次评审时间
+stable Schedule the next review
 submit
-see 1 / 4 已完成
-before 发布候选版本 | 整理本周的设计反馈
-click 完成
-see 2 / 4 已完成
-click 已完成
-see 发布候选版本
-absent 确认下次评审时间
-click 待完成
-absent 发布候选版本
-see 确认下次评审时间
-click 全部
-pin 确认下次评审时间
-click 最新在前
-before 更新项目文档 | 确认下次评审时间
-stable 确认下次评审时间
-click 删除
-absent 更新项目文档
-see 1 / 3 已完成
-stable 确认下次评审时间
-click 完成
-click 已完成
-see 确认下次评审时间
-absent 整理本周的设计反馈
-click 全部完成
-see 3 / 3 已完成
-click 待完成
-see 全部完成了
-click 全部撤销
-see 0 / 3 已完成
-absent 清除已完成
-click 已完成
-see 还没有已完成的任务
-click 全部完成
-click 清除已完成
-see 0 / 0 已完成
-absent 全部完成
-click 全部
-see 还没有任务，添加第一条吧
-input 新的任务
-click 添加
-see 新的任务
-see 0 / 1 已完成
-click 删除
-see 还没有任务，添加第一条吧
+see 1 of 4 complete
+before Ship the release candidate | Sort design feedback
+click Done
+see 2 of 4 complete
+click Completed
+see Ship the release candidate
+absent Schedule the next review
+click Open
+absent Ship the release candidate
+see Schedule the next review
+click All
+pin Schedule the next review
+click Newest first
+before Update project docs | Schedule the next review
+stable Schedule the next review
+click Delete
+absent Update project docs
+see 1 of 3 complete
+stable Schedule the next review
+click Done
+click Completed
+see Schedule the next review
+absent Sort design feedback
+click Complete all
+see 3 of 3 complete
+click Open
+see All tasks complete.
+click Reopen all
+see 0 of 3 complete
+absent Clear completed
+click Completed
+see No completed tasks yet.
+click Complete all
+click Clear completed
+see 0 of 0 complete
+absent Complete all
+click All
+see Add your first task above.
+input Book a room
+click Add
+see Book a room
+see 0 of 1 complete
+click Delete
+see Add your first task above.
 restart
-see 0 / 0 已完成
-see 最早在前
-input 处理 "A&B" 的反馈
+see 0 of 0 complete
+see Oldest first
+input Review "A&B" feedback
 submit
-click 完成
-input 明天复查
-click 添加
+click Done
+input Follow up tomorrow
+click Add
 restart
-see 1 / 2 已完成
-before 处理 "A&B" 的反馈 | 明天复查
-click 已完成
-see 处理 "A&B" 的反馈
-absent 明天复查
-click 从网址导入
-click 导入
-see 请输入网址
-click 取消
-absent 请输入网址
+see 1 of 2 complete
+before Review "A&B" feedback | Follow up tomorrow
+click Completed
+see Review "A&B" feedback
+absent Follow up tomorrow
+click Import from URL
+click Import
+see Enter a URL.
+click Cancel
+absent Enter a URL.
 event key | Ctrl+n
 focused draft

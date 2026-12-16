@@ -1,16 +1,16 @@
 see 0
-click 增加
+click Increment
 see 1
 changed
-click 减少
+click Decrement
 see 0
 initial
-click 减少
+click Decrement
 see -1
 changed
 rewind 2
 see 1
-click 增加
+click Increment
 see 1
 resume
 see -1
@@ -22,8 +22,8 @@ see 0
 debug F9
 see -1
 debug Escape
-click 归零
+click Reset
 see 0
 initial
-click 归零
+click Reset
 initial

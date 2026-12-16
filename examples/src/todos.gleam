@@ -6,9 +6,9 @@ import glui/style as s
 import glui/subscription
 import glui_shadcn/button
 import glui_shadcn/layout
+import glui_shadcn/theme
 import glui_shadcn/tokens as t
 import glui_shadcn/typography
-import lui_theme
 import todos/controls
 import todos/task_import
 import todos/task_store.{type Task}
@@ -17,7 +17,7 @@ import todos/tasks.{
   Import, NewTask, Open, Retry, ReverseOrder, SetAll, Show, Toggle,
 }
 
-pub const window = #("我的待办", 560, 704)
+pub const window = #("My tasks", 560, 704)
 
 pub fn init() -> #(Model, Effect(Msg)) {
   tasks.init()
@@ -34,7 +34,7 @@ pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
 pub fn view(model: Model) -> glui.Node(Msg) {
   layout.column([
     layout.row([
-      typography.heading(1, "我的待办") |> glui.style([s.text_px(28)]),
+      typography.heading(1, "My tasks") |> glui.style([s.text_px(28)]),
       typography.muted(summary(model.tasks)) |> glui.style([s.tabular_nums()]),
     ])
       |> glui.style([s.h(10), s.w_percent(100), s.between(), s.items_center()]),
@@ -42,13 +42,13 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       // Keep the draft and add button static; input_with branches on editor mode.
       glui.input(
         model.draft,
-        placeholder: "写下新任务，按回车添加",
+        placeholder: "Type a task and press Enter",
         on_change: Edit,
         submit: Add,
       )
         |> glui.id("draft")
         |> glui.role("textbox")
-        |> glui.label("新任务")
+        |> glui.label("New task")
         |> glui.disabled(tasks.locked(model.storage))
         |> glui.style([
           t.padding_x(t.Space3),
@@ -67,19 +67,19 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           s.h_px(40),
           s.text_px(15),
         ]),
-      button.button("添加", Add)
+      button.button("Add", Add)
         |> glui.id("add")
         |> glui.role("button")
-        |> glui.label("添加")
+        |> glui.label("Add")
         |> glui.disabled(tasks.locked(model.storage))
         |> glui.style([s.w(22), s.h_px(40), s.text_px(15), s.rounded_px(8)]),
     ])
       |> glui.style([s.gap(3), s.w_percent(100)]),
     layout.row([
       layout.row([
-        filter_button("全部", All, model.filter),
-        filter_button("待完成", Open, model.filter),
-        filter_button("已完成", Completed, model.filter),
+        filter_button("All", All, model.filter),
+        filter_button("Open", Open, model.filter),
+        filter_button("Completed", Completed, model.filter),
       ])
         |> glui.style([
           s.gap(1),
@@ -92,11 +92,11 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       layout.spacer(),
       controls.text_action(
         case model.newest_first {
-          True -> "最新在前"
-          False -> "最早在前"
+          True -> "Newest first"
+          False -> "Oldest first"
         },
         ReverseOrder,
-        20,
+        24,
       )
         |> glui.style([s.align_right()]),
     ])
@@ -119,8 +119,9 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.p(8),
     s.bg_token("surface"),
     s.text_token("text"),
+    theme.light(),
+    ..theme.apply_palette(theme.neutral_light())
   ])
-  |> lui_theme.light()
 }
 
 fn filter_button(
@@ -128,7 +129,7 @@ fn filter_button(
   filter: tasks.Filter,
   selected: tasks.Filter,
 ) -> glui.Node(Msg) {
-  controls.quiet(title, Show(filter), 18)
+  controls.quiet(title, Show(filter), 24)
   |> glui.selected(filter == selected)
   |> glui.style([
     s.selected([s.bg_token("panel"), s.text_token("text"), s.weight(600)]),
@@ -137,7 +138,7 @@ fn filter_button(
 
 fn summary(items: List(Task)) -> String {
   let #(done, total) = tasks.progress(items)
-  int.to_string(done) <> " / " <> int.to_string(total) <> " 已完成"
+  int.to_string(done) <> " of " <> int.to_string(total) <> " complete"
 }
 
 fn results(
@@ -146,16 +147,16 @@ fn results(
   storage: tasks.Storage,
 ) -> glui.Node(Msg) {
   case storage, list.is_empty(items) {
-    tasks.Opening, _ -> glui.text("正在读取本机任务…")
+    tasks.Opening, _ -> glui.text("Loading tasks…")
     tasks.ReadFailed(reason), _ ->
       glui.text(reason)
       |> glui.role("alert")
       |> glui.style([s.text_px(14), s.text_token("danger")])
     _, True -> {
       let hint = case filter {
-        All -> "还没有任务，添加第一条吧"
-        Open -> "全部完成了"
-        Completed -> "还没有已完成的任务"
+        All -> "Add your first task above."
+        Open -> "All tasks complete."
+        Completed -> "No completed tasks yet."
       }
       glui.text(hint)
       |> glui.style([
@@ -166,7 +167,11 @@ fn results(
       ])
     }
     _, False ->
-      glui.keyed_list(items: items, key: fn(task) { task.id }, render: task_row)
+      glui.keyed_list_by(
+        items: items,
+        key: fn(task) { int.to_string(task.id) },
+        render: task_row,
+      )
       |> glui.style([
         s.w_percent(100),
         s.gap(2),
@@ -180,8 +185,8 @@ fn results(
 
 fn task_row(task: Task) -> glui.Node(Msg) {
   let label = case task.done {
-    True -> "撤销"
-    False -> "完成"
+    True -> "Undo"
+    False -> "Done"
   }
   let ink = case task.done {
     True -> "muted"
@@ -198,7 +203,7 @@ fn task_row(task: Task) -> glui.Node(Msg) {
         s.text_px(15),
         s.text_token(ink),
       ]),
-    controls.quiet("删除", Delete(task.id), 16),
+    controls.quiet("Delete", Delete(task.id), 16),
   ])
   |> glui.style([
     s.w_percent(100),
@@ -220,16 +225,16 @@ fn actions(items: List(Task)) -> glui.Node(Msg) {
       layout.row([
         controls.text_action(
           case finished {
-            True -> "全部撤销"
-            False -> "全部完成"
+            True -> "Reopen all"
+            False -> "Complete all"
           },
           SetAll(!finished),
-          20,
+          26,
         )
           |> glui.style([s.align_left()]),
         case list.any(items, fn(task) { task.done }) {
           True ->
-            controls.text_action("清除已完成", ClearCompleted, 22)
+            controls.text_action("Clear completed", ClearCompleted, 32)
             |> glui.style([s.align_right()])
           False -> glui.text("") |> glui.style([s.w(30)])
         },
@@ -245,12 +250,13 @@ fn status(
   notice: String,
 ) -> glui.Node(Msg) {
   case storage {
-    tasks.ReadFailed(_) -> button.button("重新读取", Retry) |> controls.compact(28)
+    tasks.ReadFailed(_) ->
+      button.button("Reload", Retry) |> controls.compact(28)
     tasks.WriteFailed ->
       layout.row([
-        glui.text("写入失败，尚未保存") |> glui.role("alert"),
-        controls.quiet("放弃更改", tasks.Discard, 24),
-        button.button("重试保存", Retry) |> controls.compact(28),
+        glui.text("Could not save changes.") |> glui.role("alert"),
+        controls.quiet("Discard", tasks.Discard, 24),
+        button.button("Retry save", Retry) |> controls.compact(28),
       ])
       |> glui.style([s.w_percent(100), s.between()])
     tasks.Opening -> layout.row([])
@@ -260,8 +266,8 @@ fn status(
         task_import.Closed ->
           layout.row([
             glui.text(case notice, storage {
-              "", tasks.Saving -> "正在保存…"
-              "", _ -> "自动保存到本机"
+              "", tasks.Saving -> "Saving…"
+              "", _ -> "Autosaved on this device"
               _, _ -> notice
             })
               |> glui.style([
