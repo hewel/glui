@@ -48,6 +48,7 @@ pub fn popover(
     False -> glui.column([opener])
     True -> glui.column([opener, content(parts, body)])
   }
+  |> glui.style([s.items_start(), s.start()])
 }
 
 @internal
@@ -56,6 +57,7 @@ pub fn card(children: List(Node(msg)), overrides: List(Style)) -> Node(msg) {
     s.min_w(48),
     s.max_w(96),
     s.stretch(),
+    s.start(),
     t.padding(t.Space4),
     t.gap(t.Space3),
     t.bg(t.Popover),

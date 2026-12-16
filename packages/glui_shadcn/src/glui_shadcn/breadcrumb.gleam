@@ -51,6 +51,7 @@ pub fn breadcrumb_with(
     |> glui.role("list")
     |> glui.style([
       s.wrap(),
+      s.start(),
       s.items_center(),
       t.gap(t.Space2),
       s.text_px(t.text_px(t.TextSm)),
@@ -59,7 +60,7 @@ pub fn breadcrumb_with(
   glui.row([trail])
   |> glui.role("navigation")
   |> glui.label(label)
-  |> glui.style([s.w_percent(100), ..styles.root])
+  |> glui.style([s.w_percent(100), s.start(), s.items_center(), ..styles.root])
 }
 
 fn part(item: Item(msg), styles: Styles) -> Node(msg) {

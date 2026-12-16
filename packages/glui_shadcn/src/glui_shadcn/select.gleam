@@ -34,9 +34,9 @@ pub fn trigger_with(
   styles: Styles,
 ) -> Node(msg) {
   let value = case h_select.selected_item(parts) {
-    Some(item) -> glui.style(glui.text(item.label), styles.label)
+    Some(item) -> dropdown_menu.item_label(item.label, styles.label)
     None ->
-      glui.style(glui.text(placeholder), [
+      dropdown_menu.item_label(placeholder, [
         t.text(t.MutedForeground),
         ..styles.placeholder
       ])
@@ -51,11 +51,20 @@ pub fn trigger_content(
 ) -> Node(msg) {
   let value =
     glui.row(content)
-    |> glui.style([s.items_center(), t.gap(t.Space2), s.grow()])
+    |> glui.style([
+      s.items_center(),
+      s.start(),
+      s.min_w(0),
+      t.gap(t.Space2),
+      s.grow(),
+    ])
   let arrow = dropdown_menu.icon("chevron_down", [t.text(t.MutedForeground)])
   let node =
     glui.row([value, arrow])
     |> glui.style([
+      s.w_percent(100),
+      s.min_w(0),
+      s.start(),
       s.items_center(),
       t.gap(t.Space2),
       s.min_h(10),
@@ -99,7 +108,12 @@ pub fn content_with(
 }
 
 pub fn item(parts: h_select.Parts(msg), item: collection.Item) -> Node(msg) {
-  item_content(parts, item, [glui.text(item.label)], styles())
+  item_content(
+    parts,
+    item,
+    [dropdown_menu.item_label(item.label, [])],
+    styles(),
+  )
 }
 
 pub fn item_content(
@@ -121,7 +135,7 @@ pub fn item_content(
 pub fn row_item(row: h_select.Row(msg), styles: Styles) -> Node(msg) {
   row_item_content(
     row,
-    [glui.style(glui.text(row.item.label), styles.label)],
+    [dropdown_menu.item_label(row.item.label, styles.label)],
     styles,
   )
 }
@@ -133,7 +147,13 @@ pub fn row_item_content(
 ) -> Node(msg) {
   let body =
     glui.row(content)
-    |> glui.style([s.items_center(), t.gap(t.Space2), s.grow()])
+    |> glui.style([
+      s.items_center(),
+      s.start(),
+      s.min_w(0),
+      t.gap(t.Space2),
+      s.grow(),
+    ])
   let children = case row.selected {
     True -> [body, dropdown_menu.icon("check_small", styles.indicator)]
     False -> [body]
@@ -181,8 +201,15 @@ pub fn select_with(
           fn(row) { row.item.id },
           row_item(_, styles),
         )
+        |> glui.style([
+          s.stretch(),
+          s.start(),
+          s.w_percent(100),
+          t.gap(t.Space1),
+        ])
       [opener, content_with(parts, [options], styles)]
     }
   }
-  glui.style(glui.column(children), [s.stretch(), ..styles.root])
+  glui.column(children)
+  |> glui.style([s.stretch(), s.start(), s.w_percent(100), ..styles.root])
 }

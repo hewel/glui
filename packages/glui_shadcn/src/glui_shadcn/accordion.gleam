@@ -43,7 +43,14 @@ pub fn root_with(
   children: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  headless.root(parts)(glui.style(glui.column(children), styles.root))
+  headless.root(parts)(
+    glui.style(glui.column(children), [
+      s.stretch(),
+      s.start(),
+      s.w_percent(100),
+      ..styles.root
+    ]),
+  )
 }
 
 pub fn item(children: List(Node(msg))) -> Node(msg) {
@@ -53,13 +60,20 @@ pub fn item(children: List(Node(msg))) -> Node(msg) {
 pub fn item_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
   glui.column(children)
   |> glui.style([
+    s.stretch(),
+    s.start(),
+    s.w_percent(100),
     s.border_bottom_token(1, t.color_token(t.Border)),
     ..styles.item
   ])
 }
 
 pub fn trigger(parts: headless.Parts(msg), item: collection.Item) -> Node(msg) {
-  trigger_with(parts, item, [glui.text(item.label)], styles())
+  trigger_with(parts, item, [caption(item.label)], styles())
+}
+
+fn caption(label: String) -> Node(msg) {
+  glui.text(label) |> glui.style([s.align_left(), s.min_w(0), s.shrink()])
 }
 
 pub fn trigger_with(
@@ -79,6 +93,8 @@ pub fn trigger_with(
   let row =
     glui.row(list.append(children, [chevron]))
     |> glui.style([
+      s.w_percent(100),
+      s.min_w(0),
       s.items_center(),
       s.between(),
       t.gap(t.Space2),
@@ -113,6 +129,9 @@ pub fn content_with(
     True -> {
       let body =
         glui.style(glui.column(children), [
+          s.stretch(),
+          s.start(),
+          s.w_percent(100),
           t.gap(t.Space2),
           t.padding_y(t.Space2),
           s.text_px(t.text_px(t.TextSm)),
@@ -154,7 +173,7 @@ pub fn accordion_with(
       let #(entry, body) = section
       item_with(
         [
-          trigger_with(parts, entry, [glui.text(entry.label)], styles),
+          trigger_with(parts, entry, [caption(entry.label)], styles),
           content_with(parts, entry.id, body, styles),
         ],
         styles,

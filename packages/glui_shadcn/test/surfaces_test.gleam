@@ -114,6 +114,12 @@ fn modal(root: Node(msg), role: String) -> Node(msg) {
   assert attr(panel, "layer") == "modal"
   let assert [header, ..] = children(panel)
   let assert [title, description] = children(header)
+  assert has_style(panel, s.stretch())
+  assert has_style(panel, s.start())
+  assert has_style(header, s.padding(0, 32, 0, 0))
+  assert has_style(header, s.start())
+  assert has_style(title, s.align_left())
+  assert has_style(description, s.align_left())
   assert attr(panel, "a11y_labelled_by") == attr(title, "id")
   assert attr(panel, "a11y_described_by") == attr(description, "id")
   assert attr(title, "id") != attr(description, "id")
@@ -213,6 +219,15 @@ fn toasts() {
   assert attr(close, "label") == "Dismiss"
   let assert [Styled(glui.Text("Saved"), _)] = children(summary)
   let assert [details, _] = children(alert)
+  assert has_style(alert, s.items_start())
+  assert has_style(alert, s.start())
+  assert has_style(details, s.stretch())
+  assert has_style(details, s.start())
+  assert has_style(details, s.min_w(0))
+  list.each(children(details), fn(line) {
+    assert has_style(line, s.align_left())
+    assert has_style(line, s.text_wrap())
+  })
   let assert [Styled(glui.Text("Failed"), _), Styled(glui.Text("Try again"), _)] =
     children(details)
   assert dismiss == h_toast.Dismiss("saved")

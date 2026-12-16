@@ -34,7 +34,7 @@ pub fn label_with(
   |> glui.role("label")
   |> glui.disabled(disabled)
   |> glui.style(control.compose(
-    t.typography(t.TextSm, t.Tight, t.Medium),
+    [s.align_left(), ..t.typography(t.TextSm, t.Tight, t.Medium)],
     [],
     [],
     [s.disabled([t.text(t.DisabledInk)])],

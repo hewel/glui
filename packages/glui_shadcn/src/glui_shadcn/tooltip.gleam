@@ -39,6 +39,8 @@ pub fn attach_with(
     False -> glui.column([opener])
     True -> {
       let ink = [
+        s.align_left(),
+        s.text_wrap(),
         t.text(t.Background),
         ..t.typography(t.TextXs, t.Normal, t.Medium)
       ]
@@ -57,4 +59,5 @@ pub fn attach_with(
       glui.column([opener, h_tooltip.content(parts)(surface)])
     }
   }
+  |> glui.style([s.items_start(), s.start()])
 }

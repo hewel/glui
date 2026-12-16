@@ -42,6 +42,7 @@ pub fn input_with(
     |> glui.style([
       s.grow(),
       s.min_w(0),
+      s.align_left(),
       s.h_px(t.control_height(t.Sm)),
       t.padding_x(t.Space2),
       s.border_px_token(0, t.color_token(t.Input)),
@@ -77,6 +78,8 @@ pub fn input_with(
   }
   glui.row(children)
   |> glui.style([
+    s.w_percent(100),
+    s.min_w(0),
     s.items_center(),
     s.min_h(10),
     t.padding_x(t.Space1),
@@ -85,6 +88,7 @@ pub fn input_with(
     t.bg(t.Background),
     ..styles.input_shell
   ])
+  |> h_combobox.shell(parts)()
 }
 
 pub fn content(
@@ -102,7 +106,7 @@ pub fn content_with(
   case h_combobox.parts_mounted(parts) {
     False -> glui.column([])
     True ->
-      h_combobox.content(parts)(
+      h_combobox.content_for(parts, h_combobox.shell_id(parts))(
         dropdown_menu.panel(children, [
           s.max_h(80),
           s.scroll(),
@@ -124,7 +128,7 @@ pub fn item(parts: h_combobox.Parts(msg), item: collection.Item) -> Node(msg) {
 }
 
 pub fn row_item(row: h_combobox.Row(msg), styles: Styles) -> Node(msg) {
-  row_item_content(row, [glui.text(row.item.label)], styles)
+  row_item_content(row, [dropdown_menu.item_label(row.item.label, [])], styles)
 }
 
 pub fn row_item_content(
@@ -134,7 +138,13 @@ pub fn row_item_content(
 ) -> Node(msg) {
   let body =
     glui.row(content)
-    |> glui.style([s.items_center(), t.gap(t.Space2), s.grow()])
+    |> glui.style([
+      s.items_center(),
+      s.start(),
+      s.min_w(0),
+      t.gap(t.Space2),
+      s.grow(),
+    ])
   let children = case row.selected {
     True -> [body, dropdown_menu.icon("check_small", styles.indicator)]
     False -> [body]
@@ -197,9 +207,16 @@ pub fn combobox_with(
             fn(row) { row.item.id },
             row_item(_, styles),
           )
+          |> glui.style([
+            s.stretch(),
+            s.start(),
+            s.w_percent(100),
+            t.gap(t.Space1),
+          ])
       }
       [shell, content_with(parts, [results], styles)]
     }
   }
-  glui.style(glui.column(children), [s.stretch(), ..styles.root])
+  glui.column(children)
+  |> glui.style([s.stretch(), s.start(), s.w_percent(100), ..styles.root])
 }

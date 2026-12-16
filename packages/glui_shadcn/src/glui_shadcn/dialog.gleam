@@ -89,6 +89,7 @@ pub fn panel(
       }
       let base = [
         s.stretch(),
+        s.start(),
         s.scroll(),
         t.padding(t.Space6),
         t.gap(t.Space4),
@@ -139,15 +140,13 @@ pub fn header(children: List(Node(msg))) -> Node(msg) {
 }
 
 pub fn header_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
-  let inset = case styles.close_button {
-    Some(_) -> [s.padding(0, t.space_px(t.Space6), 0, 0)]
-    None -> []
-  }
   glui.column(children)
   |> glui.style([
     s.stretch(),
-    t.gap(t.Space2),
-    ..list.append(inset, styles.header)
+    s.start(),
+    s.padding(0, 32, 0, 0),
+    t.gap(t.Space1),
+    ..styles.header
   ])
 }
 
@@ -161,10 +160,13 @@ pub fn title_with(
   styles: Styles,
 ) -> Node(msg) {
   let typography = t.typography(t.TextLg, t.Tight, t.Semibold)
-  h_dialog.title(parts)(glui.style(
-    glui.text(text),
-    list.append(typography, styles.title),
-  ))
+  h_dialog.title(parts)(
+    glui.style(glui.text(text), [
+      s.align_left(),
+      s.text_wrap(),
+      ..list.append(typography, styles.title)
+    ]),
+  )
 }
 
 pub fn description(parts: h_dialog.Parts(msg), text: String) -> Node(msg) {

@@ -173,5 +173,5 @@ pub fn button_group(children: List(Node(msg))) -> Node(msg) {
   }
   glui.row(joined)
   |> glui.role("group")
-  |> glui.style([s.gap(0), s.items_center()])
+  |> glui.style([s.gap(0), s.items_center(), s.start()])
 }

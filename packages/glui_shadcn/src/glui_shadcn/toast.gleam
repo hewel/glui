@@ -88,6 +88,8 @@ fn item(
   let title =
     glui.text(data.title)
     |> glui.style([
+      s.align_left(),
+      s.text_wrap(),
       t.text(ink),
       ..list.append(t.typography(t.TextSm, t.Snug, t.Semibold), styles.title)
     ])
@@ -101,6 +103,8 @@ fn item(
       let description =
         glui.text(text)
         |> glui.style([
+          s.align_left(),
+          s.text_wrap(),
           t.text(color),
           ..list.append(
             t.typography(t.TextSm, t.Normal, t.Regular),
@@ -111,7 +115,15 @@ fn item(
     }
   }
   let copy =
-    glui.column(lines) |> glui.style([s.grow(), s.shrink(), t.gap(t.Space1)])
+    glui.column(lines)
+    |> glui.style([
+      s.stretch(),
+      s.start(),
+      s.grow(),
+      s.shrink(),
+      s.min_w(0),
+      t.gap(t.Space1),
+    ])
   let dismiss =
     dialog.close_icon("Dismiss", styles.close_button)
     |> glui.on_click(on_event(h_toast.Dismiss(entry.id)))
@@ -119,7 +131,9 @@ fn item(
     s.min_w(64),
     s.max_w(104),
     s.at_max_width(464, [s.min_w(0), s.max_w_percent(100)]),
-    s.items_center(),
+    s.w_percent(100),
+    s.start(),
+    s.items_start(),
     t.gap(t.Space3),
     t.padding(t.Space4),
     t.rounded(t.RadiusMd),

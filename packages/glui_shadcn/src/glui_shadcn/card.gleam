@@ -33,6 +33,7 @@ pub fn card_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
   let base = [
     s.stretch(),
     s.start(),
+    s.w_percent(100),
     t.padding(t.Space6),
     t.gap(t.Space6),
     t.rounded(t.RadiusLg),
@@ -52,7 +53,7 @@ pub fn header(children: List(Node(msg))) -> Node(msg) {
 pub fn header_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
   glui.column(children)
   |> glui.style(control.compose(
-    [s.stretch(), t.gap(t.Space2)],
+    [s.stretch(), s.start(), t.gap(t.Space2)],
     [],
     [],
     [],
@@ -67,7 +68,11 @@ pub fn title(text: String) -> Node(msg) {
 pub fn title_with(text: String, styles: Styles) -> Node(msg) {
   glui.text(text)
   |> glui.style(control.compose(
-    t.typography(t.TextBase, t.Tight, t.Semibold),
+    [
+      s.align_left(),
+      s.text_wrap(),
+      ..t.typography(t.TextBase, t.Tight, t.Semibold)
+    ],
     [],
     [],
     [],
@@ -81,6 +86,8 @@ pub fn description(text: String) -> Node(msg) {
 
 pub fn description_with(text: String, styles: Styles) -> Node(msg) {
   let base = [
+    s.align_left(),
+    s.text_wrap(),
     t.text(t.MutedForeground),
     ..t.typography(t.TextSm, t.Normal, t.Regular)
   ]

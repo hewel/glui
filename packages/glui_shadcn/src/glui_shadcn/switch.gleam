@@ -36,6 +36,10 @@ pub fn switch_with(
 ) -> Node(msg) {
   let caption =
     glui.style(glui.text(label), [
+      s.align_left(),
+      s.text_wrap(),
+      s.min_w(0),
+      s.shrink(),
       s.text_px(t.text_px(t.TextSm)),
       s.weight(t.weight_value(t.Medium)),
       ..styles.label
@@ -79,6 +83,7 @@ pub fn switch_content(
   let decorate = headless.root(id, checked, disabled, on_change)
   glui.row([track, ..content])
   |> glui.style([
+    s.start(),
     s.items_center(),
     t.gap(t.Space2),
     t.rounded(t.RadiusXs),

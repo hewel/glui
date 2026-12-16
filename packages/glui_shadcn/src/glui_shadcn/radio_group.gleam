@@ -77,7 +77,13 @@ pub fn root(
   let group =
     glui.column(children)
     |> glui.label(label)
-    |> glui.style([direction, t.gap(t.Space3), ..styles.root])
+    |> glui.style([
+      direction,
+      s.items_start(),
+      s.start(),
+      t.gap(t.Space3),
+      ..styles.root
+    ])
   headless.root(parts)(group)
 }
 
@@ -114,6 +120,8 @@ pub fn item_node(
   let row =
     glui.row([indicator, ..content])
     |> glui.style([
+      s.start(),
+      s.min_w(0),
       s.items_center(),
       t.gap(t.Space2),
       t.rounded(t.RadiusXs),
@@ -162,6 +170,8 @@ pub fn radio_group_with(
     list.map(items, fn(choice) {
       let title =
         glui.style(glui.text(choice.label), [
+          s.align_left(),
+          s.text_wrap(),
           t.text(t.Foreground),
           s.text_px(t.text_px(t.TextSm)),
           s.weight(t.weight_value(t.Medium)),
@@ -173,11 +183,14 @@ pub fn radio_group_with(
           glui.column([
             title,
             glui.style(glui.text(text), [
+              s.align_left(),
+              s.text_wrap(),
               t.text(t.MutedForeground),
               s.text_px(t.text_px(t.TextSm)),
               ..styles.description
             ]),
           ])
+          |> glui.style([s.stretch(), s.start(), s.min_w(0)])
       }
       item_node(parts, choice, [body], styles)
     })

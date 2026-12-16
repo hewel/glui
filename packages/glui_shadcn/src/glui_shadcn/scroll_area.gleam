@@ -24,8 +24,22 @@ pub fn scroll_area_with(
   styles: Styles,
 ) -> Node(msg) {
   let viewport =
-    glui.column(children) |> glui.style([s.w_percent(100), ..styles.viewport])
+    glui.column(children)
+    |> glui.style([
+      s.stretch(),
+      s.start(),
+      s.w_percent(100),
+      s.min_w(0),
+      ..styles.viewport
+    ])
   glui.column([viewport])
   |> glui.id(id)
-  |> glui.style([s.scroll(), ..styles.root])
+  |> glui.style([
+    s.stretch(),
+    s.start(),
+    s.w_percent(100),
+    s.min_w(0),
+    s.scroll(),
+    ..styles.root
+  ])
 }

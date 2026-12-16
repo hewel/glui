@@ -100,6 +100,17 @@ fn editors() {
   Nil
 }
 
+fn assert_column(node: Node(msg)) {
+  let assert Styled(_, styles) = node
+  assert list.contains(styles, s.stretch())
+  assert list.contains(styles, s.start())
+}
+
+fn assert_left(node: Node(msg)) {
+  let assert Styled(_, styles) = node
+  assert list.contains(styles, s.align_left())
+}
+
 fn fields() {
   let editor = input.input("email", "Email", "", changed)
   let node =
@@ -112,6 +123,10 @@ fn fields() {
       editor,
     )
   let assert Column([caption, control, hint, error]) = base(node)
+  assert_column(node)
+  assert_left(caption)
+  assert_left(hint)
+  assert_left(error)
   assert attr(caption, "id") == Some("email-label")
   assert attr(hint, "id") == Some("email-description")
   assert attr(error, "id") == Some("email-error")
@@ -162,6 +177,9 @@ fn notices() {
     let notice = alert.simple(variant, "Sync", "Failed")
     assert attr(notice, "role") == Some("alert")
     let assert Column([title, description]) = base(notice)
+    assert_column(notice)
+    assert_left(title)
+    assert_left(description)
     assert base(title) == Text("Sync")
     assert base(description) == Text("Failed")
     assert attr(notice, "a11y_live") == Some("assertive")
@@ -219,6 +237,13 @@ fn navigation() {
       [sidebar.group("Project", [active, disabled])],
       [],
     )
+  assert_column(nav)
+  let assert Column([body]) = base(nav)
+  assert_column(body)
+  let assert Column([group]) = base(body)
+  assert_column(group)
+  let assert Column([heading, ..]) = base(group)
+  assert_left(heading)
   assert attr(nav, "role") == Some("navigation")
   assert attr(nav, "label") == Some("Workspace")
   assert attr(active, "selected") == Some("true")

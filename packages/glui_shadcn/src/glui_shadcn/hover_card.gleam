@@ -1,6 +1,6 @@
 import glui.{type Node}
 import glui/headless/tooltip as h_tooltip
-import glui/style.{type Style}
+import glui/style.{type Style} as s
 import glui_shadcn/popover
 
 pub type Styles {
@@ -34,4 +34,5 @@ pub fn attach_with(
         h_tooltip.content(parts)(popover.card(children, styles.content)),
       ])
   }
+  |> glui.style([s.items_start(), s.start()])
 }

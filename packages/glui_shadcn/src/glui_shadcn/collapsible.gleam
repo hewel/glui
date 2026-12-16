@@ -43,6 +43,8 @@ pub fn trigger_with(
     glui.row(list.append(content, [chevron]))
     |> glui.style(control.compose(
       [
+        s.w_percent(100),
+        s.min_w(0),
         s.items_center(),
         s.between(),
         t.gap(t.Space2),
@@ -70,7 +72,14 @@ pub fn content_with(
 ) -> Node(msg) {
   let body =
     glui.column(children)
-    |> glui.style([t.gap(t.Space2), t.padding_x(t.Space2), ..styles.content])
+    |> glui.style([
+      s.stretch(),
+      s.start(),
+      s.w_percent(100),
+      t.gap(t.Space2),
+      t.padding_x(t.Space2),
+      ..styles.content
+    ])
   headless.content_if_open(id, open, body)
 }
 
@@ -94,9 +103,11 @@ pub fn collapsible_with(
   body: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
+  let caption =
+    glui.text(title) |> glui.style([s.align_left(), s.min_w(0), s.shrink()])
   glui.column([
-    trigger_with(id, open, disabled, on_change, [glui.text(title)], styles),
+    trigger_with(id, open, disabled, on_change, [caption], styles),
     content_with(id, open, body, styles),
   ])
-  |> glui.style(styles.root)
+  |> glui.style([s.stretch(), s.start(), s.w_percent(100), ..styles.root])
 }

@@ -31,7 +31,16 @@ pub fn root(
   let group =
     glui.row(children)
     |> glui.label(label)
-    |> glui.style([direction, t.gap(t.Space1), ..styles.root])
+    |> glui.style([
+      direction,
+      case orientation {
+        glui.Vertical -> s.stretch()
+        glui.Horizontal -> s.items_center()
+      },
+      s.start(),
+      t.gap(t.Space1),
+      ..styles.root
+    ])
   headless.root(parts)(group)
 }
 

@@ -70,7 +70,13 @@ pub fn root(children: List(Node(msg))) -> Node(msg) {
 pub fn root_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
   glui.column(children)
   |> glui.role("group")
-  |> glui.style([t.gap(t.Space2), ..styles.root])
+  |> glui.style([
+    s.stretch(),
+    s.start(),
+    s.w_percent(100),
+    t.gap(t.Space2),
+    ..styles.root
+  ])
 }
 
 pub fn group(children: List(Node(msg))) -> Node(msg) {
@@ -80,7 +86,13 @@ pub fn group(children: List(Node(msg))) -> Node(msg) {
 pub fn group_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
   glui.column(children)
   |> glui.role("group")
-  |> glui.style([t.gap(t.Space6), ..styles.group])
+  |> glui.style([
+    s.stretch(),
+    s.start(),
+    s.w_percent(100),
+    t.gap(t.Space6),
+    ..styles.group
+  ])
 }
 
 pub fn label(id: String, text: String, required: Bool) -> Node(msg) {
@@ -126,7 +138,11 @@ pub fn error_with(id: String, text: String, styles: Styles) -> Node(msg) {
 
 fn message(color: t.ColorRole, overrides: List(Style)) -> List(Style) {
   control.compose(
-    [s.text_wrap(), ..t.typography(t.TextSm, t.Normal, t.Regular)],
+    [
+      s.align_left(),
+      s.text_wrap(),
+      ..t.typography(t.TextSm, t.Normal, t.Regular)
+    ],
     [t.text(color)],
     [],
     [],

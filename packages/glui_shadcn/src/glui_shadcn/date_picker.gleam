@@ -64,6 +64,7 @@ pub fn date_picker_with(
     |> glui.style(control.compose(
       control.chrome(),
       [
+        s.start(),
         t.border(t.Input),
         t.bg(t.Background),
         t.text(t.Foreground),
@@ -94,4 +95,5 @@ pub fn date_picker_with(
       ])
     }
   }
+  |> glui.style([s.items_start(), s.start()])
 }

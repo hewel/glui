@@ -1,5 +1,6 @@
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import glui.{
   type Node, Attribute, Column, Decorated, Handle, Input, Keyed, Row, Styled,
   Text,
@@ -32,7 +33,7 @@ fn base(node: Node(msg)) -> Node(msg) {
 
 fn children(node: Node(msg)) -> List(Node(msg)) {
   case base(node) {
-    Column([Keyed(rows)]) -> list.map(rows, fn(row) { row.1() })
+    Keyed(rows) -> list.map(rows, fn(row) { row.1() })
     Column(nodes) | Row(nodes) -> nodes
     _ -> panic as "Expected a container"
   }
@@ -85,10 +86,16 @@ fn comboboxes() {
   let assert [shell, panel] =
     children(combobox.combobox(parts, "Name", "No people"))
   let assert [editor, _] = children(shell)
+  assert attr(shell, "id") == h_combobox.shell_id(parts)
+  assert string.ends_with(attr(panel, "anchor"), "id:" <> attr(shell, "id"))
+  assert attr(panel, "anchor_width") == "at_least"
+  assert has_style(shell, s.w_percent(100))
   assert attr(panel, "role") == "listbox"
   assert attr(editor, "a11y_controls") == attr(panel, "id")
   assert has_style(panel, s.scroll())
-  let assert [first, second] = children(panel)
+  let assert [options] = children(panel)
+  assert has_style(options, s.stretch())
+  let assert [first, second] = children(options)
   assert attr(first, "role") == "option"
   assert attr(second, "role") == "option"
   assert attr(editor, "a11y_active_descendant") == attr(second, "id")
@@ -130,7 +137,9 @@ fn commands() {
   assert change("pa") == Command(h_command.InputChanged("pa"))
   assert attr(options, "role") == "listbox"
   assert attr(editor, "a11y_controls") == attr(options, "id")
-  let assert [first, active] = children(options)
+  let assert [rows] = children(options)
+  assert has_style(rows, s.stretch())
+  let assert [first, active] = children(rows)
   assert attr(editor, "a11y_active_descendant") == attr(active, "id")
   assert !has_style(first, t.bg(t.Accent))
   assert has_style(active, t.bg(t.Accent))

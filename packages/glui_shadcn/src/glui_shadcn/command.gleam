@@ -38,6 +38,7 @@ pub fn root_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
   glui.column(children)
   |> glui.style([
     s.stretch(),
+    s.start(),
     t.rounded(t.RadiusMd),
     t.border(t.Border),
     t.bg(t.Popover),
@@ -61,6 +62,7 @@ pub fn input_with(
     |> glui.style([
       s.grow(),
       s.min_w(0),
+      s.align_left(),
       s.h_px(t.control_height(t.Sm)),
       t.padding(t.Space0),
       s.border_px_token(0, t.color_token(t.Input)),
@@ -97,6 +99,7 @@ pub fn list_with(
     glui.column(children)
     |> glui.style([
       s.stretch(),
+      s.start(),
       s.max_h(80),
       s.scroll(),
       t.padding(t.Space1),
@@ -126,11 +129,16 @@ pub fn group_with(
     |> glui.style([
       t.padding(t.Space2),
       t.text(t.MutedForeground),
+      s.align_left(),
       s.text_px(t.text_px(t.TextXs)),
       ..styles.group_heading
     ])
   let body =
-    glui.style(glui.column([label, ..children]), [s.stretch(), ..styles.group])
+    glui.style(glui.column([label, ..children]), [
+      s.stretch(),
+      s.start(),
+      ..styles.group
+    ])
   h_command.group(id, heading_id)(body)
 }
 
@@ -153,7 +161,7 @@ pub fn row_item(
   shortcut: Option(String),
   styles: Styles,
 ) -> Node(msg) {
-  let label = glui.style(glui.text(row.item.label), [s.grow()])
+  let label = dropdown_menu.item_label(row.item.label, [s.grow()])
   let children = case shortcut {
     None -> [label]
     Some(text) -> [label, shortcut_with(text, styles)]
@@ -245,6 +253,7 @@ pub fn command_with(
         fn(row) { row.item.id },
         row_item(_, None, styles),
       )
+      |> glui.style([s.stretch(), s.start(), s.w_percent(100), t.gap(t.Space1)])
   }
   root_with(
     [

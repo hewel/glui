@@ -41,6 +41,8 @@ pub fn sidebar_with(
   let body =
     glui.column(content)
     |> glui.style([
+      s.stretch(),
+      s.start(),
       s.grow(),
       s.min_h(0),
       s.scroll(),
@@ -51,13 +53,15 @@ pub fn sidebar_with(
     [] -> [body]
     _ -> [
       body,
-      glui.column(footer) |> glui.style([t.gap(t.Space2), ..styles.footer]),
+      glui.column(footer)
+        |> glui.style([s.stretch(), s.start(), t.gap(t.Space2), ..styles.footer]),
     ]
   }
   let children = case header {
     [] -> children
     _ -> [
-      glui.column(header) |> glui.style([t.gap(t.Space2), ..styles.header]),
+      glui.column(header)
+        |> glui.style([s.stretch(), s.start(), t.gap(t.Space2), ..styles.header]),
       ..children
     ]
   }
@@ -66,6 +70,8 @@ pub fn sidebar_with(
   |> glui.role("navigation")
   |> glui.label(label)
   |> glui.style([
+    s.stretch(),
+    s.start(),
     t.bg(t.Card),
     s.border_right_token(1, t.color_token(t.Border)),
     t.padding(t.Space2),
@@ -89,6 +95,7 @@ pub fn group_with(
     glui.text(title)
     |> glui.style(control.compose(
       [
+        s.align_left(),
         t.text(t.MutedForeground),
         t.padding(t.Space2),
         ..t.typography(t.TextXs, t.Normal, t.Medium)
@@ -101,7 +108,7 @@ pub fn group_with(
   glui.column([heading, ..items])
   |> glui.role("group")
   |> glui.label(title)
-  |> glui.style([t.gap(t.Space1), ..styles.group])
+  |> glui.style([s.stretch(), s.start(), t.gap(t.Space1), ..styles.group])
 }
 
 pub fn item(
@@ -124,7 +131,8 @@ pub fn item_with(
   on_press: msg,
   styles: Styles,
 ) -> Node(msg) {
-  let text = glui.text(label) |> glui.style([s.truncate(), s.shrink()])
+  let text =
+    glui.text(label) |> glui.style([s.align_left(), s.truncate(), s.shrink()])
   let children = case icon {
     None -> [text]
     Some(name) -> {
@@ -160,6 +168,9 @@ pub fn item_with(
     node,
     control.compose(
       [
+        s.w_percent(100),
+        s.min_w(0),
+        s.start(),
         s.items_center(),
         t.gap(t.Space2),
         t.rounded(t.RadiusSm),

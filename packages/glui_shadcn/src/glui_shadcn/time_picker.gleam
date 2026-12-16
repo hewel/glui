@@ -70,7 +70,12 @@ pub fn time_picker_with(
         styles.input,
       ),
     ])
-    |> glui.style([s.items_center(), t.gap(t.Space2), ..styles.controls])
+    |> glui.style([
+      s.items_center(),
+      s.start(),
+      t.gap(t.Space2),
+      ..styles.controls
+    ])
   let children = case presets {
     [] -> [controls]
     _ -> {
@@ -103,7 +108,7 @@ pub fn time_picker_with(
       [
         controls,
         glui.row(pills)
-          |> glui.style([s.wrap(), t.gap(t.Space2), ..styles.presets]),
+          |> glui.style([s.start(), s.wrap(), t.gap(t.Space2), ..styles.presets]),
       ]
     }
   }
@@ -112,7 +117,7 @@ pub fn time_picker_with(
   |> glui.role("group")
   |> glui.label(label)
   |> glui.disabled(disabled)
-  |> glui.style([t.gap(t.Space3), ..styles.root])
+  |> glui.style([s.items_start(), s.start(), t.gap(t.Space3), ..styles.root])
 }
 
 fn field(

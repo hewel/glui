@@ -84,6 +84,10 @@ pub fn checkbox_content(
 
 fn caption(label: String, styles: Styles) -> Node(msg) {
   glui.style(glui.text(label), [
+    s.align_left(),
+    s.text_wrap(),
+    s.min_w(0),
+    s.shrink(),
     s.text_px(t.text_px(t.TextSm)),
     s.weight(t.weight_value(t.Medium)),
     ..styles.label
@@ -131,6 +135,7 @@ fn view(
     ))
   glui.row([indicator, ..content])
   |> glui.style([
+    s.start(),
     s.items_center(),
     t.gap(t.Space2),
     t.rounded(t.RadiusXs),

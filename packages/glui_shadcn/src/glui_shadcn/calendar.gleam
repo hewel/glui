@@ -102,13 +102,20 @@ pub fn calendar_with(
       )
         |> glui.style(styles.nav_button),
     ])
-    |> glui.style([s.items_center(), ..styles.header])
+    |> glui.style([
+      s.w_percent(100),
+      s.items_center(),
+      s.between(),
+      ..styles.header
+    ])
   let weekdays =
     ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
     |> list.map(fn(name) {
       glui.text(name)
       |> glui.role("columnheader")
       |> glui.style([
+        s.w_percent(100),
+        s.h_px(28),
         s.align_center(),
         s.text_px(t.text_px(t.TextXs)),
         t.text(t.MutedForeground),
@@ -117,7 +124,12 @@ pub fn calendar_with(
     })
     |> glui.row
     |> glui.role("row")
-    |> glui.style([s.grid(7), ..styles.weekday_row])
+    |> glui.style([
+      s.w_percent(100),
+      s.grid(7),
+      s.gap_x(1),
+      ..styles.weekday_row
+    ])
   let assert Ok(first) = date.with_day(value, 1)
   let offset = date.weekday(first)
   let last = date.days_in_month(value)
@@ -158,7 +170,8 @@ pub fn calendar_with(
             _, _ -> []
           }
           let paint = [
-            s.h_px(t.control_height(t.Md)),
+            s.w_percent(100),
+            s.h_px(36),
             s.p(0),
             s.align_center(),
             s.tabular_nums(),
@@ -177,7 +190,13 @@ pub fn calendar_with(
     |> glui.role("grid")
     |> glui.label(label <> " " <> title)
     |> glui.roving(True)
-    |> glui.style([s.grid(7), ..styles.grid])
+    |> glui.style([
+      s.w_percent(100),
+      s.grid(7),
+      s.gap_x(1),
+      s.gap_y(1),
+      ..styles.grid
+    ])
     |> glui.listen_keys(
       [
         "ArrowLeft",
@@ -207,7 +226,9 @@ pub fn calendar_with(
   glui.column([header, weekdays, grid])
   |> glui.id(id)
   |> glui.style([
-    s.w_px(7 * t.control_height(t.Md)),
+    s.stretch(),
+    s.start(),
+    s.w_px(7 * 36 + 6 * 4),
     t.gap(t.Space2),
     t.text(t.Foreground),
     s.text_px(t.text_px(t.TextSm)),

@@ -66,12 +66,29 @@ fn day(text: String) -> date.Date {
 fn calendars() {
   list.each([#("2024-02-01", 29), #("2025-02-01", 28)], fn(example) {
     let #(iso, count) = example
-    let assert [_, weekdays, grid] =
-      children(calendar.calendar("cal", "Day", day(iso), identity))
+    let view = calendar.calendar("cal", "Day", day(iso), identity)
+    let assert Styled(_, root) = view
+    assert list.contains(root, s.stretch())
+    assert list.contains(root, s.w_px(276))
+    let assert [_, weekdays, grid] = children(view)
+    let assert Styled(_, labels) = weekdays
+    let assert Handle(Styled(_, days), _, _, _) = grid
+    list.each([labels, days], fn(styles) {
+      assert list.contains(styles, s.w_percent(100))
+      assert list.contains(styles, s.grid(7))
+      assert list.contains(styles, s.gap_x(1))
+    })
+    assert list.contains(days, s.gap_y(1))
     assert list.length(children(weekdays)) == 7
     assert attr(grid, "role") == "grid"
     assert attr(grid, "roving") == "true"
     let cells = children(grid)
+    assert list.length(cells) == 42
+    list.each(cells, fn(cell) {
+      let assert Styled(_, paint) = cell
+      assert list.contains(paint, s.w_percent(100))
+      assert list.contains(paint, s.h_px(36))
+    })
     assert list.count(cells, fn(cell) {
         string.starts_with(attr(cell, "label"), date.month_text(day(iso)))
       })

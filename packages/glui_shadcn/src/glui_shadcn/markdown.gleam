@@ -47,12 +47,7 @@ pub fn view(document: Document) -> glui.Node(msg) {
 pub fn view_with(document: Document, options: Options(msg)) -> glui.Node(msg) {
   let Document(elements) = document
   layout.column(content(elements, options, [], []))
-  |> glui.style([
-    s.min_w(0),
-    s.stretch(),
-    t.gap(t.Space3),
-    ..options.styles.root
-  ])
+  |> glui.style([s.min_w(0), t.gap(t.Space3), ..options.styles.root])
 }
 
 // Tight lists can mix bare inline runs and nested blocks without a paragraph.
@@ -114,7 +109,6 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
         s.border_left_token(2, t.color_token(t.Border)),
         t.padding(t.Space3),
         t.gap(t.Space2),
-        s.stretch(),
         ..opts.styles.blockquote
       ])
     Fence(language, children) -> {
@@ -122,10 +116,7 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
         typography.text(string.remove_suffix(plain(children), "\n"))
         |> glui.attr("font", "monospace")
         |> glui.selectable(opts.selectable)
-        |> glui.style([
-          s.text_wrap(),
-          ..t.typography(t.TextSm, t.Normal, t.Regular)
-        ])
+        |> glui.style(t.typography(t.TextSm, t.Normal, t.Regular))
       layout.column(case language {
         "" -> [source]
         _ -> [
@@ -157,10 +148,10 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
           |> glui.style([t.gap(t.Space2), s.items_start()])
         }),
       )
-      |> glui.style([s.stretch(), t.gap(t.Space1), t.padding_x(t.Space2)])
+      |> glui.style([t.gap(t.Space1), t.padding_x(t.Space2)])
     Item(children) | Group(children) ->
       layout.column(content(children, opts, [], []))
-      |> glui.style([s.stretch(), t.gap(t.Space3)])
+      |> glui.style([t.gap(t.Space3)])
     Table(rows) ->
       layout.column(list.map(rows, block(_, opts)))
       |> glui.role("table")
@@ -325,7 +316,6 @@ fn inline(elements, opts, styles) {
           |> glui.style([
             s.h_px(t.control_height(t.Xs)),
             t.padding_x(t.Space0),
-            s.align_left(),
             t.text(t.Primary),
             s.hover([t.text(t.PrimaryHover)]),
             s.active([t.text(t.PrimaryPressed)]),
@@ -337,6 +327,7 @@ fn inline(elements, opts, styles) {
       }
       node
       |> glui.style([
+        s.align_left(),
         s.text_wrap(),
         s.line_height(150),
         s.shrink(),

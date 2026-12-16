@@ -70,6 +70,11 @@ pub fn list_with(
     glui.row(children)
     |> glui.style([
       parts.direction,
+      case parts.direction == s.flex_column() {
+        True -> s.stretch()
+        False -> s.items_center()
+      },
+      s.start(),
       t.bg(t.Muted),
       t.padding(t.Space1),
       t.rounded(t.RadiusLg),
@@ -134,6 +139,9 @@ pub fn panel_with(
     True -> {
       let body =
         glui.style(glui.column(children), [
+          s.stretch(),
+          s.start(),
+          s.w_percent(100),
           t.focus_visible(),
           t.gap(t.Space2),
           ..styles.panel
@@ -176,5 +184,11 @@ pub fn tabs_with(
     None -> []
   }
   glui.column([list_with(parts, triggers, styles), ..panels])
-  |> glui.style([t.gap(t.Space2), ..styles.root])
+  |> glui.style([
+    s.stretch(),
+    s.start(),
+    s.w_percent(100),
+    t.gap(t.Space2),
+    ..styles.root
+  ])
 }

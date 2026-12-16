@@ -99,7 +99,12 @@ pub fn color_picker_text(
     )
   let header =
     glui.row([preview, editor])
-    |> glui.style([s.items_center(), t.gap(t.Space2), ..styles.header])
+    |> glui.style([
+      s.items_center(),
+      s.start(),
+      t.gap(t.Space2),
+      ..styles.header
+    ])
   let children = case swatches {
     [] -> [header]
     _ -> {
@@ -156,5 +161,5 @@ pub fn color_picker_text(
   |> glui.role("group")
   |> glui.label(label)
   |> glui.disabled(disabled)
-  |> glui.style([t.gap(t.Space3), ..styles.root])
+  |> glui.style([s.items_start(), s.start(), t.gap(t.Space3), ..styles.root])
 }

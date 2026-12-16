@@ -18,11 +18,15 @@ pub fn run() {
   labels()
   separators()
   headings()
-  assert layout.container(513, [Text("Body")])
-    == Styled(Column([Text("Body")]), [
-      s.w_percent(100),
-      s.Property("max_width", 513, 0, 0, 0),
-    ])
+  let assert Styled(_, column) = layout.column([Text("Body")])
+  assert list.contains(column, s.stretch())
+  assert list.contains(column, s.start())
+  let assert Styled(_, text) = typeface.text("Body")
+  assert list.contains(text, s.align_left())
+  assert list.contains(text, s.text_wrap())
+  let assert Styled(_, container) = layout.container(513, [Text("Body")])
+  assert list.contains(container, s.w_percent(100))
+  assert list.contains(container, s.Property("max_width", 513, 0, 0, 0))
 }
 
 fn buttons() {

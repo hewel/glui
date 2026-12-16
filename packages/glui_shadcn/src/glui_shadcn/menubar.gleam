@@ -31,6 +31,7 @@ pub fn bar_with(
     glui.row(children)
     |> glui.style([
       s.items_center(),
+      s.start(),
       t.gap(t.Space1),
       t.padding(t.Space1),
       t.bg(t.Background),

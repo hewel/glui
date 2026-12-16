@@ -49,6 +49,9 @@ pub fn alert_with(
   |> glui.a11y_atomic(True)
   |> glui.style(control.compose(
     [
+      s.stretch(),
+      s.start(),
+      s.w_percent(100),
       t.border(t.Border),
       t.rounded(t.RadiusLg),
       t.padding(t.Space4),
@@ -68,7 +71,11 @@ pub fn title(text: String) -> Node(msg) {
 pub fn title_with(text: String, styles: Styles) -> Node(msg) {
   glui.text(text)
   |> glui.style(control.compose(
-    [s.text_wrap(), ..t.typography(t.TextSm, t.Snug, t.Semibold)],
+    [
+      s.align_left(),
+      s.text_wrap(),
+      ..t.typography(t.TextSm, t.Snug, t.Semibold)
+    ],
     [],
     [],
     [],
@@ -83,7 +90,11 @@ pub fn description(text: String) -> Node(msg) {
 pub fn description_with(text: String, styles: Styles) -> Node(msg) {
   glui.text(text)
   |> glui.style(control.compose(
-    [s.text_wrap(), ..t.typography(t.TextSm, t.Normal, t.Regular)],
+    [
+      s.align_left(),
+      s.text_wrap(),
+      ..t.typography(t.TextSm, t.Normal, t.Regular)
+    ],
     [],
     [],
     [],

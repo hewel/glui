@@ -40,7 +40,7 @@ fn children(node: Node(msg)) -> List(Node(msg)) {
   case node {
     Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
       children(child)
-    Column([Keyed(rows)]) -> list.map(rows, fn(row) { row.1() })
+    Keyed(rows) -> list.map(rows, fn(row) { row.1() })
     Column(nodes) | Row(nodes) -> nodes
     _ -> panic as "Expected a container"
   }
@@ -91,7 +91,15 @@ fn selects() {
       h_select.config("members", items, None),
       identity,
     )
-  assert has_text(select.trigger(empty, "Choose"), "Choose")
+  let placeholder = select.trigger(empty, "Choose")
+  assert has_text(placeholder, "Choose")
+  list.each([opener, placeholder], fn(trigger) {
+    assert has_style(trigger, s.w_percent(100))
+    let assert [value, _] = children(trigger)
+    let assert [label] = children(value)
+    assert has_style(label, s.align_left())
+    assert has_style(label, s.truncate())
+  })
   let #(open, _, _) = h_select.update(h_select.init(), h_select.Open, config)
   let #(preview, _, _) = h_select.update(open, h_select.Highlight("cy"), config)
   let parts = h_select.connect(preview, config, identity)
@@ -124,12 +132,30 @@ fn selects() {
     assert attr(panel, "role") == "listbox"
     assert attr(panel, "anchor_width") == "at_least"
     assert has_style(panel, s.scroll())
-    let assert [selected, disabled, active] = children(panel)
+    let rows = case children(panel) {
+      [options] -> {
+        assert has_style(options, s.stretch())
+        assert has_style(options, s.start())
+        assert has_style(options, s.w_percent(100))
+        children(options)
+      }
+      items -> items
+    }
+    let assert [selected, disabled, active] = rows
     assert attr(selected, "role") == "option"
     assert attr(selected, "selected") == "true"
     let assert [_, check] = children(selected)
     assert attr(check, "image") == "icon:check_small"
     assert attr(disabled, "disabled") == "true"
+    assert !has_style(disabled, t.bg(t.Disabled))
+    assert !has_style(
+      disabled,
+      s.disabled([t.bg(t.Disabled), t.text(t.DisabledInk)]),
+    )
+    assert has_style(
+      disabled,
+      s.disabled([t.text(t.DisabledInk), s.opacity(50)]),
+    )
     assert handler(disabled, "click") == None
     assert attr(trigger, "a11y_active_descendant") == attr(active, "id")
     assert has_style(active, t.bg(t.Accent))

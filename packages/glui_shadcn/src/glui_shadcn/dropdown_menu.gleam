@@ -4,7 +4,6 @@ import glui.{type Node}
 import glui/headless/collection
 import glui/headless/menu as h_menu
 import glui/style.{type Style} as s
-import glui_shadcn/internal/control
 import glui_shadcn/separator as divider
 import glui_shadcn/tokens as t
 
@@ -38,6 +37,7 @@ pub fn panel(children: List(Node(msg)), overrides: List(Style)) -> Node(msg) {
   glui.column(children)
   |> glui.style([
     s.stretch(),
+    s.start(),
     t.padding(t.Space1),
     t.bg(t.Popover),
     t.text(t.PopoverForeground),
@@ -88,7 +88,14 @@ pub fn item_with(
   tone: Tone,
   styles: Styles,
 ) -> Node(msg) {
-  item_content(parts, item, [glui.text(item.label)], shortcut, tone, styles)
+  item_content(
+    parts,
+    item,
+    [item_label(item.label, [])],
+    shortcut,
+    tone,
+    styles,
+  )
 }
 
 pub fn item_content(
@@ -122,7 +129,7 @@ pub fn checkbox_item(
       h_menu.highlighted(parts) == Some(item.id),
       h_menu.checkbox_item(parts, item, checked),
     )
-  render(row, [glui.text(item.label)], shortcut, Default, styles())
+  render(row, [item_label(item.label, [])], shortcut, Default, styles())
 }
 
 pub fn radio_item(
@@ -138,7 +145,7 @@ pub fn radio_item(
       h_menu.highlighted(parts) == Some(item.id),
       h_menu.radio_item(parts, item, checked),
     )
-  render(row, [glui.text(item.label)], shortcut, Default, styles())
+  render(row, [item_label(item.label, [])], shortcut, Default, styles())
 }
 
 pub fn sub_trigger(
@@ -153,7 +160,7 @@ pub fn sub_trigger(
       h_menu.highlighted(parts) == Some(item.id),
       h_menu.sub_trigger(parts, item, submenu_id),
     )
-  render(row, [glui.text(item.label)], None, Default, styles())
+  render(row, [item_label(item.label, [])], None, Default, styles())
 }
 
 @internal
@@ -199,7 +206,13 @@ fn render(
 ) -> Node(msg) {
   let body =
     glui.row(content)
-    |> glui.style([s.items_center(), t.gap(t.Space2), s.grow()])
+    |> glui.style([
+      s.items_center(),
+      s.start(),
+      s.min_w(0),
+      t.gap(t.Space2),
+      s.grow(),
+    ])
   let tail = case row.kind, shortcut {
     h_menu.SubTriggerItem(_), _ -> [icon("chevron_right", styles.indicator)]
     _, Some(text) -> [shortcut_hint_with(text, styles)]
@@ -225,6 +238,12 @@ fn render(
 }
 
 @internal
+pub fn item_label(text: String, overrides: List(Style)) -> Node(msg) {
+  glui.text(text)
+  |> glui.style([s.align_left(), s.min_w(0), s.truncate(), ..overrides])
+}
+
+@internal
 pub fn item_surface(
   children: List(Node(msg)),
   ink: t.ColorRole,
@@ -233,6 +252,9 @@ pub fn item_surface(
 ) -> Node(msg) {
   glui.row(children)
   |> glui.style([
+    s.w_percent(100),
+    s.min_w(0),
+    s.start(),
     s.items_center(),
     t.gap(t.Space2),
     t.padding_x(t.Space2),
@@ -241,7 +263,7 @@ pub fn item_surface(
     t.rounded(t.RadiusXs),
     s.text_px(t.text_px(t.TextSm)),
     t.text(ink),
-    control.disabled(),
+    s.disabled([t.text(t.DisabledInk), s.opacity(50)]),
     ..list.append(overrides, highlight)
   ])
 }
@@ -253,6 +275,7 @@ pub fn label(text: String) -> Node(msg) {
 pub fn label_with(text: String, styles: Styles) -> Node(msg) {
   glui.text(text)
   |> glui.style([
+    s.align_left(),
     t.padding_x(t.Space2),
     t.padding_y(t.Space1),
     s.text_px(t.text_px(t.TextSm)),
@@ -295,7 +318,7 @@ pub fn entries_with(
   styles: Styles,
 ) -> List(Node(msg)) {
   list.map(h_menu.rows(parts), fn(row) {
-    render(row, [glui.text(row.item.label)], None, Default, styles)
+    render(row, [item_label(row.item.label, [])], None, Default, styles)
   })
 }
 
@@ -309,4 +332,5 @@ pub fn menu(
     False -> glui.column([opener])
     True -> glui.column([opener, content(parts, children)])
   }
+  |> glui.style([s.items_start(), s.start()])
 }
