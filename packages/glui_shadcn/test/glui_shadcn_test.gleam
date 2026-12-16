@@ -9,6 +9,7 @@ import glui_shadcn/internal/control
 import glui_shadcn/theme
 import glui_shadcn/tokens as t
 import groups_test
+import pickers_test
 import presentation_test
 import select_menu_test
 import surfaces_test
@@ -25,6 +26,7 @@ pub fn main() {
   surfaces_test.run()
   select_menu_test.run()
   combobox_command_test.run()
+  pickers_test.run()
 }
 
 fn scales() {
