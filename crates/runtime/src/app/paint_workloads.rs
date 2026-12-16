@@ -1,4 +1,4 @@
-use super::paint::{fixtures::parity, list::*};
+use super::paint::{BoxShape, fixtures::parity, list::*};
 use crate::app::NativeExt;
 use kurbo::Rect;
 use peniko::Color;
@@ -23,7 +23,7 @@ fn typed_paint_workloads() -> anyhow::Result<()> {
         size_of::<anyrender::Glyph>(),
         size_of::<Vector>(),
         size_of::<(Rect, peniko::ImageBrush)>(),
-        size_of::<(kurbo::RoundedRect, (Color, Color, i32))>()
+        size_of::<(BoxShape, (Color, Color, i32))>()
     );
     let native = PathBuf::from(std::env::var_os("GLUI_BENCH_NATIVE").unwrap());
     let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build");

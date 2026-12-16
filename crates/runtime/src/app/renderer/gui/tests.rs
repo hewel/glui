@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::NativeExt;
+use crate::app::paint::BoxShape;
 use crate::app::{
     paint::list::{Border, BoxShadow, ClipShape, PaintItem as Item, Ring, Vector, VectorSource},
     style::ShadowLayer,
@@ -145,7 +146,9 @@ fn retained_geometry_matches_full_uploads() {
         let mut list = PaintList::default();
         list.push(
             ID,
-            Item::PushClip(ClipShape::RoundedRect(CANVAS.to_rounded_rect(radius))),
+            Item::PushClip(ClipShape::RoundedRect(BoxShape::round(
+                CANVAS.to_rounded_rect(radius),
+            ))),
         );
         for i in 0..count {
             let x = (i % 32 * 2) as f64;
@@ -278,7 +281,7 @@ fn geometry_matches_vello_cpu() {
         }
     };
     let ink = Color::from_rgb8(31, 129, 199);
-    let r = PANEL.to_rounded_rect(9.);
+    let r = BoxShape::round(PANEL.to_rounded_rect(9.));
     check("order", 0, &|l| {
         l.push(ID, Item::Rect(CANVAS, ink));
         l.push(ID, Item::Rect(PANEL, Color::WHITE));
@@ -293,7 +296,7 @@ fn geometry_matches_vello_cpu() {
         l.push(
             ID,
             Item::RoundedRect(
-                PANEL.to_rounded_rect(RoundedRectRadii::new(0., 3., 80., 9.)),
+                BoxShape::round(PANEL.to_rounded_rect(RoundedRectRadii::new(0., 3., 80., 9.))),
                 ink,
             ),
         )
@@ -437,7 +440,9 @@ fn isolated_groups_preserve_overlap_and_parent_clip() {
         list.viewport = CANVAS;
         list.push(
             ID,
-            Item::PushClip(ClipShape::RoundedRect(PANEL.to_rounded_rect(8.))),
+            Item::PushClip(ClipShape::RoundedRect(BoxShape::round(
+                PANEL.to_rounded_rect(8.),
+            ))),
         );
         list.push(
             ID,
@@ -742,7 +747,9 @@ fn vector_layers_and_translation_reuse() {
         let panel = Rect::new(4., 4., 83., 76.) + offset;
         list.push(
             ID,
-            Item::PushClip(ClipShape::RoundedRect(panel.to_rounded_rect(16.))),
+            Item::PushClip(ClipShape::RoundedRect(BoxShape::round(
+                panel.to_rounded_rect(16.),
+            ))),
         );
         list.push(
             ID,

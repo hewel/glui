@@ -1,5 +1,6 @@
+use super::BoxShape;
 use anyrender::{BoxShadowGeometry, BoxShadowKind, PaintScene};
-use kurbo::{Affine, BezPath, Join, Rect, RoundedRect, RoundedRectRadii, Shape, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Join, Rect, RoundedRectRadii, Shape, Stroke, Vec2};
 use peniko::{Color, Fill, Gradient};
 
 use super::list::Target;
@@ -8,7 +9,7 @@ use crate::app::style::{Overflow, ShadowLayer};
 
 pub(super) fn background(
     target: &mut impl Target,
-    shape: RoundedRect,
+    shape: BoxShape,
     style: &Resolved,
     transform: Affine,
     scale: f64,
@@ -33,7 +34,7 @@ pub(super) fn background(
             if let Some(gradient) = style.gradient {
                 target.gradient(transform, shape, gradient);
             } else if let Some(bg) = style.bg {
-                if shape.radii().as_single_radius() == Some(0.) {
+                if shape.is_rect() {
                     target.rect(transform, shape.rect(), bg);
                 } else {
                     target.rounded(transform, shape, bg);
@@ -46,25 +47,93 @@ pub(super) fn background(
 pub(super) fn draw_gradient(
     target: &mut impl PaintScene,
     transform: Affine,
-    shape: RoundedRect,
+    shape: BoxShape,
     (from, to, degrees): (Color, Color, i32),
 ) {
     let (x, y) = f64::from(degrees).to_radians().sin_cos();
     let half = Vec2::new(x, y) * ((shape.width() * x.abs() + shape.height() * y.abs()) / 2.);
     let fill =
         Gradient::new_linear(shape.center() - half, shape.center() + half).with_stops([from, to]);
-    target.fill(Fill::NonZero, transform, &fill, None, &shape, AA);
+    if shape.is_continuous() {
+        target.fill(Fill::NonZero, transform, &fill, None, &shape.to_path(), AA);
+    } else {
+        target.fill(Fill::NonZero, transform, &fill, None, &shape.rounded, AA);
+    }
 }
 
 pub(super) fn draw_shadow(
     target: &mut impl PaintScene,
     transform: Affine,
-    shape: RoundedRect,
+    shape: BoxShape,
     layer: &ShadowLayer,
     scale: f64,
     kind: BoxShadowKind,
 ) {
     let offset = layer.offset * scale;
+    if shape.is_continuous() {
+        let spread = layer.spread * scale;
+        let blur = layer.blur * scale;
+        let inset = kind == BoxShadowKind::Inset;
+        let shadow =
+            (blur == 0.).then(|| shape.spread(if inset { -spread } else { spread }) + offset);
+        // Clip the receiver exactly, even when the casting field is Gaussian.
+        match kind {
+            BoxShadowKind::Inset => {
+                target.push_clip_layer(Fill::NonZero, transform, &shape.to_path())
+            }
+            BoxShadowKind::Outset => {
+                let rect = shape.rect();
+                let bounds = if let Some(shadow) = shadow {
+                    shadow.rect().union(rect).inflate(2., 2.)
+                } else {
+                    let pad = spread.abs() + blur * 2. + 4.;
+                    rect.inflate(pad, pad)
+                        .union((rect + offset).inflate(pad, pad))
+                };
+                let mut clip = bounds.to_path(0.1);
+                shape.append_to_path(&mut clip);
+                target.push_clip_layer(Fill::EvenOdd, transform, &clip);
+            }
+            BoxShadowKind::OutsetUnclipped => {}
+        }
+        if let Some(shadow) = shadow {
+            if inset {
+                let mut path = shape.rect().inflate(2., 2.).to_path(0.1);
+                if positive(shadow.rect()) {
+                    shadow.append_to_path(&mut path);
+                }
+                target.fill(Fill::EvenOdd, transform, layer.color, None, &path, AA);
+            } else if positive(shadow.rect()) {
+                target.fill(
+                    Fill::NonZero,
+                    transform,
+                    layer.color,
+                    None,
+                    &shadow.to_path(),
+                    AA,
+                );
+            }
+        } else {
+            target.draw_box_shadow(
+                transform,
+                &shape.rounded.into(),
+                offset,
+                spread,
+                blur / 2.,
+                layer.color,
+                if inset {
+                    BoxShadowKind::Inset
+                } else {
+                    BoxShadowKind::OutsetUnclipped
+                },
+            );
+        }
+        if kind != BoxShadowKind::OutsetUnclipped {
+            target.pop_layer();
+        }
+        return;
+    }
+    let shape = shape.rounded;
     if layer.blur != 0. {
         // Cut out the interior even on opaque panels: otherwise the CPU
         // evaluates the Gaussian across the entire hidden surface.
@@ -133,12 +202,22 @@ pub(super) fn draw_shadow(
 
 pub(super) fn stroke_inset(
     target: &mut impl PaintScene,
-    shape: RoundedRect,
+    shape: BoxShape,
     transform: Affine,
     width: f64,
     color: Color,
     inset: f64,
 ) {
+    if shape.is_continuous() {
+        if let Some((outer, inner)) = shape.ring_contours(width, inset) {
+            let mut path = outer.to_path();
+            if let Some(inner) = inner {
+                inner.append_to_path(&mut path);
+            }
+            target.fill(Fill::EvenOdd, transform, color, None, &path, AA);
+        }
+        return;
+    }
     let d = width / 2. + inset;
     let rect = shape.rect().inflate(-d, -d);
     if !positive(rect) {
@@ -169,7 +248,7 @@ pub(super) fn stroke_inset(
 
 pub(super) fn border(
     target: &mut impl Target,
-    shape: RoundedRect,
+    shape: BoxShape,
     style: &Resolved,
     transform: Affine,
     scale: f64,
@@ -189,12 +268,12 @@ pub(super) fn border(
 pub(super) fn draw_border(
     target: &mut impl PaintScene,
     transform: Affine,
-    shape: RoundedRect,
+    shape: BoxShape,
     widths: [f64; 4],
     colors: [Color; 4],
 ) {
     let [t, r, b, l] = widths;
-    if shape.radii().as_single_radius() == Some(0.) {
+    if shape.is_rect() {
         let outer = shape.rect();
         let edge = match widths {
             [_, 0., 0., 0.] => Some((
@@ -242,17 +321,10 @@ pub(super) fn draw_border(
     // Partition the rounded annulus at the inner corners. Matching colors
     // need just one fill, including a single hairline separator.
     let outer = shape.rect();
-    let inner = Rect::new(outer.x0 + l, outer.y0 + t, outer.x1 - r, outer.y1 - b);
-    let mut path = shape.to_path(0.1);
-    if positive(inner) {
-        let a = shape.radii();
-        let radii = RoundedRectRadii::new(
-            (a.top_left - l.max(t)).max(0.),
-            (a.top_right - r.max(t)).max(0.),
-            (a.bottom_right - r.max(b)).max(0.),
-            (a.bottom_left - l.max(b)).max(0.),
-        );
-        path.extend(inner.to_rounded_rect(radii).path_elements(0.1));
+    let inner = shape.border_inner(widths);
+    let mut path = shape.to_path();
+    if let Some(inner) = inner {
+        inner.append_to_path(&mut path);
     }
     let Some(first) = widths.iter().position(|w| *w > 0.) else {
         return;
@@ -265,16 +337,12 @@ pub(super) fn draw_border(
     let outside = corners(outer);
     // Extend each sector past the corner arc; stopping at the rectangular
     // inner box would leave holes around the inner rounded corners.
-    let center = if positive(inner) {
-        inner.center()
-    } else {
-        outer.center()
-    };
-    let inside = corners(if positive(inner) {
-        inner
-    } else {
-        Rect::from_center_size(center, (0., 0.))
-    });
+    let inner = inner.map_or_else(
+        || Rect::from_center_size(outer.center(), (0., 0.)),
+        |i| i.rect(),
+    );
+    let center = inner.center();
+    let inside = corners(inner);
     for i in 0..4 {
         if widths[i] == 0. {
             continue;
@@ -333,6 +401,7 @@ impl Painter {
             scale,
             item.transform,
             item.needs_child_clip(scale),
+            BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale))),
         );
     }
 
@@ -343,6 +412,7 @@ impl Painter {
         scale: f64,
         transform: Affine,
         clipped: bool,
+        shape: BoxShape,
     ) {
         target.node(Some(id));
         let item = &self.nodes[&id];
@@ -369,7 +439,7 @@ impl Painter {
                 let rect = bar.thumb_rect;
                 target.rounded(
                     transform,
-                    rect.to_rounded_rect(rect.width().min(rect.height()) / 2.),
+                    BoxShape::round(rect.to_rounded_rect(rect.width().min(rect.height()) / 2.)),
                     ink.with_alpha(alpha),
                 );
             }
@@ -377,7 +447,6 @@ impl Painter {
         if clipped {
             target.pop_clip();
         }
-        let shape = item.rect.to_rounded_rect(style.radii(scale));
         if let Some(ring) = style.ring {
             let inset = if ring.inset {
                 0.

@@ -5,8 +5,8 @@ use super::list::{ClipShape, PaintList, Target};
 
 use super::text::{draw_label, draw_selection};
 use super::{
-    Affine, Asset, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode, Painter, Rect,
-    Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
+    Affine, Asset, BoxShape, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode,
+    Painter, Rect, Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
 };
 use crate::app::style::{TextAlign, TextStyle, TextWrap};
 
@@ -129,8 +129,8 @@ impl Painter {
                 // A zero-radius RoundedRect still forces an isolated path layer
                 // in Vello CPU, including for the full-window root clip.
                 // Keep isolation for antialiased edges shared by several draws.
-                let shape = item.rect.to_rounded_rect(item.style.radii(scale));
-                if shape.radii().as_single_radius() == Some(0.)
+                let shape = BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale)));
+                if shape.is_rect()
                     && item.visual_rect == item.visual_rect.round()
                     && item.transform.as_coeffs()[1] == 0.
                     && item.transform.as_coeffs()[2] == 0.
@@ -192,8 +192,8 @@ impl Painter {
         }
         self.paint_layer(node, item, target, scale, transform);
         let clipped = item.clips && item.child_len != 0;
+        let shape = BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale)));
         if clipped {
-            let shape = item.rect.to_rounded_rect(item.style.radii(scale));
             target.clip(transform, ClipShape::RoundedRect(shape));
         }
         let base = transform * Affine::translate(-item.scroll);
@@ -220,7 +220,7 @@ impl Painter {
             }
             index = next;
         }
-        self.finish_layer(node.id, target, scale, transform, clipped);
+        self.finish_layer(node.id, target, scale, transform, clipped, shape);
     }
 
     fn paint_layer(
@@ -281,7 +281,7 @@ impl Painter {
     ) {
         let style = &item.style;
         let rect = item.rect;
-        let shape = rect.to_rounded_rect(style.radii(scale));
+        let shape = BoxShape::round(rect.to_rounded_rect(style.radii(scale)));
         let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
         decorations::background(target, shape, style, transform, scale);
         if self.interaction.active == Some(node.id)

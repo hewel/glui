@@ -27,6 +27,8 @@ pub mod fixtures;
 #[cfg(test)]
 mod reload;
 mod render;
+pub mod shape;
+pub use shape::{BoxShape, CornerShape};
 mod store;
 #[cfg(test)]
 mod tests;

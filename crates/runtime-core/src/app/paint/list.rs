@@ -1,12 +1,13 @@
 //! Typed painter output. Only the compatibility lowering needs to know which
 //! draws the immediate renderer would have replayed from local path fragments.
+use super::BoxShape;
 use super::{
     AA, Asset, Node, NodeId, PaintFragment, PaintedNode, Painter, TextBlock, assets, decorations,
     text,
 };
 use crate::app::{canvas, style::ShadowLayer};
 use anyrender::{BoxShadowKind, Glyph, GlyphPixelSnap, PaintScene};
-use kurbo::{Affine, Line, Rect, RoundedRect, Stroke, Vec2};
+use kurbo::{Affine, Line, Rect, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrush};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -16,7 +17,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub enum ClipShape {
     Rect(Rect),
-    RoundedRect(RoundedRect),
+    RoundedRect(BoxShape),
 }
 
 // Keep large or owning payloads off the command stream. Geometry is local to
@@ -24,7 +25,7 @@ pub enum ClipShape {
 #[derive(Clone, Copy)]
 pub enum PaintItem {
     Rect(Rect, Color),
-    RoundedRect(RoundedRect, Color),
+    RoundedRect(BoxShape, Color),
     LinearGradient(usize),
     Border(usize),
     Ring(usize),
@@ -47,18 +48,18 @@ pub struct Batch {
 }
 
 pub struct Border {
-    pub shape: RoundedRect,
+    pub shape: BoxShape,
     pub widths: [f64; 4],
     pub colors: [Color; 4],
 }
 pub struct Ring {
-    pub shape: RoundedRect,
+    pub shape: BoxShape,
     pub width: f64,
     pub color: Color,
     pub inset: f64,
 }
 pub struct BoxShadow {
-    pub shape: RoundedRect,
+    pub shape: BoxShape,
     pub layer: ShadowLayer,
     pub kind: BoxShadowKind,
 }
@@ -100,7 +101,7 @@ pub struct PaintList {
     pub clear: Option<Color>,
     pub items: Vec<PaintItem>,
     pub batches: Vec<Batch>,
-    pub gradients: Vec<(RoundedRect, (Color, Color, i32))>,
+    pub gradients: Vec<(BoxShape, (Color, Color, i32))>,
     pub borders: Vec<Border>,
     pub rings: Vec<Ring>,
     pub shadows: Vec<BoxShadow>,
@@ -239,14 +240,14 @@ pub(super) trait Target {
     );
     fn label(&mut self, label: &TextBlock, t: Affine, ink: Color);
     fn rect(&mut self, t: Affine, r: Rect, c: Color);
-    fn rounded(&mut self, t: Affine, r: RoundedRect, c: Color);
-    fn gradient(&mut self, t: Affine, r: RoundedRect, g: (Color, Color, i32));
-    fn border(&mut self, t: Affine, r: RoundedRect, widths: [f64; 4], colors: [Color; 4]);
-    fn ring(&mut self, t: Affine, r: RoundedRect, width: f64, color: Color, inset: f64);
+    fn rounded(&mut self, t: Affine, r: BoxShape, c: Color);
+    fn gradient(&mut self, t: Affine, r: BoxShape, g: (Color, Color, i32));
+    fn border(&mut self, t: Affine, r: BoxShape, widths: [f64; 4], colors: [Color; 4]);
+    fn ring(&mut self, t: Affine, r: BoxShape, width: f64, color: Color, inset: f64);
     fn shadow(
         &mut self,
         t: Affine,
-        r: RoundedRect,
+        r: BoxShape,
         layer: &ShadowLayer,
         scale: f64,
         kind: BoxShadowKind,
@@ -292,22 +293,26 @@ impl<S: PaintScene> Target for S {
     fn rect(&mut self, t: Affine, r: Rect, c: Color) {
         self.fill(Fill::NonZero, t, c, None, &r, AA)
     }
-    fn rounded(&mut self, t: Affine, r: RoundedRect, c: Color) {
-        self.fill(Fill::NonZero, t, c, None, &r, AA)
+    fn rounded(&mut self, t: Affine, r: BoxShape, c: Color) {
+        if r.is_continuous() {
+            self.fill(Fill::NonZero, t, c, None, &r.to_path(), AA)
+        } else {
+            self.fill(Fill::NonZero, t, c, None, &r.rounded, AA)
+        }
     }
-    fn gradient(&mut self, t: Affine, r: RoundedRect, g: (Color, Color, i32)) {
+    fn gradient(&mut self, t: Affine, r: BoxShape, g: (Color, Color, i32)) {
         decorations::draw_gradient(self, t, r, g)
     }
-    fn border(&mut self, t: Affine, r: RoundedRect, widths: [f64; 4], colors: [Color; 4]) {
+    fn border(&mut self, t: Affine, r: BoxShape, widths: [f64; 4], colors: [Color; 4]) {
         decorations::draw_border(self, t, r, widths, colors)
     }
-    fn ring(&mut self, t: Affine, r: RoundedRect, width: f64, color: Color, inset: f64) {
+    fn ring(&mut self, t: Affine, r: BoxShape, width: f64, color: Color, inset: f64) {
         decorations::stroke_inset(self, r, t, width, color, inset)
     }
     fn shadow(
         &mut self,
         t: Affine,
-        r: RoundedRect,
+        r: BoxShape,
         layer: &ShadowLayer,
         scale: f64,
         kind: BoxShadowKind,
@@ -351,7 +356,10 @@ impl<S: PaintScene> Target for S {
     fn clip(&mut self, t: Affine, shape: ClipShape) {
         match shape {
             ClipShape::Rect(r) => self.push_clip_layer(Fill::NonZero, t, &r),
-            ClipShape::RoundedRect(r) => self.push_clip_layer(Fill::NonZero, t, &r),
+            ClipShape::RoundedRect(r) if r.is_continuous() => {
+                self.push_clip_layer(Fill::NonZero, t, &r.to_path())
+            }
+            ClipShape::RoundedRect(r) => self.push_clip_layer(Fill::NonZero, t, &r.rounded),
         }
     }
     fn pop_clip(&mut self) {
@@ -399,14 +407,14 @@ impl Target for PaintList {
     fn rect(&mut self, t: Affine, r: Rect, c: Color) {
         self.push(t, PaintItem::Rect(r, c))
     }
-    fn rounded(&mut self, t: Affine, r: RoundedRect, c: Color) {
+    fn rounded(&mut self, t: Affine, r: BoxShape, c: Color) {
         self.push(t, PaintItem::RoundedRect(r, c))
     }
-    fn gradient(&mut self, t: Affine, r: RoundedRect, g: (Color, Color, i32)) {
+    fn gradient(&mut self, t: Affine, r: BoxShape, g: (Color, Color, i32)) {
         self.push(t, PaintItem::LinearGradient(self.gradients.len()));
         self.gradients.push((r, g));
     }
-    fn border(&mut self, t: Affine, shape: RoundedRect, widths: [f64; 4], colors: [Color; 4]) {
+    fn border(&mut self, t: Affine, shape: BoxShape, widths: [f64; 4], colors: [Color; 4]) {
         self.push(t, PaintItem::Border(self.borders.len()));
         self.borders.push(Border {
             shape,
@@ -414,7 +422,7 @@ impl Target for PaintList {
             colors,
         });
     }
-    fn ring(&mut self, t: Affine, shape: RoundedRect, width: f64, color: Color, inset: f64) {
+    fn ring(&mut self, t: Affine, shape: BoxShape, width: f64, color: Color, inset: f64) {
         self.push(t, PaintItem::Ring(self.rings.len()));
         self.rings.push(Ring {
             shape,
@@ -426,7 +434,7 @@ impl Target for PaintList {
     fn shadow(
         &mut self,
         t: Affine,
-        shape: RoundedRect,
+        shape: BoxShape,
         layer: &ShadowLayer,
         scale: f64,
         kind: BoxShadowKind,

@@ -11,6 +11,109 @@ use super::list::{ClipShape, PaintItem, PaintList, VectorSource};
 use super::fixtures::{node, parity};
 
 #[test]
+fn continuous_decorations_match_direct_cpu_pixels() {
+    use super::list::Target;
+    use crate::app::style::ShadowLayer;
+    use BoxShadowKind::*;
+    use anyrender::{BoxShadowKind, ImageRenderer};
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Case {
+        Fill,
+        Gradient,
+        Uniform,
+        Sides,
+        Ring(f64),
+        Shadow(BoxShadowKind, f64),
+        NestedClip,
+    }
+    fn draw(target: &mut impl Target, case: Case) {
+        let t = Affine::IDENTITY;
+        let shape = BoxShape::new(
+            Rect::new(16., 16., 112., 96.).to_rounded_rect(24.),
+            CornerShape::Continuous,
+        );
+        let ink = Color::from_rgb8(19, 115, 220);
+        match case {
+            Case::Fill => target.rounded(t, shape, ink),
+            Case::Gradient => target.gradient(t, shape, (ink, Color::WHITE, 42)),
+            Case::Uniform => target.border(t, shape, [3.; 4], [ink; 4]),
+            Case::Sides => target.border(
+                t,
+                shape,
+                [1., 5., 4., 3.],
+                [
+                    ink,
+                    Color::WHITE,
+                    Color::BLACK,
+                    Color::from_rgb8(255, 80, 25),
+                ],
+            ),
+            Case::Ring(inset) => target.ring(t, shape, 3., ink, inset),
+            Case::Shadow(kind, blur) => target.shadow(
+                t,
+                shape,
+                &ShadowLayer {
+                    offset: Vec2::new(2., 3.),
+                    spread: 1.,
+                    blur,
+                    color: ink,
+                    inset: kind == Inset,
+                },
+                1.25,
+                kind,
+            ),
+            Case::NestedClip => {
+                target.clip(t, ClipShape::RoundedRect(shape));
+                target.clip(t, ClipShape::RoundedRect(shape + Vec2::new(8., -6.)));
+                target.rect(t, shape.rect(), ink);
+                target.pop_clip();
+                target.pop_clip();
+            }
+        }
+    }
+
+    let mut renderer = VelloCpuImageRenderer::new(128, 112);
+    for case in [
+        Case::Fill,
+        Case::Gradient,
+        Case::Uniform,
+        Case::Sides,
+        Case::Ring(1.),
+        Case::Ring(-5.),
+        Case::Shadow(Outset, 0.),
+        Case::Shadow(Inset, 0.),
+        Case::Shadow(OutsetUnclipped, 0.),
+        Case::Shadow(Outset, 6.),
+        Case::Shadow(Inset, 6.),
+        Case::Shadow(OutsetUnclipped, 6.),
+        Case::NestedClip,
+    ] {
+        let mut list = PaintList::default();
+        draw(&mut list, case);
+        let mut direct = Vec::new();
+        let mut lowered = Vec::new();
+        renderer.render_to_vec(|scene| draw(scene, case), &mut direct);
+        renderer.reset();
+        renderer.render_to_vec(|scene| list.lower_to(scene), &mut lowered);
+        renderer.reset();
+        assert!(direct == lowered, "{case:?}");
+        assert!(direct.chunks_exact(4).any(|p| p[3] > 0), "{case:?}");
+        let alpha = |x: usize, y: usize| direct[(128 * y + x) * 4 + 3];
+        let solid = matches!(
+            case,
+            Case::Fill | Case::Gradient | Case::NestedClip | Case::Shadow(OutsetUnclipped, _)
+        );
+        assert_eq!(alpha(64, 56), if solid { 255 } else { 0 }, "{case:?}");
+        if matches!(case, Case::NestedClip) {
+            assert_eq!(alpha(20, 56), 0);
+            assert_eq!(alpha(64, 94), 0);
+        }
+    }
+}
+
+#[test]
 fn typed_decorations_clips_and_overlapping_opacity_match_cached_paint() {
     use glui_bytecode::Utility::*;
     for blurred_inset in [false, true] {
