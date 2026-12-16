@@ -1,12 +1,18 @@
-import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
-import glui/style as s
-import lui_theme
-import glui/subscription
+import gleam/option.{Some}
 import glui
-import glui/components as c
+import glui/effect.{type Effect}
 import glui/json
+import glui/style as s
+import glui/subscription
+import glui_shadcn/button
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/separator
+import glui_shadcn/textarea
+import glui_shadcn/typography
+import lui_theme
 
 pub const window = #("Glui · 调试器", 1040, 720)
 
@@ -151,16 +157,16 @@ fn node_button(node: json.Value, selected: String) {
       "" -> ""
       _ -> "  ·  " <> name
     }
-  c.button(
-    "inspect-" <> id,
-    caption,
+  {
     case selected == id {
-      True -> c.Primary
-      False -> c.Quiet
-    },
-    False,
-    Inspect(node),
-  )
+      True -> button.button
+      False -> button.ghost
+    }
+  }(caption, Inspect(node))
+  |> glui.id("inspect-" <> id)
+  |> glui.role("button")
+  |> glui.label(caption)
+  |> glui.tab_index(0)
   |> glui.style([s.h(9), s.w_percent(100), s.align_left(), s.clip()])
 }
 
@@ -169,29 +175,37 @@ fn outline(model: Model) {
     model.nodes |> list.drop(model.page * per_page) |> list.take(per_page)
   let total = list.length(model.nodes)
   let selected = field(model.selected, "id")
-  c.column([
-    c.row([
-      c.heading("节点树", 2) |> glui.style(fill()),
-      c.label(int.to_string(total) <> " 个节点"),
-    ]),
-    c.column(list.map(visible, fn(n) { node_button(n, selected) }))
+  layout.column([
+    layout.row([
+      typography.heading(2, "节点树") |> glui.style(fill()),
+      label.label(int.to_string(total) <> " 个节点"),
+    ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()]),
+    layout.column(list.map(visible, fn(n) { node_button(n, selected) }))
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
       |> glui.style([s.gap(0)]),
-    c.row([
-      c.button("back", "上一页", c.Quiet, model.page == 0, Page(model.page - 1)),
-      c.text(
+    layout.row([
+      button.ghost("上一页", Page(model.page - 1))
+        |> glui.id("back")
+        |> glui.role("button")
+        |> glui.label("上一页")
+        |> glui.tab_index(0)
+        |> glui.disabled(model.page == 0),
+      typography.text(
         int.to_string(model.page + 1)
         <> " / "
         <> int.to_string({ total + per_page - 1 } / per_page),
       ),
-      c.button(
-        "more",
-        "下一页",
-        c.Quiet,
-        { model.page + 1 } * per_page >= total,
-        Page(model.page + 1),
-      ),
-    ]),
+      button.ghost("下一页", Page(model.page + 1))
+        |> glui.id("more")
+        |> glui.role("button")
+        |> glui.label("下一页")
+        |> glui.tab_index(0)
+        |> glui.disabled({ model.page + 1 } * per_page >= total),
+    ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()]),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.style([
     s.w_px(326),
     s.max_w_percent(100),
@@ -205,14 +219,15 @@ fn outline(model: Model) {
 }
 
 fn detail(title: String, value: String) {
-  c.column([
-    c.label(title),
-    c.text(case value {
+  layout.column([
+    label.label(title),
+    typography.text(case value {
       "" -> "—"
       _ -> value
     })
       |> glui.style([s.text_wrap()]),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.style([s.gap(1)])
 }
 
@@ -220,34 +235,36 @@ fn details(model: Model) {
   let node = model.selected
   let parent = field(node, "parent")
   let events = case model.timeline {
-    [] -> [c.label("尚无更新记录")]
+    [] -> [label.label("尚无更新记录")]
     _ ->
       list.map(model.timeline, fn(item) {
         case item {
-          json.String(line) -> c.text(line)
-          _ -> c.text("—")
+          json.String(line) -> typography.text(line)
+          _ -> typography.text("—")
         }
       })
   }
   let panel =
-    c.column([
-      c.row([
-        c.heading(field(node, "kind") <> "  #" <> field(node, "id"), 2)
+    layout.column([
+      layout.row([
+        typography.heading(2, field(node, "kind") <> "  #" <> field(node, "id"))
           |> glui.style(fill()),
-        c.label(case parent {
+        label.label(case parent {
           "" -> "根节点"
           _ -> "父节点 #" <> parent
         }),
-      ]),
+      ])
+        |> glui.style([s.gap(3), s.items_center(), s.start()]),
       detail("位置及尺寸 · px", field(node, "bounds")),
       detail("计算样式", field(node, "style")),
       detail("源文件", field(node, "source")),
-      c.divider(),
+      separator.separator(),
       detail("Model", model.model),
-      c.divider(),
-      c.heading("消息与副作用", 2),
-      c.column(events),
+      separator.separator(),
+      typography.heading(2, "消息与副作用"),
+      layout.column(events) |> glui.style([s.gap(3), s.stretch(), s.start()]),
     ])
+    |> glui.style([s.gap(3), s.stretch(), s.start()])
     |> glui.style([
       s.gap(4),
       s.p(5),
@@ -265,40 +282,60 @@ fn details(model: Model) {
 fn content(model: Model) {
   case model.importing, model.nodes {
     True, _ ->
-      c.column([
-        c.heading("导入调试快照", 2),
-        c.textarea(
-          "trace",
-          "调试快照 JSON",
-          model.draft,
-          placeholder: "粘贴 glui inspect 的输出",
-          disabled: False,
-          invalid: model.notice != "",
-          change: Edit,
-          submit: Import,
+      layout.column([
+        typography.heading(2, "导入调试快照"),
+        textarea.textarea_with(
+          textarea.Config(
+            ..textarea.config("trace", "调试快照 JSON", model.draft, Edit),
+            placeholder: "粘贴 glui inspect 的输出",
+            invalid: model.notice != "",
+            on_submit: Some(Import),
+          ),
+          textarea.styles(),
         )
           |> glui.attr("font", "monospace")
           |> glui.style([s.h(64), s.bg(lui_theme.code_bg), s.rounded_px(8)]),
-        c.row([
-          c.button("parse", "查看快照", c.Primary, model.draft == "", Import),
-          c.button("cancel", "取消", c.Quiet, False, Toggle),
-        ]),
+        layout.row([
+          button.button("查看快照", Import)
+            |> glui.id("parse")
+            |> glui.role("button")
+            |> glui.label("查看快照")
+            |> glui.tab_index(0)
+            |> glui.disabled(model.draft == ""),
+          button.ghost("取消", Toggle)
+            |> glui.id("cancel")
+            |> glui.role("button")
+            |> glui.label("取消")
+            |> glui.tab_index(0),
+        ])
+          |> glui.style([s.gap(3), s.items_center(), s.start()]),
       ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
     False, [] ->
-      c.column([
-        c.heading("连接正在调试的应用", 2),
-        c.text("运行 glui inspect，将输出的 JSON 粘贴到这里。"),
-        c.row([
-          c.button("paste", "从剪贴板导入", c.Primary, False, Clipboard),
-          c.button("manual", "手动输入", c.Secondary, False, Toggle),
-        ]),
-        c.divider(),
-        c.heading("自动更新", 2),
-        c.text(
+      layout.column([
+        typography.heading(2, "连接正在调试的应用"),
+        typography.text("运行 glui inspect，将输出的 JSON 粘贴到这里。"),
+        layout.row([
+          button.button("从剪贴板导入", Clipboard)
+            |> glui.id("paste")
+            |> glui.role("button")
+            |> glui.label("从剪贴板导入")
+            |> glui.tab_index(0),
+          button.secondary("手动输入", Toggle)
+            |> glui.id("manual")
+            |> glui.role("button")
+            |> glui.label("手动输入")
+            |> glui.tab_index(0),
+        ])
+          |> glui.style([s.gap(3), s.items_center(), s.start()]),
+        separator.separator(),
+        typography.heading(2, "自动更新"),
+        typography.text(
           "将 GLUI_TRACE_FILE 指向调试器数据目录下的 files/trace.json。在开发窗口按 F11 导出快照，本页会自动刷新。",
         )
           |> glui.style([s.text_wrap()]),
       ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
       |> glui.style([
         s.p(6),
         s.gap(5),
@@ -310,8 +347,12 @@ fn content(model: Model) {
     False, _ -> {
       let panes = [outline(model), details(model)]
       case model.narrow {
-        True -> c.column(panes)
-        False -> c.row(panes) |> glui.style([s.items_start(), s.gap(4)])
+        True ->
+          layout.column(panes) |> glui.style([s.gap(3), s.stretch(), s.start()])
+        False ->
+          layout.row(panes)
+          |> glui.style([s.gap(3), s.items_center(), s.start()])
+          |> glui.style([s.items_start(), s.gap(4)])
       }
     }
   }
@@ -323,32 +364,48 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     name -> name <> "   /   " <> int.to_string(model.frame) <> " µs"
   }
   let actions =
-    c.row([
-      c.button("refresh", "重新读取", c.Secondary, False, Load),
-      c.button("import", "导入 JSON", c.Primary, model.importing, Toggle),
+    layout.row([
+      button.secondary("重新读取", Load)
+        |> glui.id("refresh")
+        |> glui.role("button")
+        |> glui.label("重新读取")
+        |> glui.tab_index(0),
+      button.button("导入 JSON", Toggle)
+        |> glui.id("import")
+        |> glui.role("button")
+        |> glui.label("导入 JSON")
+        |> glui.tab_index(0)
+        |> glui.disabled(model.importing),
     ])
+    |> glui.style([s.gap(3), s.items_center(), s.start()])
   let title =
-    c.column([
-      c.heading("界面调试器", 1),
-      c.label(label)
+    layout.column([
+      typography.heading(1, "界面调试器"),
+      label.label(label)
         |> glui.attr("font", "monospace")
         |> glui.style([
           s.tabular_nums(),
           s.text_color(lui_theme.muted_dark),
         ]),
     ])
+    |> glui.style([s.gap(3), s.stretch(), s.start()])
     |> glui.style([s.gap(1)])
   let header = case model.narrow {
-    True -> c.column([title, actions])
-    False -> c.row([title |> glui.style(fill()), actions])
+    True ->
+      layout.column([title, actions])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
+    False ->
+      layout.row([title |> glui.style(fill()), actions])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
   }
-  c.column([
+  layout.column([
     header,
     ..case model.notice {
       "" -> [content(model)]
-      _ -> [c.label(model.notice), content(model)]
+      _ -> [label.label(model.notice), content(model)]
     }
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.style([
     s.w_percent(100),
     s.h_percent(100),

@@ -1,9 +1,13 @@
-import glui/effect.{type Effect}
 import gleam/int
-import glui/style as s
-import lui_theme
 import glui
-import glui/components as c
+import glui/effect.{type Effect}
+import glui/style as s
+import glui_shadcn/button
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/separator
+import glui_shadcn/typography
+import lui_theme
 
 pub const window = #("异常恢复", 580, 370)
 
@@ -38,29 +42,53 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 }
 
 pub fn view(model: Model) -> glui.Node(Msg) {
-  c.column([
-    c.section([
-      c.heading("异常恢复", 1),
-      c.text("已处理 " <> int.to_string(model.count) <> " 次更新")
+  layout.column([
+    layout.section([
+      typography.heading(1, "异常恢复"),
+      typography.text("已处理 " <> int.to_string(model.count) <> " 次更新")
         |> glui.attr("font", "monospace")
         |> glui.style([
           s.tabular_nums(),
           s.text_color(lui_theme.muted_dark),
         ]),
-      c.row([
-        c.button("add", "增加", c.Primary, False, Add),
-        c.button("fail", "触发异常", c.Secondary, False, Fail),
+      layout.row([
+        button.button("增加", Add)
+          |> glui.id("add")
+          |> glui.role("button")
+          |> glui.label("增加")
+          |> glui.tab_index(0),
+        button.secondary("触发异常", Fail)
+          |> glui.id("fail")
+          |> glui.role("button")
+          |> glui.label("触发异常")
+          |> glui.tab_index(0),
       ])
+        |> glui.style([s.gap(3), s.items_center(), s.start()])
         |> glui.style([s.gap(2)]),
-      c.divider(),
-      c.row([
-        c.button("write", "尝试写入", c.Secondary, False, Write),
-        c.label(model.outcome),
+      separator.separator(),
+      layout.row([
+        button.secondary("尝试写入", Write)
+          |> glui.id("write")
+          |> glui.role("button")
+          |> glui.label("尝试写入")
+          |> glui.tab_index(0),
+        label.label(model.outcome),
       ])
+        |> glui.style([s.gap(3), s.items_center(), s.start()])
         |> glui.style([s.gap(3), s.items_center()]),
     ])
-      |> glui.style([s.gap(4), s.rounded_px(8), s.corners_continuous()]),
+    |> glui.style([
+      s.gap(3),
+      s.stretch(),
+      s.start(),
+      s.p(5),
+      s.rounded_px(12),
+      s.bg_token("panel"),
+      s.border_px_token(1, "border_subtle"),
+    ])
+    |> glui.style([s.gap(4), s.rounded_px(8), s.corners_continuous()]),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.style([
     s.w_percent(100),
     s.h_percent(100),

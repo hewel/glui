@@ -2,11 +2,17 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import glui
-import glui/components as c
 import glui/effect
 import glui/gestures as g
 import glui/style as s
 import glui/subscription
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/separator
+import glui_shadcn/typography
 import lui_theme
 
 /// Title and initial size of the independent Kanban example.
@@ -177,11 +183,11 @@ fn stage_id(stage: Stage) -> String {
   }
 }
 
-fn tone(stage: Stage) -> c.Tone {
+fn tone(stage: Stage) -> badge.Variant {
   case stage {
-    Backlog -> c.Neutral
-    Active -> c.Info
-    Done -> c.Success
+    Backlog -> badge.Secondary
+    Active -> badge.Default
+    Done -> badge.Success
   }
 }
 
@@ -289,11 +295,14 @@ fn place(model: Model, id: Int, target: Target) -> Model {
 pub fn view(model: Model) -> glui.Node(Msg) {
   let columns = list.map(model.lanes, fn(lane) { lane_view(model, lane) })
   let board = case model.width < 674 {
-    True -> c.column(columns)
+    True ->
+      layout.column(columns) |> glui.style([s.gap(3), s.stretch(), s.start()])
     False -> glui.row(columns) |> glui.style([s.gap(3), s.stretch()])
   }
   let content = case model.width < 1000 {
-    True -> c.column([board, inspector(model)])
+    True ->
+      layout.column([board, inspector(model)])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
     False ->
       g.split_pane(
         "layout-splitter",
@@ -306,21 +315,27 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         Divider,
       )
   }
-  c.column([
-    c.row([
-      c.heading("任务看板", 1),
-      c.button("reset-board", "恢复初始顺序", c.Secondary, False, Reset),
+  layout.column([
+    layout.row([
+      typography.heading(1, "任务看板"),
+      button.secondary("恢复初始顺序", Reset)
+        |> glui.id("reset-board")
+        |> glui.role("button")
+        |> glui.label("恢复初始顺序")
+        |> glui.tab_index(0),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.between(), s.wrap()]),
     secondary("拖动卡片到另一张卡片上方，或放到列末尾。"),
     content,
-    c.divider(),
+    separator.separator(),
     secondary(case model.notice {
       "" -> "通过 Tab 选中卡片；上下键改序，左右键换列。"
       notice -> notice
     })
       |> glui.role("status"),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.role("main")
   |> glui.style([
     s.w_percent(100),
@@ -342,7 +357,8 @@ fn lane_view(model: Model, lane: Lane) -> glui.Node(Msg) {
     _ -> "放到列末尾"
   }
   let append =
-    c.row([secondary(append_text)])
+    layout.row([secondary(append_text)])
+    |> glui.style([s.gap(3), s.items_center(), s.start()])
     |> glui.id("append-" <> stage_id(lane.stage))
     |> g.drop_target(fn(event) { Drop(tail, event) })
     |> glui.style([
@@ -351,17 +367,31 @@ fn lane_view(model: Model, lane: Lane) -> glui.Node(Msg) {
       s.rounded_px(8),
       ..target_styles(model.over == Some(tail))
     ])
-  c.panel([
-    c.row([
-      c.heading(title(lane.stage), 3),
-      c.badge(int.to_string(list.length(lane.cards)), tone(lane.stage)),
+  layout.box([
+    layout.row([
+      typography.heading(3, title(lane.stage)),
+      badge.badge_with(
+        tone(lane.stage),
+        int.to_string(list.length(lane.cards)),
+        badge.styles(),
+      ),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.between()]),
     glui.keyed_list(items: lane.cards, key: key, render: fn(card) {
       card_view(model, lane.stage, card)
     })
       |> glui.style([s.gap(2), s.stretch()]),
     append,
+  ])
+  |> glui.style([
+    s.gap(3),
+    s.stretch(),
+    s.start(),
+    s.p(4),
+    s.rounded_px(10),
+    s.bg_token("subtle"),
+    s.border_px_token(1, "border_subtle"),
   ])
   |> glui.role("group")
   |> glui.label(title(lane.stage))
@@ -385,10 +415,11 @@ fn card_view(model: Model, stage: Stage, card: Card) -> glui.Node(Msg) {
     _, _, True -> [s.border_px_token(1, "accent")]
     _, _, _ -> target_styles(False)
   }
-  c.column([
-    c.label(card.title) |> glui.style([s.text_wrap()]),
+  layout.column([
+    label.label(card.title) |> glui.style([s.text_wrap()]),
     secondary(card.description),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.role("button")
   |> glui.label(card.title)
   |> glui.tab_index(0)
@@ -437,24 +468,28 @@ fn inspector(model: Model) -> glui.Node(Msg) {
   let body = case detail {
     Error(_) -> [secondary("选中卡片后可查看详情，也可用按钮调整位置。")]
     Ok(#(lane, card, index)) -> [
-      c.heading(card.title, 3),
+      typography.heading(3, card.title),
       secondary(
         title(lane.stage) <> " · 第 " <> int.to_string(index + 1) <> " 项",
       ),
       secondary(card.description),
-      c.button_group("移到列中位置", [
+      button.button_group([
         move_button(lane, card.id, index, Earlier, "move-up", "上移"),
         move_button(lane, card.id, index, Later, "move-down", "下移"),
-      ]),
-      c.button_group("移动到其他列", [
+      ])
+        |> glui.label("移到列中位置")
+        |> glui.style([s.wrap(), s.gap(2)]),
+      button.button_group([
         move_button(lane, card.id, index, Backward, "move-left", "移到上一列"),
         move_button(lane, card.id, index, Forward, "move-right", "移到下一列"),
-      ]),
+      ])
+        |> glui.label("移动到其他列")
+        |> glui.style([s.wrap(), s.gap(2)]),
     ]
   }
   let info = case model.width >= 1000 {
     True -> [
-      c.divider(),
+      separator.separator(),
       secondary(
         "看板宽度 "
         <> int.to_string(int.clamp(g.size(model.pane), 610, model.width - 340))
@@ -463,7 +498,8 @@ fn inspector(model: Model) -> glui.Node(Msg) {
     ]
     False -> []
   }
-  c.card([c.heading("卡片详情", 2), ..list.append(body, info)])
+  card.card([typography.heading(2, "卡片详情"), ..list.append(body, info)])
+  |> glui.style([s.p(5), s.gap(3)])
   |> lui_theme.card_corners()
 }
 
@@ -475,16 +511,15 @@ fn move_button(
   control: String,
   label: String,
 ) -> glui.Node(Msg) {
-  c.button(
-    control,
-    label,
-    c.Secondary,
-    step(lane, index, direction) == None,
-    Move(id, direction),
-  )
+  button.secondary(label, Move(id, direction))
+  |> glui.id(control)
+  |> glui.role("button")
+  |> glui.label(label)
+  |> glui.tab_index(0)
+  |> glui.disabled(step(lane, index, direction) == None)
 }
 
 fn secondary(text: String) -> glui.Node(msg) {
-  c.text(text)
+  typography.text(text)
   |> glui.style([s.text_px(14), s.text_wrap(), s.text_token("muted")])
 }

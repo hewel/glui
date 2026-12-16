@@ -4,13 +4,28 @@
 import api/response
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import glui
-import glui/components as c
+import glui/anchor
 import glui/effect.{type Effect}
+import glui/headless/collection
+import glui/headless/select as method_select
 import glui/style as s
 import glui/subscription
+import glui_shadcn/alert
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/input
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/scroll_area
+import glui_shadcn/select
+import glui_shadcn/separator
+import glui_shadcn/textarea
+import glui_shadcn/typography
 import lui_theme
 
 /// Initial HTTP workbench window.
@@ -26,7 +41,8 @@ const request_timeout_ms = 10_000
 /// The current request draft and response state.
 pub opaque type Model {
   Model(
-    method: c.SelectState(String),
+    method: String,
+    picker: method_select.State,
     url: String,
     headers: List(Header),
     next_header_id: Int,
@@ -50,7 +66,7 @@ type RequestState {
 
 /// Internal request builder and transport events.
 pub opaque type Msg {
-  SetMethod(c.SelectState(String))
+  MethodEvent(method_select.Event)
   SetUrl(String)
   AddHeader
   RemoveHeader(Int)
@@ -66,7 +82,7 @@ pub opaque type Msg {
 /// Opens a blank GET request without network traffic.
 pub fn init() -> #(Model, Effect(Msg)) {
   #(
-    Model(c.select_state("GET"), "", [Header(0, "", "")], 1, "", 0, Ready),
+    Model("GET", method_select.init(), "", [Header(0, "", "")], 1, "", 0, Ready),
     effect.focus("url"),
   )
 }
@@ -79,7 +95,18 @@ pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
 /// Updates the request draft or accepts a result for the current request only.
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
-    SetMethod(method) -> unchanged(Model(..model, method: method))
+    MethodEvent(event) -> {
+      let #(picker, intent, fx) =
+        method_select.update(model.picker, event, methods(model.method))
+      let method = case intent {
+        method_select.Selected(id) -> string.uppercase(id)
+        _ -> model.method
+      }
+      #(
+        Model(..model, method: method, picker: picker),
+        effect.map(fx, MethodEvent),
+      )
+    }
     SetUrl(url) -> unchanged(Model(..model, url: url))
     SetBody(body) -> unchanged(Model(..model, body: body))
     SetHeaderName(id, value) ->
@@ -177,7 +204,7 @@ fn request(model: Model) -> Result(effect.Request, RequestState) {
     True -> Error(Failed("请求正文过大", "请将正文缩减至 128 KiB 以内后重试。"))
     False ->
       Ok(effect.Request(
-        c.select_value(model.method),
+        model.method,
         url,
         headers,
         model.body,
@@ -330,13 +357,15 @@ fn active(model: Model) -> Bool {
 /// Renders the request builder and the latest response without exposing secrets
 /// in labels, status messages, or accessibility values.
 pub fn view(model: Model) -> glui.Node(Msg) {
-  c.column([
-    c.column([
-      c.heading("HTTP 客户端", 1),
+  layout.column([
+    layout.column([
+      typography.heading(1, "HTTP 客户端"),
       muted("编辑并发送 HTTP 请求，在右侧检查状态和响应正文。"),
     ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
       |> glui.style([s.gap(1)]),
-    c.row([request_view(model), response_view(model.result)])
+    layout.row([request_view(model), response_view(model.result)])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([
         s.w_percent(100),
         s.stretch(),
@@ -344,6 +373,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         s.at_max_width(770, [s.flex_column()]),
       ]),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.listen("key_down", True, fn(key) {
     case key {
       "Ctrl+Enter" | "Meta+Enter" -> #(Send, True)
@@ -364,51 +394,44 @@ pub fn view(model: Model) -> glui.Node(Msg) {
 }
 
 fn request_view(model: Model) -> glui.Node(Msg) {
-  c.card([
-    c.heading("请求", 2),
-    c.row([
-      c.column([
-        c.label("方法"),
-        c.select(
-          "method",
-          "HTTP 方法",
-          "请选择",
-          methods(),
-          model.method,
-          False,
-          SetMethod,
-        ),
+  card.card([
+    typography.heading(2, "请求"),
+    layout.row([
+      layout.column([
+        label.label("方法"),
+        method_picker(model),
       ])
+        |> glui.style([s.gap(3), s.stretch(), s.start()])
         |> glui.style([s.w(27), s.gap(1)]),
-      c.column([
-        c.label("网址"),
-        c.input(
-          "url",
-          "请求网址",
-          model.url,
-          placeholder: "https:// 或 http://",
-          disabled: False,
-          invalid: False,
-          change: SetUrl,
-          submit: Send,
+      layout.column([
+        label.label("网址"),
+        input.input_with(
+          input.Config(
+            ..input.config("url", "请求网址", model.url, SetUrl),
+            placeholder: "https:// 或 http://",
+            on_submit: Some(Send),
+          ),
+          input.styles(),
         )
           |> private_value,
       ])
+        |> glui.style([s.gap(3), s.stretch(), s.start()])
         |> glui.style([s.basis_px(0), s.grow(), s.min_w(0), s.gap(1)]),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.items_start()]),
-    c.divider(),
-    c.column([
-      c.row([
-        c.label("请求标头"),
-        c.button(
-          "add-header",
-          "添加标头",
-          c.Secondary,
-          list.length(model.headers) >= 12,
-          AddHeader,
-        ),
+    separator.separator(),
+    layout.column([
+      layout.row([
+        label.label("请求标头"),
+        button.secondary("添加标头", AddHeader)
+          |> glui.id("add-header")
+          |> glui.role("button")
+          |> glui.label("添加标头")
+          |> glui.tab_index(0)
+          |> glui.disabled(list.length(model.headers) >= 12),
       ])
+        |> glui.style([s.gap(3), s.items_center(), s.start()])
         |> glui.style([s.between(), s.wrap()]),
       glui.keyed_list(
         items: model.headers,
@@ -418,61 +441,79 @@ fn request_view(model: Model) -> glui.Node(Msg) {
         |> glui.style([s.gap(2), s.stretch()]),
       muted("标头值在编辑时遮盖，不写入磁盘。"),
     ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
       |> glui.style([s.gap(2)]),
-    c.column([
-      c.label("请求正文"),
-      c.textarea(
-        "body",
-        "请求正文",
-        model.body,
-        placeholder: "可选。发送 JSON 时请添加 Content-Type: application/json",
-        disabled: False,
-        invalid: False,
-        change: SetBody,
-        submit: Ignore,
+    layout.column([
+      label.label("请求正文"),
+      textarea.textarea_with(
+        textarea.Config(
+          ..textarea.config("body", "请求正文", model.body, SetBody),
+          placeholder: "可选。发送 JSON 时请添加 Content-Type: application/json",
+          on_submit: Some(Ignore),
+        ),
+        textarea.styles(),
       )
         |> private_value
         |> glui.style([s.h(28), s.p(3)]),
     ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
       |> glui.style([s.gap(1)]),
-    c.row([
-      c.button("send", "发送请求", c.Primary, active(model), Send),
-      c.button("cancel", "取消", c.Secondary, !active(model), Cancel),
+    layout.row([
+      button.button("发送请求", Send)
+        |> glui.id("send")
+        |> glui.role("button")
+        |> glui.label("发送请求")
+        |> glui.tab_index(0)
+        |> glui.disabled(active(model)),
+      button.secondary("取消", Cancel)
+        |> glui.id("cancel")
+        |> glui.role("button")
+        |> glui.label("取消")
+        |> glui.tab_index(0)
+        |> glui.disabled(!active(model)),
       muted("Ctrl/⌘ + Enter"),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.wrap()]),
   ])
+  |> glui.style([s.p(5), s.gap(3)])
   |> glui.style(pane_style())
 }
 
 fn header_view(header: Header) -> glui.Node(Msg) {
   let id = header_id(header.id)
-  c.row([
-    c.input(
-      id <> "-name",
-      "标头名称",
-      header.name,
-      placeholder: "名称，例如 Accept",
-      disabled: False,
-      invalid: False,
-      change: fn(name) { SetHeaderName(header.id, name) },
-      submit: Ignore,
+  layout.row([
+    input.input_with(
+      input.Config(
+        ..input.config(id <> "-name", "标头名称", header.name, fn(name) {
+          SetHeaderName(header.id, name)
+        }),
+        placeholder: "名称，例如 Accept",
+        on_submit: Some(Ignore),
+      ),
+      input.styles(),
     )
       |> glui.style(field_style()),
-    c.password_input(
-      id <> "-value",
-      "标头值",
-      header.value,
-      placeholder: "标头值",
-      disabled: False,
-      invalid: False,
-      change: fn(value) { SetHeaderValue(header.id, value) },
-      submit: Ignore,
+    input.input_with(
+      input.Config(
+        ..input.config(id <> "-value", "标头值", header.value, fn(value) {
+          SetHeaderValue(header.id, value)
+        }),
+        placeholder: "标头值",
+        mode: input.Password,
+        on_submit: Some(Ignore),
+      ),
+      input.styles(),
     )
       |> private_value
       |> glui.style(field_style()),
-    c.button(id <> "-remove", "移除", c.Quiet, False, RemoveHeader(header.id)),
+    button.ghost("移除", RemoveHeader(header.id))
+      |> glui.id(id <> "-remove")
+      |> glui.role("button")
+      |> glui.label("移除")
+      |> glui.tab_index(0),
   ])
+  |> glui.style([s.gap(3), s.items_center(), s.start()])
   |> glui.style([s.gap(2), s.w_percent(100)])
 }
 
@@ -484,40 +525,93 @@ fn private_value(node: glui.Node(msg)) -> glui.Node(msg) {
   glui.attr(node, "a11y_private", "true")
 }
 
-fn methods() -> List(c.Choice(String)) {
-  list.map(
-    ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
-    fn(method) { c.Choice(string.lowercase(method), method, method, False) },
+fn methods(method: String) -> method_select.Config {
+  let items =
+    list.map(
+      ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+      fn(name) { collection.Item(string.lowercase(name), name, False) },
+    )
+  method_select.config(
+    "method",
+    collection.from_items(items),
+    Some(string.lowercase(method)),
   )
+}
+
+fn method_picker(model: Model) -> glui.Node(Msg) {
+  let config = methods(model.method)
+  let parts = method_select.connect(model.picker, config, MethodEvent)
+  let trigger =
+    select.trigger(parts, "请选择")
+    |> glui.id("method")
+    |> glui.label("HTTP 方法")
+    |> glui.attr("description", model.method)
+  case method_select.mounted(parts) {
+    False -> trigger
+    True -> {
+      let trigger = case method_select.highlighted(parts) {
+        Some(id) -> glui.active_descendant(trigger, "method-" <> id)
+        None -> trigger
+      }
+      let options =
+        list.map(collection.items(config.items), fn(item) {
+          // Keep the select's scroll target around each stable option ID.
+          layout.column([
+            select.item(parts, item)
+            |> glui.id("method-" <> item.id)
+            |> glui.label(item.label),
+          ])
+          |> glui.id(method_select.item_id(parts, item.id))
+        })
+      layout.column([
+        trigger,
+        select.content(parts, options)
+          |> glui.labelled_by(["method"])
+          |> glui.attr("layer_trigger", "method")
+          |> anchor.attach(anchor.Id("method"), config.placement),
+      ])
+      |> glui.style([s.stretch()])
+    }
+  }
 }
 
 fn response_view(state: RequestState) -> glui.Node(Msg) {
   let children = case state {
     Ready -> [muted("发送请求后，这里会显示状态码和响应正文。")]
-    Running(_, _) -> [c.badge("正在等待响应…", c.Info) |> glui.role("status")]
+    Running(_, _) -> [
+      badge.badge_with(badge.Default, "正在等待响应…", badge.styles())
+      |> glui.role("status"),
+    ]
     Cancelled -> [
-      c.alert(c.Neutral, "已取消等待", "服务器可能已经收到请求。可修改请求并再次发送。"),
+      alert.simple(alert.Default, "已取消等待", "服务器可能已经收到请求。可修改请求并再次发送。"),
     ]
     Failed(title, help) -> [
-      c.alert(c.Danger, title, help),
+      alert.simple(alert.Destructive, title, help),
     ]
     Finished(code, body) -> {
       let #(status, failure) = response.status(code)
       [
-        c.row([
-          c.badge(status, case failure {
-            True -> c.Danger
-            False -> c.Success
-          })
+        layout.row([
+          badge.badge_with(
+            case failure {
+              True -> badge.Destructive
+              False -> badge.Success
+            },
+            status,
+            badge.styles(),
+          )
             |> glui.role("status"),
-          c.badge(body.kind, c.Neutral),
+          badge.badge_with(badge.Secondary, body.kind, badge.styles()),
         ])
+          |> glui.style([s.gap(3), s.items_center(), s.start()])
           |> glui.style([s.wrap()]),
         ..body_contents(body)
       ]
     }
   }
-  c.card([c.heading("响应", 2), ..children]) |> glui.style(pane_style())
+  card.card([typography.heading(2, "响应"), ..children])
+  |> glui.style([s.p(5), s.gap(3)])
+  |> glui.style(pane_style())
 }
 
 fn body_contents(body: response.Body) -> List(glui.Node(Msg)) {
@@ -529,16 +623,21 @@ fn body_contents(body: response.Body) -> List(glui.Node(Msg)) {
     [] -> notes
     lines ->
       list.append(notes, [
-        c.scroll_area(
-          "响应正文",
-          420,
+        scroll_area.scroll_area(
+          "response-body",
           list.map(lines, fn(line) {
-            c.text(line)
+            typography.text(line)
             |> glui.attr("font", "monospace")
             |> glui.style([s.text_px(14), s.text_wrap()])
           }),
         )
+        |> glui.role("region")
+        |> glui.label("响应正文")
+        |> glui.tab_index(0)
         |> glui.style([
+          s.h_px(420),
+          s.w_percent(100),
+          s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
           s.gap(0),
           s.p(3),
           s.bg(lui_theme.code_bg),
@@ -552,7 +651,7 @@ fn body_contents(body: response.Body) -> List(glui.Node(Msg)) {
 }
 
 fn muted(value: String) -> glui.Node(msg) {
-  c.text(value)
+  typography.text(value)
   |> glui.style([s.text_px(13), s.text_token("muted"), s.text_wrap()])
 }
 

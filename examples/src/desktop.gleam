@@ -3,12 +3,18 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import glui
-import glui/components as c
 import glui/effect.{type Effect}
 import glui/native
 import glui/style as s
 import glui/subscription
 import glui/window as desktop
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/separator
+import glui_shadcn/switch
+import glui_shadcn/typography
 import lui_theme
 
 pub const window = #("桌面工作台", 860, 730)
@@ -169,8 +175,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Picked(Error(error))
     | Copied(Error(error))
     | Pasted(Error(error))
-    | NativeDone(_, Error(error)) ->
-      failed(model, effect_message(error))
+    | NativeDone(_, Error(error)) -> failed(model, effect_message(error))
     Copy ->
       case model.files {
         [first, ..] -> #(model, effect.write_clipboard(first, Copied))
@@ -269,7 +274,7 @@ fn support(display: Option(desktop.Display)) -> String {
 }
 
 fn status(model: Model) -> glui.Node(Msg) {
-  c.text(model.status)
+  typography.text(model.status)
   |> glui.role("status")
   |> glui.style([
     s.text_wrap(),
@@ -281,43 +286,51 @@ fn status(model: Model) -> glui.Node(Msg) {
 }
 
 fn quiet(id: String, label: String, message: Msg) -> glui.Node(Msg) {
-  c.button(id, label, c.Quiet, False, message)
+  button.ghost(label, message)
+  |> glui.id(id)
+  |> glui.role("button")
+  |> glui.label(label)
+  |> glui.tab_index(0)
 }
 
 fn titlebar(model: Model) -> glui.Node(Msg) {
-  c.row([
-    c.row([c.label(title(model.id)), c.spacer()])
+  layout.row([
+    layout.row([label.label(title(model.id)), layout.spacer()])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> desktop.drag_region()
       |> glui.style([s.grow(), s.h_px(48), s.px(3)]),
     quiet("minimize", "最小化", Minimize),
     quiet("maximize", "最大化 / 还原", Maximize),
     quiet("close", "关闭", Close),
   ])
+  |> glui.style([s.gap(3), s.items_center(), s.start()])
   |> glui.style([s.gap(1), s.px(3), s.bg_token("subtle")])
 }
 
 fn selection(files: List(String)) -> glui.Node(Msg) {
   case files {
-    [] -> c.text("未选择文件") |> glui.style([s.text_token("muted")])
-    [first, ..] -> c.text(first) |> glui.style([s.text_wrap()])
+    [] -> typography.text("未选择文件") |> glui.style([s.text_token("muted")])
+    [first, ..] -> typography.text(first) |> glui.style([s.text_wrap()])
   }
 }
 
 fn main_content(model: Model) -> glui.Node(Msg) {
-  c.column([
-    c.column([
-      c.heading("桌面工作台", 1),
-      c.text(support(model.display))
+  layout.column([
+    layout.column([
+      typography.heading(1, "桌面工作台"),
+      typography.text(support(model.display))
         |> glui.style([s.text_token("muted"), s.text_wrap()]),
-      c.button_group("窗口操作", [
-        c.button("open-preview", "打开透明预览", c.Primary, False, Open("preview")),
-        c.button(
-          "open-reference",
-          "打开系统边框窗口",
-          c.Secondary,
-          False,
-          Open("reference"),
-        ),
+      button.button_group([
+        button.button("打开透明预览", Open("preview"))
+          |> glui.id("open-preview")
+          |> glui.role("button")
+          |> glui.label("打开透明预览")
+          |> glui.tab_index(0),
+        button.secondary("打开系统边框窗口", Open("reference"))
+          |> glui.id("open-reference")
+          |> glui.role("button")
+          |> glui.label("打开系统边框窗口")
+          |> glui.tab_index(0),
         quiet("displays", "读取显示器", DisplaysRequest),
         quiet(
           "fullscreen",
@@ -327,13 +340,20 @@ fn main_content(model: Model) -> glui.Node(Msg) {
           },
           Fullscreen,
         ),
-      ]),
-    ]),
-    c.card([
-      c.heading("文件与剪贴板", 2),
+      ])
+        |> glui.label("窗口操作")
+        |> glui.style([s.wrap(), s.gap(2)]),
+    ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()]),
+    card.card([
+      typography.heading(2, "文件与剪贴板"),
       selection(model.files),
-      c.button_group("文件操作", [
-        c.button("pick", "选择文件", c.Secondary, False, Pick),
+      button.button_group([
+        button.secondary("选择文件", Pick)
+          |> glui.id("pick")
+          |> glui.role("button")
+          |> glui.label("选择文件")
+          |> glui.tab_index(0),
         quiet(
           "copy",
           case model.files {
@@ -343,38 +363,49 @@ fn main_content(model: Model) -> glui.Node(Msg) {
           Copy,
         ),
         quiet("paste", "读取剪贴板", Paste),
-      ]),
+      ])
+        |> glui.label("文件操作")
+        |> glui.style([s.wrap(), s.gap(2)]),
       case model.clipboard {
         "" -> glui.row([])
-        text -> c.text(text) |> glui.style([s.text_wrap()])
+        text -> typography.text(text) |> glui.style([s.text_wrap()])
       },
       status(model),
-    ]),
-    c.column([
-      c.heading("系统集成", 2),
-      c.button_group("系统菜单与通知", [
+    ])
+      |> glui.style([s.p(5), s.gap(3)]),
+    layout.column([
+      typography.heading(2, "系统集成"),
+      button.button_group([
         quiet("menu", "安装菜单", MenuInstall),
         quiet("tray", "显示托盘", TrayInstall),
         quiet("tray-remove", "移除托盘", TrayRemove),
-        c.button(
-          "shortcut",
+        button.ghost(
           case model.shortcut {
             True -> "释放快捷键"
             False -> "绑定快捷键"
           },
-          c.Quiet,
-          False,
           case model.shortcut {
             True -> ShortcutRelease
             False -> ShortcutBind
           },
-        ),
+        )
+          |> glui.id("shortcut")
+          |> glui.role("button")
+          |> glui.label(case model.shortcut {
+            True -> "释放快捷键"
+            False -> "绑定快捷键"
+          })
+          |> glui.tab_index(0),
         quiet("notify", "发送通知", Notify),
         quiet("link", "打开 Gleam 网站", Link),
-      ]),
-      c.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
-    ]),
+      ])
+        |> glui.label("系统菜单与通知")
+        |> glui.style([s.wrap(), s.gap(2)]),
+      switch.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
+    ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()]),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.style([
     s.grow(),
     s.shrink(),
@@ -386,17 +417,17 @@ fn main_content(model: Model) -> glui.Node(Msg) {
 }
 
 fn child_content(model: Model) -> glui.Node(Msg) {
-  c.column([
-    c.heading(title(model.id), 1),
-    c.text(case model.id {
+  layout.column([
+    typography.heading(1, title(model.id)),
+    typography.text(case model.id {
       "preview" -> "此窗口的圆角外侧应显示桌面或后方窗口。"
       _ -> "此窗口使用系统标题栏，与主窗口各自保存大小与位置。"
     })
       |> glui.style([s.text_wrap()]),
-    c.text(support(model.display))
+    typography.text(support(model.display))
       |> glui.style([s.text_token("muted"), s.text_wrap()]),
-    c.divider(),
-    c.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
+    separator.separator(),
+    switch.switch("lock", "保护此窗口不关闭", model.lock_close, False, LockClose),
     quiet("child-close", "关闭此窗口", Close),
     case model.files {
       [] -> glui.row([])
@@ -404,6 +435,7 @@ fn child_content(model: Model) -> glui.Node(Msg) {
     },
     status(model),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.style([s.grow(), s.p(6), s.gap(4), s.bg_token("surface")])
 }
 

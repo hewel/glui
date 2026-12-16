@@ -1,18 +1,24 @@
 import design/art
 import design/chart
-import glui/effect
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import glui/style as s
-import lui_theme
-import glui/subscription
 import glui
 import glui/canvas
-import glui/components as c
+import glui/effect
 import glui/gestures
 import glui/motion
+import glui/style as s
+import glui/subscription
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/separator
+import glui_shadcn/switch
+import glui_shadcn/typography
+import lui_theme
 
 /// Default window for the vector design workbench.
 pub const window = #("设计工作台 · 潮汐海报", 1120, 748)
@@ -305,9 +311,10 @@ fn mark_peak(plot: Plot, reduced: Bool) -> Plot {
 
 /// Compose a responsive, keyboard-accessible artboard and its live chart.
 pub fn view(model: Model) -> glui.Node(Msg) {
-  c.column([
+  layout.column([
     heading(model),
-    c.row([artboard(model), analytics(model.plot)])
+    layout.row([artboard(model), analytics(model.plot)])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([
         s.w_percent(100),
         s.items_start(),
@@ -315,6 +322,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         s.at_max_width(870, [s.flex_column(), s.stretch()]),
       ]),
   ])
+  |> glui.style([s.gap(3), s.stretch(), s.start()])
   |> glui.role("main")
   |> glui.style([
     s.bg_token("surface"),
@@ -331,10 +339,14 @@ pub fn view(model: Model) -> glui.Node(Msg) {
 }
 
 fn heading(model: Model) -> glui.Node(Msg) {
-  c.row([
-    c.column([c.heading("设计工作台", 1), muted("编辑潮汐海报的画板，并查看示例修订数据。")])
+  layout.row([
+    layout.column([
+      typography.heading(1, "设计工作台"),
+      muted("编辑潮汐海报的画板，并查看示例修订数据。"),
+    ])
+      |> glui.style([s.gap(3), s.stretch(), s.start()])
       |> glui.style([s.gap(1), s.min_w(0)]),
-    c.switch(
+    switch.switch(
       "motion-reduced",
       "减少动态",
       model.system_reduced || model.local_reduced,
@@ -342,6 +354,7 @@ fn heading(model: Model) -> glui.Node(Msg) {
       Reduced,
     ),
   ])
+  |> glui.style([s.gap(3), s.items_center(), s.start()])
   |> glui.style([s.between(), s.wrap(), s.gap(3)])
 }
 
@@ -351,13 +364,17 @@ fn artboard(model: Model) -> glui.Node(Msg) {
   let y = motion.value(y_track)
   let scale = motion.value(zoom_track)
   let portrait = motion.target(model.proportions) == 1.0
-  c.section([
-    c.row([c.heading("潮汐海报", 2), c.badge("矢量画板", c.Neutral)])
+  layout.section([
+    layout.row([
+      typography.heading(2, "潮汐海报"),
+      badge.badge_with(badge.Secondary, "矢量画板", badge.styles()),
+    ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.between(), s.wrap()]),
-    c.row([
+    layout.row([
       choice("layout-landscape", "横向", !portrait, Portrait(False)),
       choice("layout-portrait", "纵向", portrait, Portrait(True)),
-      c.switch(
+      switch.switch(
         "art-guides",
         "辅助线",
         motion.target(model.guides) == 1.0,
@@ -365,6 +382,7 @@ fn artboard(model: Model) -> glui.Node(Msg) {
         Guides,
       ),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.wrap(), s.gap(2)]),
     glui.column([])
       |> canvas.draw(
@@ -388,13 +406,28 @@ fn artboard(model: Model) -> glui.Node(Msg) {
         s.rounded_px(8),
         s.corners_continuous(),
       ]),
-    c.row([
-      c.button("zoom-out", "缩小", c.Secondary, scale <=. 50.0, Zoom(-10)),
-      c.label(int.to_string(float.round(scale)) <> "%")
+    layout.row([
+      button.secondary("缩小", Zoom(-10))
+        |> glui.id("zoom-out")
+        |> glui.role("button")
+        |> glui.label("缩小")
+        |> glui.tab_index(0)
+        |> glui.disabled(scale <=. 50.0),
+      label.label(int.to_string(float.round(scale)) <> "%")
         |> glui.style([s.w_px(46), s.align_center(), s.tabular_nums()]),
-      c.button("zoom-in", "放大", c.Secondary, scale >=. 200.0, Zoom(10)),
-      c.button("zoom-reset", "重置视图", c.Quiet, False, Reset),
+      button.secondary("放大", Zoom(10))
+        |> glui.id("zoom-in")
+        |> glui.role("button")
+        |> glui.label("放大")
+        |> glui.tab_index(0)
+        |> glui.disabled(scale >=. 200.0),
+      button.ghost("重置视图", Reset)
+        |> glui.id("zoom-reset")
+        |> glui.role("button")
+        |> glui.label("重置视图")
+        |> glui.tab_index(0),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.wrap(), s.gap(2)]),
     muted(
       "偏移 "
@@ -404,6 +437,15 @@ fn artboard(model: Model) -> glui.Node(Msg) {
     )
       |> glui.style([s.tabular_nums()]),
     muted("拖动画板，或用方向键移动。滚轮缩放。"),
+  ])
+  |> glui.style([
+    s.gap(3),
+    s.stretch(),
+    s.start(),
+    s.p(5),
+    s.rounded_px(12),
+    s.bg_token("panel"),
+    s.border_px_token(1, "border_subtle"),
   ])
   |> glui.style([
     s.w_percent(55),
@@ -433,11 +475,15 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
   let total = list.fold(counts, 0, fn(total, count) { total + count })
   let peak = list.fold(counts, 0, int.max)
   let marked = motion.target(plot.marker) == 1.0
-  c.section([
-    c.row([c.heading("修订趋势", 2), c.badge("示例数据", c.Neutral)])
+  layout.section([
+    layout.row([
+      typography.heading(2, "修订趋势"),
+      badge.badge_with(badge.Secondary, "示例数据", badge.styles()),
+    ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.between(), s.wrap()]),
     muted("逐日修订 · 纵轴范围为 0–100 次"),
-    c.row([
+    layout.row([
       choice(
         "chart-this-week",
         "本周",
@@ -451,6 +497,7 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
         SelectPeriod(chart.LastWeek),
       ),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.gap(2)]),
     glui.column([])
       |> canvas.draw(
@@ -471,34 +518,41 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
         s.bg(lui_theme.code_bg),
         s.border_px_token(1, "border_subtle"),
       ]),
-    c.grid(
+    layout.grid(
       6,
       list.map(list.zip(["周一", "周二", "周三", "周四", "周五", "周六"], counts), fn(day) {
-        c.column([
+        layout.column([
           muted(day.0) |> glui.style([s.text_px(12), s.align_center()]),
-          c.label(int.to_string(day.1))
+          label.label(int.to_string(day.1))
             |> glui.style([s.align_center(), s.tabular_nums()]),
         ])
+        |> glui.style([s.gap(3), s.stretch(), s.start()])
         |> glui.label(day.0 <> " " <> int.to_string(day.1) <> " 次")
         |> glui.style([s.gap(1)])
       }),
     )
+      |> glui.style([s.stretch(), s.start(), s.w_percent(100)])
       |> glui.style([s.gap(1)]),
-    c.divider(),
-    c.row([
-      c.label("合计 " <> int.to_string(total) <> " 次")
+    separator.separator(),
+    layout.row([
+      label.label("合计 " <> int.to_string(total) <> " 次")
         |> glui.style([s.tabular_nums()]),
-      c.button(
-        "chart-mark-peak",
+      button.secondary(
         case marked {
           True -> "隐藏峰值"
           False -> "标出峰值"
         },
-        c.Secondary,
-        False,
         MarkPeak,
-      ),
+      )
+        |> glui.id("chart-mark-peak")
+        |> glui.role("button")
+        |> glui.label(case marked {
+          True -> "隐藏峰值"
+          False -> "标出峰值"
+        })
+        |> glui.tab_index(0),
     ])
+      |> glui.style([s.gap(3), s.items_center(), s.start()])
       |> glui.style([s.between(), s.wrap(), s.gap(2)]),
     muted(case marked {
       True -> "单日峰值 " <> int.to_string(peak) <> " 次"
@@ -508,6 +562,15 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
       True -> "趋势更新中"
       False -> "趋势已更新"
     }),
+  ])
+  |> glui.style([
+    s.gap(3),
+    s.stretch(),
+    s.start(),
+    s.p(5),
+    s.rounded_px(12),
+    s.bg_token("panel"),
+    s.border_px_token(1, "border_subtle"),
   ])
   |> glui.style([
     s.w_percent(45),
@@ -525,20 +588,20 @@ fn choice(
   selected: Bool,
   message: Msg,
 ) -> glui.Node(Msg) {
-  c.button(
-    id,
-    title,
+  {
     case selected {
-      True -> c.Primary
-      False -> c.Secondary
-    },
-    False,
-    message,
-  )
+      True -> button.button
+      False -> button.secondary
+    }
+  }(title, message)
+  |> glui.id(id)
+  |> glui.role("button")
+  |> glui.label(title)
+  |> glui.tab_index(0)
   |> glui.selected(selected)
 }
 
 fn muted(text: String) -> glui.Node(msg) {
-  c.text(text)
+  typography.text(text)
   |> glui.style([s.text_px(14), s.text_token("muted"), s.text_wrap()])
 }

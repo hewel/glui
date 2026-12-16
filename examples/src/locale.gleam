@@ -3,12 +3,18 @@ import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
-import glui/components as c
 import glui/effect
 import glui/i18n
 import glui/style as s
 import glui/subscription
 import glui/theme
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/checkbox
+import glui_shadcn/input
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/typography
 import lui_theme
 
 pub const window = #("语言与可访问性 · 评审工作台", 826, 696)
@@ -111,12 +117,16 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     None -> model.system_contrast
   }
   let content =
-    c.column([
-      c.column([c.heading(messages.heading(t), 1), muted(messages.intro(t))])
+    layout.column([
+      layout.column([
+        typography.heading(1, messages.heading(t)),
+        muted(messages.intro(t)),
+      ])
+        |> glui.style([s.gap(3), s.stretch(), s.start()])
         |> glui.style([s.gap(2)]),
-      c.column([
-        c.heading(language, 3),
-        c.button_group(language, [
+      layout.column([
+        typography.heading(3, language),
+        button.button_group([
           language_button(
             messages.language_chinese(t),
             zh,
@@ -146,88 +156,97 @@ pub fn view(model: Model) -> glui.Node(Msg) {
             rtl,
           ),
         ])
+          |> glui.label(language)
+          |> glui.style([s.wrap(), s.gap(2)])
           |> glui.attr("role", "radiogroup"),
-        c.row([
-          c.checkbox(
+        layout.row([
+          checkbox.checkbox(
             "locale-contrast",
             messages.contrast(t),
             contrast,
             False,
             SetContrast,
           ),
-          c.button(
-            "locale-contrast-system",
-            messages.use_system_contrast(t),
-            c.Quiet,
-            model.contrast == None,
-            FollowContrast,
-          ),
+          button.ghost(messages.use_system_contrast(t), FollowContrast)
+            |> glui.id("locale-contrast-system")
+            |> glui.role("button")
+            |> glui.label(messages.use_system_contrast(t))
+            |> glui.tab_index(0)
+            |> glui.disabled(model.contrast == None),
         ])
+          |> glui.style([s.gap(3), s.items_center(), s.start()])
           |> glui.style([s.wrap(), s.gap(2)]),
       ])
+        |> glui.style([s.gap(3), s.stretch(), s.start()])
         |> glui.style([s.gap(2)]),
-      c.card([
-        c.heading(messages.preview(t), 2),
-        c.panel([
-          c.heading(show_title, 3),
-          c.text(count)
+      card.card([
+        typography.heading(2, messages.preview(t)),
+        layout.box([
+          typography.heading(3, show_title),
+          typography.text(count)
             |> glui.attr("role", "status")
             |> glui.style([s.text_px(18)]),
-        ]),
-        c.button_group(messages.guests(t), [
-          c.button(
-            "locale-add",
-            messages.add(t),
-            c.Primary,
-            model.count == 99_999,
-            ChangeCount(1),
-          ),
-          c.button(
-            "locale-remove",
-            messages.remove(t),
-            c.Secondary,
-            model.count == 0,
-            ChangeCount(-1),
-          ),
-          c.button(
-            "locale-sample",
-            messages.sample_count(t),
-            c.Quiet,
-            False,
-            SampleCount,
-          ),
-        ]),
+        ])
+          |> glui.style([
+            s.gap(3),
+            s.stretch(),
+            s.start(),
+            s.p(4),
+            s.rounded_px(10),
+            s.bg_token("subtle"),
+            s.border_px_token(1, "border_subtle"),
+          ]),
+        button.button_group([
+          button.button(messages.add(t), ChangeCount(1))
+            |> glui.id("locale-add")
+            |> glui.role("button")
+            |> glui.label(messages.add(t))
+            |> glui.tab_index(0)
+            |> glui.disabled(model.count == 99_999),
+          button.secondary(messages.remove(t), ChangeCount(-1))
+            |> glui.id("locale-remove")
+            |> glui.role("button")
+            |> glui.label(messages.remove(t))
+            |> glui.tab_index(0)
+            |> glui.disabled(model.count == 0),
+          button.ghost(messages.sample_count(t), SampleCount)
+            |> glui.id("locale-sample")
+            |> glui.role("button")
+            |> glui.label(messages.sample_count(t))
+            |> glui.tab_index(0),
+        ])
+          |> glui.label(messages.guests(t))
+          |> glui.style([s.wrap(), s.gap(2)]),
       ])
+        |> glui.style([s.p(5), s.gap(3)])
         |> glui.style([s.gap(3)]),
-      c.column([
-        c.label(title),
-        c.input(
-          "locale-title",
-          title,
-          model.title,
-          placeholder: example_title,
-          disabled: False,
-          invalid: False,
-          change: EditTitle,
-          submit: ConfirmTitle,
+      layout.column([
+        label.label(title),
+        input.input_with(
+          input.Config(
+            ..input.config("locale-title", title, model.title, EditTitle),
+            placeholder: example_title,
+            on_submit: Some(ConfirmTitle),
+          ),
+          input.styles(),
         )
           |> glui.attr("description", messages.review_title_help(t)),
-        c.label(pin),
-        c.password_input(
-          "locale-pin",
-          pin,
-          model.pin,
-          placeholder: "",
-          disabled: False,
-          invalid: False,
-          change: EditPin,
-          submit: ClearPin,
+        label.label(pin),
+        input.input_with(
+          input.Config(
+            ..input.config("locale-pin", pin, model.pin, EditPin),
+            mode: input.Password,
+            on_submit: Some(ClearPin),
+          ),
+          input.styles(),
         )
           |> glui.attr("description", pin_help),
         muted(pin_help),
       ])
+        |> glui.style([s.gap(3), s.stretch(), s.start()])
         |> glui.style([s.gap(2)]),
     ])
+    |> glui.style([s.gap(3), s.stretch(), s.start()])
     |> glui.attr("role", "main")
     |> glui.style([
       s.w_percent(100),
@@ -271,16 +290,14 @@ fn language_button(
   rtl: Bool,
 ) -> glui.Node(Msg) {
   let emphasis = case language == current {
-    True -> c.Primary
-    False -> c.Secondary
+    True -> button.button
+    False -> button.secondary
   }
-  c.button(
-    language_id(language),
-    label,
-    emphasis,
-    False,
-    LanguageChanged(language),
-  )
+  emphasis(label, LanguageChanged(language))
+  |> glui.id(language_id(language))
+  |> glui.role("button")
+  |> glui.label(label)
+  |> glui.tab_index(0)
   |> glui.attr("role", "radio")
   |> glui.attr("tab_index", case language == current {
     True -> "0"
@@ -303,5 +320,5 @@ fn language_button(
 }
 
 fn muted(text: String) -> glui.Node(msg) {
-  c.text(text) |> glui.style([s.text_token("muted")])
+  typography.text(text) |> glui.style([s.text_token("muted")])
 }
