@@ -1,3 +1,4 @@
+import glui/motion as m
 import glui/style.{type Style} as s
 
 pub type Space {
@@ -220,14 +221,30 @@ pub type Duration {
   DurationSlow
 }
 
+const fast_ms = 100
+
+const normal_ms = 150
+
+const moderate_ms = 200
+
+const slow_ms = 300
+
+pub const feedback = m.Tween(fast_ms, m.EaseOut)
+
+pub const enter = m.Tween(moderate_ms, m.CubicBezier(0.16, 1.0, 0.3, 1.0))
+
+pub const exit = m.Tween(normal_ms, m.EaseOut)
+
+pub const toggle = m.Spring(moderate_ms)
+
 pub fn duration_ms(duration: Duration, reduced_motion: Bool) -> Int {
   case reduced_motion, duration {
     True, _ -> 0
     False, DurationInstant -> 0
-    False, DurationFast -> 100
-    False, DurationNormal -> 150
-    False, DurationModerate -> 200
-    False, DurationSlow -> 300
+    False, DurationFast -> fast_ms
+    False, DurationNormal -> normal_ms
+    False, DurationModerate -> moderate_ms
+    False, DurationSlow -> slow_ms
   }
 }
 

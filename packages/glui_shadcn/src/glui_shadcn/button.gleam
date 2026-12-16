@@ -1,5 +1,6 @@
 import gleam/list
 import glui.{type Node}
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
@@ -36,6 +37,20 @@ pub type Styles {
 
 pub fn styles() -> Styles {
   Styles(root: [], label: [])
+}
+
+pub fn motion_styles() -> Styles {
+  Styles(
+    root: [
+      s.transitions(
+        [m.Background, m.TextColor, m.InnerBorderColor, m.Opacity],
+        over: t.feedback,
+      ),
+      s.transition(m.Scale, over: m.Spring(180)),
+      s.active([s.scale(96)]),
+    ],
+    label: [],
+  )
 }
 
 fn appearance(

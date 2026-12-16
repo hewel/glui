@@ -3,11 +3,58 @@ use super::{
     wgpu::{BindGroup, TextureFormat, TextureUsages},
 };
 use crate::app::FastMap;
+use crate::app::paint::list::MotionHint;
 use anyrender::{Glyph, GlyphPixelSnap, ImageRenderer, PaintScene, recording::GlyphRunCommand};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Point, Rect, Vec2};
 use peniko::{Color, Fill};
 use std::hash::{DefaultHasher, Hash, Hasher};
+
+#[derive(Clone, Copy)]
+struct Placement {
+    aligned: bool,
+    translating: bool,
+    snap: GlyphPixelSnap,
+}
+
+impl Placement {
+    fn new(transform: Affine, motion: MotionHint, snap: GlyphPixelSnap) -> Self {
+        let [a, b, c, ..] = transform.as_coeffs();
+        let aligned = b == 0. && c == 0. && a > 0.;
+        let translating = aligned && motion == MotionHint::PureTranslate;
+        // Do not let the rasterizer round the quarter-pixel baseline a second time.
+        let snap = if translating {
+            GlyphPixelSnap::None
+        } else {
+            snap
+        };
+        Self {
+            aligned,
+            translating,
+            snap,
+        }
+    }
+
+    fn split(self, p: Point) -> (Vec2, Vec2, [u8; 2]) {
+        let quarter = |v: f64| (v * 4. + 0.5).floor() / 4.;
+        let (x, y) = if self.translating {
+            (quarter(p.x), quarter(p.y))
+        } else if self.aligned && !cfg!(target_vendor = "apple") {
+            // anyrender snaps x independently of baseline hinting.
+            let y = if self.snap.snaps_baseline() {
+                (p.y + 0.5).floor()
+            } else {
+                p.y
+            };
+            (quarter(p.x), y)
+        } else {
+            (p.x, p.y)
+        };
+        let origin = Vec2::new(x.floor(), y.floor());
+        let phase = Vec2::new(x, y) - origin;
+        (origin, phase, [phase.x, phase.y].map(|v| (v * 256.) as u8))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -92,6 +139,43 @@ pub(super) struct Atlas {
     pub resets: usize,
 }
 
+#[test]
+fn translating_glyph_keys_are_bounded() {
+    use MotionHint::*;
+    let count = |motion, slope: f64| {
+        let placement = Placement::new(Affine::IDENTITY, motion, GlyphPixelSnap::None);
+        (0..240)
+            .map(|i| {
+                let y = f64::from(i) / 240.;
+                placement.split(Point::new(slope * y, y)).2
+            })
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    };
+    assert_eq!(count(PureTranslate, 0.), 4);
+    assert_eq!(count(PureTranslate, 4.), 16);
+    assert_eq!(count(Static, 0.), 240);
+    assert_eq!(count(GeneralTransform, 0.), 240);
+    let place = |t, motion| Placement::new(t, motion, GlyphPixelSnap::Baseline);
+    let moving = place(Affine::IDENTITY, PureTranslate);
+    assert_eq!(moving.snap, GlyphPixelSnap::None);
+    assert_eq!(
+        moving.split(Point::new(-0.06, 1.68)),
+        (Vec2::new(0., 1.), Vec2::new(0., 0.75), [0, 192])
+    );
+    let p = Point::new(0.33, 0.61);
+    for t in [Affine::rotate(0.1), Affine::scale(-1.)] {
+        assert_eq!(place(t, PureTranslate).split(p).1, p.to_vec2());
+    }
+    let (origin, phase, _) = place(Affine::IDENTITY, Static).split(p);
+    let expected = if cfg!(target_vendor = "apple") {
+        p
+    } else {
+        Point::new(0.25, 1.)
+    };
+    assert_eq!(origin + phase, expected.to_vec2());
+}
+
 impl Atlas {
     #[cfg(test)]
     pub fn bytes(&self, mask: bool) -> usize {
@@ -165,6 +249,7 @@ impl Atlas {
         &mut self,
         gpu: &Gpu,
         run: &GlyphRunCommand,
+        motion: MotionHint,
         scissor: Rect,
         copies: &mut Vec<CopyRect>,
         mut draw: impl FnMut(&BindGroup, Rect, Vec2, bool, usize),
@@ -179,12 +264,13 @@ impl Atlas {
         let [a, b, c, d, _, _] = run.transform.as_coeffs();
         let linear = Affine::new([a, b, c, d, 0., 0.]);
         let skew = run.glyph_transform.unwrap_or_default();
+        let placement = Placement::new(linear, motion, run.pixel_snap);
         let mut key = Key {
             font: run.font_data.data.id(),
             index: run.font_data.index,
             id: 0,
             size: run.font_size.to_bits(),
-            snap: run.pixel_snap,
+            snap: placement.snap,
             embolden: [run.embolden.x as f32, run.embolden.y as f32].map(f32::to_bits),
             coords,
             matrix: [a, b, c, d].map(|v| (v as f32).to_bits()),
@@ -199,26 +285,11 @@ impl Atlas {
             .transform_rect_bbox(Rect::new(-em, -1.6 * em, 2. * em, em))
             .inflate(pad_x, pad_y)
             .expand();
-        let aligned = b == 0. && c == 0. && a > 0.;
         for g in &run.glyphs {
             let p = run.transform * Point::new(g.x.into(), g.y.into());
-            // anyrender snaps x to quarter pixels independently of baseline hinting.
-            let (x, y) = if aligned && !cfg!(target_vendor = "apple") {
-                (
-                    ((p.x * 4. + 0.5).floor()) / 4.,
-                    if run.pixel_snap.snaps_baseline() {
-                        (p.y + 0.5).floor()
-                    } else {
-                        p.y
-                    },
-                )
-            } else {
-                (p.x, p.y)
-            };
-            let origin = Vec2::new(x.floor(), y.floor());
-            let phase = Vec2::new(x, y) - origin;
+            let (origin, phase, phase_key) = placement.split(p);
             key.id = g.id;
-            key.phase = [phase.x, phase.y].map(|v| (v * 256.) as u8);
+            key.phase = phase_key;
             let visible = bounds.intersect(scissor - origin);
             if visible.is_zero_area() {
                 continue;
@@ -240,7 +311,7 @@ impl Atlas {
                         let tile =
                             Rect::new(tx.into(), ty.into(), (tx + STEP).into(), (ty + STEP).into())
                                 .intersect(bounds);
-                        let e = self.raster(gpu, run, g.id, linear, phase, tile, copies);
+                        let e = self.raster(gpu, run, &key, linear, phase, tile, copies);
                         if self.entries.len() >= 8192 {
                             self.entries.clear();
                         }
@@ -272,7 +343,7 @@ impl Atlas {
         &mut self,
         gpu: &Gpu,
         run: &GlyphRunCommand,
-        id: u32,
+        key: &Key,
         linear: Affine,
         phase: Vec2,
         tile: Rect,
@@ -291,7 +362,7 @@ impl Atlas {
                 target.draw_glyphs(
                     &run.font_data,
                     run.font_size,
-                    run.pixel_snap,
+                    key.snap,
                     &run.normalized_coords,
                     run.embolden,
                     Fill::NonZero,
@@ -299,7 +370,11 @@ impl Atlas {
                     1.,
                     transform,
                     run.glyph_transform,
-                    std::iter::once(Glyph { id, x: 0., y: 0. }),
+                    std::iter::once(Glyph {
+                        id: key.id,
+                        x: 0.,
+                        y: 0.,
+                    }),
                     run.anti_aliasing,
                 )
             },

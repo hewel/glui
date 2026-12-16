@@ -1,5 +1,6 @@
 import gleam/list
 import glui.{Attribute, Column, Decorated, Handle, Row, Styled, Text}
+import glui/motion as m
 import glui/style as s
 import glui_shadcn/badge
 import glui_shadcn/button as b
@@ -44,6 +45,20 @@ pub fn assert_corners(node: glui.Node(msg), expected: List(s.Style)) {
 fn buttons() {
   let config =
     b.Config("save", b.Default, b.DefaultSize(t.Md), False, 42, [Text("Save")])
+  assert t.feedback == m.Tween(100, m.EaseOut)
+  assert t.enter == m.Tween(200, m.CubicBezier(0.16, 1.0, 0.3, 1.0))
+  assert t.exit == m.Tween(150, m.EaseOut)
+  assert t.toggle == m.Spring(200)
+  let assert Styled(_, animated) = b.button_with(config, b.motion_styles())
+  assert list.contains(
+    animated,
+    s.transitions(
+      [m.Background, m.TextColor, m.InnerBorderColor, m.Opacity],
+      over: t.feedback,
+    ),
+  )
+  assert list.contains(animated, s.transition(m.Scale, over: m.Spring(180)))
+  assert list.contains(animated, s.active([s.scale(96)]))
   let variants = [
     #(b.Default, t.bg(t.Primary)),
     #(b.Secondary, t.bg(t.Secondary)),

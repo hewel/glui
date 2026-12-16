@@ -1,7 +1,7 @@
 use anyrender::PaintScene;
 use peniko::Fill;
 
-use super::list::{ClipShape, PaintList, Target};
+use super::list::{ClipShape, MotionHint, PaintList, Target};
 
 use super::text::{draw_label, draw_selection};
 use super::{
@@ -91,6 +91,25 @@ impl Painter {
             .intersect(self.bounds)
     }
 
+    pub(super) fn motion_hint(&self, mut id: NodeId) -> MotionHint {
+        if !self.animations.has_presentation() {
+            return MotionHint::Static;
+        }
+        // Paint order can raise popups past siblings. Follow the transform
+        // ancestry rather than assuming the preceding batch is the parent.
+        let mut motion = MotionHint::Static;
+        loop {
+            motion = motion.max(self.animations.local_motion(id));
+            let item = &self.nodes[&id];
+            if motion == MotionHint::GeneralTransform || item.anchor_attr.is_some() {
+                break;
+            }
+            let Some(parent) = item.parent else { break };
+            id = parent;
+        }
+        motion
+    }
+
     fn effective_ink(&self, item: &PaintedNode) -> Color {
         if self.animations.has_presentation() {
             let mut cursor = item;
@@ -151,7 +170,7 @@ impl Painter {
             }) {
                 self.finish_node(layers.pop().unwrap().1, target, scale);
             }
-            target.node(Some(node.id));
+            target.node(Some(node.id), self);
             let opacity = self.presented(item).opacity();
             if let Some(opacity) = opacity {
                 target.opacity(opacity, self.opacity_bounds(item, scale));
@@ -198,7 +217,7 @@ impl Painter {
             && self.nodes.contains_key(&ghost.source)
         {
             let origin = (ghost.position - ghost.origin * scale).round();
-            target.node(Some(ghost.source));
+            target.node(Some(ghost.source), self);
             target.opacity(0.85, self.bounds);
             self.paint_preview(
                 scene,
@@ -209,7 +228,7 @@ impl Painter {
             );
             target.pop_opacity();
         }
-        target.node(None);
+        target.node(None, self);
         self.paint_diagnostic(target, scale);
     }
 
@@ -227,7 +246,7 @@ impl Painter {
         item.fit_label(&mut self.shaper, scale);
         let item = &self.nodes[&id];
         let node = &scene.nodes[item.index];
-        target.node(Some(id));
+        target.node(Some(id), self);
         if let Some(opacity) = self.presented(item).opacity() {
             target.opacity(opacity, self.bounds);
         }

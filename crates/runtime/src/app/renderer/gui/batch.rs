@@ -300,6 +300,7 @@ impl Batches {
                                 res.atlas.run(
                                     gpu,
                                     run,
+                                    batch.motion,
                                     state.scissor,
                                     &mut copies,
                                     |texture, r, offset, mask, n| {
@@ -382,6 +383,7 @@ impl Batches {
                             &list.vectors[i],
                             &list.sources,
                             t,
+                            batch.motion,
                             state.scissor,
                             &mut copies,
                             |texture, rect, n| {

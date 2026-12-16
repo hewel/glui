@@ -41,8 +41,17 @@ pub enum PaintItem {
     PopOpacity,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MotionHint {
+    #[default]
+    Static,
+    PureTranslate,
+    GeneralTransform,
+}
+
 pub struct Batch {
     pub node_id: Option<NodeId>,
+    pub motion: MotionHint,
     pub transform: Affine,
     pub items: Range<usize>,
     local_fragment: bool,
@@ -114,6 +123,7 @@ pub struct PaintList {
     pub vectors: Vec<Vector>,
     pub sources: String,
     node: Option<NodeId>,
+    motion: MotionHint,
     local_fragment: bool,
 }
 
@@ -122,6 +132,7 @@ impl PaintList {
         self.viewport = Rect::ZERO;
         self.clear = None;
         self.node = None;
+        self.motion = MotionHint::Static;
         self.local_fragment = false;
         self.items.clear();
         self.batches.clear();
@@ -140,6 +151,7 @@ impl PaintList {
         let end = self.items.len();
         if let Some(batch) = self.batches.last_mut()
             && batch.node_id == self.node
+            && batch.motion == self.motion
             && (batch.transform == transform
                 || matches!(item, PaintItem::PopClip | PaintItem::PopOpacity))
             && batch.local_fragment == self.local_fragment
@@ -148,6 +160,7 @@ impl PaintList {
         } else {
             self.batches.push(Batch {
                 node_id: self.node,
+                motion: self.motion,
                 transform,
                 items: end..end + 1,
                 local_fragment: self.local_fragment,
@@ -231,7 +244,7 @@ impl PaintList {
 
 /// Static dispatch keeps the immediate path on the original backend and caches.
 pub(super) trait Target {
-    fn node(&mut self, _id: Option<NodeId>) {}
+    fn node(&mut self, _id: Option<NodeId>, _painter: &Painter) {}
     fn background(&mut self, viewport: Rect, color: Option<Color>);
     fn cached_node(
         &mut self,
@@ -432,8 +445,9 @@ impl<S: PaintScene> Target for S {
 }
 
 impl Target for PaintList {
-    fn node(&mut self, id: Option<NodeId>) {
+    fn node(&mut self, id: Option<NodeId>, painter: &Painter) {
         self.node = id;
+        self.motion = id.map_or(MotionHint::Static, |id| painter.motion_hint(id));
     }
     fn background(&mut self, viewport: Rect, color: Option<Color>) {
         self.viewport = viewport;

@@ -3,7 +3,7 @@ use super::{
     wgpu::{BindGroup, TextureFormat, TextureUsages},
 };
 use crate::app::FastMap;
-use crate::app::paint::list::{Vector, VectorSource};
+use crate::app::paint::list::{MotionHint, Vector, VectorSource};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Rect, Vec2};
@@ -23,6 +23,23 @@ struct Key {
     content: Content,
     dimensions: [u64; 3],
     transform: [u64; 6],
+}
+
+fn raster_transform(transform: Affine, motion: MotionHint) -> (Vec2, Affine) {
+    let [a, b, c, d, x, y] = transform.as_coeffs();
+    let steps = if motion == MotionHint::PureTranslate && b == 0. && c == 0. {
+        4.
+    } else {
+        65536.
+    };
+    // Round before splitting so wrap (including negative positions) moves the quad.
+    let split = |x: f64| {
+        let x = (x * steps).round() / steps;
+        (x.floor(), x - x.floor())
+    };
+    let (x, px) = split(x);
+    let (y, py) = split(y);
+    (Vec2::new(x, y), Affine::new([a, b, c, d, px, py]))
 }
 
 struct Entry {
@@ -97,6 +114,7 @@ impl Vectors {
         vector: &Vector,
         sources: &str,
         transform: Affine,
+        motion: MotionHint,
         scissor: Rect,
         copies: &mut Vec<CopyRect>,
         mut draw: impl FnMut(&BindGroup, Rect, usize),
@@ -105,17 +123,10 @@ impl Vectors {
         if bounds.width() <= 0. || bounds.height() <= 0. {
             return;
         }
-        let [a, b, c, d, x, y] =
-            (transform * Affine::translate(vector.bounds.origin().to_vec2())).as_coeffs();
-        // Snap only translation noise, carrying phase wrap into the integer origin.
-        let split = |x: f64| {
-            let x = (x * 65536.).round() / 65536.;
-            (x.floor(), x - x.floor())
-        };
-        let (x, px) = split(x);
-        let (y, py) = split(y);
-        let origin = Vec2::new(x, y);
-        let t = Affine::new([a, b, c, d, px, py]);
+        let (origin, t) = raster_transform(
+            transform * Affine::translate(vector.bounds.origin().to_vec2()),
+            motion,
+        );
         // Canvas clips to content. The widest round icon stroke has radius
         // <= 1.5 in the 24-unit icon space, even at small logical sizes.
         let (content, source, pad) = match &vector.source {
@@ -204,4 +215,31 @@ impl Vectors {
             }
         }
     }
+}
+
+#[test]
+fn translating_vector_keys_are_bounded() {
+    use MotionHint::*;
+    let count = |motion, slope: f64| {
+        (0..240)
+            .map(|i| {
+                let x = f64::from(i) / 240.;
+                let (_, t) = raster_transform(Affine::translate((x, slope * x)), motion);
+                t.as_coeffs().map(f64::to_bits)
+            })
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    };
+    assert_eq!(count(PureTranslate, 0.), 4);
+    assert_eq!(count(PureTranslate, 4.), 16);
+    assert_eq!(count(Static, 0.), 240);
+    assert_eq!(count(GeneralTransform, 0.), 240);
+    let (origin, t) = raster_transform(Affine::translate((0.99, -1.06)), PureTranslate);
+    assert_eq!(origin, Vec2::new(1., -1.));
+    assert_eq!(t, Affine::IDENTITY);
+    let skew = Affine::new([1., 0.1, 0., 1., 0.33, 0.66]);
+    assert_eq!(
+        raster_transform(skew, PureTranslate),
+        raster_transform(skew, Static)
+    );
 }

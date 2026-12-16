@@ -123,6 +123,38 @@ mod transitions {
     }
 
     #[test]
+    fn batch_motion_inherits_active_transforms_and_clears_at_rest() {
+        use super::list::MotionHint::*;
+        for (property, expected) in [
+            ((Translate, "translate", 0, 20), PureTranslate),
+            ((Scale, "scale", 100, 80), GeneralTransform),
+            ((Rotate, "rotate", 0, 15), GeneralTransform),
+            ((Opacity, "opacity", 100, 80), Static),
+        ] {
+            let mut scene = button(&[property]);
+            scene.nodes[1].kind = Kind::Column;
+            scene.nodes.push(node(
+                3,
+                Kind::Column,
+                Some(1),
+                &[("width", 20), ("height", 20), ("background", 0xff0000)],
+            ));
+            scene.reindex();
+            let mut painter = Painter::default();
+            let mut list = PaintList::default();
+            painter.prepare(&scene, SIZE, 1.);
+            painter.set_hover(Some(2));
+            painter.prepare(&scene, SIZE, 1.);
+            for (ms, hint) in [(50, expected), (100, Static)] {
+                painter.advance(at(ms));
+                painter.paint_list(&scene, &mut list, SIZE, 1., Some(2), None, None);
+                let child = list.batches.iter().find(|b| b.node_id == Some(3)).unwrap();
+                assert_eq!(child.motion, hint);
+            }
+        }
+    }
+
+    #[test]
     fn zero_scale_culls_hits_and_restores_on_reverse() {
         let scene = button(&[(Scale, "scale", 100, 0), (Rotate, "rotate", 0, 180)]);
         let mut painter = Painter::default();

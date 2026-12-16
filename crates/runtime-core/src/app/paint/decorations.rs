@@ -481,7 +481,7 @@ impl Painter {
         clipped: bool,
         shape: BoxShape,
     ) {
-        target.node(Some(id));
+        target.node(Some(id), self);
         let item = &self.nodes[&id];
         let style = &item.style;
         if item.has_scrollbars() {

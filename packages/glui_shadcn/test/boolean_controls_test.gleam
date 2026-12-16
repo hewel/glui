@@ -1,5 +1,6 @@
 import gleam/list
 import glui.{type Node, Attribute, Column, Decorated, Handle, Row, Styled, Text}
+import glui/motion as m
 import glui/style as s
 import glui_shadcn/checkbox as c
 import glui_shadcn/collapsible as panel
@@ -97,6 +98,24 @@ fn switches() {
       assert list.contains(thumb, t.bg(t.Thumb))
       assert list.contains(thumb, s.w_px(14))
       assert list.contains(thumb, s.h_px(14))
+
+      let assert Handle(animated, "click", False, change) =
+        sw.switch_animated("sync", checked, False, identity)
+      assert change("") == #(!checked, True)
+      assert attr(animated, "checked") == value
+      let assert Styled(
+        Row([Styled(Row([Styled(Column([]), moving)]), fixed)]),
+        _,
+      ) = visual(animated)
+      assert list.contains(fixed, s.start())
+      assert !list.contains(fixed, s.end())
+      assert list.contains(fixed, s.transition(m.Background, over: t.feedback))
+      let offset = case checked {
+        True -> 14
+        False -> 0
+      }
+      assert list.contains(moving, s.translate_inline(offset))
+      assert list.contains(moving, s.transition(m.Translate, over: t.toggle))
     },
   )
   disabled(sw.switch("sync", "Sync", False, True, identity))

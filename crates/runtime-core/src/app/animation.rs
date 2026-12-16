@@ -58,6 +58,27 @@ impl AnimationRuntime {
         }
     }
 
+    pub fn local_motion(&self, node: NodeId) -> super::paint::list::MotionHint {
+        use super::paint::list::MotionHint::*;
+        use glui_bytecode::MotionProperty::{Rotate, Scale, Translate};
+
+        let Some(p) = self.presentation.get(&node) else {
+            return Static;
+        };
+        let active = |property| {
+            self.tracks
+                .get(&TrackKey { node, property })
+                .is_some_and(|track| self.now >= track.start_at)
+        };
+        if (p.rotate.is_some() && active(Rotate)) || (p.scale.is_some() && active(Scale)) {
+            GeneralTransform
+        } else if p.translate.is_some() && active(Translate) {
+            PureTranslate
+        } else {
+            Static
+        }
+    }
+
     pub fn has_presentation(&self) -> bool {
         !self.presentation.is_empty()
     }

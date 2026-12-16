@@ -1,5 +1,6 @@
 import glui.{type Node}
 import glui/headless/switch as headless
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -55,9 +56,59 @@ pub fn switch_content(
   content: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  let #(color, position) = case checked {
-    True -> #(t.Primary, s.end())
-    False -> #(t.Input, s.start())
+  let position = case checked {
+    True -> s.end()
+    False -> s.start()
+  }
+  render(id, checked, disabled, on_change, content, styles, position)
+}
+
+pub fn switch_animated(
+  id: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+) -> Node(msg) {
+  switch_animated_content(id, checked, disabled, on_change, [], styles())
+}
+
+pub fn switch_animated_content(
+  id: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  content: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  let offset = case checked {
+    True -> 14
+    False -> 0
+  }
+  let animated =
+    Styles(
+      ..styles,
+      track: [s.transition(m.Background, over: t.feedback), ..styles.track],
+      thumb: [
+        s.translate_inline(offset),
+        s.transition(m.Translate, over: t.toggle),
+        ..styles.thumb
+      ],
+    )
+  render(id, checked, disabled, on_change, content, animated, s.start())
+}
+
+fn render(
+  id: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  content: List(Node(msg)),
+  styles: Styles,
+  position: Style,
+) -> Node(msg) {
+  let color = case checked {
+    True -> t.Primary
+    False -> t.Input
   }
   // 18px track + 14px thumb + 2px inset keep top/bottom physical gaps equal
   // across 1.0x, 1.25x, 1.5x, 1.75x, and 2.0x scaling under Taffy rounding.

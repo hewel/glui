@@ -1,0 +1,34 @@
+platform motion | full
+initial
+click_id spring
+tick 50
+changed
+await_motion
+changed
+# On the return trip a mid-flight frame must still differ from rest.
+click_id spring
+tick 50
+changed
+await_motion
+initial
+click_id fade
+tick 100
+initial
+tick 175
+changed
+await_motion
+changed
+click_id fade
+tick 100
+changed
+tick 175
+changed
+await_motion
+initial
+platform motion | reduced
+click_id spring
+tick 0
+changed
+click_id spring
+tick 0
+initial
