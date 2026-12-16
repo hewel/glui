@@ -130,7 +130,7 @@ Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提
 | [Architecture](docs/architecture.md) | `GLUI v7` 编译管线、工作区 crate 分工、编译器补丁、本地验证与上游 Gleam 升级 |
 | [Components](docs/components.md) | 依赖配置、组件状态管理、外观定制、带键列表与迁移指南 |
 | [Compile-Time Reactivity](docs/reactivity.md) | 模板、`SubTemplate`、`Derived` 槽位、`Branch`/`Keyed`、字段读取摘要、运行时调度与 `glui dump` |
-| [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effect 与订阅、13 项权限清单、沙箱存储、`HostRegistry`、`sidecar` 与定制运行时扩展 |
+| [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effect 与订阅、权限清单与 `"host:<namespace>"`、沙箱存储、`HostRegistry` 命令/流、`HostedSurface`（`glui.surface`）、`sidecar` 与定制运行时扩展 |
 | [Internationalization (i18n)](docs/i18n.md) | `glui i18n` Fluent（`.ftl`）代码生成、CLDR 复数规则、数字格式与 RTL 支持 |
 | [Testing, Debugging & Performance](docs/testing-and-debugging.md) | 检查器快捷键、时间旅行、快照导出、IPC 检查器、`.smoke` 测试、渲染后端、`GLUI_PERF` 与环境变量 |
 | [Web Showcase & Playground](docs/web.md) | `glui-runtime-web`、WASM 编译器 Worker、CodeMirror 6 Playground、一致性测试与 Web 能力边界 |

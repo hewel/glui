@@ -131,7 +131,7 @@ The SDK has three layers in two packages. [Core](packages/glui/src/) provides no
 | [Architecture](docs/architecture.md) | Compilation pipeline (`GLUI v7`), workspace crates, compiler patch, local verification & upstream Gleam upgrades |
 | [Components](docs/components.md) | Package setup, state ownership, custom visuals, keyed rows, and migration |
 | [Compile-Time Reactivity](docs/reactivity.md) | Templates, `SubTemplate`, `Derived` slots, `Branch`/`Keyed`, read summaries, runtime scheduling, and `glui dump` |
-| [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effects & subscriptions, the 13 capabilities, sandbox storage, `HostRegistry`, `sidecar`, and custom runtime modules |
+| [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effects & subscriptions, capabilities & `"host:<namespace>"`, sandbox storage, `HostRegistry` commands/streams, `HostedSurface` (`glui.surface`), `sidecar`, and custom runtime modules |
 | [Internationalization (i18n)](docs/i18n.md) | `glui i18n` Fluent (`.ftl`) codegen, CLDR pluralization, number formatting, and RTL support |
 | [Testing, Debugging & Performance](docs/testing-and-debugging.md) | Inspector hotkeys, time-travel, snapshot export, IPC inspector, `.smoke` tests, rendering backends, `GLUI_PERF`, and env vars |
 | [Web Showcase & Playground](docs/web.md) | `glui-runtime-web`, WASM compiler worker, CodeMirror 6 playground, parity tests, and web capability limits |

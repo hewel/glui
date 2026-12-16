@@ -76,7 +76,8 @@ Because browser tabs cannot provide arbitrary native desktop services, [`crates/
 | `filesystem` (`MemoryStorage`) | Volatile in-memory filesystem & KV store when `memory_files` is enabled (**4 MiB** total quota, **8,192** entries max, **2,048** entries/directory); otherwise `Error::PermissionDenied`. Preserved across Playground hot reloads only when package `namespace` is unchanged. |
 | `write_clipboard` | Allowed via `navigator.clipboard.writeText` in secure contexts when `clipboard_write` is enabled; otherwise `Error::PermissionDenied`. |
 | `read_clipboard`, `network` (HTTP/SSE/transfers), `subscription.file` | Rejected with `Error::PermissionDenied` |
-| `database`, `notifications`, `file_picker`, `open_links`, `host`, `sidecar` | Rejected with `Error::Platform("<capability> unavailable on the web")` |
+| `database`, `notifications`, `file_picker`, `open_links`, `sidecar` | Rejected with `Error::Platform("<capability> unavailable on the web")` |
+| `host` (`effect.host`, `effect.host_bytes`, `subscription.host`, `glui.surface`) | Returns `Error::PermissionDenied` if `"host"` (or matching `"host:<namespace>"`) is not granted. Authorized host commands and streams return `Error::Platform("host unavailable on the web")`. Custom Rust/WASM embedders can pass a [`SurfaceCatalog`](../crates/runtime-core/src/surface.rs) via `WebHost::configured(bytes, viewport, mac, preferences, catalog)` to mount portable `HostedSurface`s on `<canvas>`. |
 
 ## Font Subsetting & Notices
 

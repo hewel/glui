@@ -14,7 +14,7 @@ To run side effects, change both `init` and `update` to return `#(Model, effect.
   - `effect.named("save", eff)` replaces any in-flight task with the same key.
   - `effect.cancel("save")` requests cancellation. Cancellation does **not** roll back writes that already completed and cannot force-close native OS modal dialogs.
   - `effect.scope` / `effect.cancel_scope` group and cancel related work together.
-- **Subscriptions**: `subscriptions(model)` declaratively describes active timers (`every`, `frame`), SSE streams (`sse`), file watchers (`file`), window/input events (`resize`, `focus`, `key`, `keys`, `close`, `theme`, `window_message`), and platform events (`platform`, or typed wrappers in `glui/window` and `glui/i18n`).
+- **Subscriptions**: `subscriptions(model)` declaratively describes active timers (`every`, `frame`), SSE streams (`sse`), host streams (`host`), file watchers (`file`), window/input events (`resize`, `focus`, `key`, `keys`, `close`, `theme`, `window_message`), and platform events (`platform`, or typed wrappers in `glui/window` and `glui/i18n`).
 
 ## Security Model & Permissions
 
@@ -49,8 +49,8 @@ If `pub const permissions` is **omitted**, the compiler applies the legacy defau
 | `"tray"` | System tray icons and menus (`window.set_tray`, `clear_tray`, tray events) |
 | `"global-shortcut"` | System-wide hotkeys (`window.register_shortcut`, `unregister_shortcut`, shortcut events) |
 | `"file_drop"` | OS file drag-and-drop events onto the window |
-| `"host"` | Registered operations (`effect.host`, `effect.host_bytes`) and streams (`subscription.host`) |
-| `"host:<namespace>"` | Restrict `"host"` to the listed module or source names. Does not grant access by itself. |
+| `"host"` | Registered operations (`effect.host`, `effect.host_bytes`), streams (`subscription.host`), and hosted surfaces (`glui.surface`) |
+| `"host:<namespace>"` | Restrict `"host"` to the listed command module, stream source, or surface `kind` names. Does not grant access by itself. |
 | `"sidecar"` | Executing trusted native helper binaries in `GLUI_SIDECAR_DIR` via `effect.sidecar` |
 
 ### Storage Partitioning
@@ -77,11 +77,28 @@ glui::run(package, hosts)?;
 
 - Pass `HostRegistry` to `glui::run`, `glui::run_with_options`, `glui::smoke`, or `glui::cli`.
 - The standard `glui` binary registers **no** built-in host operations; unregistered `(module, operation)` pairs return `Error::NotFound`.
-- `register` uses a separate bounded worker pool. `register_with_limits` and `register_bytes` accept `EndpointLimits` and an `ExecutionPolicy`: `BoundedWorker`, `ShortCpu` for short computations only, or `Service` for serialized operations in a module. Panics and overload return `Error::Platform`.
-- Pass whole bytes to `effect.host_bytes` and `subscription.host`. A `register_stream` factory receives the config and a `HostSender` and returns a nonblocking lease. `Ordered` returns unsent data on backpressure, `Latest` replaces pending data, and `Lossy` reports drops with `Gap`. Remove the subscription or change its config to close the lease.
+- `register` uses a separate bounded worker pool with `EndpointLimits::default()` (10 MiB request/reply, 32 in-flight, 64 MiB queued). `register_with_limits` and `register_bytes` accept custom `EndpointLimits` (up to 10 MiB request/reply, 2,048 in-flight, 64 MiB queued) and an `ExecutionPolicy`: `BoundedWorker`, `ShortCpu` for short computations only, or `Service` for serialized operations in a module. Reservations charge each endpoint's `max_reply_bytes` against the 64 MiB pending effect budget. Panics and overload return `Error::Platform`.
+- Pass whole bytes to `effect.host_bytes` and `subscription.host` (non-byte-aligned `BitArray` values fail with `Error::InvalidRequest`). A `register_stream` factory receives config bytes and a `HostSender` under `MailboxLimits` (defaults: 32 items, 512 KiB queued, 256 KiB per event) and returns a nonblocking `StreamLease`. `DeliveryPolicy::Ordered` returns unsent data on backpressure, `Latest` replaces pending data, and `Lossy` reports drops with `HostEvent::Gap`. Source names prefixed with `"surface:"` are reserved for hosted surfaces and rejected by `register_stream`. Remove the subscription or change its config to close the lease.
 - For example, `pub const permissions = ["host", "host:math"]` allows only `math`. Names use 1–64 ASCII letters, digits, hyphens or underscores.
 
-### 2. Sidecar Executables (`"sidecar"`)
+### 2. Hosted Surfaces (`glui.surface`)
+
+For high-frequency, stateful, interactive visual engines (such as terminal emulators, video players, maps, PDF viewers, or custom editors), keep the engine's internal state and data streams inside Rust/native code and mount a managed visual leaf from Gleam:
+
+```gleam
+glui.surface("terminal.viewport", tab.id, props_bytes)
+```
+
+- **Gleam contract & events**: `glui.surface(kind, key, props)` takes a registered `kind`, a window-unique `key` (up to 64 KiB), and binary `BitArray` `props` (whole bytes, up to 10 MiB). Mounting requires `"host"` (and matching `"host:<kind>"` if namespaced grants are used). To receive low-frequency semantic events emitted by the surface, subscribe with `subscription.host(key, "surface:" <> kind, <<>>, OnEvent)` (the config must be empty).
+- **Rust registration & lifecycle**: Register factories with `HostRegistry::register_surface(kind, factory)` on desktop (or `SurfaceCatalog::register` with `WebHost::configured` on web). Implement [`SurfaceFactory`](../crates/runtime-core/src/surface.rs) (`validate`, `mount`, optional `session_version`) and `HostedSurface` (`set_props`, `geometry_changed`, `prepare`, `unmount`, plus optional `focusable`, `input`, `text_client`, `semantics`, `detach_session`). `HostedSurface` does not require `Send + Sync`, so UI-thread-only libraries are supported. Surfaces are validated across the full candidate scene before commit; duplicate `(kind, key)` pairs or failed staging reject the update without starting resources, while reparenting or keyed reordering within a window preserves the live mount.
+- **Independent scheduling & portable rendering**: A cloneable, generation-bound `SurfacePort` (`invalidate()`, `request_frame_at(deadline)`, `emit(bytes)` up to 256 KiB) drives visual repaints without invoking Gleam `update` or faking `subscription.frame`. `geometry_changed` delivers `SurfaceGeometry` (`content_size_px`, `scale_factor`, `local_to_window`, `visible_clip`, `visible`, `size_epoch`), separating size/scale changes from scroll/clip updates and suspending hidden, zero-sized, or occluded mounts. `prepare` returns `Outcome<Option<SurfaceFrame>>`:
+  - `SurfaceFrame::Pixels(PixelFrame)`: immutable RGBA8 (`AlphaMode::Straight` or `Premultiplied`, `1..=16384` px per side, checked stride, optional `damage` rect, strictly increasing `revision`).
+  - `SurfaceFrame::Draw(SurfaceDraw)`: bounded retained drawing built via `SurfaceDraw::builder(revision)` (`fill_rect`, `fill_rounded_rect`, `line`, `push_clip`/`pop_clip`, `image`, `text`, `monospace_run` using `PrepareContext.text: TextService`; up to 16,384 commands, 65,536 glyphs, clip depth 64).
+  - Frames are capped at **64 MiB** individually (**128 MiB** aggregate across mounted surfaces) and replay immutably across `wgpu-gui`, `vello-gpu`, `cpu`, and `web`.
+- **Input, IME & accessibility**: Interactive surfaces (`focusable() == true`) receive typed `SurfaceInput` (`Keyboard(SurfaceKey)` with physical/logical keys and text, `Pointer(SurfacePointer)` with buttons/modifiers/local physical coordinates, `Wheel(SurfaceWheel)` with `Pixel`/`Line`/`Page` units, and `Focus(bool)`). Keyboard arbitration runs in strict order: runtime/DevTools → active IME composition → modal/layer `Escape` → application capture listeners (`glui.listen(..., True, ...)`) → focused `HostedSurface` → unconsumed application target/bubble handlers & subscriptions → default navigation, with physical-key press ownership and pointer capture cancellation on blur/modal/unmount. Optional [`TextClient`](../crates/runtime-core/src/surface/text.rs) plugs directly into Glui's shared IME pipeline (including transformed caret rectangles and single-delivery commits), and optional [`SurfaceSemantics`](../crates/runtime-core/src/surface/semantics.rs) exposes a validated semantic subtree (up to 4,096 nodes, 1 MiB text) mapped onto monotonic AccessKit node IDs.
+- **Hot-reload persistent sessions**: Factories can opt into surviving compatible same-authority reloads (such as `glui dev`) by returning `Some(version)` from `SurfaceFactory::session_version()`, detaching durable state in `HostedSurface::detach_session() -> Option<SurfaceSession>`, and reading `ctx.session` in `mount`. Two visual generations never own a session concurrently; incompatible schemas, changed versions, revoked permissions, or failed reloads never leak sessions. **Contract:** `SurfaceSession` must contain only host-owned state—never store VM values, Gleam closures, old `SurfacePort`s, `NodeId`s, or platform window handles inside it.
+
+### 3. Sidecar Executables (`"sidecar"`)
 
 `effect.sidecar` spawns native executables located inside the directory specified by `GLUI_SIDECAR_DIR` without requiring Cargo or a custom Rust binary ([`crates/runtime/src/app/effects/sidecar.rs`](../crates/runtime/src/app/effects/sidecar.rs)):
 

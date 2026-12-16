@@ -55,7 +55,7 @@ Limits: four clients, one outstanding request per client, 16 KiB requests, 512 K
 
 `glui test` compiles and executes `test/**/*.smoke` in lexicographical order (or `test/<entry>.smoke` when given `--entry`). Each scenario runs in an isolated temporary storage directory (overridable via `GLUI_SMOKE_DIR`), and `restart` reloads the app against that same directory. See [`examples/test/counter.smoke`](../examples/test/counter.smoke), [`examples/test/todos.smoke`](../examples/test/todos.smoke), and [`examples/test/kanban.smoke`](../examples/test/kanban.smoke).
 
-Blank lines and `#` comments are ignored. Multi-argument commands separate fields with ` | `. Every action (except `wait`, `await_idle`, and pure assertions) steps a 16 ms frame and paints offscreen via the CPU renderer.
+Blank lines and `#` comments are ignored. Multi-argument commands separate fields with ` | ` (except whitespace-separated `await_surface_ready` and `await_surface_revision`). Every action (except `wait`, `await_idle`, `await_surface_*`, and pure assertions) steps a 16 ms frame and paints offscreen via the CPU renderer. To test packages that use registered host operations, streams, or hosted surfaces, embed `glui::smoke(path, scenario, hosts)` with a populated `HostRegistry`.
 
 ### Actions & Control
 
@@ -75,6 +75,8 @@ Blank lines and `#` comments are ignored. Multi-argument commands separate field
 | `platform NAME \| VALUE` | Inject a host preference/platform event (e.g., `platform locale \| en_US.UTF-8`, `platform contrast \| high`, `platform motion \| reduced`) |
 | `repeat N \| ID` | Click `#ID` `N` times (`1..=100,000`) |
 | `wait TEXT` / `await_idle` | Advance frames until `TEXT` appears (5 s wall limit), or until effects/I/O settle |
+| `await_surface_ready KIND KEY` | Pump deadlines, layout, and surface preparation (5 s limit) until the mounted `(KIND, KEY)` surface accepts any frame (whitespace-separated; fails immediately on surface error) |
+| `await_surface_revision KIND KEY MIN` | Same as `await_surface_ready`, waiting until the mounted `(KIND, KEY)` surface reaches revision `>= MIN` without requiring a Gleam update |
 | `restart` | Close cleanly, wait for pending I/O, reload package with the same storage directory, reopen |
 | `rewind N` / `resume` / `debug KEY` | Drive time-travel and inspector hotkeys (`debug F12`, `debug F7`, `debug Escape`, etc.) |
 | `recover ID \| REASON` | Click `#ID`, assert a runtime error matching `REASON`, and verify recovery |
