@@ -238,7 +238,8 @@ fn require(
 
 pub(super) fn verify_ui(work: &Worklist<'_>, location: SrcSpan) -> Result<()> {
     verify_abi(work, "glui", location)?;
-    verify_abi(work, "glui/style", location)
+    verify_abi(work, "glui/style", location)?;
+    verify_abi(work, "glui/motion", location)
 }
 
 fn verify_abi(work: &Worklist<'_>, module: &str, location: SrcSpan) -> Result<()> {
@@ -252,6 +253,9 @@ fn verify_abi(work: &Worklist<'_>, module: &str, location: SrcSpan) -> Result<()
                     }
                     "glui/subscription" | "glui/internal/sub" => {
                         "Incompatible glui/subscription ABI: check constructors, labels and field types."
+                    }
+                    "glui/motion" => {
+                        "Incompatible glui/motion ABI: check constructors, labels and field types."
                     }
                     "glui/style" => {
                         "Incompatible glui/style.Style ABI: check constructors, labels and field types."

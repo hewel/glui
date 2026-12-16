@@ -5,6 +5,53 @@ use crate::{
     SlotKind, Style, StyleRule, StyleSource, SubTemplate, Symbols, Template, Window,
 };
 
+#[test]
+fn motion_cascade_round_trips_per_property() {
+    use crate::{BezierSpec, EasingSpec, MotionProperty::*, StyleValue::*, TimingSpec::*};
+    let curve = BezierSpec::new(0.25, 0.1, 0.25, 1.0).unwrap();
+    assert_eq!(curve.sample(-0.1), 0.0);
+    assert_eq!(curve.sample(1.1), 1.0);
+    assert!((curve.sample(0.5) - 0.80240338758).abs() < 1e-10);
+    assert_eq!(
+        BezierSpec::new(-0., -0., 1., -0.),
+        BezierSpec::new(0., 0., 1., 0.)
+    );
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 1.1] {
+        assert!(BezierSpec::new(bad, 0., 1., 1.).is_err());
+        assert!(BezierSpec::new(0., 0., bad, 1.).is_err());
+    }
+    assert!(BezierSpec::new(0., f64::NAN, 1., 1.).is_err());
+    assert!(BezierSpec::new(0., 0., 1., f64::INFINITY).is_err());
+    let mut style = Style::default();
+    let rule = StyleRule::default();
+    let timing = Tween(140, EasingSpec::CubicBezier(curve));
+    for property in [Opacity, Scale] {
+        style.push(rule, Transition(property, timing));
+        style.push(rule, TransitionDelay(property, 20));
+    }
+    style.push(rule, Transition(Scale, Spring(80)));
+    style.push(rule, TransitionDelay(Scale, 0));
+    style.property(rule, "scale", [0; 4]).unwrap();
+    let mut package = fixture();
+    package.template.styles[0] = style;
+    let decoded = Package::decode(&package.encode().unwrap()).unwrap();
+    let values: Vec<_> = decoded.template.styles[0]
+        .declarations
+        .iter()
+        .map(|d| &d.value)
+        .collect();
+    assert_eq!(
+        values,
+        [
+            &Number(crate::StyleField::Scale, [0; 4]),
+            &Transition(Opacity, timing),
+            &Transition(Scale, Spring(80)),
+            &TransitionDelay(Opacity, 20),
+            &TransitionDelay(Scale, 0),
+        ]
+    );
+}
+
 fn fixture() -> Package {
     let mut style = Style::default();
     style.token(StyleRule::default(), "ink", 0x121212).unwrap();
@@ -155,13 +202,13 @@ fn failure(result: bincode::Result<Package>) -> String {
 }
 
 #[test]
-fn representative_package_round_trips_with_strict_v7_framing() {
+fn representative_package_round_trips_with_strict_v8_framing() {
     let mut encoded = fixture().encode().unwrap();
     let start = HEADER.len() + 4;
-    assert!(encoded.starts_with(b"GLUI\x07"));
+    assert!(encoded.starts_with(b"GLUI\x08"));
     assert_eq!(
-        Package::decode(b"GLUI\x06").err().unwrap(),
-        "expected GLUI v7; rebuild the application"
+        Package::decode(b"GLUI\x07").err().unwrap(),
+        "expected GLUI v8; rebuild the application"
     );
     let decoded = Package::decode(&encoded).unwrap();
     assert_eq!(decoded.window.title, "日本語");
@@ -224,7 +271,7 @@ fn oversized_subscription_index_cannot_wrap_to_function_zero() {
 }
 
 #[test]
-fn frozen_v7_slot_and_template_layout() {
+fn frozen_v8_slot_and_template_layout() {
     let mut package = fixture();
     package.program.slots[0].kind = SlotKind::Derived;
     package.program.slots.push(Slot {

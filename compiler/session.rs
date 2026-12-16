@@ -534,7 +534,7 @@ mod tests {
                 "GLUI counter with cached dependencies: {:?}",
                 start.elapsed()
             );
-            assert!(bytes.starts_with(b"GLUI\x07"));
+            assert!(bytes.starts_with(b"GLUI\x08"));
             assert_eq!(
                 Package::decode(&bytes).unwrap().symbols.messages,
                 ["Decrement", "Increment", "Reset"]
@@ -546,6 +546,73 @@ mod tests {
                     .namespace
                     .ends_with(".showcase")
             );
+        });
+    }
+
+    #[test]
+    fn folds_transition_constants_around_dynamic_style_runs() {
+        use glui_bytecode::{
+            BezierSpec, Content, EasingSpec, Modifier, MotionProperty::*, Style, StyleSource,
+            StyleValue::*, TimingSpec::*,
+        };
+        with_session(|session| {
+            let project = ProjectSnapshot {
+                entry: "main".into(),
+                files: BTreeMap::from([
+                    (
+                        "src/tokens.gleam".into(),
+                        r#"import glui/motion as m
+pub const curve = m.CubicBezier(0.25, -0.5, 0.8, 1.25)
+pub const feedback = m.Tween(130, curve)"#
+                            .into(),
+                    ),
+                    (
+                        "src/main.gleam".into(),
+                        r#"import glui
+import glui/motion as m
+import glui/style as s
+import tokens
+pub fn init() { 20 }
+pub fn update(model: Int, _msg: Int) { model }
+pub fn view(ms: Int) {
+  glui.column([]) |> glui.style([
+    s.transitions([m.Opacity, m.Scale], over: tokens.feedback),
+    s.transition(m.Scale, over: m.Spring(90)),
+    s.transition_delay([m.Opacity], milliseconds: ms),
+    s.transition_delay([m.Scale], milliseconds: 25),
+    s.transition(m.Translate, over: m.Tween(100, m.CubicBezier(0.25, -0.5, 0.8, 1.25))),
+    s.translate_inline(14),
+  ])
+}"#
+                        .into(),
+                    ),
+                ]),
+            };
+            let bytes = success(session, &project, &mut Assets::new());
+            let template = Package::decode(&bytes).unwrap().template;
+            let site = &template.subs[0].sites[0];
+            let Content::Element { style, .. } = site.content else {
+                panic!("expected static element")
+            };
+            let [
+                Modifier::Style(StyleSource::Dynamic(_)),
+                Modifier::Style(StyleSource::Static(last)),
+            ] = site.modifiers.as_slice()
+            else {
+                panic!("unexpected style order: {:?}", site.modifiers)
+            };
+            let curve = EasingSpec::CubicBezier(BezierSpec::new(0.25, -0.5, 0.8, 1.25).unwrap());
+            let mut first = Style::default();
+            first.push(Default::default(), Transition(Opacity, Tween(130, curve)));
+            first.push(Default::default(), Transition(Scale, Spring(90)));
+            assert_eq!(template.styles[style], first);
+            let mut expected = Style::default();
+            expected.push(Default::default(), TransitionDelay(Scale, 25));
+            expected.push(Default::default(), Transition(Translate, Tween(100, curve)));
+            expected
+                .property(Default::default(), "translate_inline", [14, 0, 0, 0])
+                .unwrap();
+            assert_eq!(template.styles[*last], expected);
         });
     }
 

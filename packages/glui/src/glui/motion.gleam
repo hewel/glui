@@ -11,6 +11,18 @@ pub type Easing {
   EaseIn
   EaseOut
   EaseInOut
+  CubicBezier(x1: Float, y1: Float, x2: Float, y2: Float)
+}
+
+pub type Property {
+  Opacity
+  Translate
+  Rotate
+  Scale
+  Background
+  TextColor
+  BorderColor
+  InnerBorderColor
 }
 
 /// A timed easing curve or a critically damped spring with a settling deadline.
@@ -81,6 +93,63 @@ pub fn ease(curve: Easing, progress: Float) -> Float {
     EaseIn -> t *. t *. t
     EaseOut -> 1.0 -. remaining *. remaining *. remaining
     EaseInOut -> t *. t *. { 3.0 -. 2.0 *. t }
+    CubicBezier(x1, y1, x2, y2) -> {
+      let parameter = solve(t, unit(x1), unit(x2), t, 0.0, 1.0, 56)
+      cubic(parameter, y1, y2)
+    }
+  }
+}
+
+fn unit(x: Float) -> Float {
+  case x >. 0.0 {
+    False -> 0.0
+    True -> float.min(x, 1.0)
+  }
+}
+
+fn cubic(t: Float, a: Float, b: Float) -> Float {
+  let u = 1.0 -. t
+  3.0 *. u *. u *. t *. a +. 3.0 *. u *. t *. t *. b +. t *. t *. t
+}
+
+// Keep a bracket so flat tangents and out-of-range Newton steps are safe.
+fn solve(
+  x: Float,
+  a: Float,
+  b: Float,
+  t: Float,
+  low: Float,
+  high: Float,
+  steps: Int,
+) -> Float {
+  let error = cubic(t, a, b) -. x
+  case error == 0.0 || steps == 0 {
+    True -> t
+    False -> {
+      let low = case error <. 0.0 {
+        True -> t
+        False -> low
+      }
+      let high = case error >. 0.0 {
+        True -> t
+        False -> high
+      }
+      let u = 1.0 -. t
+      let slope =
+        3.0
+        *. {
+          u *. u *. a +. 2.0 *. u *. t *. { b -. a } +. t *. t *. { 1.0 -. b }
+        }
+      let next = case steps > 48 && slope >. 0.0000001 {
+        True -> t -. error /. slope
+        False -> low
+      }
+      let next = case next >. low && next <. high {
+        True -> next
+        False -> { low +. high } *. 0.5
+      }
+      solve(x, a, b, next, low, high, steps - 1)
+    }
   }
 }
 

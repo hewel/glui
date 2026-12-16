@@ -11,6 +11,7 @@ import glui/gestures
 import glui/internal/sub
 import glui/json
 import glui/markdown as md
+import glui/motion as m
 import glui/rows
 import glui/style as s
 import glui/theme
@@ -359,6 +360,21 @@ fn native_assets() {
 }
 
 pub fn main() {
+  let curve = m.CubicBezier(0.25, 0.1, 0.25, 1.0)
+  assert m.ease(curve, 0.0) == 0.0
+  assert m.ease(curve, 1.0) == 1.0
+  let mid = m.ease(curve, 0.5)
+  assert mid >. 0.80240338 && mid <. 0.80240339
+  assert m.ease(m.CubicBezier(-1.0, 0.0, 2.0, 1.0), 0.5) == 0.5
+  let timing = m.Tween(120, curve)
+  let properties = [m.Opacity, m.Scale]
+  assert s.transition(m.Opacity, over: timing)
+    == s.Transitions([m.Opacity], timing)
+  assert s.transitions(properties, over: timing)
+    == s.Transitions(properties, timing)
+  assert s.transition_delay(properties, milliseconds: 40)
+    == s.TransitionDelay(properties, 40)
+  assert s.translate_inline(14) == s.Property("translate_inline", 14, 0, 0, 0)
   form_values()
   calendar_values()
   clock_and_color_values()

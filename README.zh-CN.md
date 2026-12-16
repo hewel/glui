@@ -4,7 +4,7 @@
 
 用 [Gleam](https://gleam.run/) 编写原生桌面应用的 GUI 框架：保留 Elm 架构，提供编译时响应式更新，并由 Rust 运行时驱动。
 
-经过补丁扩展的 Gleam 编译器（`gluic`）直接将类型检查后的 Gleam 模块编译为紧凑的 `GLUI v7` 字节码、静态界面模板与内嵌资源。在桌面端，Rust 运行时（`glui`）负责事件、布局、文本排版、GPU/CPU 渲染、无障碍语义和沙箱化平台服务，无需浏览器、JavaScript 引擎、Erlang 或 BEAM。同一套核心运行时也编译到 WebAssembly（`glui-runtime-web`），用于浏览器 Showcase 和在线 Playground。
+经过补丁扩展的 Gleam 编译器（`gluic`）直接将类型检查后的 Gleam 模块编译为紧凑的 `GLUI v8` 字节码、静态界面模板与内嵌资源。在桌面端，Rust 运行时（`glui`）负责事件、布局、文本排版、GPU/CPU 渲染、无障碍语义和沙箱化平台服务，无需浏览器、JavaScript 引擎、Erlang 或 BEAM。同一套核心运行时也编译到 WebAssembly（`glui-runtime-web`），用于浏览器 Showcase 和在线 Playground。
 
 > **安全提示**：`.glui` 包是可执行程序，不是安全的数据交换格式；请只运行可信构建。详见 [Effects, Permissions & Extensions](docs/effects-and-security.md) 与 [SECURITY.md](SECURITY.md)。
 
@@ -131,7 +131,7 @@ Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提
 
 | 文档 | 内容 |
 | --- | --- |
-| [Architecture](docs/architecture.md) | `GLUI v7` 编译管线、工作区 crate 分工、编译器补丁、本地验证与上游 Gleam 升级 |
+| [Architecture](docs/architecture.md) | `GLUI v8` 编译管线、工作区 crate 分工、编译器补丁、本地验证与上游 Gleam 升级 |
 | [Components](docs/components.md) | 依赖配置、组件状态管理、外观定制、带键列表与迁移指南 |
 | [Compile-Time Reactivity](docs/reactivity.md) | 模板、`SubTemplate`、`Derived` 槽位、`Branch`/`Keyed`、字段读取摘要、运行时调度与 `glui dump` |
 | [Effects, Permissions & Extensions](docs/effects-and-security.md) | Effect 与订阅、权限清单与 `"host:<namespace>"`、沙箱存储、`HostRegistry` 命令/流、`HostedSurface`（`glui.surface`）、`sidecar` 与定制运行时扩展 |

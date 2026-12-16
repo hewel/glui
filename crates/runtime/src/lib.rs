@@ -33,7 +33,7 @@ fn dump(package: &Package) {
         .filter(|s| s.kind == SlotKind::Derived)
         .count();
     print!(
-        "GLUI v7: {} ({}×{}), {} sites, {} styles, {} bindings",
+        "GLUI v8: {} ({}×{}), {} sites, {} styles, {} bindings",
         window.title,
         window.width,
         window.height,

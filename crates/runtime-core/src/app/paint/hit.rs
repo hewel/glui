@@ -120,7 +120,11 @@ impl Painter {
                 continue;
             }
             let target = &self.nodes[&id];
-            let rect = (self.world_transform(item).inverse() * self.world_transform(target))
+            let transform = self.world_transform(item);
+            if transform.determinant() == 0.0 {
+                continue;
+            }
+            let rect = (transform.inverse() * self.world_transform(target))
                 .transform_rect_bbox(target.rect);
             let reveal = |lo: f64, hi: f64, span: f64| {
                 if lo < 0.0 || hi - lo > span {
@@ -202,7 +206,11 @@ impl Painter {
 
     pub fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {
         let item = self.nodes.get(&id)?;
-        let point = self.world_transform(item).inverse() * Point::new(x, y);
+        let transform = self.world_transform(item);
+        if transform.determinant() == 0.0 {
+            return None;
+        }
+        let point = transform.inverse() * Point::new(x, y);
         let scale = self.viewport?.1;
         Some((point.x / scale, point.y / scale))
     }
@@ -212,10 +220,14 @@ impl Painter {
             .nodes
             .get(&id)
             .filter(|item| item.kind == Some(Kind::Input) || item.selectable)?;
+        let transform = self.world_transform(item);
+        if transform.determinant() == 0.0 {
+            return None;
+        }
         Some(
             item.label
                 .realized()?
-                .at_point(self.world_transform(item).inverse() * Point::new(x, y)),
+                .at_point(transform.inverse() * Point::new(x, y)),
         )
     }
 

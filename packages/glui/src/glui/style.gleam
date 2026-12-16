@@ -1,3 +1,5 @@
+import glui/motion as m
+
 pub type Style {
   Padding(Int)
   Gap(Int)
@@ -18,6 +20,8 @@ pub type Style {
   Outset(Int, Int, Int, Int, Int)
   Contact(Int, Int, Int, Int, Int)
   InsetShadow(Int, Int, Int, Int, Int)
+  Transitions(List(m.Property), m.Timing)
+  TransitionDelay(List(m.Property), Int)
 }
 
 fn value(property: String, n: Int) -> Style {
@@ -517,6 +521,30 @@ pub fn gradient_angle(from: Int, to: Int, degrees: Int) -> Style {
 
 pub fn gradient(from: Int, to: Int) -> Style {
   Property("gradient", from, to, 0, 0)
+}
+
+pub fn transition(property: m.Property, over timing: m.Timing) -> Style {
+  Transitions([property], timing)
+}
+
+pub fn transitions(
+  properties: List(m.Property),
+  over timing: m.Timing,
+) -> Style {
+  Transitions(properties, timing)
+}
+
+pub fn transition_delay(
+  properties: List(m.Property),
+  milliseconds ms: Int,
+) -> Style {
+  TransitionDelay(properties, ms)
+}
+
+/// Add to the horizontal translation, towards the left in RTL and right in LTR.
+/// This cascades independently of `translate` and preserves its vertical offset.
+pub fn translate_inline(px: Int) -> Style {
+  Property("translate_inline", px, 0, 0, 0)
 }
 
 pub fn translate(x: Int, y: Int) -> Style {

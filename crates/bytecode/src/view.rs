@@ -1,4 +1,9 @@
-use crate::{Utility, decode};
+pub use crate::abi::MotionPropertyTag as MotionProperty;
+use crate::{
+    Utility,
+    abi::{EasingTag, TimingTag},
+    decode,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -240,6 +245,149 @@ pub enum StyleField {
     InnerRightColor,
     InnerBottomColor,
     InnerLeftColor,
+    Transition,
+    TransitionDelay,
+    TranslateInline,
+}
+
+impl MotionProperty {
+    pub const COUNT: usize = Self::SCHEMA.constructors.len();
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BezierSpec {
+    pub x1: u64,
+    pub y1: u64,
+    pub x2: u64,
+    pub y2: u64,
+}
+
+impl BezierSpec {
+    pub fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> Result<Self, &'static str> {
+        if !(0.0..=1.0).contains(&x1)
+            || !(0.0..=1.0).contains(&x2)
+            || !y1.is_finite()
+            || !y2.is_finite()
+        {
+            return Err("CubicBezier requires finite coordinates and x in 0..=1.");
+        }
+        let [x1, y1, x2, y2] = [x1, y1, x2, y2].map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        Ok(Self { x1, y1, x2, y2 })
+    }
+
+    pub fn as_f64(self) -> (f64, f64, f64, f64) {
+        (
+            f64::from_bits(self.x1),
+            f64::from_bits(self.y1),
+            f64::from_bits(self.x2),
+            f64::from_bits(self.y2),
+        )
+    }
+
+    pub fn sample(self, progress: f64) -> f64 {
+        fn cubic(t: f64, a: f64, b: f64) -> f64 {
+            let u = 1.0 - t;
+            3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+        }
+        let (a, y1, b, y2) = self.as_f64();
+        let x = progress.clamp(0.0, 1.0);
+        let (mut low, mut high, mut t) = (0.0, 1.0, x);
+        for step in 0..56 {
+            let error = cubic(t, a, b) - x;
+            if error == 0.0 {
+                break;
+            }
+            if error < 0.0 {
+                low = t;
+            } else {
+                high = t;
+            }
+            if step < 8 {
+                let u = 1.0 - t;
+                let slope = 3.0 * (u * u * a + 2.0 * u * t * (b - a) + t * t * (1.0 - b));
+                if slope > 1e-7 {
+                    let next = t - error / slope;
+                    if next > low && next < high {
+                        t = next;
+                        continue;
+                    }
+                }
+            }
+            t = (low + high) * 0.5;
+        }
+        cubic(t, y1, y2)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EasingSpec {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    CubicBezier(BezierSpec),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimingSpec {
+    Tween(u32, EasingSpec),
+    Spring(u32),
+}
+
+/// The compiler and VM expose the same borrowed constructor representation.
+pub trait MotionValue: Sized {
+    fn record(&self) -> Option<(u16, &[Self])>;
+    fn milliseconds(&self) -> Option<i64>;
+    fn coordinate(&self) -> Option<f64>;
+}
+
+#[derive(Clone, Copy)]
+pub enum TransitionSetting {
+    Timing(TimingSpec),
+    Delay(u32),
+}
+
+impl TransitionSetting {
+    pub fn decode<V: MotionValue>(kind: Utility, value: &V) -> Result<Self, &'static str> {
+        const INVALID: &str = "Invalid transition timing.";
+        if kind == Utility::TransitionDelay {
+            return u32::try_from(value.milliseconds().ok_or(INVALID)?)
+                .map(Self::Delay)
+                .map_err(|_| "Transition delay must be in 0..=4294967295.");
+        }
+        if kind != Utility::Transitions {
+            return Err(INVALID);
+        }
+        let (tag, args) = value.record().ok_or(INVALID)?;
+        let kind = TimingTag::decode(tag, args.len()).ok_or(INVALID)?;
+        let ms = u32::try_from(args[0].milliseconds().ok_or(INVALID)?.max(0)).map_err(|_| RANGE)?;
+        Ok(Self::Timing(match kind {
+            TimingTag::Spring => TimingSpec::Spring(ms),
+            TimingTag::Tween => {
+                let (tag, fields) = args[1].record().ok_or(INVALID)?;
+                let easing = match EasingTag::decode(tag, fields.len()).ok_or(INVALID)? {
+                    EasingTag::Linear => EasingSpec::Linear,
+                    EasingTag::EaseIn => EasingSpec::EaseIn,
+                    EasingTag::EaseOut => EasingSpec::EaseOut,
+                    EasingTag::EaseInOut => EasingSpec::EaseInOut,
+                    EasingTag::CubicBezier => {
+                        let coord = |i: usize| fields[i].coordinate().ok_or(INVALID);
+                        EasingSpec::CubicBezier(BezierSpec::new(
+                            coord(0)?,
+                            coord(1)?,
+                            coord(2)?,
+                            coord(3)?,
+                        )?)
+                    }
+                };
+                TimingSpec::Tween(ms, easing)
+            }
+        }))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -251,6 +399,8 @@ pub enum StyleValue {
     Tint(StyleField, String, u8, i16, i16),
     Corners([u16; 4]),
     Layer(StyleField, [i16; 4], u32),
+    Transition(MotionProperty, TimingSpec),
+    TransitionDelay(MotionProperty, u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -273,6 +423,8 @@ impl StyleValue {
         match self {
             Self::Token(..) | Self::TokenRgba(..) => None,
             Self::Corners(_) => Some(StyleField::Radius),
+            Self::Transition(..) => Some(StyleField::Transition),
+            Self::TransitionDelay(..) => Some(StyleField::TransitionDelay),
             Self::Number(field, ..)
             | Self::ColorToken(field, ..)
             | Self::Tint(field, ..)
@@ -284,6 +436,8 @@ impl StyleValue {
         use StyleValue::*;
         match (self, other) {
             (Token(a, _) | TokenRgba(a, _), Token(b, _) | TokenRgba(b, _)) => a.cmp(b),
+            (Transition(a, _), Transition(b, _))
+            | (TransitionDelay(a, _), TransitionDelay(b, _)) => a.cmp(b),
             _ => self.field().cmp(&other.field()),
         }
     }
@@ -321,6 +475,26 @@ fn sides(role: &str) -> Option<&'static [(StyleField, StyleField)]> {
 }
 
 impl Style {
+    pub fn push_transition(
+        &mut self,
+        rule: StyleRule,
+        property: &impl MotionValue,
+        setting: TransitionSetting,
+    ) -> Result<(), &'static str> {
+        let property = property
+            .record()
+            .and_then(|(tag, args)| MotionProperty::decode(tag, args.len()))
+            .ok_or("Invalid transition property.")?;
+        self.push(
+            rule,
+            match setting {
+                TransitionSetting::Timing(timing) => StyleValue::Transition(property, timing),
+                TransitionSetting::Delay(ms) => StyleValue::TransitionDelay(property, ms),
+            },
+        );
+        Ok(())
+    }
+
     /// Merge a declaration using the same precedence as a style utility.
     pub fn push(&mut self, rule: StyleRule, value: StyleValue) {
         // Independent fields commute. Within one field the last matching rule
@@ -629,8 +803,9 @@ impl Style {
             "shadow" if offset(a) && offset(b) && px(c) && rgb(d) => Shadow,
             "gradient" if rgb(a) && rgb(b) => Gradient,
             "translate" if offset(a) && offset(b) => Translate,
+            "translate_inline" if offset(a) => TranslateInline,
             "rotate" if offset(a) => Rotate,
-            "scale" if within(a, 1, 1000) => Scale,
+            "scale" if within(a, 0, 1000) => Scale,
             "theme" if within(a, 0, 2) => Theme,
             _ => return Err("Unknown style property or invalid style value."),
         };

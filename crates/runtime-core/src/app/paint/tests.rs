@@ -816,7 +816,7 @@ fn m0_type_sizes() {
         ("Label", size_of::<Label>(), 16),
         ("TextBlock", size_of::<TextBlock>(), 328),
         ("TextLayout", text::TEXT_LAYOUT_BYTES, 16),
-        ("Resolved", size_of::<Resolved>(), 592),
+        ("Resolved", size_of::<Resolved>(), 608),
         ("InheritedKey", size_of::<InheritedKey>(), 112),
         (
             "parley::Layout<Option<Color>>",
@@ -1735,6 +1735,7 @@ fn transform_changes_move_hits_without_layout() {
     let center = painter.rect(2).unwrap().center();
     for (name, value, dx, width, height) in [
         ("translate", 36, 36., 40., 20.),
+        ("translate_inline", 14, 14., 40., 20.),
         ("rotate", 90, 0., 20., 40.),
         ("scale", 150, 0., 60., 30.),
     ] {
@@ -1755,6 +1756,17 @@ fn transform_changes_move_hits_without_layout() {
         assert_eq!(painter.hit(rect.x1 - 1., center.y), Some(2));
         assert_ne!(painter.hit(rect.x1 + 1., center.y), Some(2));
     }
+    scene.nodes[1].style = node(
+        2,
+        Kind::Button,
+        Some(0),
+        &[("width", 40), ("height", 20), ("scale", 0)],
+    )
+    .style;
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (160, 160), 1.);
+    assert_ne!(painter.hit(center.x, center.y), Some(2));
+    assert_eq!(painter.local_position(2, center.x, center.y), None);
 }
 
 #[test]
@@ -3390,8 +3402,14 @@ fn multiline_selection_emits_rounded_lines_and_concave_fillets_with_parity() {
         let size = ((320. * scale) as u32, (160. * scale) as u32);
         let list = parity(&mut painter, &scene, size, scale, Some(2), None);
         let c = list.census();
-        assert!(c.rounded >= 2, "expected rounded selection lines at {scale}x: {c:?}");
-        assert!(c.fillets >= 2, "expected concave fillets at {scale}x: {c:?}");
+        assert!(
+            c.rounded >= 2,
+            "expected rounded selection lines at {scale}x: {c:?}"
+        );
+        assert!(
+            c.fillets >= 2,
+            "expected concave fillets at {scale}x: {c:?}"
+        );
     }
 }
 
@@ -3434,7 +3452,15 @@ fn hover_inner_border_keeps_button_size_skips_reflow_and_coexists_with_focus_rin
     let mut direct = Vec::new();
     let mut lowered = Vec::new();
     let mut hovered = PaintList::default();
-    painter.paint_list(&scene, &mut hovered, (240, 100), 1.75, Some(2), Some(2), None);
+    painter.paint_list(
+        &scene,
+        &mut hovered,
+        (240, 100),
+        1.75,
+        Some(2),
+        Some(2),
+        None,
+    );
     renderer.render_to_vec(
         |target| painter.paint(&scene, target, (240, 100), 1.75, Some(2), Some(2), None),
         &mut direct,

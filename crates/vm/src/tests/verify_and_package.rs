@@ -93,7 +93,7 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
         symbols: Default::default(),
     };
     let bytes = package.encode().unwrap();
-    assert!(bytes.starts_with(b"GLUI\x07"));
+    assert!(bytes.starts_with(b"GLUI\x08"));
     let mut vm = Vm::new(Package::decode(&bytes).unwrap().program).unwrap();
     assert!(vm.program().effects);
     assert_eq!(vm.program().model_schema, "demo:Float");
@@ -175,6 +175,61 @@ fn decoded_counter_updates_and_renders_beyond_u32() {
         .unwrap();
     let label = vm.call_slot(0, &updated, |_| unreachable!()).unwrap();
     assert_eq!(label.text().unwrap(), "4294967296");
+}
+
+#[test]
+fn verifies_motion_payloads_before_execution() {
+    use glui_bytecode::{
+        BezierSpec, EasingSpec, MotionProperty, StyleField, StyleValue, TimingSpec,
+    };
+    let vm = Vm::new(slot_program(0)).unwrap();
+    let mut template = Template {
+        styles: vec![Style::default()],
+        subs: vec![sub(root(Content::Element {
+            kind: Kind::Text,
+            style: 0,
+            text: String::new(),
+            placeholder: String::new(),
+            binding: None,
+            click: None,
+            input: None,
+        }))],
+    };
+    let mut verify = |value| {
+        let style = &mut template.styles[0];
+        style.declarations.clear();
+        style.push(Default::default(), value);
+        vm.verify_template(&template)
+    };
+    let curve = BezierSpec::new(0., -0.5, 1., 1.5).unwrap();
+    let transition = |c| {
+        StyleValue::Transition(
+            MotionProperty::Opacity,
+            TimingSpec::Tween(50, EasingSpec::CubicBezier(c)),
+        )
+    };
+    verify(transition(curve)).unwrap();
+    verify(StyleValue::TransitionDelay(
+        MotionProperty::Opacity,
+        u32::MAX,
+    ))
+    .unwrap();
+    for invalid in [-0.0_f64, 1.1, f64::NAN, f64::INFINITY] {
+        assert!(
+            verify(transition(BezierSpec {
+                x1: invalid.to_bits(),
+                ..curve
+            }))
+            .is_err()
+        );
+    }
+    assert!(
+        verify(StyleValue::Number(
+            StyleField::TransitionDelay,
+            [-1, 0, 0, 0]
+        ))
+        .is_err()
+    );
 }
 
 fn slot_program(count: usize) -> Program {

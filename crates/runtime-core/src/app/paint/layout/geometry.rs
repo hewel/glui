@@ -174,7 +174,8 @@ impl Painter {
                 }
                 inherited
             };
-            if !positive(clip)
+            if current.style.scale == Some(0.0)
+                || !positive(clip)
                 || !positive(
                     base.transform_rect_bbox(current.subtree_bounds.get())
                         .intersect(clip),

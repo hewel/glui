@@ -25,6 +25,7 @@ pub(super) fn tune_style(
 ) {
     use parley::{BaseDirection, Language};
 
+    let inherited_rtl = style.rtl;
     if root || !node.attrs.locale.is_empty() {
         let locale = if node.attrs.locale.is_empty() {
             system_locale
@@ -56,6 +57,11 @@ pub(super) fn tune_style(
             style.text.base_direction = BaseDirection::Auto;
         }
         _ => {}
+    }
+    // Resolution already added the inherited inline offset. A local direction
+    // override reverses only that contribution, not the physical translation.
+    if style.rtl != inherited_rtl {
+        style.translate.0 += if style.rtl { -2.0 } else { 2.0 } * style.translate_inline;
     }
     if style.rtl {
         style.text.align = match style.text.align {
@@ -297,6 +303,25 @@ mod tests {
     use kurbo::Rect;
 
     #[test]
+    fn transition_metadata_and_inline_offsets_do_not_change_flex_layout() {
+        use glui_bytecode::{MotionProperty, StyleValue, TimingSpec};
+        let mut raw = glui_bytecode::Style::default();
+        let base = StyleRule::default();
+        raw.property(base, "translate_inline", [14, 0, 0, 0])
+            .unwrap();
+        raw.push(
+            base,
+            StyleValue::Transition(MotionProperty::Translate, TimingSpec::Spring(90)),
+        );
+        raw.push(
+            base,
+            StyleValue::TransitionDelay(MotionProperty::Translate, 30),
+        );
+        let resolved = crate::app::style::Style::from(raw).resolve(None, 0, 400., false);
+        assert!(flex_like(&Resolved::default(), &resolved));
+    }
+
+    #[test]
     fn corner_shape_changes_paint_but_not_flex_layout() {
         let mut round = Resolved::default();
         round.radius = [20.; 4];
@@ -323,7 +348,10 @@ mod tests {
         assert!(focused.ring.is_some() && focused.focus_rule);
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let content = content_rect_parts(Rect::new(0., 0., 40., 30.), &focused, scale);
-            assert_eq!(content, Rect::new((3. * scale).floor().max(1.), 0., 40., 29.));
+            assert_eq!(
+                content,
+                Rect::new((3. * scale).floor().max(1.), 0., 40., 29.)
+            );
         }
     }
 

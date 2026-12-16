@@ -7,7 +7,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use glui_bytecode::{StyleField, StyleRule, StyleValue, Utility};
+use glui_bytecode::{
+    MotionProperty, StyleField, StyleRule, StyleValue, TimingSpec, TransitionSetting, Utility,
+};
 use glui_vm::{SequenceWeak, Value};
 use peniko::Color;
 
@@ -160,7 +162,11 @@ pub fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
             | StyleValue::TokenRgba(name, _)
             | StyleValue::Tint(_, name, ..)
             | StyleValue::ColorToken(_, name) => name.len(),
-            StyleValue::Number(..) | StyleValue::Layer(..) | StyleValue::Corners(_) => 0,
+            StyleValue::Number(..)
+            | StyleValue::Layer(..)
+            | StyleValue::Corners(_)
+            | StyleValue::Transition(..)
+            | StyleValue::TransitionDelay(..) => 0,
         })
         .sum()
 }
@@ -316,7 +322,10 @@ fn apply(
         budget.profile.count(|c| c.styles_decoded += 1);
         let f = &v.fields;
         let error = anyhow::Error::msg;
-        if !matches!(utility, Utility::Hover | Utility::Rule) {
+        if !matches!(
+            utility,
+            Utility::Hover | Utility::Rule | Utility::Transitions | Utility::TransitionDelay
+        ) {
             // Inserting a declaration can scan and move existing declarations.
             budget.charge_style_work(style.declarations.len())?;
         }
@@ -335,6 +344,15 @@ fn apply(
                 depth + 1,
                 budget,
             )?,
+            Utility::Transitions | Utility::TransitionDelay => {
+                let setting = TransitionSetting::decode(utility, &f[1]).map_err(error)?;
+                for property in f[0].list_iter()? {
+                    budget.charge_style_work(1 + style.declarations.len())?;
+                    style
+                        .push_transition(rule, property, setting)
+                        .map_err(error)?;
+                }
+            }
             Utility::Property => style
                 .property(
                     rule,
@@ -504,6 +522,12 @@ pub struct InnerBorder {
     pub colors: [Option<Color>; 4],
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResolvedMotion {
+    pub timings: [Option<TimingSpec>; MotionProperty::COUNT],
+    pub delays: [u32; MotionProperty::COUNT],
+}
+
 impl FocusRing {
     fn new(width: i32, offset: i32, color: Color) -> Option<Self> {
         (width > 0).then_some(Self {
@@ -557,6 +581,8 @@ pub struct Resolved {
     pub gradient: Option<(Color, Color, i32)>,
     pub gradient_end_surface: Option<Color>,
     pub translate: (f32, f32),
+    pub translate_inline: f32,
+    pub motion: Option<Box<ResolvedMotion>>,
     pub rotate: f32,
     pub scale: Option<f32>,
     pub active_rule: bool,
@@ -588,6 +614,16 @@ pub struct InheritedKey {
 }
 
 impl Resolved {
+    pub fn timing(&self, property: MotionProperty) -> Option<TimingSpec> {
+        self.motion.as_ref()?.timings[property.index()]
+    }
+
+    pub fn delay_ms(&self, property: MotionProperty) -> u32 {
+        self.motion
+            .as_ref()
+            .map_or(0, |m| m.delays[property.index()])
+    }
+
     pub fn shared(self) -> (Rc<Self>, InheritedKey) {
         let key = self.inherited_key();
         (Rc::new(self), key)
@@ -641,9 +677,7 @@ impl Resolved {
                 out,
                 "  inner_border {:?}px {:08x?}",
                 inner.widths,
-                inner
-                    .colors
-                    .map(|c| color(c.unwrap_or(Color::TRANSPARENT)))
+                inner.colors.map(|c| color(c.unwrap_or(Color::TRANSPARENT)))
             );
         }
         if self.radius != [0.0; 4] {
@@ -937,6 +971,16 @@ impl Style {
                 );
             let (field, [a, b, c, d]) = match &winner.value {
                 StyleValue::Number(field, args) => (*field, *args),
+                StyleValue::Transition(property, timing) => {
+                    result.motion.get_or_insert_with(Default::default).timings[property.index()] =
+                        Some(*timing);
+                    continue;
+                }
+                StyleValue::TransitionDelay(property, ms) => {
+                    result.motion.get_or_insert_with(Default::default).delays[property.index()] =
+                        *ms;
+                    continue;
+                }
                 StyleValue::Token(name, color) | StyleValue::TokenRgba(name, color) => {
                     let color = if matches!(winner.value, StyleValue::Token(..)) {
                         rgb(*color)
@@ -1114,11 +1158,18 @@ impl Style {
                     })
                 }
                 Translate => result.translate = (n, b as f32),
+                TranslateInline => result.translate_inline = n,
+                Transition | TransitionDelay => (),
                 Rotate => result.rotate = n,
                 Scale => result.scale = Some(n / 100.0),
                 Theme => (),
             }
         }
+        result.translate.0 += if result.rtl {
+            -result.translate_inline
+        } else {
+            result.translate_inline
+        };
         if theme.is_some() && parent.is_none() {
             result.canvas = result.palette.color("surface");
             result.surface = result.canvas.map(|c| composite(c, Color::WHITE));
@@ -1167,6 +1218,114 @@ mod tests {
     use super::*;
 
     use StyleLayer::{Dynamic, Static};
+
+    #[test]
+    fn motion_layers_match_static_cascade_and_inherited_direction() {
+        use glui_bytecode::{
+            BezierSpec, EasingSpec,
+            MotionProperty::*,
+            abi::{EasingTag, TimingTag},
+        };
+        let variant = |tag, fields| Value::variant(tag, fields).unwrap();
+        let list = |items| Value::sequence(items).unwrap();
+        let opacity = variant(Opacity as u16, vec![]);
+        let scale = variant(Scale as u16, vec![]);
+        let properties = list(vec![opacity.clone(), scale]);
+        let curve = variant(
+            EasingTag::CubicBezier as u16,
+            vec![
+                Value::Float(0.25),
+                Value::Float(-0.5),
+                Value::Float(0.8),
+                Value::Float(1.25),
+            ],
+        );
+        let tween = variant(TimingTag::Tween as u16, vec![Value::Int(130), curve]);
+        let spring = variant(TimingTag::Spring as u16, vec![Value::Int(-1)]);
+        let hover = variant(
+            Utility::Transitions as u16,
+            vec![list(vec![opacity]), spring],
+        );
+        let values = list(vec![
+            variant(Utility::Transitions as u16, vec![properties.clone(), tween]),
+            variant(
+                Utility::TransitionDelay as u16,
+                vec![properties, Value::Int(40)],
+            ),
+            variant(Utility::Hover as u16, vec![list(vec![hover])]),
+            variant(
+                Utility::Property as u16,
+                vec![
+                    Value::string("translate_inline"),
+                    Value::Int(14),
+                    Value::Int(0),
+                    Value::Int(0),
+                    Value::Int(0),
+                ],
+            ),
+        ]);
+        let mut budget = Budget::new(0, 0).unwrap();
+        let dynamic = apply_styles([Dynamic(&values)], &mut budget).unwrap();
+        let mut raw = glui_bytecode::Style::default();
+        let rule = StyleRule::default();
+        let timing = TimingSpec::Tween(
+            130,
+            EasingSpec::CubicBezier(BezierSpec::new(0.25, -0.5, 0.8, 1.25).unwrap()),
+        );
+        for p in [Opacity, Scale] {
+            raw.push(rule, StyleValue::Transition(p, timing));
+            raw.push(rule, StyleValue::TransitionDelay(p, 40));
+        }
+        raw.push(
+            rule.and("hover", 0).unwrap(),
+            StyleValue::Transition(Opacity, TimingSpec::Spring(0)),
+        );
+        raw.property(rule, "translate_inline", [14, 0, 0, 0])
+            .unwrap();
+        assert_eq!(dynamic.0.raw, raw);
+        let plain = dynamic.resolve(None, 0, 400., false);
+        assert_eq!(plain.translate, (14., 0.));
+        assert_eq!(plain.timing(Opacity), Some(timing));
+        let rtl = Resolved {
+            rtl: true,
+            ..Default::default()
+        };
+        let hovered = dynamic.resolve(Some(&rtl), StyleRule::HOVER, 400., false);
+        assert_eq!(hovered.translate, (-14., 0.));
+        assert_eq!(hovered.timing(Opacity), Some(TimingSpec::Spring(0)));
+        assert_eq!(hovered.timing(Scale), Some(timing));
+        assert_eq!(hovered.delay_ms(Opacity), 40);
+        assert_eq!(hovered.delay_ms(Scale), 40);
+        raw.property(rule, "translate", [3, 5, 0, 0]).unwrap();
+        assert_eq!(
+            Style::from(raw)
+                .resolve(Some(&rtl), 0, 400., false)
+                .translate,
+            (-11., 5.)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_motion_values_even_for_empty_property_lists() {
+        use glui_bytecode::abi::TimingTag;
+        for (kind, value) in [
+            (Utility::TransitionDelay, Value::Int(-1)),
+            (Utility::TransitionDelay, Value::Int(i64::MAX)),
+            (
+                Utility::Transitions,
+                Value::variant(TimingTag::Spring as u16, vec![Value::Int(i64::MAX)]).unwrap(),
+            ),
+            (
+                Utility::Transitions,
+                Value::variant(TimingTag::Tween as u16, vec![Value::Int(20)]).unwrap(),
+            ),
+        ] {
+            let utility =
+                Value::variant(kind as u16, vec![Value::sequence(vec![]).unwrap(), value]).unwrap();
+            let list = Value::sequence(vec![utility]).unwrap();
+            assert!(apply_styles([Dynamic(&list)], &mut Budget::new(0, 0).unwrap()).is_err());
+        }
+    }
 
     fn token(rgb: i64) -> Value {
         Value::variant(

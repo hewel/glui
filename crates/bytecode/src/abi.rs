@@ -42,11 +42,12 @@ pub struct Schema {
 }
 
 macro_rules! schema {
-    ($($tag:ident: $module:literal, $name:literal, $params:literal {
+    ($($(#[$attr:meta])* $tag:ident: $module:literal, $name:literal, $params:literal {
         $($variant:ident($($(@ $label:literal)? $ty:expr),*)),+ $(,)?
     })+) => {
         $(
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            $(#[$attr])*
             #[repr(u16)]
             pub enum $tag { $($variant),+ }
             impl $tag {
@@ -80,6 +81,10 @@ const MSG: Type = Parameter(0);
 const STR: Type = Named("gleam", "String", &[]);
 const BITS: Type = Named("gleam", "BitArray", &[]);
 const INT: Type = Named("gleam", "Int", &[]);
+const FLOAT: Type = Named("gleam", "Float", &[]);
+const EASING: Type = Named("glui/motion", "Easing", &[]);
+const TIMING: Type = Named("glui/motion", "Timing", &[]);
+const MOTION_PROPERTY: Type = Named("glui/motion", "Property", &[]);
 const BOOL: Type = Named("gleam", "Bool", &[]);
 const NODE: Type = Named("glui", "Node", &[MSG]);
 const STYLE: Type = Named("glui/style", "Style", &[]);
@@ -122,7 +127,19 @@ schema! {
         Property(STR, INT, INT, INT, INT), Token(STR, INT), ColorToken(STR, STR),
         Rule(STR, INT, list!(STYLE)), Tint(STR, STR, INT, INT, INT), TokenRgba(STR, INT),
         Outset(INT, INT, INT, INT, INT), Contact(INT, INT, INT, INT, INT),
-        InsetShadow(INT, INT, INT, INT, INT)
+        InsetShadow(INT, INT, INT, INT, INT),
+        Transitions(list!(MOTION_PROPERTY), TIMING), TransitionDelay(list!(MOTION_PROPERTY), INT)
+    }
+    EasingTag: "glui/motion", "Easing", 0 {
+        Linear(), EaseIn(), EaseOut(), EaseInOut(),
+        CubicBezier(@"x1" FLOAT, @"y1" FLOAT, @"x2" FLOAT, @"y2" FLOAT)
+    }
+    TimingTag: "glui/motion", "Timing", 0 {
+        Tween(@"milliseconds" INT, @"easing" EASING), Spring(@"milliseconds" INT)
+    }
+    #[derive(PartialOrd, Ord, Hash, Serialize, serde::Deserialize)]
+    MotionPropertyTag: "glui/motion", "Property", 0 {
+        Opacity(), Translate(), Rotate(), Scale(), Background(), TextColor(), BorderColor(), InnerBorderColor()
     }
     Effect: "glui/effect", "Effect", 1 {
         None(), Batch(list!(EFFECT)), Sequence(list!(EFFECT)), Named(STR, EFFECT),
@@ -241,6 +258,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 2_400_032_840);
+        assert_eq!(fingerprint(), 3_696_239_791);
     }
 }

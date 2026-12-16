@@ -1,4 +1,4 @@
-# Compile-Time Reactivity (GLUI v7)
+# Compile-Time Reactivity (GLUI v8)
 
 Glui preserves the Elm programming model: `update` returns a new `Model` and `view` describes the interface with ordinary Gleam functions. You do not declare runtime signals, subscribe to observables, or maintain dependency arrays.
 
@@ -35,7 +35,7 @@ When the button is clicked, the runtime dispatches `Increment` to `update`. **Ch
 
 ## Inspecting Compiler Output with `glui dump`
 
-From the repository root, inspect any example's lowered `GLUI v7` package:
+From the repository root, inspect any example's lowered `GLUI v8` package:
 
 ```sh
 ./glui dump --entry counter

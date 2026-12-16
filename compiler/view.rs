@@ -21,7 +21,7 @@ use crate::{
 use ecow::EcoString;
 use glui_bytecode::{
     AttrSource, Content, FragmentShape, HandlerSource, Kind, Modifier, Site, SlotInput, Style,
-    StyleRule, StyleSource, SubTemplate, Template, Utility, abi::UI_DEPTH_LIMIT,
+    StyleRule, StyleSource, SubTemplate, Template, TransitionSetting, Utility, abi::UI_DEPTH_LIMIT,
 };
 use num_traits::ToPrimitive;
 use src_span::SrcSpan;
@@ -2600,6 +2600,8 @@ enum Static {
     Bool(bool),
     Attribute(EcoString, EcoString),
     Int(i64),
+    Float(f64),
+    Motion(u16, Rc<[Static]>),
     Text(EcoString),
     List(Rc<[Static]>),
     Style(Utility, Rc<[Static]>),
@@ -2865,6 +2867,7 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 return None;
             }
             Expr::Int { int_value, .. } => Static::Int(int_value.to_i64()?),
+            Expr::Float { float_value, .. } => Static::Float(float_value.value()),
             Expr::NegateInt { value, .. } => match value.as_ref() {
                 Expr::Int { int_value, .. } => {
                     Static::Int(i64::try_from(int_value.to_i128()?.checked_neg()?).ok()?)
@@ -2926,24 +2929,17 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 ValueConstructorVariant::ModuleConstant { literal, .. } => {
                     constant(literal, depth, remaining)?
                 }
-                ValueConstructorVariant::Record {
-                    module,
-                    variant_index,
-                    arity: 0,
-                    ..
-                } if module == "glui/style" => {
-                    Static::Style(Utility::get(*variant_index)?, Rc::from([]))
-                }
                 ValueConstructorVariant::Record { module, name, .. } if module == "gleam" => {
                     boolean(name)?
                 }
+                ValueConstructorVariant::Record {
+                    variant_index,
+                    arity: 0,
+                    ..
+                } => Static::constructor(expr.type_(), *variant_index, Rc::from([]))?,
                 _ => return None,
             },
-            Expr::ModuleSelect {
-                module_name,
-                constructor,
-                ..
-            } => match constructor {
+            Expr::ModuleSelect { constructor, .. } => match constructor {
                 ModuleValueConstructor::Constant { literal, .. } => {
                     constant(literal, depth, remaining)?
                 }
@@ -2951,9 +2947,7 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     variant_index,
                     arity: 0,
                     ..
-                } if module_name == "glui/style" => {
-                    Static::Style(Utility::get(*variant_index)?, Rc::from([]))
-                }
+                } => Static::constructor(expr.type_(), *variant_index, Rc::from([]))?,
                 _ => return None,
             },
             Expr::Call { fun, arguments, .. } => {
@@ -3041,26 +3035,65 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     };
                     return Some(Static::Attribute(key, value));
                 }
-                if module != "glui/style" {
-                    return None;
-                }
-                let constructor = Utility::SCHEMA
-                    .constructors
-                    .iter()
-                    .find(|c| c.name == name && c.arity() == args.len())?;
-                Static::Style(
-                    Utility::get(constructor.tag)?,
+                let tag = match fun.as_ref() {
+                    Expr::ModuleSelect {
+                        constructor: ModuleValueConstructor::Record { variant_index, .. },
+                        ..
+                    } => *variant_index,
+                    Expr::Var { constructor, .. } => match &constructor.variant {
+                        ValueConstructorVariant::Record { variant_index, .. } => *variant_index,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                Static::constructor(
+                    expr.type_(),
+                    tag,
                     args.iter()
                         .map(|e| self.expr(&e.value, env, depth, remaining))
                         .collect::<Option<Rc<[_]>>>()?,
-                )
+                )?
             }
             _ => return None,
         })
     }
 }
 
+impl glui_bytecode::MotionValue for Static {
+    fn record(&self) -> Option<(u16, &[Self])> {
+        match self {
+            Self::Motion(tag, fields) => Some((*tag, fields)),
+            _ => None,
+        }
+    }
+
+    fn milliseconds(&self) -> Option<i64> {
+        self.int()
+    }
+
+    fn coordinate(&self) -> Option<f64> {
+        match self {
+            Self::Float(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
 impl Static {
+    fn constructor(ty: std::sync::Arc<Type>, tag: u16, fields: Rc<[Self]>) -> Option<Self> {
+        let ty = collapse_links(ty);
+        let Type::Named { module, name, .. } = ty.as_ref() else {
+            return None;
+        };
+        match (module.as_str(), name.as_str()) {
+            ("glui/style", "Style") => {
+                Some(Self::Style(Utility::decode(tag, fields.len())?, fields))
+            }
+            ("glui/motion", "Easing" | "Timing" | "Property") => Some(Self::Motion(tag, fields)),
+            _ => None,
+        }
+    }
+
     fn text(self) -> Option<String> {
         match self {
             Self::Text(value) => Some(value.to_string()),
@@ -3088,18 +3121,41 @@ fn constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) -> Optio
     let depth = depth.descend(remaining)?;
     Some(match value {
         Constant::Int { int_value, .. } => Static::Int(int_value.to_i64()?),
+        Constant::Float { float_value, .. } => Static::Float(float_value.value()),
+        Constant::List {
+            elements,
+            tail: None,
+            ..
+        } => Static::List(
+            elements
+                .iter()
+                .map(|e| constant(e, depth, remaining))
+                .collect::<Option<Rc<[_]>>>()?,
+        ),
         Constant::String { value, .. } => Static::Text(convert_string_escape_chars(value)),
         Constant::Record {
             record_constructor: Some(c),
+            arguments,
             ..
         } => {
-            let ValueConstructorVariant::Record { module, name, .. } = &c.variant else {
+            let ValueConstructorVariant::Record {
+                module,
+                name,
+                variant_index,
+                ..
+            } = &c.variant
+            else {
                 return None;
             };
-            if module != "gleam" {
-                return None;
+            if module == "gleam" {
+                return boolean(name);
             }
-            boolean(name)?
+            let fields = arguments
+                .iter()
+                .flatten()
+                .map(|arg| constant(&arg.value, depth, remaining))
+                .collect::<Option<Rc<[_]>>>()?;
+            Static::constructor(value.type_(), *variant_index, fields)?
         }
         Constant::BinaryOperator {
             operator,
@@ -3115,10 +3171,17 @@ fn constant(value: &TypedConstant, depth: Depth, remaining: &mut usize) -> Optio
             constructor: Some(c),
             ..
         } => {
-            let ValueConstructorVariant::ModuleConstant { literal, .. } = &c.variant else {
-                return None;
+            return match &c.variant {
+                ValueConstructorVariant::ModuleConstant { literal, .. } => {
+                    constant(literal, depth, remaining)
+                }
+                ValueConstructorVariant::Record {
+                    variant_index,
+                    arity: 0,
+                    ..
+                } => Static::constructor(value.type_(), *variant_index, Rc::from([])),
+                _ => None,
             };
-            return constant(literal, depth, remaining);
         }
         _ => return None,
     })
@@ -3213,6 +3276,19 @@ fn apply_items(
                 kind @ (Utility::Outset | Utility::Contact | Utility::InsetShadow),
                 [Int(x), Int(y), Int(blur), Int(spread), Int(color)],
             ) => style.shadow_layer(rule, kind, [*x, *y, *blur, *spread], *color)?,
+            (
+                kind @ (Utility::Transitions | Utility::TransitionDelay),
+                [Static::List(properties), value],
+            ) => {
+                let Some(next) = remaining.checked_sub(properties.len()) else {
+                    return Ok(false);
+                };
+                *remaining = next;
+                let setting = TransitionSetting::decode(kind, value)?;
+                for property in properties.iter() {
+                    style.push_transition(rule, property, setting)?;
+                }
+            }
             (Utility::Start, []) => style.legacy(Utility::Start, 0, rule)?,
             (utility, [Int(n)]) => style.legacy(utility, *n, rule)?,
             _ => return Ok(false),

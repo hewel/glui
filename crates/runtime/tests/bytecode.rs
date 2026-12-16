@@ -149,7 +149,7 @@ fn public_host_registry_delivers_worker_results_across_restarts() -> anyhow::Res
 }
 
 #[test]
-fn v7_children_evaluate_derived_and_binding_slots() {
+fn v8_children_evaluate_derived_and_binding_slots() {
     use glui_bytecode::{
         Content, FragmentShape, Kind, Modifier, Site, Slot, SlotKind, StyleSource,
     };
@@ -215,7 +215,7 @@ fn v7_children_evaluate_derived_and_binding_slots() {
     });
     let dump = String::from_utf8(run(&package, "--dump").stdout).unwrap();
     for expected in [
-        "GLUI v7:",
+        "GLUI v8:",
         "1 bindings, 1 derived",
         "modifiers: [Style(Static(0))]",
         "Fragment(children, 1)",
@@ -250,7 +250,7 @@ fn v7_children_evaluate_derived_and_binding_slots() {
 }
 
 #[test]
-fn v7_stages_valid_scopes_and_rejects_invalid_graphs_before_init() {
+fn v8_stages_valid_scopes_and_rejects_invalid_graphs_before_init() {
     use glui_bytecode::{
         Content, FragmentShape::Node, Site, Slot, SlotInput, SlotKind, SubTemplate,
     };

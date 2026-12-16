@@ -28,6 +28,23 @@ pub enum Value {
     Dict(Rc<Dict>),
 }
 
+impl glui_bytecode::MotionValue for Value {
+    fn record(&self) -> Option<(u16, &[Self])> {
+        match self {
+            Self::Variant(v) => Some((v.tag, &v.fields)),
+            _ => None,
+        }
+    }
+
+    fn milliseconds(&self) -> Option<i64> {
+        self.int().ok()
+    }
+
+    fn coordinate(&self) -> Option<f64> {
+        self.float().ok()
+    }
+}
+
 #[derive(Debug)]
 pub struct Variant {
     pub tag: u16,

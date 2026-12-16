@@ -345,11 +345,19 @@ mod tests {
         ));
         // Compile the SDK declarations without the helpers that import the standard library.
         let style = style.split_once("fn ").unwrap().0;
+        let motion = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../packages/glui/src/glui/motion.gleam"
+        ));
+        let motion = &motion
+            [motion.find("pub type Easing").unwrap()..motion.find("pub type Frame").unwrap()];
+        let motion_dep = ("glui", "glui/motion", motion);
         let ui = &ui[ui.find("import glui/style").unwrap()..ui.find("pub fn ").unwrap()];
         let style_dep = ("glui", "glui/style", style);
         let dependencies = [
-            module("glui/style", style, vec![]),
-            module("glui", ui, vec![style_dep]),
+            module("glui/motion", motion, vec![]),
+            module("glui/style", style, vec![motion_dep]),
+            module("glui", ui, vec![motion_dep, style_dep]),
         ];
         let roots = [module(
             "example",
@@ -357,7 +365,7 @@ mod tests {
 pub fn init() { 0 }
 pub fn update(model: Int, _message: Int) { model }
 pub fn view(_model: Int) { glui.Column([glui.Text("ready")]) }"#,
-            vec![style_dep, ("glui", "glui", ui)],
+            vec![motion_dep, style_dep, ("glui", "glui", ui)],
         )];
         let lower = |assets: &mut BTreeMap<_, _>, options: &LowerOptions| {
             lower_bytes("example", &roots, &dependencies, assets, options)
@@ -367,7 +375,7 @@ pub fn view(_model: Int) { glui.Column([glui.Text("ready")]) }"#,
         let options = LowerOptions::default();
         let output = lower(&mut assets, &options).unwrap();
         assert!(output.report.is_none());
-        assert!(output.bytes.starts_with(b"GLUI\x07"));
+        assert!(output.bytes.starts_with(b"GLUI\x08"));
         assert_eq!(assets["img/icon.bin"].as_ptr(), original);
         assert_eq!(assets["img/icon.bin"], [0, 128, 255]);
         assert_eq!(Package::decode(&output.bytes).unwrap().assets, assets);

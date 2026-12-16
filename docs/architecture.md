@@ -1,11 +1,11 @@
 # Glui Architecture
 
 ```text
-.gleam  ──▶  gluic (patched Gleam + lowering)  ──▶  .glui (GLUI v7)  ──▶  glui (desktop)
+.gleam  ──▶  gluic (patched Gleam + lowering)  ──▶  .glui (GLUI v8)  ──▶  glui (desktop)
                                                                       └──▶  glui-runtime-web (WASM)
 ```
 
-The compiler (`gluic`) runs Gleam's standard type checker and lowers the module selected by `GLUI_ENTRY` into a single `GLUI v7` package containing static UI templates, register bytecode, permissions, and bundled `priv/` assets. The runtime loads that package from disk, an embedded executable payload, or in-memory bytes in the browser. `glui-vm` evaluates application logic and reactive slots under work and memory budgets; `glui-runtime-core` manages template reconciliation, layout (`taffy`), text shaping (`parley`), vector/image/SVG/Markdown rendering, and abstract effects; host crates (`glui` on desktop and `glui-runtime-web` in browsers) wire up windowing, rendering backends, accessibility, and platform services.
+The compiler (`gluic`) runs Gleam's standard type checker and lowers the module selected by `GLUI_ENTRY` into a single `GLUI v8` package containing static UI templates, register bytecode, permissions, and bundled `priv/` assets. The runtime loads that package from disk, an embedded executable payload, or in-memory bytes in the browser. `glui-vm` evaluates application logic and reactive slots under work and memory budgets; `glui-runtime-core` manages template reconciliation, layout (`taffy`), text shaping (`parley`), vector/image/SVG/Markdown rendering, and abstract effects; host crates (`glui` on desktop and `glui-runtime-web` in browsers) wire up windowing, rendering backends, accessibility, and platform services.
 
 For a detailed walkthrough of how model changes flow to individual UI bindings, see [Compile-Time Reactivity](reactivity.md).
 
@@ -13,7 +13,7 @@ For a detailed walkthrough of how model changes flow to individual UI bindings, 
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/bytecode/` | `glui-bytecode`: `GLUI v7` wire format (`HEADER = "GLUI\x07"`, CRC32 + bounded `bincode`), template/program types, and shared constructor ABI (`abi::SCHEMAS`) |
+| `crates/bytecode/` | `glui-bytecode`: `GLUI v8` wire format (`HEADER = "GLUI\x08"`, CRC32 + bounded `bincode`), template/program types, and shared constructor ABI (`abi::SCHEMAS`) |
 | `crates/vm/` | `glui-vm`: bytecode & template dominance verifier (`ExecutionPlan`), deterministic register VM, bounded equality, persistent sequences, JSON codec, and stdlib builtins |
 | `crates/runtime-core/` | `glui-runtime-core`: portable `Session` & `App`, reactive planning/publishing, layout & anchor solver, text editing/IME, paint list generation, and abstract `EffectBackend` |
 | `crates/runtime/` | `glui`: desktop runtime (`winit`, `wgpu-gui` / `vello-gpu` / CPU renderers, AccessKit, sandboxed effects, `HostRegistry`, `sidecar`), local IPC inspector, headless `.smoke`/`bench`/`snapshot`, CLI, and OS packaging |
@@ -40,7 +40,7 @@ See [Components](components.md) for package setup, Elm-style state management, a
 
 Instead of maintaining a full fork of Gleam in-tree, Glui pins an exact upstream Gleam release tarball and SHA-256 in [`compiler/gleam.lock`](../compiler/gleam.lock) and applies [`compiler/gleam.patch`](../compiler/gleam.patch) during build preparation (`scripts/prepare-gleam.sh`). The patch links `compiler/` into `compiler-core` (and `compiler/wasm/` into `compiler-wasm`) and triggers native lowering whenever `GLUI_ENTRY` is set with `Codegen::None`.
 
-- **Bytecode & ABI versioning**: SDK `0.3.0` targets `GLUI v7` (`b"GLUI\x07"`). Constructor layouts for `glui`, `glui/style`, `glui/effect`, and `glui/subscription` are defined once in [`crates/bytecode/src/abi.rs`](../crates/bytecode/src/abi.rs) (`SCHEMAS`) and verified at compile time by [`compiler/lower/contract.rs`](../compiler/lower/contract.rs) (`verify_abi`).
+- **Bytecode & ABI versioning**: SDK `0.3.0` targets `GLUI v8` (`b"GLUI\x08"`). Constructor layouts for `glui`, `glui/style`, `glui/motion`, `glui/effect`, and `glui/subscription` are defined once in [`crates/bytecode/src/abi.rs`](../crates/bytecode/src/abi.rs) (`SCHEMAS`) and verified at compile time by [`compiler/lower/contract.rs`](../compiler/lower/contract.rs) (`verify_abi`).
 - **Keep tool versions aligned**: Always keep `gluic`, `glui`, and the `glui` Gleam package on the same release version, and rebuild `.glui` packages after upgrades rather than mixing ABI versions.
 
 ## Runtime Boundaries (Desktop vs. Web)

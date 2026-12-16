@@ -2,7 +2,7 @@
 
 ## Install a precompiled SDK
 
-Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + `SHA256SUMS`) are published on [GitHub Releases](https://github.com/hewel/glui/releases) whenever a `v*` tag is pushed (via [`.github/workflows/release.yml`](../.github/workflows/release.yml)). The `glui` and `gluic` executables in the archive already contain the native runtime and patched compiler (`GLUI v7`); installing them does not use Cargo, Rust, Erlang, or Node.js.
+Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + `SHA256SUMS`) are published on [GitHub Releases](https://github.com/hewel/glui/releases) whenever a `v*` tag is pushed (via [`.github/workflows/release.yml`](../.github/workflows/release.yml)). The `glui` and `gluic` executables in the archive already contain the native runtime and patched compiler (`GLUI v8`); installing them does not use Cargo, Rust, Erlang, or Node.js.
 
 ### One-line installer (Linux x86_64)
 
@@ -86,7 +86,7 @@ At backend change or close, the steady summary excludes the first presentation a
 
 On supported Vulkan devices, the `vello-gpu` backend reuses compiled pipelines across launches in `glui/pipelines` under the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows). This cache is disposable. Missing, invalid or unwritable cache files do not disable GPU rendering. `GLUI_PERF=1` reports bytes loaded and pipeline initialization time; the driver decides whether it can reuse the data.
 
-Store application assets in `priv/`. Use paths relative to that directory, with `/` between segments, for example `asset:images/logo.png`. Symbolic links are not supported. `build` writes raw `GLUI v7` bytecode under `build/native/`. `package` embeds that bytecode and its assets in the native executable; there is no runtime `priv/` directory or `.glui` sidecar. The executable also accepts `--inspect`, `--snapshot FILE`, `--bench`, `--diagnostics`, `--dump`, `--smoke [SCENARIO]`, and `--inspector-socket PATH --inspector-token-file PATH` directly.
+Store application assets in `priv/`. Use paths relative to that directory, with `/` between segments, for example `asset:images/logo.png`. Symbolic links are not supported. `build` writes raw `GLUI v8` bytecode under `build/native/`. `package` embeds that bytecode and its assets in the native executable; there is no runtime `priv/` directory or `.glui` sidecar. The executable also accepts `--inspect`, `--snapshot FILE`, `--bench`, `--diagnostics`, `--dump`, `--smoke [SCENARIO]`, and `--inspector-socket PATH --inspector-token-file PATH` directly.
 
 Keep the compiler (`gluic`), runtime (`glui`), and `glui` Gleam package on the same release version, and rebuild `.glui` packages after upgrading.
 

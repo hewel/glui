@@ -129,6 +129,27 @@ impl super::Vm {
 
     /// Verify all scopes and group slots in evaluation order, not site order.
     pub fn verify_execution_plan(&self, template: &Template) -> Result<ExecutionPlan> {
+        use glui_bytecode::{BezierSpec, EasingSpec, StyleField, StyleValue, TimingSpec};
+        for declaration in template.styles.iter().flat_map(|s| &s.declarations) {
+            match &declaration.value {
+                StyleValue::Transition(_, TimingSpec::Tween(_, EasingSpec::CubicBezier(curve))) => {
+                    let (x1, y1, x2, y2) = curve.as_f64();
+                    ensure!(
+                        BezierSpec::new(x1, y1, x2, y2) == Ok(*curve),
+                        "invalid transition curve"
+                    );
+                }
+                // Serde already bounds property tags and unsigned milliseconds.
+                StyleValue::Transition(..) | StyleValue::TransitionDelay(..) => (),
+                value => ensure!(
+                    !matches!(
+                        value.field(),
+                        Some(StyleField::Transition | StyleField::TransitionDelay)
+                    ),
+                    "invalid transition payload"
+                ),
+            }
+        }
         let slots = &self.program().slots;
         let subs = &template.subs;
         ensure!(
