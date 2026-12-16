@@ -16,6 +16,11 @@ export GLUI_COMPILER="$compiler" GLUI_REPO="$PWD" GLUI_BUILD_OUTPUT="$work/nativ
 # Bootstrap the checkout SDK once, then reuse the same binary and its clean
 # project staging for every entry, without rebuilding Cargo targets per row.
 GLUI_GPU=0 ./glui build --project "$work/starter" --entry main
+case "${GLUI_WEB_COMPILER:-1}" in
+    1) scripts/build-compiler-wasm.sh --bundle ;;
+    0) ;;
+    *) echo 'GLUI_WEB_COMPILER must be 0 or 1' >&2; exit 2 ;;
+esac
 python3 web/showcase.py "$work" "${CARGO_TARGET_DIR:-target}/debug/glui"
 rm -rf web/generated
 mv "$work/generated" web/generated

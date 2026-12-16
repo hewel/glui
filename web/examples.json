@@ -12,6 +12,7 @@
   {
     "id": "assets", "title": "Assets", "description": "Inspect packaged images and font families.",
     "group": "Core UI", "project": "examples", "entry": "assets", "files": ["src/assets.gleam"],
+    "priv": ["assets/glui-grid.ttf", "assets/tidal-chart.jpg", "assets/tidal-chart.png", "assets/tidal-chart.svg", "assets/tidal-chart.webp"],
     "fonts": ["latin", "cjk-demo", "mono"], "capabilities": {"memoryFiles": false, "clipboardWrite": false}, "viewport": [940, 720]
   },
   {

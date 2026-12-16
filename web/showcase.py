@@ -1,7 +1,8 @@
-"""Package only catalog sources, native GLUI packages and browser runtime assets."""
+"""Package the Showcase catalog, runtime and optional Playground compiler."""
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,6 +29,17 @@ def publish(folder, name, extension, data):
     return path
 
 
+def publish_compiler():
+    root = Path('build/glui-compiler-wasm')
+    (out / 'compiler').mkdir()
+    name = 'glui_compiler_wasm'
+    return {
+        'js': publish('compiler', name, 'js', (root / f'{name}.js').read_bytes()),
+        'wasm': publish('compiler', name, 'wasm', (root / f'{name}_bg.wasm').read_bytes()),
+        'dependencies': publish('compiler', 'dependencies', 'json', (root / 'dependencies.json').read_bytes()),
+    }
+
+
 def compile_examples():
     examples = json.loads(Path('web/examples.json').read_text(encoding='utf8'))
     characters = set('，。！？；：“”‘’、（）【】《》…—·　')
@@ -51,6 +63,13 @@ def compile_examples():
             characters.update(text)
         example['artifact'] = publish('artifacts', name, 'glui', package)
         example['source'] = publish('sources', name, 'json', encode(sources))
+        for file in example.pop('priv', []):
+            path = Path(file)
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError(f'{name}: invalid priv path {file}')
+            data = (project / 'priv' / path).read_bytes()
+            url = publish('priv', path.stem, path.suffix[1:], data)
+            example.setdefault('privAssets', []).append({'path': file, 'url': url})
     return examples, characters
 
 
@@ -81,7 +100,7 @@ def subset_fonts(characters):
     return fonts
 
 
-for folder in ('artifacts', 'sources', 'fonts', 'runtime'):
+for folder in ('artifacts', 'sources', 'fonts', 'runtime', 'priv'):
     (out / folder).mkdir(parents=True)
 examples, characters = compile_examples()
 runtime = {}
@@ -94,5 +113,7 @@ for key, suffix in [('js', '.js'), ('wasm', '_bg.wasm')]:
 shutil.copytree(work / 'pkg/snippets', out / 'runtime/snippets')
 shutil.copyfile(work / 'pkg/glui_runtime_web.d.ts', out / 'runtime/glui_runtime_web.d.ts')
 manifest = {'runtime': runtime, 'fonts': subset_fonts(characters), 'examples': examples}
+if os.environ.get('GLUI_WEB_COMPILER', '1') == '1':
+    manifest['compiler'] = publish_compiler()
 manifest['version'] = digest(encode(manifest))
 (out / 'manifest.json').write_bytes(encode(manifest))
