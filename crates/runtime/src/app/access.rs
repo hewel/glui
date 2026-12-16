@@ -1,6 +1,6 @@
 use crate::time::{Duration, Instant};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -19,7 +19,7 @@ use winit::window::Window;
 
 use super::{
     App, Kind, Node, NodeId, Scene,
-    events::SortMode,
+    events::{CheckState, ExtraAttributes, Orientation, Popup, SortMode},
     input::{
         self, Input,
         focus::{can_activate, can_focus},
@@ -323,6 +323,7 @@ fn build(
     nodes.push((ROOT, root));
     let mut ancestry = Vec::<Context<'_>>::with_capacity(scene.nodes.len());
     let mut focus = ROOT;
+    let mut relations = Vec::new();
     for (index, view) in scene.nodes.iter().enumerate() {
         let mut context = view.parent.map_or(base, |i| ancestry[i]);
         let attrs = &view.attrs;
@@ -384,6 +385,15 @@ fn build(
                 }
                 nodes[parent].1.push_child(id);
                 context.parent = nodes.len();
+                if !context.password
+                    && let Some(extra) = attrs.extra()
+                    && (!extra.a11y_labelled_by.is_empty()
+                        || !extra.a11y_described_by.is_empty()
+                        || !extra.a11y_controls.is_empty()
+                        || !extra.a11y_active_descendant.is_empty())
+                {
+                    relations.push((context.parent, extra));
+                }
                 nodes.push((id, semantic));
                 if text_editor(view, role) {
                     runs.append(
@@ -398,7 +408,52 @@ fn build(
         }
         ancestry.push(context);
     }
+    if !relations.is_empty() {
+        resolve_relations(scene, &mut nodes, relations);
+    }
     Snapshot { nodes, focus }
+}
+
+fn resolve_relations(
+    scene: &Scene,
+    nodes: &mut [(SemanticId, Semantic)],
+    relations: Vec<(usize, &ExtraAttributes)>,
+) {
+    // Only emitted scene nodes can be targets. Keep duplicate names ambiguous
+    // even when a third node claims the same name.
+    let mut ids = HashMap::new();
+    for (id, node) in nodes.iter() {
+        if node.author_id().is_some()
+            && let Some(view) = scene.node(id.0)
+        {
+            ids.entry(view.attrs.id.as_str())
+                .and_modify(|target| *target = None)
+                .or_insert((node.role() != Role::PasswordInput).then_some(*id));
+        }
+    }
+    let mut seen = HashSet::new();
+    for (index, attrs) in relations {
+        let (source, node) = &mut nodes[index];
+        let resolve = |name: &str| ids.get(name).copied().flatten().filter(|id| id != source);
+        let mut link = |names: &str, push: fn(&mut Semantic, SemanticId)| {
+            seen.clear();
+            for target in names.split_ascii_whitespace().filter_map(resolve) {
+                if seen.insert(target) {
+                    push(node, target);
+                }
+            }
+        };
+        link(&attrs.a11y_labelled_by, Semantic::push_labelled_by);
+        link(&attrs.a11y_described_by, Semantic::push_described_by);
+        link(&attrs.a11y_controls, Semantic::push_controlled);
+        if let Some(target) = resolve(&attrs.a11y_active_descendant)
+            && ancestry(scene, target.0).skip(1).any(|ancestor| {
+                ancestor.id == source.0 || node.controls().contains(&SemanticId(ancestor.id))
+            })
+        {
+            node.set_active_descendant(target);
+        }
+    }
 }
 
 fn named_control(role: Role) -> bool {
@@ -409,6 +464,7 @@ fn named_control(role: Role) -> bool {
             | Role::RadioButton
             | Role::Switch
             | Role::ComboBox
+            | Role::EditableComboBox
             | Role::Tab
             | Role::ListBoxOption
             | Role::MenuItem
@@ -432,7 +488,10 @@ fn text_editor(view: &Node, role: Role) -> bool {
         || (editable(view)
             && matches!(
                 role,
-                Role::TextInput | Role::MultilineTextInput | Role::SpinButton
+                Role::TextInput
+                    | Role::MultilineTextInput
+                    | Role::SpinButton
+                    | Role::EditableComboBox
             ))
 }
 
@@ -449,12 +508,13 @@ pub(super) fn role(view: &Node, scrollable: bool) -> Role {
         "article" => Role::Article,
         "banner" => Role::Banner,
         "blockquote" => Role::Blockquote,
-        "button" => Role::Button,
+        "button" | "toggle" => Role::Button,
         "canvas" => Role::Canvas,
         "cell" => Role::Cell,
         "checkbox" => Role::CheckBox,
         "code" => Role::Code,
         "columnheader" => Role::ColumnHeader,
+        "combobox" if editable(view) => Role::EditableComboBox,
         "combobox" => Role::ComboBox,
         "dialog" => Role::Dialog,
         "document" => Role::Document,
@@ -611,14 +671,45 @@ fn properties(view: &Node, role: Role) -> Semantic {
         node.set_selected(attrs.selected);
     }
     if matches!(role, Role::CheckBox | Role::RadioButton | Role::Switch) {
-        node.set_toggled(if attrs.checked {
+        node.set_toggled(if attrs.checked_mixed {
+            Toggled::Mixed
+        } else if attrs.checked {
             Toggled::True
         } else {
             Toggled::False
         });
+    } else if role == Role::Button
+        && let Some(state) = attrs.pressed
+    {
+        node.set_toggled(match state {
+            CheckState::Unchecked => Toggled::False,
+            CheckState::Checked => Toggled::True,
+            CheckState::Mixed => Toggled::Mixed,
+        });
     }
-    if role == Role::ComboBox {
-        node.set_has_popup(HasPopup::Listbox);
+    match attrs.a11y_has_popup {
+        None if matches!(role, Role::ComboBox | Role::EditableComboBox) => {
+            node.set_has_popup(HasPopup::Listbox)
+        }
+        Some(Popup::Menu) => node.set_has_popup(HasPopup::Menu),
+        Some(Popup::Listbox) => node.set_has_popup(HasPopup::Listbox),
+        Some(Popup::Tree) => node.set_has_popup(HasPopup::Tree),
+        Some(Popup::Grid) => node.set_has_popup(HasPopup::Grid),
+        Some(Popup::Dialog) => node.set_has_popup(HasPopup::Dialog),
+        Some(Popup::None) | None => {}
+    }
+    if let Some(orientation) = attrs.a11y_orientation {
+        node.set_orientation(match orientation {
+            Orientation::Horizontal => accesskit::Orientation::Horizontal,
+            Orientation::Vertical => accesskit::Orientation::Vertical,
+        });
+    }
+    if let Some(position) = attrs.a11y_pos_in_set {
+        // AccessKit indexes from zero, unlike ARIA.
+        node.set_position_in_set(position - 1);
+    }
+    if let Some(size) = attrs.a11y_set_size {
+        node.set_size_of_set(size);
     }
     if role != Role::PasswordInput {
         let (live, atomic) = live_properties(view, role);
@@ -887,7 +978,10 @@ mod tests {
             ("none", None),
         ] {
             view.attrs.set("a11y_sort", value, &mut budget)?;
-            assert_eq!(properties(&view, Role::ColumnHeader).sort_direction(), expected);
+            assert_eq!(
+                properties(&view, Role::ColumnHeader).sort_direction(),
+                expected
+            );
         }
         Ok(())
     }

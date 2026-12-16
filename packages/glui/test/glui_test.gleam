@@ -407,6 +407,41 @@ fn live_regions() {
   ])
 }
 
+fn control_semantics() {
+  let node = glui.button("Pick")
+  let control =
+    node
+    |> glui.labelled_by(["title", "name"])
+    |> glui.described_by(["hint", "error"])
+    |> glui.controls(["list", "preview"])
+    |> glui.active_descendant("item")
+    |> glui.has_popup(glui.ListboxPopup)
+    |> glui.expanded(True)
+    |> glui.orientation(glui.Vertical)
+    |> glui.set_size(12)
+    |> glui.pos_in_set(2)
+  assert copy(control)
+    == [
+      #("a11y_pos_in_set", "2"),
+      #("a11y_set_size", "12"),
+      #("a11y_orientation", "vertical"),
+      #("a11y_expanded", "true"),
+      #("a11y_has_popup", "listbox"),
+      #("a11y_active_descendant", "item"),
+      #("a11y_controls", "list preview"),
+      #("a11y_described_by", "hint error"),
+      #("a11y_labelled_by", "title name"),
+      #("button", "Pick"),
+    ]
+  assert glui.checked_state(node, glui.Checked) == glui.checked(node, True)
+  assert glui.checked_state(node, glui.Unchecked) == glui.checked(node, False)
+  assert glui.checked_state(node, glui.Mixed)
+    == glui.attr(node, "checked", "mixed")
+  assert glui.pressed(node, glui.Mixed) == glui.attr(node, "pressed", "mixed")
+  assert glui.has_popup(node, glui.NoPopup)
+    == glui.attr(node, "a11y_has_popup", "none")
+}
+
 pub fn main() {
   i18n_test.run()
   menu_bar()
@@ -416,6 +451,7 @@ pub fn main() {
   contrast()
   system_accent()
   live_regions()
+  control_semantics()
   localization()
   anchors()
   overlay_controls()

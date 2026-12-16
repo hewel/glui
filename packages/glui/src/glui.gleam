@@ -138,6 +138,68 @@ pub fn role(node: Node(msg), value: String) -> Node(msg) {
   attr(node, "role", value)
 }
 
+pub fn labelled_by(node: Node(msg), ids: List(String)) -> Node(msg) {
+  attr(node, "a11y_labelled_by", string.join(ids, " "))
+}
+
+pub fn described_by(node: Node(msg), ids: List(String)) -> Node(msg) {
+  attr(node, "a11y_described_by", string.join(ids, " "))
+}
+
+pub fn controls(node: Node(msg), ids: List(String)) -> Node(msg) {
+  attr(node, "a11y_controls", string.join(ids, " "))
+}
+
+pub fn active_descendant(node: Node(msg), id: String) -> Node(msg) {
+  attr(node, "a11y_active_descendant", id)
+}
+
+pub type Popup {
+  NoPopup
+  MenuPopup
+  ListboxPopup
+  TreePopup
+  GridPopup
+  DialogPopup
+}
+
+pub fn has_popup(node: Node(msg), popup: Popup) -> Node(msg) {
+  attr(node, "a11y_has_popup", case popup {
+    NoPopup -> "none"
+    MenuPopup -> "menu"
+    ListboxPopup -> "listbox"
+    TreePopup -> "tree"
+    GridPopup -> "grid"
+    DialogPopup -> "dialog"
+  })
+}
+
+pub type Orientation {
+  Horizontal
+  Vertical
+}
+
+pub fn orientation(node: Node(msg), value: Orientation) -> Node(msg) {
+  attr(node, "a11y_orientation", case value {
+    Horizontal -> "horizontal"
+    Vertical -> "vertical"
+  })
+}
+
+/// One-based position of an item within its set.
+pub fn pos_in_set(node: Node(msg), position: Int) -> Node(msg) {
+  attr(node, "a11y_pos_in_set", int.to_string(position))
+}
+
+/// Set the total item count on the container, including offscreen items.
+pub fn set_size(node: Node(msg), size: Int) -> Node(msg) {
+  attr(node, "a11y_set_size", int.to_string(size))
+}
+
+pub fn expanded(node: Node(msg), value: Bool) -> Node(msg) {
+  flag(node, "a11y_expanded", value)
+}
+
 /// Set ARIA live region politeness: "off", "polite", or "assertive".
 pub fn a11y_live(node: Node(msg), politeness: String) -> Node(msg) {
   attr(node, "a11y_live", politeness)
@@ -183,6 +245,28 @@ pub fn disabled(node: Node(msg), value: Bool) -> Node(msg) {
 
 pub fn checked(node: Node(msg), value: Bool) -> Node(msg) {
   flag(node, "checked", value)
+}
+
+pub type CheckState {
+  Unchecked
+  Checked
+  Mixed
+}
+
+fn encode_check_state(state: CheckState) -> String {
+  case state {
+    Unchecked -> "false"
+    Checked -> "true"
+    Mixed -> "mixed"
+  }
+}
+
+pub fn checked_state(node: Node(msg), state: CheckState) -> Node(msg) {
+  attr(node, "checked", encode_check_state(state))
+}
+
+pub fn pressed(node: Node(msg), state: CheckState) -> Node(msg) {
+  attr(node, "pressed", encode_check_state(state))
 }
 
 pub fn selected(node: Node(msg), value: Bool) -> Node(msg) {

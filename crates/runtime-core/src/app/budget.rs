@@ -132,6 +132,10 @@ fn attribute_bytes(attrs: &Attributes) -> usize {
         &extra.locale,
         &extra.contrast,
         &extra.description,
+        &extra.a11y_labelled_by,
+        &extra.a11y_described_by,
+        &extra.a11y_controls,
+        &extra.a11y_active_descendant,
     ]
     .into_iter()
     .map(String::capacity)

@@ -133,6 +133,49 @@ pub enum SortMode {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popup {
+    None,
+    Menu,
+    Listbox,
+    Tree,
+    Grid,
+    Dialog,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    Unchecked,
+    Checked,
+    Mixed,
+}
+
+fn check_state(value: &str) -> Result<CheckState> {
+    match value {
+        "false" => Ok(CheckState::Unchecked),
+        "true" => Ok(CheckState::Checked),
+        "mixed" => Ok(CheckState::Mixed),
+        _ => bail!("expected true, false, or mixed"),
+    }
+}
+
+fn positive(value: &str) -> Result<Option<usize>> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        value.bytes().all(|b| b.is_ascii_digit()),
+        "expected positive decimal"
+    );
+    Ok(Some(value.parse::<std::num::NonZeroUsize>()?.get()))
+}
+
 #[derive(Default)]
 pub struct Attributes {
     pub id: String,
@@ -173,6 +216,16 @@ pub struct ExtraAttributes {
     pub drag_source: bool,
     pub drag_ghost: bool,
     pub gesture_scope: bool,
+    pub a11y_labelled_by: String,
+    pub a11y_described_by: String,
+    pub a11y_controls: String,
+    pub a11y_active_descendant: String,
+    pub a11y_has_popup: Option<Popup>,
+    pub a11y_orientation: Option<Orientation>,
+    pub a11y_pos_in_set: Option<usize>,
+    pub a11y_set_size: Option<usize>,
+    pub checked_mixed: bool,
+    pub pressed: Option<CheckState>,
     pub a11y_level: Option<usize>,
     pub a11y_expanded: Option<bool>,
     pub a11y_live: Option<LiveMode>,
@@ -214,6 +267,16 @@ impl ExtraAttributes {
             drag_source: false,
             drag_ghost: true,
             gesture_scope: false,
+            a11y_labelled_by: String::new(),
+            a11y_described_by: String::new(),
+            a11y_controls: String::new(),
+            a11y_active_descendant: String::new(),
+            a11y_has_popup: None,
+            a11y_orientation: None,
+            a11y_pos_in_set: None,
+            a11y_set_size: None,
+            checked_mixed: false,
+            pressed: None,
             a11y_level: None,
             a11y_expanded: None,
             a11y_live: None,
@@ -357,6 +420,48 @@ impl Attributes {
                 set_extra!(drag_ghost, value != "none")
             }
             "gesture_scope" => set_extra!(gesture_scope, value.parse()?),
+            "a11y_labelled_by" | "a11y_described_by" | "a11y_controls" => {
+                ensure!(
+                    value.is_empty()
+                        || value
+                            .split(' ')
+                            .all(|id| !id.is_empty() && !id.contains(char::is_whitespace)),
+                    "expected space-separated IDs for {key}"
+                );
+                match key {
+                    "a11y_labelled_by" => text!(a11y_labelled_by),
+                    "a11y_described_by" => text!(a11y_described_by),
+                    _ => text!(a11y_controls),
+                }
+            }
+            "a11y_active_descendant" => {
+                ensure!(!value.contains(char::is_whitespace), "expected a single ID");
+                text!(a11y_active_descendant);
+            }
+            "a11y_has_popup" => set_extra!(
+                a11y_has_popup,
+                match value {
+                    "" => None,
+                    "none" => Some(Popup::None),
+                    "menu" => Some(Popup::Menu),
+                    "listbox" => Some(Popup::Listbox),
+                    "tree" => Some(Popup::Tree),
+                    "grid" => Some(Popup::Grid),
+                    "dialog" => Some(Popup::Dialog),
+                    _ => bail!("invalid a11y_has_popup"),
+                }
+            ),
+            "a11y_orientation" => set_extra!(
+                a11y_orientation,
+                match value {
+                    "" => None,
+                    "horizontal" => Some(Orientation::Horizontal),
+                    "vertical" => Some(Orientation::Vertical),
+                    _ => bail!("invalid a11y_orientation"),
+                }
+            ),
+            "a11y_pos_in_set" => set_extra!(a11y_pos_in_set, positive(value)?),
+            "a11y_set_size" => set_extra!(a11y_set_size, positive(value)?),
             "a11y_level" => self.extra_mut().a11y_level = Some(value.parse()?),
             "a11y_expanded" => self.extra_mut().a11y_expanded = Some(value.parse()?),
             "a11y_live" => self.extra_mut().a11y_live = Some(live_mode(value)?),
@@ -384,7 +489,19 @@ impl Attributes {
             "tab_index" => set_extra!(tab_index, value.parse().context("invalid tab index")?),
             "disabled" => self.disabled = value.parse()?,
             "selected" => self.selected = value.parse()?,
-            "checked" => self.checked = value.parse()?,
+            "checked" => {
+                let state = check_state(value)?;
+                self.checked = state == CheckState::Checked;
+                set_extra!(checked_mixed, state == CheckState::Mixed);
+            }
+            "pressed" => set_extra!(
+                pressed,
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(check_state(value)?)
+                }
+            ),
             "invalid" => self.invalid = value.parse()?,
             "modal" => self.modal = value.parse()?,
             "prevent_close" => set_extra!(prevent_close, value.parse()?),
@@ -483,6 +600,16 @@ mod tests {
             ("a11y_hidden", "yes"),
             ("a11y_live", "urgent"),
             ("a11y_sort", "up"),
+            ("a11y_labelled_by", "a  b"),
+            ("a11y_described_by", "a\tb"),
+            ("a11y_controls", " a"),
+            ("a11y_active_descendant", "a b"),
+            ("a11y_has_popup", "popup"),
+            ("a11y_orientation", "diagonal"),
+            ("a11y_pos_in_set", "0"),
+            ("a11y_set_size", "-1"),
+            ("checked", "yes"),
+            ("pressed", "on"),
             ("a11y_value", "NaN"),
             ("tab_index", "many"),
         ] {
@@ -509,6 +636,25 @@ mod tests {
         attrs.set("decorations", "false", &mut budget)?;
         assert!(attrs != absent);
         attrs.set("decorations", "true", &mut budget)?;
+        for (key, value) in [
+            ("a11y_labelled_by", "a b"),
+            ("a11y_described_by", "b"),
+            ("a11y_controls", "c"),
+            ("a11y_active_descendant", "d"),
+            ("a11y_has_popup", "none"),
+            ("a11y_orientation", "horizontal"),
+            ("a11y_pos_in_set", "1"),
+            ("a11y_set_size", "2"),
+            ("pressed", "false"),
+        ] {
+            attrs.set(key, value, &mut budget)?;
+            assert!(attrs != absent);
+            attrs.set(key, "", &mut budget)?;
+            assert!(attrs == absent);
+        }
+        attrs.set("checked", "mixed", &mut budget)?;
+        assert!(!attrs.checked && attrs != absent);
+        attrs.set("checked", "false", &mut budget)?;
         assert!(attrs.extra.is_some());
         assert!(attrs == absent && absent == attrs);
         assert!(!absent.content_changed(&attrs));
