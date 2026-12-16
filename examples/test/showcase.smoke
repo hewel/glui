@@ -1,0 +1,179 @@
+see Buttons
+click_id theme
+changed
+click_id contrast
+click_id contrast
+click_id theme
+click_id increase
+see 60%
+click_id decrease
+see 50%
+
+# The aggregate checkbox begins mixed and follows its children.
+click_id nav-forms
+see 1 selected
+click_id check-all
+see 2 selected
+key check-all | Space
+see 0 selected
+click_id lines
+see 1 selected
+key density-item-default | ArrowDown
+await_idle
+focused density-item-compact
+key opacity | End
+see Opacity: 100%
+key name | Ctrl+a
+key name | Backspace
+see Enter a display name.
+input_at name | Taylor
+absent Enter a display name.
+input_at count | 14
+see Enter a whole number from 1 to 12.
+input_at count | 8
+absent Enter a whole number from 1 to 12.
+
+# Skip the disabled member and verify the rich picker follows the selection.
+click_id nav-menus
+click_id member-trigger
+see Sam Lee (unavailable)
+key member-trigger | ArrowDown
+key member-trigger | Enter
+absent Sam Lee (unavailable)
+see Jo Chen
+see Editor
+click_id rich-trigger
+click_id rich-item-mia
+see Mia Patel
+see Viewer
+input_at language-input | rus
+key language-input | Enter
+see Rust
+click_id actions-trigger
+await_idle
+focused actions-item-inspect
+click_id actions-item-inspect
+see Selected: Mia Patel
+click_id dismiss-selection
+absent Selected: Mia Patel
+dispatch context-trigger | context_menu | 610,420
+await_idle
+click_id context-item-pin
+see Pinned · list view
+key context-item-pin | Escape
+click_id actions-trigger
+click_id actions-item-grid
+see Pinned · grid view
+click_id more-trigger
+await_idle
+focused more-item-forms
+key more-item-forms | ArrowLeft
+await_idle
+focused more-trigger
+click_id actions-item-remove
+see Choose a member
+key language-input | Ctrl+k
+await_idle
+focused search-input
+input_at search-input | overlay
+key search-input | Enter
+await_idle
+see Open dialog
+absent Jump to section
+
+click_id nav-overlays
+click_id dialog-trigger
+await_idle
+see Example dialog
+key dialog-done | Escape
+await_idle
+absent Example dialog
+click_id confirm-trigger
+await_idle
+see Reset appearance?
+click_id confirm-cancel
+absent Reset appearance?
+click_id side-item-left
+click_id sheet-trigger
+await_idle
+see This panel opens from the left edge.
+click_id sheet-done
+absent Example sheet
+click_id help-trigger
+await_idle
+see Anchored popover
+dispatch help-content | pointer_down_outside
+await_idle
+absent Anchored popover
+click_id showcase-notice-trigger
+see Persistent notice
+click_id showcase-notice-dismiss
+absent Persistent notice
+focus overview-tip-trigger
+see Go to Overview
+key overview-tip-trigger | Escape
+absent Go to Overview
+click_id toast-success
+see Changes saved
+click_id dismiss-success
+absent Changes saved
+
+click_id nav-navigation
+key vertical-tab-text | ArrowDown
+await_idle
+focused vertical-tab-code
+see text("Plain text")
+key example-tab-preview | ArrowRight
+see text("Hello, world!")
+click_id single-trigger-keys
+see Use the arrow keys to move between headings.
+click_id single-trigger-keys
+absent Use the arrow keys to move between headings.
+click_id details-trigger
+see Additional details are visible.
+click_id pages-next
+see Item 11
+
+click_id nav-pickers
+key day-2026-06-15 | ArrowRight
+await_idle
+focused day-2026-06-16
+see Selected: 2026-06-16
+a11y * | Tidal chart
+image Tidal chart image
+see AM
+click_id date-trigger
+await_idle
+focused pick-2026-06-16
+key pick-2026-06-16 | ArrowRight
+await_idle
+key pick-2026-06-17 | Enter
+await_idle
+focused date-trigger
+see Selected: 2026-06-17
+click_id time-preset-1
+click_id color-swatch-1
+see #0D9488
+input_at markdown | ## Updated heading
+wait Updated heading
+
+click_id nav-data
+see #000000
+click_id colors-sort-hex
+see #FFFFFF
+click_id colors-row-#FFFFFF
+see 4,096 colors · 1 selected
+key colors-resize-hex | ArrowRight
+key colors-rows | End
+see #000000
+click_id tokens-item-colors
+see Neutral tones
+key tokens-item-colors | ArrowLeft
+absent Neutral tones
+click_id sample-page-next
+see 2 / 1,024
+click_id go-trigger
+click_id go-item-overlays
+see Open dialog
+click_id nav-overview
+see Buttons
