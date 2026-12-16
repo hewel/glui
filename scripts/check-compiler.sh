@@ -537,18 +537,14 @@ GLUI_SLOT_TRACE="$work/edited-turns" "$vm" "$work/incremental/helper.glui" --smo
 jq -se '.[-1].executed_slots == [0, 1, 2]' "$work/edited-turns" >/dev/null
 echo 'Incremental helper edit and clean compilation agree'
 
-for entry in counter todos grid gallery notepad; do
+entries='counter todos data showcase editor'
+for entry in $entries; do
     GLUI_REPO="$PWD" GLUI_COMPILER="$compiler" GLUI_BUILD_OUTPUT="$work/reference-build" \
         GLUI_FORCE_FRAGMENT=1 "$vm" --sdk build --project examples --entry "$entry" >/dev/null
     smoke_pair "build/$entry.glui" "$work/reference-build/$entry.glui" "examples/test/$entry.smoke"
 done
-# A real grid trace exercises the inspector and the debugger's JSON budget.
-{
-    printf 'click_id manual\ninput_at trace | '
-    "$vm" build/grid.glui --inspect
-    printf 'click_id parse\nsee 节点树\nsee 根节点\nclick_id more\n'
-} > "$work/trace.smoke"
-"$vm" build/devtools.glui --smoke "$work/trace.smoke"
+./glui inspect --project examples --entry data > "$work/snapshot.json"
+jq -e '.nodes | type == "array" and length > 0' "$work/snapshot.json" >/dev/null
 # Keep the reference build independent of any local Gleam cache or priv links.
 mkdir -p "$work/examples/build/packages"
 cp -R examples/src examples/priv examples/gleam.toml examples/manifest.toml "$work/examples/"
@@ -557,7 +553,7 @@ for package in $sdk_packages; do
     cp -p "$work/clean/build/packages/$package.config_fingerprint" "$work/examples/build/packages/"
 done
 # Each entry needs its own typed module cache, as in the SDK builds above.
-for entry in counter todos grid gallery; do
+for entry in $entries; do
     GLUI_COMPILER="$compiler" GLUI_REACTIVITY_REPORT="$work/$entry.json" \
         scripts/build.sh --check --project "$work/examples" --entry "$entry"
 done
@@ -568,23 +564,39 @@ jq -e '.summary.root_fragment == false and .summary.branches == 4
     and .keyed[0].owner == .branches[0].arms[3] and .keyed[0].row_fallback_reasons == []
     and [.branches[] | select(.owner == 0 and .shape == "Node") | .arms | length] == [4,2,4]' \
     "$work/todos.json" >/dev/null
-jq -e '.summary.root_fragment == false and .summary.branches == 1
-    and any(.branches[]; .shape == "Node" and (.arms | length) == 5)' "$work/grid.json" >/dev/null
-jq -e '.summary.root_fragment == false and .summary.children_branches == 1
-    and .summary.keyed_sites == 1' "$work/gallery.json" >/dev/null
-GLUI_GALLERY_FIXTURE="$PWD/build/gallery.glui" cargo test --locked -q -p glui --lib compiled_gallery -- --ignored
-jq -e '.summary.root_fragment == false and .slots[0].slot_kind == "derived"
-    and (.slots[0].source | startswith("grid.gleam:273:")) and .slots[0].reads == [0,1,2,3]
-    and any(.slots[]; .inputs | index(0) != null)' "$work/grid.json" >/dev/null
-(cd "$work/examples" && GLUI_ENTRY=notepad GLUI_REACTIVITY_REPORT="$work/notepad.json" "$compiler" check)
-jq -e '.summary.root_fragment == false and .summary.branches == 1 and .summary.fragment_sites == 0
-    and any(.slots[]; .site == 0 and .kind == "style" and .reads == [2])
-    and any(.slots[]; .kind == "selector" and (.source | startswith("notepad.gleam:140:")))' \
-    "$work/notepad.json" >/dev/null
-GLUI_NOTEPAD_FIXTURE="$work/examples/application.glui" cargo test --locked -q -p glui --lib compiled_notepad -- --ignored
+# The four modes share a derived viewport, independent of the selected rows.
+jq -e '.summary.root_fragment == false and .summary.branches == 3
+    and .summary.children_branches == 1
+    and [.branches[] | select(.owner == 0 and .shape == "Node") | .arms | length] == [4]
+    and .slots[0].slot_kind == "derived" and .slots[0].reads == [0,1,2,3]
+    and (.slots[0].source | startswith("data.gleam:219:"))
+    and any(.slots[]; .kind == "selector" and .reads == [3])
+    and any(.slots[]; .kind == "fragment" and .inputs == [0])' "$work/data.json" >/dev/null
+# Only the notice selector reads banner; changing it must skip the shell.
+jq -e '.summary.root_fragment == false and .summary.whole_model_slots == 0
+    and .summary.branches == 1 and .summary.children_branches == 1
+    and .branches[0].params == [0,1]
+    and .slots[.branches[0].selector].reads == [3]
+    and [.slots[] | select(.owner == 0 and .kind == "fragment") | .reads] ==
+        [[0,1,2,4,5,6,7,8,9,10]]' "$work/showcase.json" >/dev/null
+GLUI_SHOWCASE_FIXTURE="$PWD/build/showcase.glui" cargo test --locked -q -p glui --lib compiled_showcase -- --ignored
+# The preview is the only fragment. The split branch owns the native input.
+jq -e '.summary.root_fragment == false and .summary.whole_model_slots == 0
+    and .summary.branches == 1 and .summary.fragment_sites == 1
+    and .branches[0].shape == "Node" and .slots[.branches[0].selector].reads == [4]
+    and any(.slots[]; .site == 0 and .kind == "style" and .reads == [3])
+    and any(.slots[]; .kind == "fragment" and .reads == [6])
+    and [.slots[] | select(.kind == "input") | .owner] == [.branches[0].arms[0]]' \
+    "$work/editor.json" >/dev/null
+GLUI_EDITOR_FIXTURE="$PWD/build/editor.glui" cargo test --locked -q -p glui --lib compiled_editor -- --ignored
 for module in standard language; do
-    (cd "$work/examples" && gleam run --target erlang -m "$module") > "$work/reference"
-    "$vm" "build/$module.glui" --smoke > "$work/native"
+    dir="$work/$module"
+    project "$dir"
+    cp "scripts/differential/$module.gleam" "$dir/src/"
+    (cd "$dir" && GLUI_ENTRY="$module" "$compiler" check)
+    "$vm" "$dir/application.glui" --smoke "scripts/differential/$module.smoke"
+    (cd "$dir" && gleam run --target erlang -m "$module") > "$work/reference"
+    "$vm" "$dir/application.glui" --smoke > "$work/native"
     case "$module" in
         standard) sed -n '/ — /p' "$work/native" | grep -v '^JSON:' > "$work/report" ;;
         language) sed '/^Mounted /d' "$work/native" > "$work/report" ;;

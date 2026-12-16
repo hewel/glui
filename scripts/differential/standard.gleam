@@ -8,11 +8,11 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/set
 import gleam/string
-import glui/style as s
 import glui
 import glui/iterator
 import glui/json
-import lui_theme
+import glui/style as s
+import glui_shadcn/theme
 
 pub const window = #("Glui · Standard library", 680, 520)
 
@@ -62,7 +62,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
             s.text_px(20),
             s.weight(600),
             s.tracking(-15),
-            s.text_color(lui_theme.ink_dark_fg),
+            s.text_token("text"),
           ]),
         glui.text("Runs: " <> int.to_string(model.runs))
           |> glui.attr("font", "monospace")
@@ -73,9 +73,9 @@ pub fn view(model: Model) -> glui.Node(Msg) {
             s.text_px(12),
             s.weight(500),
             s.tabular_nums(),
-            s.bg(lui_theme.elevated_dark),
+            s.bg_token("secondary"),
             s.border_rgba(1, 255, 255, 255, 28),
-            s.text_color(lui_theme.muted_dark),
+            s.text_token("muted"),
           ]),
       ])
         |> glui.style([s.w_percent(100), s.between(), s.items_center()]),
@@ -86,7 +86,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           |> glui.style([
             s.text_px(13),
             s.align_left(),
-            s.text_color(lui_theme.ink_dark_fg),
+            s.text_token("text"),
           ])
         }),
       )
@@ -97,7 +97,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           s.items_start(),
           s.rounded_px(8),
           s.corners_continuous(),
-          s.bg(lui_theme.code_bg),
+          s.bg_token("sunken"),
           s.border_rgba(1, 255, 255, 255, 24),
         ]),
       glui.button("Run again")
@@ -108,8 +108,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           s.rounded_px(6),
           s.text_px(13),
           s.weight(600),
-          s.text_color(lui_theme.bg_dark),
-          s.bg(lui_theme.ink_dark_fg),
+          s.text_token("surface"),
+          s.bg_token("text"),
           s.hover([s.bg(0xffffff)]),
         ]),
     ])
@@ -120,7 +120,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         s.items_start(),
         s.rounded_px(8),
         s.corners_continuous(),
-        s.bg(lui_theme.panel_dark),
+        s.bg_token("panel"),
         s.border_rgba(1, 255, 255, 255, 24),
       ]),
   ])
@@ -128,8 +128,10 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.w_percent(100),
     s.h_percent(100),
     s.p(6),
-    s.bg(lui_theme.bg_dark),
-    s.text_color(lui_theme.ink_dark_fg),
+    theme.dark(),
+    s.bg_token("surface"),
+    s.text_token("text"),
+    ..theme.apply_palette(theme.neutral_dark())
   ])
 }
 

@@ -5,7 +5,7 @@ import gleam/result
 import gleam/string
 import glui
 import glui/style as s
-import lui_theme
+import glui_shadcn/theme
 
 const header = 0x1d
 
@@ -90,12 +90,12 @@ pub fn view(model: String) -> glui.Node(Nil) {
       s.text_px(15),
       s.weight(500),
       s.tabular_nums(),
-      s.text_color(lui_theme.ink_dark_fg),
+      s.text_token("text"),
       s.px(5),
       s.py(3),
       s.rounded_px(8),
       s.corners_continuous(),
-      s.bg(lui_theme.code_bg),
+      s.bg_token("sunken"),
       s.border_rgba(1, 255, 255, 255, 28),
     ]),
   ])
@@ -105,6 +105,8 @@ pub fn view(model: String) -> glui.Node(Nil) {
     s.p(6),
     s.center(),
     s.items_center(),
-    s.bg(lui_theme.bg_dark),
+    theme.dark(),
+    s.bg_token("surface"),
+    ..theme.apply_palette(theme.neutral_dark())
   ])
 }

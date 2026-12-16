@@ -27,7 +27,7 @@ fn typed_paint_workloads() -> anyhow::Result<()> {
     );
     let native = PathBuf::from(std::env::var_os("GLUI_BENCH_NATIVE").unwrap());
     let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build");
-    for name in ["app_1000", "list_10000", "gallery", "notepad", "design"] {
+    for name in ["app_1000", "list_10000", "showcase", "editor", "canvas"] {
         let root = if name.ends_with('0') {
             &native
         } else {

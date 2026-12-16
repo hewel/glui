@@ -35,7 +35,7 @@ pub struct DependencyPackage {
 
 #[derive(Debug)]
 pub struct ProjectSnapshot {
-    /// Module name, e.g. `studio`, not a file path.
+    /// Module name, e.g. `showcase`, not a file path.
     pub entry: String,
     pub files: BTreeMap<String, String>,
 }
@@ -506,10 +506,27 @@ mod tests {
             .bytes
     }
 
+    fn showcase() -> ProjectSnapshot {
+        example(
+            "showcase",
+            &[
+                "showcase",
+                "showcase/data_section",
+                "showcase/forms",
+                "showcase/menus",
+                "showcase/navigation",
+                "showcase/overlays",
+                "showcase/overview",
+                "showcase/pickers",
+                "showcase/state",
+            ],
+        )
+    }
+
     #[test]
-    fn counter_and_studio() {
+    fn counter_and_showcase() {
         with_session(|session| {
-            let counter = example("counter", &["counter", "lui_theme"]);
+            let counter = example("counter", &["counter"]);
             let mut assets = Assets::new();
             let start = Instant::now();
             let bytes = success(session, &counter, &mut assets);
@@ -522,13 +539,12 @@ mod tests {
                 Package::decode(&bytes).unwrap().symbols.messages,
                 ["Decrement", "Increment", "Reset"]
             );
-            let studio = example("studio", &["studio", "studio/state", "lui_theme"]);
-            let bytes = success(session, &studio, &mut assets);
+            let bytes = success(session, &showcase(), &mut assets);
             assert!(
                 Package::decode(&bytes)
                     .unwrap()
                     .namespace
-                    .ends_with(".studio")
+                    .ends_with(".showcase")
             );
         });
     }
@@ -564,7 +580,7 @@ pub fn view(_model: Int) { glui.column([button.button("Save", Save)]) }"#
     #[test]
     fn asset_replacement_preserves_caller_buffers() {
         with_session(|session| {
-            let project = example("assets", &["assets", "lui_theme"]);
+            let project = showcase();
             let dir = repo().join("examples/priv/assets");
             let mut assets: Assets = fs::read_dir(dir)
                 .unwrap()

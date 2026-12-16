@@ -557,13 +557,13 @@ fn invalid_lists_and_failed_effect_preparation_never_publish() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires the gallery package built by scripts/check-compiler.sh"]
-fn compiled_gallery_notice_skips_shell_slots() -> Result<()> {
-    let bytes = std::fs::read(std::env::var_os("GLUI_GALLERY_FIXTURE").unwrap())?;
+#[ignore = "requires the showcase package built by scripts/check-compiler.sh"]
+fn compiled_showcase_notice_skips_shell_slots() -> Result<()> {
+    let bytes = std::fs::read(std::env::var_os("GLUI_SHOWCASE_FIXTURE").unwrap())?;
     let p = Package::decode(&bytes).map_err(anyhow::Error::msg)?;
     let dir = tempfile::tempdir()?;
     let effects = Effects::at(&p.namespace, dir.path())?;
-    let mut app = App::new(p, None, 1, effects, "gallery", None)?;
+    let mut app = App::new(p, None, 1, effects, "showcase", None)?;
     let named = |app: &App, name: &str| {
         app.scene
             .nodes
@@ -571,7 +571,7 @@ fn compiled_gallery_notice_skips_shell_slots() -> Result<()> {
             .find(|node| node.attrs.id == name)
             .map(|node| node.id)
     };
-    let nav = named(&app, "nav-feedback").unwrap();
+    let nav = named(&app, "nav-overlays").unwrap();
     input::activate(&mut app, nav, "click", "")?;
     let shell = app.scene.nodes[1].id;
     let selector = app.template.subs[0]
@@ -588,13 +588,13 @@ fn compiled_gallery_notice_skips_shell_slots() -> Result<()> {
         .unwrap();
     assert!(selector > 0);
     let file = app.attach_trace()?;
-    assert!(named(&app, "dismiss-notice").is_none());
-    let trigger = named(&app, "feedback-notice").unwrap();
+    assert!(named(&app, "showcase-notice-dismiss").is_none());
+    let trigger = named(&app, "showcase-notice-trigger").unwrap();
     input::activate(&mut app, trigger, "click", "")?;
     assert_eq!(app.scene.nodes[1].id, shell);
-    app.dispatch(named(&app, "dismiss-notice").unwrap(), "click", "")?;
+    app.dispatch(named(&app, "showcase-notice-dismiss").unwrap(), "click", "")?;
     assert_eq!(app.scene.nodes[1].id, shell);
-    assert!(named(&app, "dismiss-notice").is_none());
+    assert!(named(&app, "showcase-notice-dismiss").is_none());
     let trace = std::fs::read_to_string(file.path())?;
     assert_eq!(trace.lines().count(), 2);
     for line in trace.lines() {

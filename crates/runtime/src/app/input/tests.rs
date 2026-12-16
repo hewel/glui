@@ -558,9 +558,9 @@ fn stopped_keys_skip_defaults_but_release_still_bubbles() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires the notepad package built by scripts/check-compiler.sh"]
-fn compiled_notepad_theme_preserves_editor() -> Result<()> {
-    let bytes = std::fs::read(std::env::var_os("GLUI_NOTEPAD_FIXTURE").unwrap())?;
+#[ignore = "requires the editor package built by scripts/check-compiler.sh"]
+fn compiled_editor_theme_preserves_editor() -> Result<()> {
+    let bytes = std::fs::read(std::env::var_os("GLUI_EDITOR_FIXTURE").unwrap())?;
     let package = glui_bytecode::Package::decode(&bytes).map_err(anyhow::Error::msg)?;
     let dir = tempfile::tempdir()?;
     let effects = crate::app::Effects::at(&package.namespace, dir.path())?;
@@ -575,7 +575,7 @@ fn compiled_notepad_theme_preserves_editor() -> Result<()> {
             .unwrap()
             .id
     };
-    let (note, toggle) = (named("note"), named("dark"));
+    let (note, toggle) = (named("editor-body"), named("editor-theme"));
     input.focus_headless(&mut app, Some(note))?;
     input.fill(&mut app, note, "edited")?;
     input.press(&mut app, "Shift+ArrowLeft")?;

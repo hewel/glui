@@ -1191,7 +1191,7 @@ fn frozen_gui_parity() -> anyhow::Result<()> {
     let (handle, mut pipeline) = setup().unwrap();
     let root = std::path::PathBuf::from(std::env::var_os("GLUI_BENCH_NATIVE").unwrap());
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build");
-    for name in ["app_1000", "list_10000", "gallery", "notepad", "design"] {
+    for name in ["app_1000", "list_10000", "showcase", "editor", "canvas"] {
         let dir = if name.ends_with('0') {
             &root
         } else {
