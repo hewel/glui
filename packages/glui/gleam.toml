@@ -1,5 +1,5 @@
 name = "glui"
-version = "0.2.0"
+version = "0.3.0"
 description = "Declarative views, effects, and native desktop components for the Glui toolchain."
 licences = ["Apache-2.0"]
 gleam = ">= 1.19.2"

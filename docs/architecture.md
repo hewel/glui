@@ -31,7 +31,7 @@ For a detailed walkthrough of how model changes flow to individual UI bindings, 
 
 Instead of maintaining a full fork of Gleam in-tree, Glui pins an exact upstream Gleam release tarball and SHA-256 in [`compiler/gleam.lock`](../compiler/gleam.lock) and applies [`compiler/gleam.patch`](../compiler/gleam.patch) during build preparation (`scripts/prepare-gleam.sh`). The patch links `compiler/` into `compiler-core` (and `compiler/wasm/` into `compiler-wasm`) and triggers native lowering whenever `GLUI_ENTRY` is set with `Codegen::None`.
 
-- **Bytecode & ABI versioning**: SDK `0.2.0` targets `GLUI v6` (`b"GLUI\x06"`). Constructor layouts for `glui`, `glui/style`, `glui/effect`, and `glui/subscription` are defined once in [`crates/bytecode/src/abi.rs`](../crates/bytecode/src/abi.rs) (`SCHEMAS`) and verified at compile time by [`compiler/lower/contract.rs`](../compiler/lower/contract.rs) (`verify_abi`).
+- **Bytecode & ABI versioning**: SDK `0.3.0` targets `GLUI v6` (`b"GLUI\x06"`). Constructor layouts for `glui`, `glui/style`, `glui/effect`, and `glui/subscription` are defined once in [`crates/bytecode/src/abi.rs`](../crates/bytecode/src/abi.rs) (`SCHEMAS`) and verified at compile time by [`compiler/lower/contract.rs`](../compiler/lower/contract.rs) (`verify_abi`).
 - **Keep tool versions aligned**: Always keep `gluic`, `glui`, and the `glui` Gleam package on the same release version, and rebuild `.glui` packages after upgrades rather than mixing ABI versions.
 
 ## Runtime Boundaries (Desktop vs. Web)
