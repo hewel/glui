@@ -7,6 +7,7 @@ import glui/markdown
 import glui/overlay
 import glui/subscription
 import glui/window
+import glui_shadcn/markdown as render
 
 pub type Model {
   Model(bar: menu.MenuBarState, action: String, article: glui.Node(Msg))
@@ -39,7 +40,7 @@ pub fn init() {
   let document =
     markdown.Document([paragraph, markdown.Paragraph([markdown.Text(huge)])])
   #(
-    Model(menu.menu_bar("bar", "editor"), "initial", markdown.view(document)),
+    Model(menu.menu_bar("bar", "editor"), "initial", render.view(document)),
     effect.none(),
   )
 }
@@ -66,9 +67,9 @@ pub fn view(model: Model) {
     glui.button(model.action)
       |> glui.id("editor")
       |> glui.on_click(Action("editor")),
-    markdown.view_with(
+    render.view_with(
       markdown.Document([markdown.Link("#section", [markdown.Text("Jump")])]),
-      markdown.Options(..markdown.options(), on_link: Some(Action)),
+      render.Options(..render.options(), on_link: Some(Action)),
     ),
     model.article,
   ])

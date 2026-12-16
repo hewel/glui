@@ -6,12 +6,23 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
-import glui/components as c
 import glui/effect.{type Effect}
 import glui/json
 import glui/markdown
 import glui/style as s
 import glui/subscription
+import glui_shadcn/alert
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/input
+import glui_shadcn/label
+import glui_shadcn/layout
+import glui_shadcn/markdown as render
+import glui_shadcn/scroll_area
+import glui_shadcn/textarea
+import glui_shadcn/tokens as t
+import glui_shadcn/typography
 import lui_theme
 
 /// Initial writing workbench window.
@@ -549,9 +560,7 @@ fn parse_document(model: Model) -> Effect(Msg) {
 fn preview_nodes(document: markdown.Document) -> List(glui.Node(Msg)) {
   case document {
     markdown.Document([]) -> [muted("文档为空。在左侧输入 Markdown 开始。")]
-    _ -> [
-      markdown.view(document),
-    ]
+    _ -> [render.view(document)]
   }
 }
 
@@ -575,11 +584,11 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     True -> [editor(model), preview_pane(model)]
     False -> [editor(model)]
   }
-  c.column([
+  layout.column([
     title_bar(model),
     file_bar(model),
     ..list.append(confirmation(model.phase), [
-      c.row(panes)
+      layout.row(panes)
         |> glui.style([
           s.w_percent(100),
           s.stretch(),
@@ -596,8 +605,9 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.w_percent(100),
     s.h_percent(100),
     s.scroll(),
-    s.bg_token("surface"),
-    s.text_token("text"),
+    s.stretch(),
+    t.bg(t.Background),
+    t.text(t.Foreground),
   ])
   |> lui_theme.dark()
 }
@@ -616,51 +626,65 @@ fn shortcut(phase: FilePhase, key: String) -> #(Msg, Bool) {
   }
 }
 
+fn action_button(id, text, variant, disabled, msg) {
+  button.button_with(
+    button.Config(id, variant, button.DefaultSize(t.Md), disabled, msg, [
+      glui.text(text),
+    ]),
+    button.styles(),
+  )
+}
+
+fn notice(variant, title, help) {
+  alert.simple(variant, title, help)
+  |> glui.label(title)
+  |> glui.attr("description", help)
+}
+
 fn title_bar(model: Model) -> glui.Node(Msg) {
-  c.row([
-    c.column([
-      c.heading("Markdown 编辑器", 1),
+  layout.row([
+    layout.column([
+      typography.heading(1, "Markdown 编辑器"),
       muted(case model.path {
         "" -> "未命名文档"
         path -> path
       }),
     ])
       |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
-    c.button(
+    action_button(
       "preview-toggle",
       case model.show_preview {
         True -> "隐藏预览"
         False -> "显示预览"
       },
-      c.Secondary,
+      button.Secondary,
       False,
       TogglePreview,
     ),
   ])
-  |> glui.style([s.between(), s.wrap()])
+  |> glui.style([s.between(), s.items_center(), s.gap(3), s.wrap()])
 }
 
 fn file_bar(model: Model) -> glui.Node(Msg) {
   let disabled = !can_address_file(model.phase)
-  c.column([
-    c.label("工作区文件"),
-    c.row([
-      c.input(
-        "file-path",
-        "相对文件路径",
-        model.target,
-        placeholder: "相对路径，例如 notes.md",
-        disabled: disabled,
-        invalid: False,
-        change: TargetChanged,
-        submit: Open,
+  layout.column([
+    label.label("工作区文件"),
+    layout.row([
+      input.input_with(
+        input.Config(
+          ..input.config("file-path", "相对文件路径", model.target, TargetChanged),
+          placeholder: "相对路径，例如 notes.md",
+          disabled: disabled,
+          on_submit: Some(Open),
+        ),
+        input.styles(),
       )
         |> glui.style([s.grow(), s.basis_px(190), s.min_w(35)]),
-      c.button("new", "新建", c.Secondary, disabled, New),
-      c.button("open", "打开", c.Secondary, disabled, Open),
-      c.button("save", "保存", c.Primary, disabled, Save),
+      action_button("new", "新建", button.Secondary, disabled, New),
+      action_button("open", "打开", button.Secondary, disabled, Open),
+      action_button("save", "保存", button.Default, disabled, Save),
     ])
-      |> glui.style([s.w_percent(100), s.gap(2), s.wrap()]),
+      |> glui.style([s.w_percent(100), s.items_center(), s.gap(2), s.wrap()]),
   ])
   |> glui.style([s.gap(1)])
 }
@@ -677,30 +701,37 @@ fn confirmation(phase: FilePhase) -> List(glui.Node(Msg)) {
   case decision {
     None -> []
     Some(#(title, help, action)) -> [
-      c.panel([
-        c.alert(c.Warning, title, help),
-        c.button_group("文件确认", [
-          c.button("file-dismiss", "返回编辑", c.Secondary, False, Dismiss),
-          c.button("file-confirm", action, c.Primary, False, Confirm),
-        ]),
+      layout.column([
+        notice(alert.Warning, title, help),
+        button.button_group([
+          action_button(
+            "file-dismiss",
+            "返回编辑",
+            button.Secondary,
+            False,
+            Dismiss,
+          ),
+          action_button("file-confirm", action, button.Default, False, Confirm),
+        ])
+          |> glui.label("文件确认"),
       ])
-      |> glui.style([s.gap(2), s.p(2)]),
+      |> glui.style([s.gap(2), s.p(2), s.stretch()]),
     ]
   }
 }
 
 fn editor(model: Model) -> glui.Node(Msg) {
-  c.card([
-    c.heading("源文本", 2),
-    c.textarea(
-      "source",
-      "Markdown 源文本",
-      model.source,
-      placeholder: "输入 Markdown…",
-      disabled: !can_edit(model.phase),
-      invalid: model.too_large,
-      change: Edited,
-      submit: Ignore,
+  card.card([
+    typography.heading(2, "源文本"),
+    textarea.textarea_with(
+      textarea.Config(
+        ..textarea.config("source", "Markdown 源文本", model.source, Edited),
+        placeholder: "输入 Markdown…",
+        disabled: !can_edit(model.phase),
+        invalid: model.too_large,
+        on_submit: Some(Ignore),
+      ),
+      textarea.styles(),
     )
       |> glui.attr("font", "monospace")
       |> glui.style([
@@ -716,23 +747,32 @@ fn editor(model: Model) -> glui.Node(Msg) {
 fn preview_pane(model: Model) -> glui.Node(Msg) {
   let items = case model.preview_status, model.preview {
     RenderFailed, _ -> [
-      c.alert(c.Warning, "无法生成预览", "文档仍可编辑。请减少 Markdown 的元素数量或嵌套层级后重试。"),
+      notice(alert.Warning, "无法生成预览", "文档仍可编辑。请减少 Markdown 的元素数量或嵌套层级后重试。"),
     ]
     _, Some(rendered) -> rendered
     _, None -> [muted("正在生成预览…")]
   }
-  c.card([
-    c.row([
-      c.heading("预览", 2),
+  card.card([
+    layout.row([
+      typography.heading(2, "预览"),
       case model.preview_status {
-        Updating -> c.badge("更新中", c.Info)
-        Rendered -> c.badge("实时", c.Success)
-        RenderFailed -> c.badge("不可用", c.Warning)
+        Updating -> badge.badge_with(badge.Secondary, "更新中", badge.styles())
+        Rendered -> badge.badge_with(badge.Success, "实时", badge.styles())
+        RenderFailed -> badge.badge_with(badge.Warning, "不可用", badge.styles())
       },
     ])
-      |> glui.style([s.between()]),
-    c.scroll_area("Markdown 预览", 420, items)
-      |> glui.style([s.p(2), s.gap(3), s.at_max_width(760, [s.h(72)])]),
+      |> glui.style([s.between(), s.items_center()]),
+    scroll_area.scroll_area("preview", items)
+      |> glui.role("region")
+      |> glui.label("Markdown 预览")
+      |> glui.tab_index(0)
+      |> glui.style([
+        s.h_px(420),
+        s.w_percent(100),
+        s.p(2),
+        t.focus_visible(),
+        s.at_max_width(760, [s.h(72)]),
+      ]),
   ])
   |> glui.style(pane_style())
 }
@@ -745,17 +785,21 @@ fn footer(model: Model) -> glui.Node(Msg) {
     _, True -> "尚未保存文件"
     _, False -> "无未保存的更改"
   }
-  c.column([
-    c.row([
-      c.badge(state, case dirty(model) {
-        True -> c.Warning
-        False -> c.Neutral
-      })
+  layout.column([
+    layout.row([
+      badge.badge_with(
+        case dirty(model) {
+          True -> badge.Warning
+          False -> badge.Secondary
+        },
+        state,
+        badge.styles(),
+      )
         |> glui.role("status"),
       muted(int.to_string(string.code_unit_size(model.source)) <> " 字节"),
       muted("Ctrl/⌘ + N 新建 · O 打开 · S 保存 · Shift+P 预览"),
     ])
-      |> glui.style([s.wrap()]),
+      |> glui.style([s.items_center(), s.gap(3), s.wrap()]),
     ..feedback(model)
   ])
   |> glui.prevent_close(dirty(model) && model.checkpoint != Stored)
@@ -763,24 +807,24 @@ fn footer(model: Model) -> glui.Node(Msg) {
 }
 
 fn feedback(model: Model) -> List(glui.Node(Msg)) {
-  let notice = case model.notice {
+  let messages = case model.notice {
     "" -> []
     message -> [muted(message) |> glui.role("status")]
   }
   let read = case model.too_large {
     True -> [
-      c.alert(c.Warning, "超出文档大小限制", "最多可编辑 128 KiB，超出的输入未应用。"),
+      notice(alert.Warning, "超出文档大小限制", "最多可编辑 128 KiB，超出的输入未应用。"),
     ]
     False -> []
   }
   let write = case model.checkpoint {
     Failed -> [
-      c.alert(c.Danger, "草稿备份失败", "关闭前请重试草稿备份，或将正文保存到文件。"),
-      c.button("retry-draft", "重试草稿备份", c.Secondary, False, Flush),
+      notice(alert.Destructive, "草稿备份失败", "关闭前请重试草稿备份，或将正文保存到文件。"),
+      action_button("retry-draft", "重试草稿备份", button.Secondary, False, Flush),
     ]
     _ -> []
   }
-  list.flatten([notice, read, write])
+  list.flatten([messages, read, write])
 }
 
 fn pane_style() -> List(s.Style) {
@@ -792,6 +836,5 @@ fn pane_style() -> List(s.Style) {
 }
 
 fn muted(value: String) -> glui.Node(msg) {
-  c.text(value)
-  |> glui.style([s.text_px(13), s.text_token("muted"), s.text_wrap()])
+  typography.muted(value) |> glui.style([s.text_wrap()])
 }

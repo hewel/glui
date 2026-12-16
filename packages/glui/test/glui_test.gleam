@@ -1,6 +1,5 @@
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/string
 import glui
 import glui/anchor
 import glui/assets
@@ -89,71 +88,10 @@ fn markdown() {
   assert md.decode("[[\"ol\",\"bad\",[]]]") == Error(md.InvalidList)
   assert md.decode("[[\"text\",1,[]]]") == Error(md.InvalidElement)
   assert md.decode("[[\"unknown\",\"\",[]]]") == Error(md.InvalidElement)
-  let attrs = copy(md.view(doc))
-  let blocks =
-    md.Document([md.Quote([]), md.Fence("", [md.Text("x")]), md.Table([])])
-  expect_copy(copy(md.view(blocks)), "role", ["blockquote", "code", "table"])
-  assert list.contains(attrs, #("spans", "v1;4,b"))
-  assert list.contains(attrs, #("selectable", "true"))
-  let links =
-    md.Document([
-      md.Paragraph([
-        md.Link("https://example.org", [md.Text("visit")]),
-        md.Link("", [md.Text("inert")]),
-        md.Link("javascript:x", [md.Text("unsafe")]),
-        md.Image([md.Text("alt")]),
-      ]),
+  assert doc
+    == md.Document([
+      md.Paragraph([md.Strong([md.Text("ab")]), md.Strong([md.Text("cd")])]),
     ])
-  assert clicks(md.view(links)) == []
-  let opts = md.Options(False, Some(fn(url) { url }))
-  let rendered = md.view_with(links, opts)
-  assert clicks(rendered) == ["https://example.org"]
-  let attrs = copy(rendered)
-  assert list.contains(attrs, #("role", "link"))
-  assert list.contains(attrs, #("selectable", "false"))
-  assert list.contains(attrs, #("text", "inertunsafealt"))
-  let huge =
-    string.repeat("€", 24_000) <> "a" <> string.repeat("\u{301}", 26_000)
-  let styled =
-    list.repeat([md.Strong([md.Text("a")]), md.Emphasis([md.Text("b")])], 160)
-    |> list.flatten
-  let nodes =
-    md.view(md.Document([md.Paragraph(styled), md.Paragraph([md.Text(huge)])]))
-    |> copy
-  let spans =
-    list.filter_map(nodes, fn(pair) {
-      case pair {
-        #("spans", data) -> Ok(data)
-        _ -> Error(Nil)
-      }
-    })
-  let texts =
-    list.filter_map(nodes, fn(pair) {
-      case pair {
-        #("text", text) -> Ok(text)
-        _ -> Error(Nil)
-      }
-    })
-  assert string.concat(texts) == string.repeat("ab", 160) <> huge
-  assert list.length(spans) >= 4
-  let assert Ok(chunks) = list.strict_zip(spans, texts)
-  list.each(chunks, fn(pair) {
-    assert list.length(string.split(pair.0, ";")) - 1 < 256
-    assert string.code_unit_size(pair.0) < 32_768
-    assert string.code_unit_size(pair.1) < 65_536
-  })
-}
-
-fn clicks(node: glui.Node(String)) {
-  case node {
-    glui.OnClick(_, url) -> [url]
-    glui.Styled(child, _)
-    | glui.Decorated(child, _)
-    | glui.Handle(child, _, _, _) -> clicks(child)
-    glui.Column(children) | glui.Row(children) ->
-      list.flat_map(children, clicks)
-    _ -> []
-  }
 }
 
 @external(erlang, "file", "read_file")

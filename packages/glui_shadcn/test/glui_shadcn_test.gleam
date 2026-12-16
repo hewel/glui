@@ -9,6 +9,7 @@ import glui_shadcn/internal/control
 import glui_shadcn/theme
 import glui_shadcn/tokens as t
 import groups_test
+import markdown_test
 import pickers_test
 import presentation_test
 import select_menu_test
@@ -21,6 +22,7 @@ pub fn main() {
   cascade()
   base_test.run()
   presentation_test.run()
+  markdown_test.run()
   boolean_controls_test.run()
   groups_test.run()
   surfaces_test.run()
