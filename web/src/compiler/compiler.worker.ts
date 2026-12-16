@@ -47,7 +47,11 @@ self.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
         break
     }
   } catch (error) {
-    send({ type: 'failure', message: Array.isArray(error) ? JSON.stringify(error) : String(error) })
+    const message = Array.isArray(error)
+      ? error.map(d => d?.title ? `${d.title}: ${d.message}` : String(d)).join('\n')
+      : String(error)
+    send({ type: 'failure', phase: data.type, message,
+      revision: data.type === 'compile' ? data.revision : undefined })
     self.close()
   }
 }

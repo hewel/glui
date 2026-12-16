@@ -51,6 +51,7 @@ export class Playground {
   }
 
   close() {
+    this.client.cancelPending()
     this.request?.abort()
     this.request = undefined
     this.pending = undefined

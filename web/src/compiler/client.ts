@@ -1,20 +1,26 @@
-import type { CompileRequest, CompileResult, CompilerUrls, Project, WorkerRequest, WorkerResponse } from './protocol'
+import type {
+  CompileRequest, CompileResult, CompilerUrls, FailurePhase, Project, WorkerRequest, WorkerResponse,
+} from './protocol'
 
 export type CompilerStatus =
   | { type: 'loading' | 'ready' | 'compiling' }
-  | { type: 'restarting' | 'failed'; message: string }
+  | { type: 'restarting' | 'failed'; phase: FailurePhase; revision?: number; message: string }
 
 interface Options {
   onResult(result: CompileResult): void
   onStatus?(status: CompilerStatus): void
   timeoutMs?: number
+  createWorker?(): Worker
+  resolveUrl?(path: string): string
 }
 
 export class CompilerClient {
   private worker?: Worker
   private ready = false
   private disposed = false
-  private restarting = false
+  private initRetried = false
+  private assetsRetried = false
+  private retriedRevision?: number
   private revision = 0
   private active?: CompileRequest
   private pending?: CompileRequest
@@ -23,7 +29,22 @@ export class CompilerClient {
   private projectId?: string
   private assets = new Map<string, Uint8Array>()
 
-  constructor(private urls: CompilerUrls, private options: Options) {}
+  private readonly urls: CompilerUrls
+  private readonly options: Options
+
+  constructor(urls: CompilerUrls, options: Options) {
+    this.urls = urls
+    this.options = options
+  }
+
+  cancelPending(projectId?: string) {
+    if (projectId === undefined || this.pending?.projectId === projectId) {
+      globalThis.clearTimeout(this.debounce)
+      this.pending = undefined
+    }
+    if (this.active?.revision === this.revision &&
+        (projectId === undefined || this.active.projectId === projectId)) this.revision++
+  }
 
   /** Supply the complete priv/ map. Keep owned copies for recovery, even if callers edit in place. */
   syncAssets(projectId: string, assets: ReadonlyMap<string, Uint8Array>) {
@@ -32,8 +53,7 @@ export class CompilerClient {
     if (clear) {
       this.projectId = projectId
       this.assets.clear()
-      this.pending = undefined
-      window.clearTimeout(this.debounce)
+      this.cancelPending()
     }
     const remove: string[] = []
     for (const path of this.assets.keys()) {
@@ -51,7 +71,8 @@ export class CompilerClient {
       set.set(path, copy)
     }
     if (!clear && !remove.length && !set.size) return
-    if (this.active && !this.pending) this.revision++
+    this.assetsRetried = false
+    if (this.active?.revision === this.revision) this.revision++
     if (this.ready) this.post({ type: 'assets', clear, remove, set })
   }
 
@@ -66,12 +87,16 @@ export class CompilerClient {
   private enqueue(project: Project, debounce: boolean) {
     if (this.disposed) return
     if (project.projectId !== this.projectId) this.syncAssets(project.projectId, new Map())
-    window.clearTimeout(this.debounce)
+    if (!this.worker) {
+      this.initRetried = false
+      this.assetsRetried = false
+    }
+    globalThis.clearTimeout(this.debounce)
     const revision = ++this.revision
     this.pending = { ...project, files: { ...project.files }, type: 'compile', revision }
     // During initialization or compilation the completion event drains the latest edit.
     if (debounce && !this.active && (!this.worker || this.ready)) {
-      this.debounce = window.setTimeout(() => this.dispatch(), 300)
+      this.debounce = globalThis.setTimeout(() => this.dispatch(), 300)
     } else {
       this.dispatch()
     }
@@ -85,20 +110,26 @@ export class CompilerClient {
     this.active = this.pending
     this.pending = undefined
     this.watch()
-    this.post(this.active)
-    this.options.onStatus?.({ type: 'compiling' })
+    if (this.post(this.active)) this.options.onStatus?.({ type: 'compiling' })
   }
 
   private post(message: WorkerRequest) {
-    this.worker!.postMessage(message)
+    try {
+      this.worker!.postMessage(message)
+      return true
+    } catch (error) {
+      this.fail(String(error), message.type)
+      return false
+    }
   }
 
   private spawn() {
     try {
-      const absolute = (path: string) => new URL(path, document.baseURI).href
+      const absolute = this.options.resolveUrl ?? ((path: string) => new URL(path, document.baseURI).href)
       const { js, wasm, dependencies } = this.urls
       const urls = { js: absolute(js), wasm: absolute(wasm), dependencies: absolute(dependencies) }
-      const worker = new Worker(new URL('./compiler.worker.ts', import.meta.url), { type: 'module' })
+      const worker = this.options.createWorker?.() ??
+        new Worker(new URL('./compiler.worker.ts', import.meta.url), { type: 'module' })
       this.worker = worker
       worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
         if (worker === this.worker) this.receive(data)
@@ -107,8 +138,11 @@ export class CompilerClient {
         event.preventDefault()
         if (worker === this.worker) this.fail(event.message || 'Compiler worker crashed')
       }
+      worker.onmessageerror = () => {
+        if (worker === this.worker) this.fail('Cannot deserialize compiler worker message')
+      }
       this.watch()
-      this.post({ type: 'init', urls })
+      if (!this.post({ type: 'init', urls })) return
     } catch (error) {
       this.fail(String(error))
       return
@@ -117,16 +151,16 @@ export class CompilerClient {
   }
 
   private receive(message: WorkerResponse) {
-    if (message.type === 'failure') return this.fail(message.message)
+    if (message.type === 'failure') return this.fail(message.message, message.phase, message.revision)
+    if (message.type === 'result' && message.revision !== this.active?.revision) return
+    globalThis.clearTimeout(this.watchdog)
     if (message.type === 'ready') {
-      window.clearTimeout(this.watchdog)
       this.ready = true
-      if (this.assets.size) this.post({ type: 'assets', clear: false, remove: [], set: this.assets })
+      this.initRetried = false
+      if (this.assets.size && !this.post({ type: 'assets', clear: false, remove: [], set: this.assets })) return
     } else {
-      if (message.revision !== this.active?.revision) return
-      window.clearTimeout(this.watchdog)
       this.active = undefined
-      this.restarting = false
+      this.assetsRetried = false
       if (message.revision === this.revision) this.options.onResult(message)
     }
     if (this.pending) this.dispatch()
@@ -134,26 +168,42 @@ export class CompilerClient {
   }
 
   private watch() {
-    this.watchdog = window.setTimeout(() => this.fail('Compiler timed out'), this.options.timeoutMs ?? 15_000)
+    this.watchdog = globalThis.setTimeout(() => this.fail('Compiler timed out'), this.options.timeoutMs ?? 15_000)
   }
 
-  private fail(message: string) {
-    // Retry the newest snapshot once. A deterministic trap must not create a restart loop.
-    if (this.active?.revision === this.revision) this.pending = this.active
+  private fail(message: string, phase: FailurePhase = !this.ready ? 'init' : this.active ? 'compile' : 'transport',
+    revision = this.active?.revision) {
+    const { active } = this
     this.stop()
-    if (this.restarting) {
-      this.restarting = false
-      this.pending = undefined
-      this.options.onStatus?.({ type: 'failed', message })
+    let exhausted = false
+    if (phase === 'init') {
+      exhausted = this.initRetried
+      this.initRetried = true
+    } else if (active && active.revision !== this.revision) {
+      // Never replace a newer edit with an obsolete retry, or revive cancelled work.
+      if (!this.pending) return
+    } else {
+      if (phase === 'assets' || !active) {
+        // Asset replay happens after ready, before a compile can acknowledge it.
+        exhausted = this.assetsRetried
+        this.assetsRetried = true
+      } else {
+        exhausted = this.retriedRevision === active.revision
+        this.retriedRevision = active.revision
+      }
+      if (active && !exhausted) this.pending = active
+    }
+    if (exhausted) {
+      this.cancelPending()
+      this.options.onStatus?.({ type: 'failed', phase, revision, message })
       return
     }
-    this.restarting = true
-    this.options.onStatus?.({ type: 'restarting', message })
+    this.options.onStatus?.({ type: 'restarting', phase, revision, message })
     if (!this.disposed) this.spawn()
   }
 
   private stop() {
-    window.clearTimeout(this.watchdog)
+    globalThis.clearTimeout(this.watchdog)
     this.worker?.terminate()
     this.worker = undefined
     this.active = undefined
@@ -162,9 +212,8 @@ export class CompilerClient {
 
   dispose() {
     this.disposed = true
-    window.clearTimeout(this.debounce)
+    this.cancelPending()
     this.stop()
-    this.pending = undefined
     this.assets.clear()
   }
 }

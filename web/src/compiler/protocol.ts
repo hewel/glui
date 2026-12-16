@@ -22,7 +22,9 @@ export type CompileOutput = { diagnostics: Diagnostic[] } & (
 
 export type CompileResult = CompileOutput & { type: 'result'; revision: number; projectId: string }
 
+export type FailurePhase = WorkerRequest['type'] | 'transport'
+
 export type WorkerResponse =
   | { type: 'ready' }
-  | { type: 'failure'; message: string }
+  | { type: 'failure'; phase: FailurePhase; revision?: number; message: string }
   | CompileResult
