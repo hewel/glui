@@ -10,7 +10,7 @@ import glui/forms/pickers as p
 import glui/overlay as o
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 import studio/state.{
   Accent, Calendar, Clock, Command, Context, Drawer, Help, Menu, Reset, Review,
 }
@@ -92,10 +92,10 @@ pub fn view(model: state.Model) -> glui.Node(state.Msg) {
   }
   o.portal(content, layers)
   |> glui.style([
-    theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
   ])
+  |> lui_theme.dark()
 }
 
 fn toolbar() -> glui.Node(state.Msg) {
@@ -370,9 +370,10 @@ fn preview(model: state.Model) -> glui.Node(state.Msg) {
       ])
         |> glui.style([
           s.gap(2),
+          s.rounded_px(8),
+          s.corners_continuous(),
           s.bg_token("elevated"),
-          s.shadow_md(),
-          s.shadow_md_contact(),
+          s.shadow_rgba(0, 6, 16, -4, 0x05070b55),
         ]),
       facts(draft),
       case draft.pinned {
@@ -381,7 +382,13 @@ fn preview(model: state.Model) -> glui.Node(state.Msg) {
       },
       ..published_panel(model.published)
     ])
-    |> glui.style([s.w_percent(100), s.min_w(0), s.gap(4)])
+    |> glui.style([
+      s.w_percent(100),
+      s.min_w(0),
+      s.gap(4),
+      s.rounded_px(10),
+      s.corners_continuous(),
+    ])
   o.context_trigger(
     panel,
     fn(x, y) { state.Open(state.Context(x, y), context_id) },

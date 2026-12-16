@@ -1,6 +1,7 @@
 import gleam/int
-import glui/style as s
 import glui
+import glui/style as s
+import lui_theme
 
 pub const window = #("Glui · Counter", 420, 300)
 
@@ -28,46 +29,81 @@ pub fn update(model: Model, message: Msg) -> Model {
 
 pub fn view(model: Model) -> glui.Node(Msg) {
   glui.column([
-    glui.text("计数器")
-      |> glui.style([s.text_px(18), s.text_color(0xc3c6cf)]),
-    glui.text(int.to_string(model.count))
-      |> glui.style([s.text_px(80), s.text_color(0xe2e2e9), s.h(26)]),
-    glui.row([
-      glui.button("减少")
-        |> glui.on_click(Decrement)
+    glui.column([
+      glui.text("计数器")
         |> glui.style([
-          s.w(25),
-          s.h(12),
-          s.rounded_px(16),
-          s.text_px(16),
-          s.text_color(0xe2e2e9),
-          s.bg(0x3c4759),
-          s.hover([s.bg(0x515f75)]),
+          s.text_px(13),
+          s.weight(500),
+          s.text_color(lui_theme.muted_dark),
         ]),
-      glui.button("归零")
-        |> glui.on_click(Reset)
+      glui.text(int.to_string(model.count))
         |> glui.style([
-          s.w(25),
-          s.h(12),
-          s.rounded_px(16),
-          s.text_px(16),
-          s.text_color(0xe2e2e9),
-          s.bg(0x3c4759),
-          s.hover([s.bg(0x515f75)]),
+          s.text_px(72),
+          s.bold(),
+          s.tabular_nums(),
+          s.tracking(-25),
+          s.text_color(lui_theme.ink_dark_fg),
+          s.h(24),
         ]),
-      glui.button("增加")
-        |> glui.on_click(Increment)
-        |> glui.style([
-          s.w(25),
-          s.h(12),
-          s.rounded_px(16),
-          s.text_px(16),
-          s.text_color(0x08305f),
-          s.bg(0xa6c8ff),
-          s.hover([s.bg(0xc3dbff)]),
-        ]),
+      glui.row([
+        glui.button("减少")
+          |> glui.on_click(Decrement)
+          |> glui.style([
+            s.w(24),
+            s.h(10),
+            s.rounded_px(6),
+            s.text_px(14),
+            s.weight(500),
+            s.text_color(lui_theme.ink_dark_fg),
+            s.bg(lui_theme.elevated_dark),
+            s.border_rgba(1, 255, 255, 255, 34),
+            s.hover([s.bg(lui_theme.border_dark)]),
+          ]),
+        glui.button("归零")
+          |> glui.on_click(Reset)
+          |> glui.style([
+            s.w(24),
+            s.h(10),
+            s.rounded_px(6),
+            s.text_px(14),
+            s.weight(500),
+            s.text_color(lui_theme.ink_dark_fg),
+            s.bg(lui_theme.elevated_dark),
+            s.border_rgba(1, 255, 255, 255, 34),
+            s.hover([s.bg(lui_theme.border_dark)]),
+          ]),
+        glui.button("增加")
+          |> glui.on_click(Increment)
+          |> glui.style([
+            s.w(24),
+            s.h(10),
+            s.rounded_px(6),
+            s.text_px(14),
+            s.weight(600),
+            s.text_color(lui_theme.bg_dark),
+            s.bg(lui_theme.ink_dark_fg),
+            s.hover([s.bg(0xffffff)]),
+          ]),
+      ])
+        |> glui.style([s.gap(2)]),
     ])
-      |> glui.style([s.gap(3)]),
+      |> glui.style([
+        s.px(7),
+        s.py(6),
+        s.gap(4),
+        s.items_center(),
+        s.rounded_px(10),
+        s.corners_continuous(),
+        s.bg(lui_theme.panel_dark),
+        s.border_rgba(1, 255, 255, 255, 26),
+      ]),
   ])
-  |> glui.style([s.p(6), s.gap(5), s.bg(0x111318)])
+  |> glui.style([
+    s.w_percent(100),
+    s.h_percent(100),
+    s.p(5),
+    s.center(),
+    s.items_center(),
+    s.bg(lui_theme.bg_dark),
+  ])
 }

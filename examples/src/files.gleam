@@ -11,7 +11,7 @@ import glui/effect.{type Effect, type FileEntry}
 import glui/native
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 
 /// Native window title and initial size in logical pixels.
 pub const window = #("文件管理器", 1080, 720)
@@ -549,7 +549,6 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   |> glui.role("main")
   |> glui.prevent_close(dirty(model) || busy(model))
   |> glui.style([
-    theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
     s.w_percent(100),
@@ -559,6 +558,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.scroll(),
     s.at_max_width(760, [s.p(3), s.gap(2)]),
   ])
+  |> lui_theme.dark()
 }
 
 fn browser(model: Model) -> glui.Node(Msg) {

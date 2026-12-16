@@ -10,7 +10,7 @@ import glui/effect.{type Effect}
 import glui/native
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 
 /// Native window title and initial size in logical pixels.
 pub const window = #("SQLite 工作台", 1100, 760)
@@ -332,7 +332,6 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   |> glui.role("main")
   |> glui.prevent_close(busy(model))
   |> glui.style([
-    theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
     s.w_percent(100),
@@ -342,6 +341,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.scroll(),
     s.at_max_width(760, [s.p(3), s.gap(2)]),
   ])
+  |> lui_theme.dark()
 }
 
 fn connection_bar(model: Model) -> glui.Node(Msg) {

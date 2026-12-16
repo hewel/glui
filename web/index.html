@@ -3,14 +3,19 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>GLUI Showcase</title>
+    <meta name="theme-color" content="#f4f4f5" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141416'/%3E%3Cpath fill='%23ededef' d='M6 6h20v4.8H10.8v10.4h10.4v-3.6H15v-4h11V26H6z'/%3E%3C/svg%3E">
+    <title>Glui Showcase</title>
     <script type="module" src="./src/main.ts"></script>
   </head>
   <body>
     <aside>
       <div class="brand">
-        <svg aria-hidden="true" viewBox="0 0 32 32"><path fill="currentColor" d="M3 3h26v6H9v14h14v-5h-8v-5h14v16H3z"/></svg>
-        <strong>GLUI</strong> Showcase
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path fill="currentColor" d="M5 5h22v5.2H10.2v11.6h11.6v-4.2h-6.6v-4.4H27V27H5z"/></svg>
+        </span>
+        <span class="brand-name"><strong>Glui</strong><span class="brand-sub">Showcase</span></span>
       </div>
       <nav aria-label="Examples"></nav>
       <select id="picker" aria-label="Example"></select>
@@ -25,11 +30,11 @@
           <select id="locale" aria-label="Locale" title="Locale">
             <option>zh-CN</option><option>en-US</option><option>ar</option>
           </select>
-          <label><input type="checkbox" id="motion">Reduced Motion</label>
+          <label class="toggle"><input type="checkbox" id="motion">Reduced Motion</label>
           <button id="reset" hidden>Reset Storage</button>
           <button id="restart"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7 7 0 1 1 .5 5"/></svg>Restart</button>
           <button id="toggle-source" aria-controls="source" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 5-5 5 5 5m8-10 5 5-5 5M12 2 8 18"/></svg>Source</button>
-          <button id="edit" aria-controls="playground" aria-expanded="false" hidden>Edit</button>
+          <button id="edit" aria-controls="playground" aria-expanded="false" hidden><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4z"/></svg>Edit</button>
         </div>
         <p id="description"></p>
       </header>
@@ -46,7 +51,7 @@
           <div id="compile-status" role="status"></div>
           <div id="tools" class="controls" hidden>
             <button id="run" title="Run (Ctrl or Cmd + Enter / S)">Run</button>
-            <label><input id="auto" type="checkbox" checked>Auto-run</label>
+            <label class="toggle"><input id="auto" type="checkbox" checked>Auto-run</label>
             <button id="restore">Reset</button>
             <button id="add">Add file</button>
             <button id="delete">Delete</button>
@@ -56,7 +61,7 @@
           <div id="diagnostics" aria-label="Diagnostics"></div>
         </section>
       </div>
-      <footer><span role="status" id="status">Loading catalog…</span><span id="size"></span><span>GLUI v6 · WebAssembly</span></footer>
+      <footer><span role="status" id="status">Loading catalog…</span><span id="size"></span><span>Glui · WebAssembly</span></footer>
     </main>
   </body>
 </html>

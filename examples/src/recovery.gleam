@@ -1,7 +1,7 @@
 import glui/effect.{type Effect}
 import gleam/int
 import glui/style as s
-import glui/theme
+import lui_theme
 import glui
 import glui/components as c
 
@@ -39,25 +39,35 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
 pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
-    c.heading("异常恢复", 1),
-    c.text("已处理 " <> int.to_string(model.count) <> " 次更新"),
-    c.row([
-      c.button("add", "增加", c.Primary, False, Add),
-      c.button("fail", "触发异常", c.Secondary, False, Fail),
-    ]),
-    c.divider(),
-    c.row([
-      c.button("write", "尝试写入", c.Secondary, False, Write),
-      c.label(model.outcome),
-    ]),
+    c.section([
+      c.heading("异常恢复", 1),
+      c.text("已处理 " <> int.to_string(model.count) <> " 次更新")
+        |> glui.attr("font", "monospace")
+        |> glui.style([
+          s.tabular_nums(),
+          s.text_color(lui_theme.muted_dark),
+        ]),
+      c.row([
+        c.button("add", "增加", c.Primary, False, Add),
+        c.button("fail", "触发异常", c.Secondary, False, Fail),
+      ])
+        |> glui.style([s.gap(2)]),
+      c.divider(),
+      c.row([
+        c.button("write", "尝试写入", c.Secondary, False, Write),
+        c.label(model.outcome),
+      ])
+        |> glui.style([s.gap(3), s.items_center()]),
+    ])
+      |> glui.style([s.gap(4), s.rounded_px(8), s.corners_continuous()]),
   ])
   |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
-    s.gap(5),
     s.p(6),
-    theme.light(),
+    s.center(),
     s.bg_token("surface"),
     s.text_token("text"),
   ])
+  |> lui_theme.dark()
 }

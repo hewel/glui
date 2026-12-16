@@ -12,6 +12,7 @@ import glui/style as s
 import glui
 import glui/iterator
 import glui/json
+import lui_theme
 
 pub const window = #("Glui · Standard library", 680, 520)
 
@@ -54,14 +55,82 @@ pub fn update(model: Model, message: Msg) -> Model {
 
 pub fn view(model: Model) -> glui.Node(Msg) {
   glui.column([
-    glui.text("Standard library probe") |> glui.style([s.text_px(28)]),
-    glui.text("Runs: " <> int.to_string(model.runs)),
-    glui.column(list.map(model.lines, glui.text)) |> glui.style([s.gap(2)]),
-    glui.button("Run again")
-      |> glui.on_click(RunAgain)
-      |> glui.style([s.h(9), s.w(28), s.bg(0xd0e8e2)]),
+    glui.column([
+      glui.row([
+        glui.text("Standard library probe")
+          |> glui.style([
+            s.text_px(20),
+            s.weight(600),
+            s.tracking(-15),
+            s.text_color(lui_theme.ink_dark_fg),
+          ]),
+        glui.text("Runs: " <> int.to_string(model.runs))
+          |> glui.attr("font", "monospace")
+          |> glui.style([
+            s.px(3),
+            s.py(1),
+            s.rounded_px(4),
+            s.text_px(12),
+            s.weight(500),
+            s.tabular_nums(),
+            s.bg(lui_theme.elevated_dark),
+            s.border_rgba(1, 255, 255, 255, 28),
+            s.text_color(lui_theme.muted_dark),
+          ]),
+      ])
+        |> glui.style([s.w_percent(100), s.between(), s.items_center()]),
+      glui.column(
+        list.map(model.lines, fn(entry) {
+          glui.text(entry)
+          |> glui.attr("font", "monospace")
+          |> glui.style([
+            s.text_px(13),
+            s.align_left(),
+            s.text_color(lui_theme.ink_dark_fg),
+          ])
+        }),
+      )
+        |> glui.style([
+          s.w_percent(100),
+          s.p(4),
+          s.gap(2),
+          s.items_start(),
+          s.rounded_px(8),
+          s.corners_continuous(),
+          s.bg(lui_theme.code_bg),
+          s.border_rgba(1, 255, 255, 255, 24),
+        ]),
+      glui.button("Run again")
+        |> glui.on_click(RunAgain)
+        |> glui.style([
+          s.h(9),
+          s.px(4),
+          s.rounded_px(6),
+          s.text_px(13),
+          s.weight(600),
+          s.text_color(lui_theme.bg_dark),
+          s.bg(lui_theme.ink_dark_fg),
+          s.hover([s.bg(0xffffff)]),
+        ]),
+    ])
+      |> glui.style([
+        s.w_percent(100),
+        s.p(6),
+        s.gap(4),
+        s.items_start(),
+        s.rounded_px(8),
+        s.corners_continuous(),
+        s.bg(lui_theme.panel_dark),
+        s.border_rgba(1, 255, 255, 255, 24),
+      ]),
   ])
-  |> glui.style([s.p(6), s.gap(4), s.bg(0xf5f4ec), s.text_color(0x193933)])
+  |> glui.style([
+    s.w_percent(100),
+    s.h_percent(100),
+    s.p(6),
+    s.bg(lui_theme.bg_dark),
+    s.text_color(lui_theme.ink_dark_fg),
+  ])
 }
 
 fn run(runs: Int) -> Model {

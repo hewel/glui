@@ -9,6 +9,7 @@ import gleam/list
 import glui
 import glui/components as c
 import glui/style as s
+import lui_theme
 
 pub fn view(model: Model) -> glui.Node(Msg) {
   c.column([
@@ -74,7 +75,7 @@ fn settings(model: Model) -> glui.Node(Msg) {
     ],
     validation,
   ))
-  |> glui.style([s.gap(4)])
+  |> glui.style([s.gap(4), s.rounded_px(8), s.corners_continuous()])
 }
 
 fn preview(model: Model) -> glui.Node(Msg) {
@@ -112,7 +113,7 @@ fn preview(model: Model) -> glui.Node(Msg) {
     }),
     c.progress("预览生成进度", progress.1),
   ])
-  |> glui.style([s.gap(3)])
+  |> glui.style([s.gap(3), s.rounded_px(8), s.corners_continuous()])
 }
 
 fn projection(draft: Draft) -> glui.Node(Msg) {
@@ -125,7 +126,7 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
       c.heading(title, 2)
         |> glui.style([
           s.text_px(12 + draft.zoom / 8),
-          s.text_token("on_accent"),
+          s.text_color(lui_theme.ink_dark_fg),
           s.truncate(),
           s.align_center(),
         ]),
@@ -134,7 +135,7 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
           c.text("评审环境预览")
           |> glui.style([
             s.text_px(13),
-            s.text_token_alpha("on_accent", 88),
+            s.text_color(lui_theme.muted_dark),
             s.align_center(),
           ])
         False -> c.box([]) |> glui.style([s.h(4)])
@@ -146,10 +147,15 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
         s.p(3),
         s.center(),
         s.gap(2),
-        s.bg_token("accent"),
-        s.shadow_md(),
-        s.shadow_md_contact(),
-        s.rounded_px(10),
+        s.gradient_angle(
+          0x27272a,
+          lui_theme.subtle_dark,
+          145,
+        ),
+        s.border(1, lui_theme.border_dark),
+        s.shadow_rgba(0, 6, 16, -4, 0x09090b38),
+        s.rounded_px(8),
+        s.corners_continuous(),
       ]),
     case draft.reminder {
       True -> muted("提醒：请提前 5 分钟进入会议。")
@@ -159,8 +165,10 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
   |> glui.style([
     s.h(42),
     s.p(4),
-    s.rounded_px(10),
+    s.rounded_px(8),
+    s.corners_continuous(),
     s.bg_token("sunken"),
+    s.border_px_token(1, "border_subtle"),
     s.center(),
     s.items_center(),
     s.gap(2),

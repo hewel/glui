@@ -3,7 +3,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import glui/style as s
-import glui/theme
+import lui_theme
 import glui/subscription
 import glui
 import glui/components as c
@@ -162,6 +162,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         s.p(5),
         s.text_px(16),
         s.line_height(150),
+        s.rounded_px(8),
+        s.corners_continuous(),
         s.bg_token("elevated"),
       ]),
     glui.row([
@@ -180,14 +182,11 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       |> glui.style([s.w_percent(100), s.between(), s.wrap()]),
   ])
   |> glui.style([
-    case model.dark {
-      True -> theme.dark()
-      False -> theme.light()
-    },
     s.p(6),
     s.gap(4),
     s.bg_token("surface"),
     s.text_token("text"),
     s.stretch(),
   ])
+  |> glui.style(lui_theme.palette(model.dark))
 }

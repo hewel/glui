@@ -35,14 +35,14 @@ pub fn drawings(
     c.fill(
       c.rect(box.x +. 3.0, box.y +. 5.0, box.width, box.height),
       c.NonZero,
-      solid(0xcbdcd0),
+      solid(0x050506),
     ),
     c.clip(outline, c.NonZero, [art]),
-    c.stroke(outline, hairline, solid(0x37675b)),
+    c.stroke(outline, hairline, solid(0x3a3a42)),
     ..inspection(box, guides)
   ]
   [
-    c.stroke(grid, hairline, solid(0xdde8e0)),
+    c.stroke(grid, hairline, solid(0x1c1c20)),
     c.transform(c.Transform(zoom, 0.0, 0.0, zoom, x, y), artwork),
   ]
 }
@@ -111,7 +111,7 @@ fn poster() -> List(c.Drawing) {
           ),
         ]),
         c.StrokeStyle(1.1, c.RoundCap, c.RoundJoin),
-        c.Solid(c.rgba(0xeff6ed, 175)),
+        c.Solid(c.rgba(0xe8e5de, 165)),
       )
     })
   [
@@ -119,33 +119,34 @@ fn poster() -> List(c.Drawing) {
       c.rect(-132.0, -88.0, 264.0, 176.0),
       c.NonZero,
       c.Linear(c.Point(0.0, -88.0), c.Point(0.0, 68.0), [
-        c.Stop(0.0, c.rgb(0xf3ead3)),
-        c.Stop(1.0, c.rgb(0xa9d2bd)),
+        c.Stop(0.0, c.rgb(0xe8e5de)),
+        c.Stop(1.0, c.rgb(0xd2cec4)),
       ]),
     ),
     c.fill(
       c.circle(c.Point(56.0, -38.0), 23.0),
       c.NonZero,
       c.Radial(c.Point(50.0, -46.0), 28.0, [
-        c.Stop(0.0, c.rgb(0xffe4a9)),
-        c.Stop(1.0, c.rgb(0xd89754)),
+        c.Stop(0.0, c.rgb(0xea6a42)),
+        c.Stop(0.6, c.rgb(0xd9532f)),
+        c.Stop(1.0, c.rgb(0xb83b1c)),
       ]),
     ),
     c.fill(
       coast,
       c.NonZero,
       c.Linear(c.Point(-90.0, -34.0), c.Point(96.0, 83.0), [
-        c.Stop(0.0, c.rgb(0x508e7b)),
-        c.Stop(0.55, c.rgb(0x286956)),
-        c.Stop(1.0, c.rgb(0x16463c)),
+        c.Stop(0.0, c.rgb(0x2c2c32)),
+        c.Stop(0.55, c.rgb(0x1c1c20)),
+        c.Stop(1.0, c.rgb(0x121215)),
       ]),
     ),
     c.fill(
       swell,
       c.NonZero,
       c.Linear(c.Point(-40.0, 4.0), c.Point(20.0, 89.0), [
-        c.Stop(0.0, c.rgb(0x397f6a)),
-        c.Stop(1.0, c.rgb(0x103e35)),
+        c.Stop(0.0, c.rgb(0x222227)),
+        c.Stop(1.0, c.rgb(0x101013)),
       ]),
     ),
     ..foam
@@ -158,7 +159,7 @@ fn inspection(box: motion.Rect, track: motion.Track) -> List(c.Drawing) {
     False -> []
     True -> {
       let ink =
-        c.Solid(c.rgba(0x235c50, float.round(presence.opacity *. 255.0)))
+        c.Solid(c.rgba(0xd9532f, float.round(presence.opacity *. 255.0)))
       let x0 = box.x -. 5.0
       let x1 = box.x +. box.width +. 5.0
       let y0 = box.y -. 5.0

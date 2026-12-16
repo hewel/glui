@@ -8,8 +8,8 @@ import glui/effect.{type Effect}
 import glui/native
 import glui/style as s
 import glui/subscription
-import glui/theme
 import glui/window as desktop
+import lui_theme
 
 pub const window = #("桌面工作台", 860, 730)
 
@@ -428,6 +428,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         True -> s.rounded_px(16)
         False -> s.rounded_px(0)
       },
+      s.corners_continuous(),
     ]),
   ])
   |> glui.prevent_close(model.lock_close)
@@ -437,11 +438,12 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     persist_placement: True,
   )
   |> glui.style([
-    theme.light(),
     s.stretch(),
+    s.text_token("text"),
     case transparent {
       True -> s.p(4)
       False -> s.p(0)
     },
   ])
+  |> lui_theme.dark()
 }

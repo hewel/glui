@@ -12,7 +12,7 @@ import glui/json
 import glui/markdown
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 
 /// Initial writing workbench window.
 pub const window = #("Markdown 编辑器", 1120, 750)
@@ -591,14 +591,15 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   ])
   |> glui.listen("key_down", True, fn(key) { shortcut(model.phase, key) })
   |> glui.style([
-    theme.light(),
     s.p(6),
     s.gap(4),
     s.w_percent(100),
     s.h_percent(100),
     s.scroll(),
     s.bg_token("surface"),
+    s.text_token("text"),
   ])
+  |> lui_theme.dark()
 }
 
 fn shortcut(phase: FilePhase, key: String) -> #(Msg, Bool) {

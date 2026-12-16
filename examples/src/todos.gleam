@@ -3,7 +3,7 @@ import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import glui/style as s
-import glui/theme
+import lui_theme
 import glui/subscription
 import todos/task_import
 import todos/task_store.{type Task}
@@ -54,7 +54,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           s.text_px(15),
         ]),
       c.button("add", "添加", c.Primary, tasks.locked(model.storage), Add)
-        |> glui.style([s.w(22), s.h_px(40), s.text_px(15)]),
+        |> glui.style([s.w(22), s.h_px(40), s.text_px(15), s.rounded_px(8)]),
     ])
       |> glui.style([s.gap(3), s.w_percent(100)]),
     c.row([
@@ -92,10 +92,10 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.start(),
     s.gap(5),
     s.p(8),
-    theme.light(),
     s.bg_token("surface"),
     s.text_token("text"),
   ])
+  |> lui_theme.light()
 }
 
 fn filter_button(
@@ -178,7 +178,8 @@ fn task_row(task: Task) -> glui.Node(Msg) {
     s.items_center(),
     s.bg_token("panel"),
     s.border_px_token(1, "border_subtle"),
-    s.rounded_px(10),
+    s.rounded_px(8),
+    s.corners_continuous(),
   ])
 }
 

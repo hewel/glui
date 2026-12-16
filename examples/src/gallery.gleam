@@ -10,7 +10,7 @@ import glui
 import glui/components as c
 import glui/effect
 import glui/style as s
-import glui/theme
+import lui_theme
 
 pub const window = #("组件库 · 评审工作台", 1168, 792)
 
@@ -68,8 +68,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.clip(),
     s.bg_token("surface"),
     s.text_token("text"),
-    theme.light(),
   ])
+  |> lui_theme.light()
 }
 
 fn navigation(current: Page) -> glui.Node(Msg) {

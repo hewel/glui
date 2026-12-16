@@ -2,7 +2,7 @@ import glui/effect.{type Effect}
 import gleam/int
 import gleam/list
 import glui/style as s
-import glui/theme
+import lui_theme
 import glui/subscription
 import glui
 import glui/components as c
@@ -196,7 +196,9 @@ fn outline(model: Model) {
     s.w_px(326),
     s.max_w_percent(100),
     s.bg_token("panel"),
-    s.rounded_px(12),
+    s.border_px_token(1, "border_subtle"),
+    s.rounded_px(8),
+    s.corners_continuous(),
     s.p(4),
     s.clip(),
   ])
@@ -246,7 +248,14 @@ fn details(model: Model) {
       c.heading("消息与副作用", 2),
       c.column(events),
     ])
-    |> glui.style([s.gap(4), s.p(5), s.bg_token("panel"), s.rounded_px(12)])
+    |> glui.style([
+      s.gap(4),
+      s.p(5),
+      s.bg_token("panel"),
+      s.border_px_token(1, "border_subtle"),
+      s.rounded_px(10),
+      s.corners_continuous(),
+    ])
   case model.narrow {
     True -> panel
     False -> panel |> glui.style(fill())
@@ -268,7 +277,8 @@ fn content(model: Model) {
           change: Edit,
           submit: Import,
         )
-          |> glui.style([s.h(64)]),
+          |> glui.attr("font", "monospace")
+          |> glui.style([s.h(64), s.bg(lui_theme.code_bg), s.rounded_px(8)]),
         c.row([
           c.button("parse", "查看快照", c.Primary, model.draft == "", Import),
           c.button("cancel", "取消", c.Quiet, False, Toggle),
@@ -289,7 +299,14 @@ fn content(model: Model) {
         )
           |> glui.style([s.text_wrap()]),
       ])
-      |> glui.style([s.p(6), s.gap(5), s.bg_token("panel"), s.rounded_px(12)])
+      |> glui.style([
+        s.p(6),
+        s.gap(5),
+        s.bg_token("panel"),
+        s.border_px_token(1, "border_subtle"),
+        s.rounded_px(10),
+        s.corners_continuous(),
+      ])
     False, _ -> {
       let panes = [outline(model), details(model)]
       case model.narrow {
@@ -310,7 +327,17 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       c.button("refresh", "重新读取", c.Secondary, False, Load),
       c.button("import", "导入 JSON", c.Primary, model.importing, Toggle),
     ])
-  let title = c.column([c.heading("界面调试器", 1), c.label(label)])
+  let title =
+    c.column([
+      c.heading("界面调试器", 1),
+      c.label(label)
+        |> glui.attr("font", "monospace")
+        |> glui.style([
+          s.tabular_nums(),
+          s.text_color(lui_theme.muted_dark),
+        ]),
+    ])
+    |> glui.style([s.gap(1)])
   let header = case model.narrow {
     True -> c.column([title, actions])
     False -> c.row([title |> glui.style(fill()), actions])
@@ -330,6 +357,6 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.scroll(),
     s.bg_token("surface"),
     s.text_token("text"),
-    theme.light(),
   ])
+  |> lui_theme.dark()
 }

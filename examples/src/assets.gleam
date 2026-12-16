@@ -1,6 +1,6 @@
 import glui/effect
 import glui/style as s
-import glui/theme
+import lui_theme
 import glui
 import glui/assets as media
 import glui/components as c
@@ -87,10 +87,12 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       media.image("assets/" <> filename, "潮汐测绘图 · " <> name)
         |> glui.style([
           s.h_px(284),
+          s.rounded_px(8),
+          s.corners_continuous(),
           s.at_max_width(650, [s.h_px(188)]),
           s.bg(case model.dark_board {
-            True -> 0x2f4943
-            False -> 0xeaf0e9
+            True -> lui_theme.sunken_dark
+            False -> lui_theme.bg_light
           }),
         ]),
       c.row([
@@ -98,7 +100,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         muted(details),
       ])
         |> glui.style([s.between(), s.wrap(), s.gap(2)]),
-    ]),
+    ])
+      |> lui_theme.card_corners(),
     c.row([
       c.column([
         c.heading("随应用加载的字体", 3),
@@ -131,8 +134,9 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.scroll(),
     s.at_max_width(650, [s.px(4), s.py(4)]),
     s.bg_token("surface"),
-    theme.light(),
+    s.text_token("text"),
   ])
+  |> lui_theme.dark()
 }
 
 fn muted(text: String) -> glui.Node(msg) {

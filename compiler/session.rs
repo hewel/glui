@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn counter_and_studio() {
         with_session(|session| {
-            let counter = example("counter", &["counter"]);
+            let counter = example("counter", &["counter", "lui_theme"]);
             let mut assets = Assets::new();
             let start = Instant::now();
             let bytes = success(session, &counter, &mut assets);
@@ -521,7 +521,7 @@ mod tests {
                 Package::decode(&bytes).unwrap().symbols.messages,
                 ["Decrement", "Increment", "Reset"]
             );
-            let studio = example("studio", &["studio", "studio/state"]);
+            let studio = example("studio", &["studio", "studio/state", "lui_theme"]);
             let bytes = success(session, &studio, &mut assets);
             assert!(
                 Package::decode(&bytes)
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn asset_replacement_preserves_caller_buffers() {
         with_session(|session| {
-            let project = example("assets", &["assets"]);
+            let project = example("assets", &["assets", "lui_theme"]);
             let dir = repo().join("examples/priv/assets");
             let mut assets: Assets = fs::read_dir(dir)
                 .unwrap()

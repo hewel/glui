@@ -6,7 +6,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import glui/style as s
-import glui/theme
+import lui_theme
 import glui/subscription
 import glui
 import glui/canvas
@@ -317,8 +317,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
   ])
   |> glui.role("main")
   |> glui.style([
-    theme.light(),
     s.bg_token("surface"),
+    s.text_token("text"),
     s.w_percent(100),
     s.h_percent(100),
     s.px(8),
@@ -327,6 +327,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.scroll(),
     s.at_max_width(870, [s.px(4), s.py(4)]),
   ])
+  |> lui_theme.dark()
 }
 
 fn heading(model: Model) -> glui.Node(Msg) {
@@ -382,14 +383,15 @@ fn artboard(model: Model) -> glui.Node(Msg) {
       |> glui.style([
         s.w_percent(100),
         s.h_px(294),
-        s.bg_token("subtle"),
+        s.bg_token("sunken"),
         s.border_px_token(1, "border_subtle"),
-        s.rounded_px(10),
+        s.rounded_px(8),
+        s.corners_continuous(),
       ]),
     c.row([
       c.button("zoom-out", "缩小", c.Secondary, scale <=. 50.0, Zoom(-10)),
       c.label(int.to_string(float.round(scale)) <> "%")
-        |> glui.style([s.w_px(46), s.align_center()]),
+        |> glui.style([s.w_px(46), s.align_center(), s.tabular_nums()]),
       c.button("zoom-in", "放大", c.Secondary, scale >=. 200.0, Zoom(10)),
       c.button("zoom-reset", "重置视图", c.Quiet, False, Reset),
     ])
@@ -399,13 +401,16 @@ fn artboard(model: Model) -> glui.Node(Msg) {
       <> int.to_string(float.round(x))
       <> ", "
       <> int.to_string(float.round(y)),
-    ),
+    )
+      |> glui.style([s.tabular_nums()]),
     muted("拖动画板，或用方向键移动。滚轮缩放。"),
   ])
   |> glui.style([
     s.w_percent(55),
     s.min_w(0),
     s.shrink(),
+    s.rounded_px(8),
+    s.corners_continuous(),
     s.at_max_width(870, [s.w_percent(100)]),
   ])
 }
@@ -462,14 +467,17 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
         s.w_percent(100),
         s.h_px(160),
         s.rounded_px(8),
-        s.bg(0xf4f8f4),
+        s.corners_continuous(),
+        s.bg(lui_theme.code_bg),
+        s.border_px_token(1, "border_subtle"),
       ]),
     c.grid(
       6,
       list.map(list.zip(["周一", "周二", "周三", "周四", "周五", "周六"], counts), fn(day) {
         c.column([
           muted(day.0) |> glui.style([s.text_px(12), s.align_center()]),
-          c.label(int.to_string(day.1)) |> glui.style([s.align_center()]),
+          c.label(int.to_string(day.1))
+            |> glui.style([s.align_center(), s.tabular_nums()]),
         ])
         |> glui.label(day.0 <> " " <> int.to_string(day.1) <> " 次")
         |> glui.style([s.gap(1)])
@@ -478,7 +486,8 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
       |> glui.style([s.gap(1)]),
     c.divider(),
     c.row([
-      c.label("合计 " <> int.to_string(total) <> " 次"),
+      c.label("合计 " <> int.to_string(total) <> " 次")
+        |> glui.style([s.tabular_nums()]),
       c.button(
         "chart-mark-peak",
         case marked {
@@ -504,6 +513,8 @@ fn analytics(plot: Plot) -> glui.Node(Msg) {
     s.w_percent(45),
     s.min_w(0),
     s.shrink(),
+    s.rounded_px(8),
+    s.corners_continuous(),
     s.at_max_width(870, [s.w_percent(100)]),
   ])
 }

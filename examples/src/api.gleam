@@ -11,7 +11,7 @@ import glui/components as c
 import glui/effect.{type Effect}
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 
 /// Initial HTTP workbench window.
 pub const window = #("HTTP 客户端", 1100, 740)
@@ -352,14 +352,15 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     }
   })
   |> glui.style([
-    theme.light(),
     s.p(6),
     s.gap(5),
     s.w_percent(100),
     s.h_percent(100),
     s.scroll(),
     s.bg_token("surface"),
+    s.text_token("text"),
   ])
+  |> lui_theme.dark()
 }
 
 fn request_view(model: Model) -> glui.Node(Msg) {
@@ -540,8 +541,10 @@ fn body_contents(body: response.Body) -> List(glui.Node(Msg)) {
         |> glui.style([
           s.gap(0),
           s.p(3),
-          s.bg_token("subtle"),
+          s.bg(lui_theme.code_bg),
+          s.border_px_token(1, "border_subtle"),
           s.rounded_px(8),
+          s.corners_continuous(),
           s.at_max_width(770, [s.h(70)]),
         ]),
       ])

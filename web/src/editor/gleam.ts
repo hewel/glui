@@ -32,9 +32,10 @@ const language = StreamLanguage.define({
 })
 
 export const gleam = [language, syntaxHighlighting(HighlightStyle.define([
-  { tag: tags.comment, color: 'var(--muted)', fontStyle: 'italic' },
-  { tag: [tags.keyword, tags.operator], color: 'light-dark(#893079, #f3a5df)' },
-  { tag: [tags.typeName, tags.number], color: 'light-dark(#93420c, #ffbd83)' },
-  { tag: tags.string, color: 'var(--accent)' },
-  { tag: tags.function(tags.variableName), color: 'light-dark(#2157a2, #97caff)' },
+  { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
+  { tag: [tags.keyword, tags.operator], color: 'var(--syntax-keyword)' },
+  { tag: tags.typeName, color: 'var(--syntax-type)' },
+  { tag: tags.number, color: 'var(--syntax-number)' },
+  { tag: tags.string, color: 'var(--syntax-string)' },
+  { tag: tags.function(tags.variableName), color: 'var(--syntax-fn)' },
 ]))]

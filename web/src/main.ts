@@ -14,6 +14,7 @@ const nav = document.querySelector('nav')!
 motion.checked = matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function preferences(): Preferences {
+  document.documentElement.dataset.theme = theme.value
   document.documentElement.style.colorScheme = theme.value === 'system' ? 'light dark' : theme.value
   return {
     dark: theme.value === 'system' ? undefined : theme.value === 'dark',

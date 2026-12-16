@@ -7,7 +7,7 @@ import glui/effect
 import glui/gestures as g
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 
 /// Title and initial size of the independent Kanban example.
 pub const window = #("任务看板", 1180, 720)
@@ -330,9 +330,9 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.gap(5),
     s.bg_token("surface"),
     s.text_token("text"),
-    theme.light(),
     s.at_max_width(674, [s.p(4)]),
   ])
+  |> lui_theme.dark()
 }
 
 fn lane_view(model: Model, lane: Lane) -> glui.Node(Msg) {
@@ -365,7 +365,14 @@ fn lane_view(model: Model, lane: Lane) -> glui.Node(Msg) {
   ])
   |> glui.role("group")
   |> glui.label(title(lane.stage))
-  |> glui.style([s.gap(3), s.grow(), s.basis_px(0), s.min_w(0)])
+  |> glui.style([
+    s.gap(3),
+    s.grow(),
+    s.basis_px(0),
+    s.min_w(0),
+    s.rounded_px(10),
+    s.corners_continuous(),
+  ])
 }
 
 fn card_view(model: Model, stage: Stage, card: Card) -> glui.Node(Msg) {
@@ -405,7 +412,8 @@ fn card_view(model: Model, stage: Stage, card: Card) -> glui.Node(Msg) {
     s.p(3),
     s.min_h(16),
     s.gap(1),
-    s.rounded_px(10),
+    s.rounded_px(8),
+    s.corners_continuous(),
     s.bg_token("panel"),
     s.hover([s.bg_token("hover")]),
     s.active([s.bg_token("subtle"), s.border_token("accent")]),
@@ -456,6 +464,7 @@ fn inspector(model: Model) -> glui.Node(Msg) {
     False -> []
   }
   c.card([c.heading("卡片详情", 2), ..list.append(body, info)])
+  |> lui_theme.card_corners()
 }
 
 fn move_button(

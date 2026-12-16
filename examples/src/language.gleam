@@ -4,6 +4,8 @@ import gleam/list
 import gleam/result
 import gleam/string
 import glui
+import glui/style as s
+import lui_theme
 
 const header = 0x1d
 
@@ -81,5 +83,28 @@ fn with_value(value: a, render: fn(a) -> b) -> b {
 
 pub fn view(model: String) -> glui.Node(Nil) {
   use message <- with_value(model)
-  glui.column([glui.text(message)])
+  glui.column([
+    glui.text(message)
+    |> glui.attr("font", "monospace")
+    |> glui.style([
+      s.text_px(15),
+      s.weight(500),
+      s.tabular_nums(),
+      s.text_color(lui_theme.ink_dark_fg),
+      s.px(5),
+      s.py(3),
+      s.rounded_px(8),
+      s.corners_continuous(),
+      s.bg(lui_theme.code_bg),
+      s.border_rgba(1, 255, 255, 255, 28),
+    ]),
+  ])
+  |> glui.style([
+    s.w_percent(100),
+    s.h_percent(100),
+    s.p(6),
+    s.center(),
+    s.items_center(),
+    s.bg(lui_theme.bg_dark),
+  ])
 }

@@ -9,6 +9,7 @@ import glui/i18n
 import glui/style as s
 import glui/subscription
 import glui/theme
+import lui_theme
 
 pub const window = #("语言与可访问性 · 评审工作台", 826, 696)
 
@@ -237,9 +238,9 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       s.gap(5),
       s.bg_token("surface"),
       s.text_token("text"),
-      theme.light(),
       s.at_max_width(600, [s.px(4), s.py(4), s.gap(4)]),
     ])
+    |> lui_theme.light()
     |> i18n.apply(t)
   theme.high_contrast(content, contrast)
 }

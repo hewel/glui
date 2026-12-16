@@ -9,7 +9,7 @@ import glui/data
 import glui/i18n
 import glui/style as s
 import glui/subscription
-import glui/theme
+import lui_theme
 import grid/catalog.{type Record}
 
 pub const window = #("组件库 · 城市档案", 1032, 724)
@@ -275,7 +275,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         s.min_w(0),
         s.clip(),
         s.gap(0),
-        s.rounded_px(14),
+        s.rounded_px(10),
+        s.corners_continuous(),
         s.border_px_token(1, "border_subtle"),
         s.shadow_sm(),
         s.bg_token("panel"),
@@ -293,8 +294,8 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     s.bg_token("surface"),
     s.text_token("text"),
     s.at_max_width(620, [s.px(4), s.py(4), s.gap(3)]),
-    theme.light(),
   ])
+  |> lui_theme.dark()
 }
 
 fn masthead() -> glui.Node(Msg) {

@@ -1,6 +1,7 @@
 import gleam/int
 import glui
 import glui/style as s
+import lui_theme
 
 pub const window = #("Glui · Continuous Corners", 980, 680)
 
@@ -59,21 +60,25 @@ fn pill_button(label: String, active: Bool, msg: Msg) -> glui.Node(Msg) {
   |> glui.style([
     s.px(3),
     s.py(2),
-    s.rounded_px(10),
-    s.corners_continuous(),
+    s.rounded_px(6),
     s.text_px(13),
+    s.weight(500),
     case active {
-      True -> s.bg(0x111827)
-      False -> s.bg(0xe2e8f0)
+      True -> s.bg(0x18181b)
+      False -> s.bg(lui_theme.panel_light)
     },
     case active {
-      True -> s.text_color(0xf9fafb)
-      False -> s.text_color(0x1e293b)
+      True -> s.text_color(lui_theme.panel_light)
+      False -> s.text_color(lui_theme.ink_light_fg)
+    },
+    case active {
+      True -> s.border(1, 0x18181b)
+      False -> s.border_rgba(1, 9, 9, 11, 34)
     },
     s.hover([
       case active {
-        True -> s.bg(0x1f2937)
-        False -> s.bg(0xcbd5e1)
+        True -> s.bg(0x2e2e33)
+        False -> s.bg(lui_theme.subtle_light)
       },
     ]),
   ])
@@ -95,9 +100,18 @@ fn hero_card(
     glui.column([
       glui.column([
         glui.text(title)
-          |> glui.style([s.text_px(16), s.bold(), s.text_color(0xf8fafc)]),
+          |> glui.style([
+            s.text_px(16),
+            s.bold(),
+            s.text_color(lui_theme.ink_dark_fg),
+          ]),
         glui.text("R = " <> int.to_string(radius) <> "px")
-          |> glui.style([s.text_px(12), s.text_color(0x94a3b8)]),
+          |> glui.attr("font", "monospace")
+          |> glui.style([
+            s.text_px(12),
+            s.tabular_nums(),
+            s.text_color(lui_theme.muted_dark),
+          ]),
       ])
       |> glui.style([
         s.w_px(w),
@@ -107,25 +121,24 @@ fn hero_card(
         s.gap(1),
         s.rounded_px(radius),
         shape,
-        s.gradient_angle(0x1e293b, 0x0f172a, 145),
-        s.border(1, 0x334155),
-        s.shadow_lg(),
+        s.gradient_angle(0x27272a, lui_theme.bg_dark, 145),
+        s.border(1, lui_theme.border_dark),
+        s.shadow_rgba(0, 8, 20, -6, 0x09090b38),
       ]),
     ])
     |> glui.style([s.w_px(252), s.h_px(210), s.center(), s.items_center()]),
     glui.text(subtitle)
-    |> glui.style([s.text_px(12), s.text_color(0x475569)]),
+    |> glui.style([s.text_px(12), s.text_color(lui_theme.muted_light)]),
   ])
   |> glui.style([
     s.p(4),
     s.gap(2),
     s.grow(),
     s.items_center(),
-    s.rounded_px(20),
+    s.rounded_px(8),
     s.corners_continuous(),
-    s.bg(0xffffff),
-    s.border(1, 0xe2e8f0),
-    s.shadow_sm(),
+    s.bg(lui_theme.panel_light),
+    s.border_rgba(1, 9, 9, 11, 26),
   ])
 }
 
@@ -133,20 +146,25 @@ fn overlay_diff_card(w: Int, h: Int, radius: Int) -> glui.Node(Msg) {
   glui.column([
     glui.column([
       glui.column([
-        // Bright coral circular base exposes exact shoulder cutout of Continuous.
+        // Bright crimson circular base exposes exact shoulder cutout of Continuous.
         glui.column([])
           |> glui.style([
             s.w_px(w),
             s.h_px(h),
             s.rounded_px(radius),
             s.corners_round(),
-            s.bg(0xff2d55),
+            s.bg(0xdc2626),
           ]),
         glui.column([
           glui.text("Overlay Diff")
-            |> glui.style([s.text_px(15), s.bold(), s.text_color(0xf8fafc)]),
+            |> glui.style([
+              s.text_px(15),
+              s.bold(),
+              s.text_color(lui_theme.ink_dark_fg),
+            ]),
           glui.text("Red = Round - Continuous")
-            |> glui.style([s.text_px(11), s.text_color(0xfda4af)]),
+            |> glui.attr("font", "monospace")
+            |> glui.style([s.text_px(11), s.text_color(0xfca5a5)]),
         ])
           |> glui.style([
             s.w_px(w),
@@ -156,25 +174,24 @@ fn overlay_diff_card(w: Int, h: Int, radius: Int) -> glui.Node(Msg) {
             s.gap(1),
             s.rounded_px(radius),
             s.corners_continuous(),
-            s.bg(0x0f172a),
+            s.bg(lui_theme.bg_dark),
           ]),
       ])
       |> glui.style([s.stack(), s.w_px(w), s.h_px(h)]),
     ])
     |> glui.style([s.w_px(252), s.h_px(210), s.center(), s.items_center()]),
     glui.text("Continuous eases inward before the arc")
-    |> glui.style([s.text_px(12), s.text_color(0xbe123c)]),
+    |> glui.style([s.text_px(12), s.weight(500), s.text_color(0xb91c1c)]),
   ])
   |> glui.style([
     s.p(4),
     s.gap(2),
     s.grow(),
     s.items_center(),
-    s.rounded_px(20),
+    s.rounded_px(8),
     s.corners_continuous(),
-    s.bg(0xffffff),
-    s.border(1, 0xfecdd3),
-    s.shadow_sm(),
+    s.bg(lui_theme.panel_light),
+    s.border_rgba(1, 9, 9, 11, 26),
   ])
 }
 
@@ -182,7 +199,11 @@ fn app_icon(label: String, continuous: Bool) -> glui.Node(Msg) {
   glui.column([
     glui.column([
       glui.text("A")
-      |> glui.style([s.text_px(28), s.bold(), s.text_color(0xffffff)]),
+      |> glui.style([
+        s.text_px(28),
+        s.bold(),
+        s.text_color(lui_theme.panel_light),
+      ]),
     ])
       |> glui.style([
         s.w_px(68),
@@ -194,11 +215,11 @@ fn app_icon(label: String, continuous: Bool) -> glui.Node(Msg) {
           True -> s.corners_continuous()
           False -> s.corners_round()
         },
-        s.gradient_angle(0x38bdf8, 0x2563eb, 135),
-        s.shadow_md(),
+        s.gradient_angle(0x27272a, lui_theme.bg_dark, 145),
+        s.shadow_rgba(0, 6, 14, -3, 0x09090b30),
       ]),
     glui.text(label)
-    |> glui.style([s.text_px(11), s.text_color(0x475569)]),
+    |> glui.style([s.text_px(11), s.text_color(lui_theme.muted_light)]),
   ])
   |> glui.style([s.gap(2), s.items_center()])
 }
@@ -206,7 +227,11 @@ fn app_icon(label: String, continuous: Bool) -> glui.Node(Msg) {
 fn specimen_card(title: String, body: glui.Node(Msg)) -> glui.Node(Msg) {
   glui.column([
     glui.text(title)
-      |> glui.style([s.text_px(13), s.bold(), s.text_color(0x0f172a)]),
+      |> glui.style([
+        s.text_px(13),
+        s.weight(600),
+        s.text_color(lui_theme.ink_light_fg),
+      ]),
     body,
   ])
   |> glui.style([
@@ -214,11 +239,10 @@ fn specimen_card(title: String, body: glui.Node(Msg)) -> glui.Node(Msg) {
     s.gap(3),
     s.grow(),
     s.items_center(),
-    s.rounded_px(18),
+    s.rounded_px(8),
     s.corners_continuous(),
-    s.bg(0xffffff),
-    s.border(1, 0xe2e8f0),
-    s.shadow_sm(),
+    s.bg(lui_theme.panel_light),
+    s.border_rgba(1, 9, 9, 11, 26),
   ])
 }
 
@@ -226,11 +250,11 @@ fn clipped_stripes(continuous: Bool, label: String) -> glui.Node(Msg) {
   glui.column([
     glui.row([
       glui.column([])
-        |> glui.style([s.w_px(28), s.h_px(68), s.bg(0x0ea5e9)]),
+        |> glui.style([s.w_px(28), s.h_px(68), s.bg(0x18181b)]),
       glui.column([])
-        |> glui.style([s.w_px(28), s.h_px(68), s.bg(0x6366f1)]),
+        |> glui.style([s.w_px(28), s.h_px(68), s.bg(0x71717a)]),
       glui.column([])
-        |> glui.style([s.w_px(28), s.h_px(68), s.bg(0xec4899)]),
+        |> glui.style([s.w_px(28), s.h_px(68), s.bg(lui_theme.signal)]),
     ])
       |> glui.style([
         s.w_px(84),
@@ -241,10 +265,10 @@ fn clipped_stripes(continuous: Bool, label: String) -> glui.Node(Msg) {
           False -> s.corners_round()
         },
         s.clip(),
-        s.border(1, 0xcbd5e1),
+        s.border_rgba(1, 9, 9, 11, 38),
       ]),
     glui.text(label)
-    |> glui.style([s.text_px(11), s.text_color(0x475569)]),
+    |> glui.style([s.text_px(11), s.text_color(lui_theme.muted_light)]),
   ])
   |> glui.style([s.gap(2), s.items_center()])
 }
@@ -260,15 +284,15 @@ fn border_ring_tile(continuous: Bool, label: String) -> glui.Node(Msg) {
           True -> s.corners_continuous()
           False -> s.corners_round()
         },
-        s.bg(0xf8fafc),
-        s.border_top(3, 0xef4444),
-        s.border_right(3, 0x3b82f6),
-        s.border_bottom(3, 0x10b981),
-        s.border_left(3, 0xf59e0b),
-        s.ring_rgba(2, 3, 99, 102, 241, 180),
+        s.bg(lui_theme.bg_light),
+        s.border_top(3, 0xc23838),
+        s.border_right(3, 0x2d6699),
+        s.border_bottom(3, 0x2f7a4d),
+        s.border_left(3, 0xb86e18),
+        s.ring_rgba(2, 3, 24, 24, 27, 130),
       ]),
     glui.text(label)
-    |> glui.style([s.text_px(11), s.text_color(0x475569)]),
+    |> glui.style([s.text_px(11), s.text_color(lui_theme.muted_light)]),
   ])
   |> glui.style([s.gap(2), s.items_center()])
 }
@@ -282,14 +306,24 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       glui.row([
         glui.column([
           glui.text("Continuous Corners · Round vs Smooth")
-            |> glui.style([s.text_px(20), s.bold(), s.text_color(0x0f172a)]),
+            |> glui.style([
+              s.text_px(20),
+              s.weight(600),
+              s.tracking(-15),
+              s.text_color(lui_theme.ink_light_fg),
+            ]),
           glui.text(
             proportion_label(model.proportion)
             <> "  ·  R = "
             <> int.to_string(model.radius)
             <> "px  ·  Figma s = 0.6",
           )
-            |> glui.style([s.text_px(13), s.text_color(0x64748b)]),
+            |> glui.attr("font", "monospace")
+            |> glui.style([
+              s.text_px(12),
+              s.tabular_nums(),
+              s.text_color(lui_theme.muted_light),
+            ]),
         ])
         |> glui.style([s.gap(1), s.items_start()]),
         glui.row([
@@ -373,13 +407,18 @@ pub fn view(model: Model) -> glui.Node(Msg) {
                 s.corners_continuous(),
                 s.text_px(14),
                 s.bold(),
-                s.text_color(0xf8fafc),
-                s.bg(0x4f46e5),
-                s.shadow_md(),
-                s.hover([s.corners_round(), s.bg(0x3730a3)]),
+                s.tabular_nums(),
+                s.text_color(lui_theme.panel_light),
+                s.bg(0x18181b),
+                s.shadow_rgba(0, 6, 14, -3, 0x09090b2a),
+                s.hover([
+                  s.corners_round(),
+                  s.bg(lui_theme.signal),
+                  s.text_color(lui_theme.panel_light),
+                ]),
               ]),
             glui.text("Hover to Round · Click")
-              |> glui.style([s.text_px(11), s.text_color(0x475569)]),
+              |> glui.style([s.text_px(11), s.text_color(lui_theme.muted_light)]),
           ])
             |> glui.style([s.gap(2), s.items_center()]),
         ),
@@ -388,5 +427,12 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     ])
     |> glui.style([s.w_px(916), s.gap(4), s.stretch()]),
   ])
-  |> glui.style([s.p(6), s.items_center(), s.center(), s.bg(0xf1f5f9)])
+  |> glui.style([
+    s.w_percent(100),
+    s.h_percent(100),
+    s.p(6),
+    s.items_center(),
+    s.center(),
+    s.bg(lui_theme.bg_light),
+  ])
 }

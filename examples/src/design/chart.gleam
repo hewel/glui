@@ -52,7 +52,7 @@ pub fn drawings(
       c.stroke(
         c.path(c.Point(0.0, y), [c.LineTo(c.Point(360.0, y))]),
         c.StrokeStyle(1.0, c.ButtCap, c.BevelJoin),
-        solid(0xd9e6dd),
+        solid(0x202025),
       )
     })
   case points {
@@ -78,21 +78,21 @@ pub fn drawings(
       let curve = c.path(first, steps)
       let dots =
         list.map(points, fn(point) {
-          c.fill(c.circle(point, 2.8), c.NonZero, solid(0x235c50))
+          c.fill(c.circle(point, 2.8), c.NonZero, solid(0xf4f4f5))
         })
       let layers = [
         c.fill(
           area,
           c.NonZero,
           c.Linear(c.Point(0.0, 14.0), c.Point(0.0, 142.0), [
-            c.Stop(0.0, c.rgba(0x61aa8e, 127)),
-            c.Stop(1.0, c.rgba(0x61aa8e, 15)),
+            c.Stop(0.0, c.rgba(0xe4e4e7, 46)),
+            c.Stop(1.0, c.rgba(0xe4e4e7, 4)),
           ]),
         ),
         c.stroke(
           curve,
-          c.StrokeStyle(2.25, c.RoundCap, c.RoundJoin),
-          solid(0x235c50),
+          c.StrokeStyle(2.0, c.RoundCap, c.RoundJoin),
+          solid(0xe4e4e7),
         ),
         ..list.append(dots, peak_marker(peak, marker, pulse))
       ]
@@ -114,7 +114,7 @@ fn peak_marker(
     True -> {
       let opacity = presence.opacity
       let alpha = float.round(255.0 *. opacity)
-      let ink = c.Solid(c.rgba(0x9a642b, alpha))
+      let ink = c.Solid(c.rgba(0xd9532f, alpha))
       let at = c.Point(point.x, point.y +. presence.offset_y)
       let energy = motion.value(pulse)
       let halo = case energy >. 0.0 {
@@ -123,7 +123,7 @@ fn peak_marker(
           c.fill(
             c.circle(at, 9.0 +. energy *. 7.0),
             c.NonZero,
-            c.Solid(c.rgba(0xdca05e, float.round(100.0 *. opacity *. energy))),
+            c.Solid(c.rgba(0xd9532f, float.round(135.0 *. opacity *. energy))),
           ),
         ]
       }
@@ -131,10 +131,10 @@ fn peak_marker(
         c.stroke(
           c.path(c.Point(at.x, at.y +. 6.0), [c.LineTo(c.Point(at.x, 142.0))]),
           c.StrokeStyle(1.0, c.RoundCap, c.RoundJoin),
-          c.Solid(c.rgba(0x9a642b, alpha / 2)),
+          c.Solid(c.rgba(0xd9532f, alpha / 2)),
         ),
         ..list.append(halo, [
-          c.fill(c.circle(at, 5.4), c.NonZero, c.Solid(c.rgba(0xfff7e6, alpha))),
+          c.fill(c.circle(at, 5.4), c.NonZero, c.Solid(c.rgba(0x0e0e10, alpha))),
           c.stroke(
             c.circle(at, 5.4),
             c.StrokeStyle(1.7, c.RoundCap, c.RoundJoin),
