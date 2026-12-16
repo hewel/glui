@@ -82,6 +82,12 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
 // Echo input edits through the model. A separate update changes the visible
 // rows, like a wheel event, without changing the text shared by A and B.
 fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<App> {
+    let package = list_package(keyed, &["A", "B"], moved);
+    let effects = crate::app::Effects::at(&package.namespace, storage)?;
+    App::new(package, None, 1, effects, "test", None)
+}
+
+fn list_package(keyed: bool, initial: &[&str], moved: &[&str]) -> glui_bytecode::Package {
     use glui_bytecode::{Content, Function, Op, Slot, ViewTag};
 
     let mut package = editor_package();
@@ -101,7 +107,7 @@ fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<Ap
         Op::Eq(1, 0, 1),
         Op::SwitchTag(1, vec![], Some(3)),
     ];
-    for (moving, names) in [(false, &["A", "B"][..]), (true, moved)] {
+    for (moving, names) in [(false, initial), (true, moved)] {
         if moving {
             code[2] = Op::SwitchTag(1, vec![(1, code.len() as u16)], Some(3));
         }
@@ -151,12 +157,11 @@ fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<Ap
     package.program.functions.push(Function {
         name: "rows".into(),
         arity: 1,
-        registers: 10,
+        registers: 7 + initial.len().max(moved.len()) as u16,
         code,
         locations: vec![],
     });
-    let effects = crate::app::Effects::at(&package.namespace, storage)?;
-    App::new(package, None, 1, effects, "test", None)
+    package
 }
 
 #[test]
@@ -317,6 +322,82 @@ fn changed_keyed_subtree_keeps_focus_selection_and_undo_after_prepend_and_reorde
     assert!(!app.painter.is_composing());
     input.press(&mut app, "Ctrl+Z")?;
     assert_eq!(app.scene.node(a).unwrap().text, "unsaved");
+    Ok(())
+}
+
+fn tab_after_unmount(key: &str, expected: usize) -> Result<()> {
+    use glui_bytecode::{Function, Op};
+    let dir = tempfile::tempdir()?;
+    let mut package = list_package(true, &["A", "B", "popup", "C", "D"], &["A", "B", "C", "D"]);
+    package.program.functions.extend([
+        Function {
+            name: "dismiss".into(),
+            arity: 1,
+            registers: 3,
+            code: vec![
+                Op::Text(0, "move".into()),
+                Op::Bool(1, false),
+                Op::MakeVariant(2, 0, vec![0, 1]),
+                Op::Return(2),
+            ],
+            locations: vec![],
+        },
+        Function {
+            name: "listener".into(),
+            arity: 0,
+            registers: 1,
+            code: vec![Op::Closure(0, 5, vec![]), Op::Return(0)],
+            locations: vec![],
+        },
+    ]);
+    let effects = crate::app::Effects::at(&package.namespace, dir.path())?;
+    let mut app = App::new(package, None, 1, effects, "test", None)?;
+    let mut input = Input::headless();
+    let popup = app.scene.nodes[6].id;
+    let target = app.scene.nodes[expected].id;
+    input.focus_headless(&mut app, Some(popup))?;
+    app.scene.nodes[6]
+        .attrs
+        .handlers
+        .push(crate::app::events::Handler {
+            name: "key_down".into(),
+            capture: false,
+            callback: app.vm.call(6, &[])?,
+        });
+    input.press(&mut app, key)?;
+    assert!(app.scene.node(popup).is_none());
+    assert_eq!(app.focused, Some(target));
+    Ok(())
+}
+
+#[test]
+fn tab_continues_after_focused_popup_unmounts() -> Result<()> {
+    tab_after_unmount("Tab", 8)
+}
+
+#[test]
+fn shift_tab_continues_after_focused_popup_unmounts() -> Result<()> {
+    tab_after_unmount("Shift+Tab", 4)
+}
+
+#[test]
+fn explicitly_prevented_tab_still_stops_traversal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let id = app.scene.nodes[1].id;
+    input.focus_headless(&mut app, Some(id))?;
+    app.scene.nodes[1]
+        .attrs
+        .handlers
+        .push(crate::app::events::Handler {
+            name: "key_down".into(),
+            capture: false,
+            callback: app.vm.call(7, &[])?,
+        });
+    input.press(&mut app, "Tab")?;
+    assert_eq!(app.model.text()?, "Tab");
+    assert_eq!(app.focused, Some(id));
     Ok(())
 }
 
@@ -563,6 +644,65 @@ fn host_edits_and_composition_share_selection_and_protect_passwords() -> Result<
     input.event(&mut app, &host, EditCommand::Cut.into())?;
     assert_eq!(app.model.text()?, "文");
     assert!(matches!(&input.clipboard, keyboard::Backend::Memory(Some(s)) if s=="unsaved"));
+    Ok(())
+}
+
+#[test]
+fn ime_preedit_suppresses_application_key_down_and_repeat() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let host = TestHost::default();
+    let id = app.scene.nodes[1].id;
+    input.access_focus(&mut app, id, &host)?;
+    input.ime_event(&mut app, CompositionEvent::Enabled)?;
+    input.ime_event(&mut app, CompositionEvent::Preedit("字".into(), None))?;
+    for (name, repeat) in [("key_down", false), ("key_repeat", true)] {
+        app.scene.nodes[1].attrs.handlers = vec![crate::app::events::Handler {
+            name: name.into(),
+            capture: false,
+            callback: app.vm.call(7, &[])?,
+        }];
+        let event = KeyEvent {
+            physical_key: KeyCode(1),
+            logical_key: Key::Named("Enter"),
+            key_without_modifiers: Key::Named("Enter"),
+            state: ElementState::Pressed,
+            repeat,
+            text: Some("\r"),
+        };
+        input.key(&mut app, Some(&host), &event)?;
+        assert_eq!(app.model.text()?, "unsaved");
+        assert!(app.painter.is_composing());
+    }
+    input.ime_event(&mut app, CompositionEvent::Commit("字".into()))?;
+    assert_eq!(app.model.text()?, "unsaved字");
+    assert!(!app.painter.is_composing());
+    Ok(())
+}
+
+#[test]
+fn ime_commit_does_not_activate_focused_button() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let host = TestHost::default();
+    let field = app.scene.nodes[1].id;
+    input.access_focus(&mut app, field, &host)?;
+    input.ime_event(&mut app, CompositionEvent::Enabled)?;
+    input.ime_event(&mut app, CompositionEvent::Preedit("字".into(), None))?;
+    // Focus changed before the host finished the previous field's composition.
+    let button = &mut app.scene.nodes[2];
+    button.kind = Kind::Column;
+    button.input = None;
+    button.click = Some(glui_vm::Value::string("clicked"));
+    app.focused = Some(button.id);
+    input.press(&mut app, "Enter")?;
+    input.ime_event(&mut app, CompositionEvent::Commit("字".into()))?;
+    assert_eq!(app.model.text()?, "unsaved");
+    input.ime_event(&mut app, CompositionEvent::Disabled)?;
+    input.press(&mut app, "Enter")?;
+    assert_eq!(app.model.text()?, "clicked");
     Ok(())
 }
 

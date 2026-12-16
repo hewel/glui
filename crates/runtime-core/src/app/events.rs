@@ -597,17 +597,33 @@ impl Scene {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum DispatchOutcome {
+    Continue,
+    Prevented,
+    TargetGone,
+}
+
 impl<B: crate::app::AppBackend> App<B> {
     pub fn dispatch(&mut self, id: NodeId, name: &str, data: &str) -> Result<bool> {
+        Ok(self.dispatch_outcome(id, name, data)? != DispatchOutcome::Continue)
+    }
+
+    pub(crate) fn dispatch_outcome(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        data: &str,
+    ) -> Result<DispatchOutcome> {
         if self.tools.paused() {
-            return Ok(true);
+            return Ok(DispatchOutcome::Prevented);
         }
         let cleanup = matches!(
             name,
             "blur" | "pointer_leave" | "pointer_cancel" | "drag_cancel" | "drop_leave"
         );
         if self.scene.blocked(id) && (!cleanup || self.scene.node(id).is_none()) {
-            return Ok(true);
+            return Ok(DispatchOutcome::Prevented);
         }
         // Snapshot only matching listeners before any handler can reorder the tree.
         let mut capture = Vec::new();
@@ -632,7 +648,7 @@ impl<B: crate::app::AppBackend> App<B> {
             }
         }
         if capture.is_empty() && bubble.is_empty() {
-            return Ok(false);
+            return Ok(DispatchOutcome::Continue);
         }
         self.vm.begin();
         let payload = Value::string(data);
@@ -643,9 +659,15 @@ impl<B: crate::app::AppBackend> App<B> {
             };
             self.update(result.field(0)?.clone())?;
             if *stop {
-                return Ok(true);
+                return Ok(DispatchOutcome::Prevented);
             }
         }
-        Ok(self.scene.blocked(id))
+        Ok(if self.scene.node(id).is_none() {
+            DispatchOutcome::TargetGone
+        } else if self.scene.blocked(id) {
+            DispatchOutcome::Prevented
+        } else {
+            DispatchOutcome::Continue
+        })
     }
 }

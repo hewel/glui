@@ -5,6 +5,7 @@ use super::state::Position;
 use super::{EditCommand, ElementState, EventOutcome, Host, Key, KeyCode, KeyEvent, Modifiers};
 use super::{Input, activate, has_handler, prepare_pointer};
 use crate::app::AppBackend;
+use crate::app::events::DispatchOutcome;
 use crate::app::{App, NodeId, Scene};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -196,18 +197,38 @@ impl Input {
             self.intercepted.push(event.physical_key);
             return Ok(EventOutcome::default());
         }
+        if app.painter.is_composing() {
+            return Ok(EventOutcome::new(false, false));
+        }
         app.painter.set_focus_visible(true);
-        if let Some(id) = app.focused.or_else(|| key_target(&app.scene))
-            && (app.dispatch(id, "key_down", &chord)?
-                || (event.repeat && app.dispatch(id, "key_repeat", &chord)?))
-        {
+        let tab = event.logical_key == Key::Named("Tab")
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.meta;
+        let mut removed = None;
+        if let Some(id) = app.focused.or_else(|| key_target(&app.scene)) {
+            let origin = (tab && app.focused.is_some() && has_handler(&app.scene, id, "key_down"))
+                .then(|| focus::TabOrigin::capture(&app.scene, id));
+            match app.dispatch_outcome(id, "key_down", &chord)? {
+                DispatchOutcome::Continue => {
+                    if event.repeat && app.dispatch(id, "key_repeat", &chord)? {
+                        return Ok(EventOutcome::new(true, true));
+                    }
+                }
+                DispatchOutcome::TargetGone if origin.is_some() => removed = origin,
+                _ => return Ok(EventOutcome::new(true, true)),
+            }
+        }
+        app.event("key", &chord)?;
+        if tab {
+            let next = match removed {
+                Some(origin) => origin.next(&app.scene, &app.painter, modifiers.shift),
+                None => focus::tab(&app.scene, &app.painter, app.focused, modifiers.shift),
+            };
+            self.request_focus(app, next);
             return Ok(EventOutcome::new(true, true));
         }
-        if !app.painter.is_composing() {
-            app.event("key", &chord)?;
-            return Ok(EventOutcome::new(true, self.default_key(app, host, event)?));
-        }
-        Ok(EventOutcome::new(true, false))
+        Ok(EventOutcome::new(true, self.default_key(app, host, event)?))
     }
 
     fn default_key(
@@ -218,15 +239,6 @@ impl Input {
     ) -> Result<bool> {
         let scale = || host.map_or(1.0, Host::scale_factor);
         let key = event.logical_key;
-        if key == Key::Named("Tab")
-            && !self.modifiers.control
-            && !self.modifiers.alt
-            && !self.modifiers.meta
-        {
-            let next = focus::tab(&app.scene, &app.painter, app.focused, self.modifiers.shift);
-            self.request_focus(app, next);
-            return Ok(true);
-        }
         let focused = app.focused.filter(|&id| !app.scene.blocked(id));
         let Some(id) = focused
             .or_else(|| key_target(&app.scene))

@@ -59,6 +59,16 @@ fn rank(node: &Node, index: usize) -> Rank {
     )
 }
 
+fn tab_stop(node: &Node) -> bool {
+    focusable(node) && (node.attrs.tab_index >= 0 || node.attrs.tab_index == i32::MIN)
+}
+
+fn eligible(scene: &Scene, painter: &Painter, id: NodeId, scoped: Option<&str>) -> bool {
+    !scene.blocked(id)
+        && !painter.is_overlay_hidden(id)
+        && scoped.is_none_or(|name| scope(scene, id).is_some_and(|root| root.attrs.scope == name))
+}
+
 fn candidates<'a>(
     scene: &'a Scene,
     painter: &'a Painter,
@@ -69,15 +79,53 @@ fn candidates<'a>(
         .iter()
         .enumerate()
         .filter_map(move |(index, node)| {
-            (focusable(node)
-                && (node.attrs.tab_index >= 0 || node.attrs.tab_index == i32::MIN)
-                && !scene.blocked(node.id)
-                && !painter.is_overlay_hidden(node.id)
-                && scoped.is_none_or(|name| {
-                    scope(scene, node.id).is_some_and(|root| root.attrs.scope == name)
-                }))
-            .then(|| (rank(node, index), node.id))
+            (tab_stop(node) && eligible(scene, painter, node.id, scoped))
+                .then(|| (rank(node, index), node.id))
         })
+}
+
+pub(super) struct TabOrigin {
+    from: Rank,
+    scoped: Option<String>,
+    stops: Vec<(Rank, NodeId)>,
+}
+
+impl TabOrigin {
+    pub(super) fn capture(scene: &Scene, id: NodeId) -> Self {
+        let index = scene.index[&id];
+        // Keep original ranks even when removing a subtree shifts every later index.
+        // Check modal membership after dispatch: the popup itself may be modal.
+        let stops = scene
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| tab_stop(node))
+            .map(|(i, node)| (rank(node, i), node.id))
+            .collect();
+        Self {
+            from: rank(&scene.nodes[index], index),
+            scoped: scope(scene, id).map(|root| root.attrs.scope.clone()),
+            stops,
+        }
+    }
+
+    pub(super) fn next(&self, scene: &Scene, painter: &Painter, reverse: bool) -> Option<NodeId> {
+        let surviving = |scoped| {
+            let stops = self.stops.iter().copied().filter(|&(_, id)| {
+                scene.node(id).is_some_and(tab_stop) && eligible(scene, painter, id, scoped)
+            });
+            adjacent(stops, Some(self.from), reverse)
+        };
+        if let Some(name) = self.scoped.as_deref() {
+            if let Some(id) = surviving(Some(name)) {
+                return Some(id);
+            }
+            if let Some(id) = adjacent(candidates(scene, painter, Some(name)), None, reverse) {
+                return Some(id);
+            }
+        }
+        surviving(None).or_else(|| tab(scene, painter, None, reverse))
+    }
 }
 
 pub fn tab(
