@@ -1,4 +1,5 @@
 import base_test
+import boolean_controls_test
 import gleam/list
 import gleam/option.{Some}
 import glui/style as s
@@ -15,6 +16,7 @@ pub fn main() {
   cascade()
   base_test.run()
   presentation_test.run()
+  boolean_controls_test.run()
 }
 
 fn scales() {

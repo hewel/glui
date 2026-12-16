@@ -1,0 +1,102 @@
+import gleam/list
+import glui.{type Node}
+import glui/headless/collapsible as headless
+import glui/style.{type Style} as s
+import glui_shadcn/internal/control
+import glui_shadcn/tokens as t
+
+pub type Styles {
+  Styles(root: List(Style), trigger: List(Style), content: List(Style))
+}
+
+pub fn styles() -> Styles {
+  Styles(root: [], trigger: [], content: [])
+}
+
+pub fn trigger(
+  id: String,
+  open: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  content: List(Node(msg)),
+) -> Node(msg) {
+  trigger_with(id, open, disabled, on_change, content, styles())
+}
+
+pub fn trigger_with(
+  id: String,
+  open: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  content: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  let image = case open {
+    True -> "icon:chevron_up"
+    False -> "icon:chevron_down"
+  }
+  let chevron =
+    glui.column([])
+    |> glui.attr("image", image)
+    |> glui.style([t.text(t.MutedForeground), s.w_px(16), s.h_px(16)])
+  let row =
+    glui.row(list.append(content, [chevron]))
+    |> glui.style(control.compose(
+      [
+        s.items_center(),
+        s.between(),
+        t.gap(t.Space2),
+        t.rounded(t.RadiusSm),
+        s.text_px(t.text_px(t.TextSm)),
+        s.weight(t.weight_value(t.Medium)),
+      ],
+      [],
+      [s.min_h(10), t.padding_x(t.Space2)],
+      [s.hover([t.bg(t.Accent)]), ..control.interactions()],
+      styles.trigger,
+    ))
+  headless.trigger(id, open, disabled, on_change)(row)
+}
+
+pub fn content(id: String, open: Bool, children: List(Node(msg))) -> Node(msg) {
+  content_with(id, open, children, styles())
+}
+
+pub fn content_with(
+  id: String,
+  open: Bool,
+  children: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  let body =
+    glui.column(children)
+    |> glui.style([t.gap(t.Space2), t.padding_x(t.Space2), ..styles.content])
+  headless.content_if_open(id, open, body)
+}
+
+pub fn collapsible(
+  id: String,
+  title: String,
+  open: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  body: List(Node(msg)),
+) -> Node(msg) {
+  collapsible_with(id, title, open, disabled, on_change, body, styles())
+}
+
+pub fn collapsible_with(
+  id: String,
+  title: String,
+  open: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  body: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  glui.column([
+    trigger_with(id, open, disabled, on_change, [glui.text(title)], styles),
+    content_with(id, open, body, styles),
+  ])
+  |> glui.style(styles.root)
+}

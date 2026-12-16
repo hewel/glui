@@ -1,0 +1,91 @@
+import glui.{type Node}
+import glui/headless/switch as headless
+import glui/style.{type Style} as s
+import glui_shadcn/tokens as t
+
+pub type Styles {
+  Styles(
+    root: List(Style),
+    track: List(Style),
+    thumb: List(Style),
+    label: List(Style),
+  )
+}
+
+pub fn styles() -> Styles {
+  Styles(root: [], track: [], thumb: [], label: [])
+}
+
+pub fn switch(
+  id: String,
+  label: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+) -> Node(msg) {
+  switch_with(id, label, checked, disabled, on_change, styles())
+}
+
+pub fn switch_with(
+  id: String,
+  label: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  styles: Styles,
+) -> Node(msg) {
+  let caption =
+    glui.style(glui.text(label), [
+      s.text_px(t.text_px(t.TextSm)),
+      s.weight(t.weight_value(t.Medium)),
+      ..styles.label
+    ])
+  switch_content(id, checked, disabled, on_change, [caption], styles)
+}
+
+pub fn switch_content(
+  id: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  content: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  let #(color, position) = case checked {
+    True -> #(t.Primary, s.end())
+    False -> #(t.Input, s.start())
+  }
+  let thumb =
+    glui.column([])
+    |> glui.style([
+      t.rounded(t.RadiusFull),
+      t.bg(t.Thumb),
+      s.w_px(16),
+      s.h_px(16),
+      ..styles.thumb
+    ])
+  let track =
+    glui.row([thumb])
+    |> glui.style([
+      s.items_center(),
+      t.rounded(t.RadiusFull),
+      t.bg(color),
+      position,
+      s.w_px(36),
+      s.h_px(20),
+      s.padding(2, 2, 2, 2),
+      ..styles.track
+    ])
+  let decorate = headless.root(id, checked, disabled, on_change)
+  glui.row([track, ..content])
+  |> glui.style([
+    s.items_center(),
+    t.gap(t.Space2),
+    t.rounded(t.RadiusXs),
+    s.min_h(10),
+    t.focus_visible(),
+    s.disabled([s.opacity(50)]),
+    ..styles.root
+  ])
+  |> decorate
+}
