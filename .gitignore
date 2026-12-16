@@ -3,3 +3,6 @@
 /examples/build/
 /packages/*/build/
 /.glui.*/
+/web/node_modules/
+/web/dist/
+/web/generated/

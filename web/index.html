@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GLUI Showcase</title>
+    <script type="module" src="./src/main.ts"></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 32 32"><path fill="currentColor" d="M3 3h26v6H9v14h14v-5h-8v-5h14v16H3z"/></svg>
+        <strong>GLUI</strong> Showcase
+      </div>
+      <nav aria-label="Examples"></nav>
+      <select id="picker" aria-label="Example"></select>
+    </aside>
+    <main>
+      <header>
+        <div class="heading"><h1></h1><span id="badge" hidden>Temporary Storage</span></div>
+        <div class="controls">
+          <select id="theme" aria-label="Theme" title="Theme">
+            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+          </select>
+          <select id="locale" aria-label="Locale" title="Locale">
+            <option>zh-CN</option><option>en-US</option><option>ar</option>
+          </select>
+          <label><input type="checkbox" id="motion">Reduced Motion</label>
+          <button id="reset" hidden>Reset Storage</button>
+          <button id="restart"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7 7 0 1 1 .5 5"/></svg>Restart</button>
+          <button id="toggle-source" aria-controls="source" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 5-5 5 5 5m8-10 5 5-5 5M12 2 8 18"/></svg>Source</button>
+        </div>
+        <p id="description"></p>
+      </header>
+      <div class="workspace">
+        <section id="preview" aria-label="Interactive preview">
+          <div id="error" role="alert" hidden></div>
+          <canvas></canvas>
+        </section>
+        <section id="source" aria-label="Gleam source" hidden>
+          <div id="tabs"></div>
+          <pre tabindex="0" aria-label="Source code"></pre>
+        </section>
+      </div>
+      <footer><span role="status" id="status">Loading catalog…</span><span id="size"></span><span>GLUI v6 · WebAssembly</span></footer>
+    </main>
+  </body>
+</html>
