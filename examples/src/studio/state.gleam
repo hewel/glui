@@ -3,23 +3,32 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui/color
-import glui/components as c
 import glui/date
 import glui/effect
-import glui/forms
-import glui/forms/pickers as p
-import glui/overlay as o
+import glui/headless/collection.{Item}
+import glui/headless/combobox
+import glui/headless/command
+import glui/headless/dialog
+import glui/headless/disclosure
+import glui/headless/layer
+import glui/headless/menu
+import glui/headless/menubar
+import glui/headless/popover
+import glui/headless/ui
 import glui/rows
 import glui/time
 import glui/validation
 
-/// The studio's mutually exclusive floating surfaces.
-pub type Panel {
+pub type Control {
   Help
   Menu
-  Context(Int, Int)
+  PreviewMenu
+  Context
   Drawer
-  Command
+  Palette
+  Commands
+  Owner
+  Venue
   Calendar
   Clock
   Accent
@@ -27,27 +36,13 @@ pub type Panel {
   Reset
 }
 
-/// An overlay and the control to focus when it closes.
-pub type Layer {
-  Layer(panel: Panel, opener: String)
-}
-
-/// Commands available from more than one overlay.
-pub type Action {
-  Inspect
-  RequestReview
-  TogglePin
-  AddAgenda
-  ResetDraft
-}
-
 /// The editable release plan. A typed owner is not a selection until committed.
 pub type Draft {
   Draft(
     title: String,
     owner: Option(String),
-    owner_lookup: forms.Lookup,
-    venue: forms.Lookup,
+    owner_query: String,
+    venue: String,
     date: date.Date,
     time: time.Time,
     color: color.Color,
@@ -67,12 +62,16 @@ pub type Published {
 pub type Model {
   Model(
     draft: Draft,
-    viewport: o.Viewport,
-    layer: Option(Layer),
+    width: Int,
+    height: Int,
+    ui: ui.State(Control),
+    bar: menubar.State,
+    restore: String,
     date_cursor: date.Date,
     clock: time.Clock,
     color: String,
-    query: forms.Lookup,
+    manual: Bool,
+    query: String,
     attempted: Bool,
     status: String,
     published: Option(Published),
@@ -82,45 +81,42 @@ pub type Model {
 /// User edits, overlay lifecycles, and host subscriptions.
 pub type Msg {
   Resize(Int, Int)
-  Open(Panel, String)
-  Dismiss
-  Focus(String)
-  Run(Action)
+  Ui(ui.Event(Control))
+  Bar(menubar.Event)
   Title(String)
-  OwnerLookup(forms.Lookup)
-  OwnerPick(c.Choice(String))
-  VenueLookup(forms.Lookup)
-  VenuePick(c.Choice(String))
-  VenueSubmit
+  AddAgenda
   ShowRemote(Bool)
   Link(String)
   EditAgenda(Int, String)
   RemoveAgenda(Int)
-  BrowseDate(date.Date, Bool)
-  SelectDate(date.Date)
+  BrowseDate(date.Date)
+  AcceptDate
+  Manual(Bool)
   EditClock(time.Clock)
   AcceptClock
   EditColor(String)
   AcceptColor
-  Search(forms.Lookup)
   Apply
   Confirm
   ConfirmReset
-  Ignore
 }
 
 /// A starting plan with a leap-boundary date so calendar behavior is easy to see.
-pub fn init(viewport: o.Viewport) -> #(Model, effect.Effect(Msg)) {
+pub fn init(width: Int, height: Int) -> #(Model, effect.Effect(Msg)) {
   let draft = default_draft()
   #(
     Model(
       draft: draft,
-      viewport: viewport,
-      layer: None,
+      width: width,
+      height: height,
+      ui: ui.init(),
+      bar: menubar.init(),
+      restore: "",
       date_cursor: draft.date,
       clock: time.clock(draft.time),
       color: color.to_string(draft.color),
-      query: forms.lookup("", True),
+      manual: True,
+      query: "",
       attempted: False,
       status: "尚未应用计划",
       published: None,
@@ -136,8 +132,8 @@ fn default_draft() -> Draft {
   Draft(
     title: "春季展览发布",
     owner: None,
-    owner_lookup: forms.lookup("", False),
-    venue: forms.lookup("", False),
+    owner_query: "",
+    venue: "",
     date: date,
     time: time,
     color: color,
@@ -152,36 +148,21 @@ fn default_draft() -> Draft {
 pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
   let draft = model.draft
   case msg {
-    Resize(width, height) ->
-      unchanged(Model(..model, viewport: o.Viewport(width, height)))
-    Open(panel, opener) -> open(model, panel, opener)
-    Dismiss -> close(model)
-    Focus(id) -> #(model, effect.focus(id))
-    Run(action) -> run(model, action)
-    Title(title) -> editing(model, Draft(..draft, title: title))
-    OwnerLookup(next) -> {
-      let owner = case
-        forms.lookup_text(next) == forms.lookup_text(draft.owner_lookup)
-      {
-        True -> draft.owner
-        False -> None
+    Resize(width, height) -> unchanged(Model(..model, width:, height:))
+    Bar(event) -> {
+      let #(bar, intent, fx) = menubar.update(model.bar, event, bar_config())
+      let model = Model(..model, bar:)
+      case intent {
+        menubar.MenuOpened("studio-menu") ->
+          send(model, ui.Menu(Menu, menu.Open))
+        menubar.MenuOpened(_) -> send(model, ui.Menu(PreviewMenu, menu.Open))
+        menubar.Closed(reason) -> send(model, ui.CloseAllLayers(reason))
+        _ -> #(model, effect.map(fx, Bar))
       }
-      editing(model, Draft(..draft, owner: owner, owner_lookup: next))
     }
-    OwnerPick(item) ->
-      editing(
-        model,
-        Draft(
-          ..draft,
-          owner: Some(item.value),
-          owner_lookup: forms.lookup(item.label, False),
-        ),
-      )
-    VenueLookup(next) -> editing(model, Draft(..draft, venue: next))
-    VenuePick(item) ->
-      editing(model, Draft(..draft, venue: forms.lookup(item.value, False)))
-    VenueSubmit ->
-      editing(model, Draft(..draft, venue: forms.close_lookup(draft.venue)))
+    Ui(event) -> send(model, event)
+    AddAgenda -> add_agenda(model)
+    Title(title) -> editing(model, Draft(..draft, title: title))
     ShowRemote(remote) -> editing(model, Draft(..draft, remote: remote))
     Link(link) -> editing(model, Draft(..draft, link: link))
     EditAgenda(key, title) ->
@@ -193,11 +174,20 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
       ),
       effect.focus("studio-add-agenda"),
     )
-    BrowseDate(date, focus) -> #(Model(..model, date_cursor: date), case focus {
-      True -> effect.focus(p.day_id("studio-day", date))
-      False -> effect.none()
-    })
-    SelectDate(date) -> close(Model(..model, draft: Draft(..draft, date: date)))
+    BrowseDate(date) if date == model.date_cursor -> update(model, AcceptDate)
+    BrowseDate(date) -> #(
+      Model(..model, date_cursor: date),
+      effect.focus("studio-day-" <> date.to_string(date)),
+    )
+    AcceptDate ->
+      close(Model(..model, draft: Draft(..draft, date: model.date_cursor)))
+    Manual(manual) -> {
+      let clock = case time.parse_clock(model.clock) {
+        Ok(_) -> model.clock
+        Error(_) -> time.clock(draft.time)
+      }
+      unchanged(Model(..model, manual:, clock:))
+    }
     EditClock(clock) -> unchanged(Model(..model, clock: clock))
     AcceptClock ->
       case time.parse_clock(model.clock) {
@@ -214,9 +204,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
     AcceptColor ->
       case color.parse(model.color) {
         Ok(color) -> close(Model(..model, draft: Draft(..draft, color: color)))
-        Error(_) -> #(model, effect.focus("studio-color-value"))
+        Error(_) -> #(model, effect.focus("studio-color-hex"))
       }
-    Search(query) -> unchanged(Model(..model, query: query))
     Apply -> apply(model)
     Confirm -> confirm(model)
     ConfirmReset ->
@@ -228,7 +217,6 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
           status: "已恢复草稿默认设置",
         ),
       )
-    Ignore -> unchanged(model)
   }
 }
 
@@ -240,93 +228,154 @@ fn editing(model: Model, draft: Draft) -> #(Model, effect.Effect(Msg)) {
   unchanged(Model(..model, draft: draft))
 }
 
-fn origin(model: Model, fallback: String) -> String {
-  case model.layer {
-    Some(layer) -> layer.opener
-    None -> fallback
-  }
+pub fn open(key: Control) -> Msg {
+  Ui(ui.Dialog(key, dialog.Open))
 }
 
-fn close(model: Model) -> #(Model, effect.Effect(Msg)) {
-  case model.layer {
-    Some(Layer(opener: "", ..)) -> unchanged(Model(..model, layer: None))
-    Some(layer) -> #(Model(..model, layer: None), effect.focus(layer.opener))
-    None -> unchanged(model)
-  }
+pub fn dismiss(key: Control) -> Msg {
+  Ui(ui.Dialog(key, dialog.Close(disclosure.Trigger)))
 }
 
-fn open(
+fn close(model: Model) {
+  send(model, ui.CloseAllLayers(disclosure.Programmatic))
+}
+
+fn send(
   model: Model,
-  panel: Panel,
-  opener: String,
+  event: ui.Event(Control),
+) -> #(Model, effect.Effect(Msg)) {
+  let #(store, intent, fx) =
+    ui.update(model.ui, event, fn(key) { Some(config(model, key)) })
+  let bar = case ui.top_layer(store) {
+    Some(Menu) | Some(PreviewMenu) -> model.bar
+    _ ->
+      case menubar.is_open(model.bar) {
+        False -> model.bar
+        True -> {
+          let #(bar, _, _) =
+            menubar.update(
+              model.bar,
+              menubar.Close(disclosure.OutsideFocus),
+              bar_config(),
+            )
+          bar
+        }
+      }
+  }
+  let next = Model(..model, ui: store, bar:)
+  // A dialog invoked from a menu replaces it; restore to the surviving trigger.
+  let #(next, fx) = case ui.top_layer(store), model.restore {
+    None, id if id != "" -> #(
+      Model(..next, restore: ""),
+      effect.batch([fx, effect.focus(id)]),
+    )
+    _, _ -> #(next, fx)
+  }
+  let #(next, actions) = case intent, event {
+    ui.NoIntent, ui.Combobox(Venue, combobox.Submit) -> close(next)
+    _, _ -> handle(next, intent)
+  }
+  case fx == effect.none() {
+    True -> #(next, actions)
+    False -> #(
+      next,
+      effect.batch([effect.scope("studio", effect.map(fx, Ui)), actions]),
+    )
+  }
+}
+
+fn handle(
+  model: Model,
+  intent: ui.Intent(Control),
 ) -> #(Model, effect.Effect(Msg)) {
   let draft = model.draft
-  let model = case panel {
-    Calendar -> Model(..model, date_cursor: draft.date)
-    Clock -> Model(..model, clock: time.clock(draft.time))
-    Accent -> Model(..model, color: color.to_string(draft.color))
-    Command -> Model(..model, query: forms.lookup("", True))
-    _ -> model
+  case intent {
+    ui.Opened(Help) -> #(model, effect.focus("studio-help-close"))
+    ui.Opened(Context) ->
+      unchanged(Model(..model, restore: "studio-preview-actions"))
+    ui.Opened(Calendar) -> #(
+      Model(..model, date_cursor: draft.date),
+      effect.focus("studio-day-" <> date.to_string(draft.date)),
+    )
+    ui.Opened(Clock) -> #(
+      Model(..model, clock: time.clock(draft.time), manual: True),
+      effect.focus("studio-clock-hour"),
+    )
+    ui.Opened(Accent) -> #(
+      Model(..model, color: color.to_string(draft.color)),
+      effect.focus("studio-color-hex"),
+    )
+    ui.Opened(Palette) -> {
+      let #(next, fx) = send(Model(..model, query: ""), ui.Forget(Commands))
+      #(next, effect.batch([fx, effect.focus("studio-command-input")]))
+    }
+    ui.Opened(Drawer) -> #(model, effect.focus("studio-drawer-close"))
+    ui.Opened(Review) -> #(model, effect.focus("studio-review-close"))
+    ui.Opened(Reset) -> #(model, effect.focus("studio-reset-close"))
+    ui.Closed(Commands, _) -> close(model)
+    ui.QueryChanged(Commands, query) -> unchanged(Model(..model, query:))
+    ui.QueryChanged(Owner, text) -> {
+      let owner = case text == draft.owner_query {
+        True -> draft.owner
+        False -> None
+      }
+      editing(model, Draft(..draft, owner:, owner_query: text))
+    }
+    ui.Cleared(Owner) ->
+      editing(model, Draft(..draft, owner: None, owner_query: ""))
+    ui.Selected(Owner, id) ->
+      editing(model, Draft(..draft, owner: Some(id), owner_query: id))
+    ui.Cleared(Venue) -> editing(model, Draft(..draft, venue: ""))
+    ui.QueryChanged(Venue, text) | ui.Selected(Venue, text) ->
+      editing(model, Draft(..draft, venue: text))
+    ui.Invoked(source, id) -> {
+      let restore = case source {
+        Menu -> "studio-menu-trigger"
+        PreviewMenu -> "studio-preview-trigger"
+        Context -> "studio-preview-actions"
+        _ -> "studio-palette-trigger"
+      }
+      let model = Model(..model, restore:)
+      case id {
+        "inspect" -> update(model, open(Drawer))
+        "review" -> apply(model)
+        "reset" -> update(model, open(Reset))
+        "agenda" -> add_agenda(model)
+        "pin" -> {
+          let status = case draft.pinned {
+            False -> "已将摘要固定到预览"
+            True -> "已取消固定摘要"
+          }
+          close(
+            Model(
+              ..model,
+              draft: Draft(..draft, pinned: !draft.pinned),
+              status:,
+            ),
+          )
+        }
+        _ -> panic as "Unknown studio action"
+      }
+    }
+    _ -> unchanged(model)
   }
-  let panel_surface = surface(panel)
-  let first = case panel {
-    Menu -> o.menu_focus(panel_surface, menu_actions(draft))
-    Context(_, _) -> o.menu_focus(panel_surface, context_actions(draft))
-    Command -> o.palette_input_id(panel_surface)
-    Calendar -> p.day_id("studio-day", draft.date)
-    Clock -> "studio-clock-hour"
-    Accent -> "studio-color-value"
-    _ -> o.close_id(panel_surface)
-  }
-  #(
-    Model(
-      ..model,
-      draft: Draft(
-        ..draft,
-        owner_lookup: forms.close_lookup(draft.owner_lookup),
-        venue: forms.close_lookup(draft.venue),
-      ),
-      layer: Some(Layer(panel, opener)),
-    ),
-    effect.focus(first),
-  )
 }
 
-fn run(model: Model, action: Action) -> #(Model, effect.Effect(Msg)) {
+fn add_agenda(model: Model) {
   let draft = model.draft
-  let opener = origin(model, "studio-ops")
-  case action {
-    Inspect -> open(model, Drawer, opener)
-    RequestReview -> apply(model)
-    TogglePin -> {
-      let pinned = !draft.pinned
-      let status = case pinned {
-        True -> "已将摘要固定到预览"
-        False -> "已取消固定摘要"
-      }
-      close(
-        Model(..model, draft: Draft(..draft, pinned: pinned), status: status),
-      )
-    }
-    AddAgenda -> {
-      let #(agenda, key) = rows.append(draft.agenda, "")
-      #(
-        Model(..model, draft: Draft(..draft, agenda: agenda), layer: None),
-        effect.focus(agenda_id(key)),
-      )
-    }
-    ResetDraft -> open(model, Reset, opener)
-  }
+  let #(agenda, key) = rows.append(draft.agenda, "")
+  let #(model, fx) = close(Model(..model, draft: Draft(..draft, agenda:)))
+  #(model, effect.batch([fx, effect.focus(agenda_id(key))]))
 }
 
 fn apply(model: Model) -> #(Model, effect.Effect(Msg)) {
   let checked = Model(..model, attempted: True)
   case issues(checked.draft) {
-    [] -> open(checked, Review, origin(model, "studio-apply"))
-    [first, ..] -> #(
-      Model(..checked, layer: None, status: "请修正标出的字段"),
-      effect.focus(first.field),
-    )
+    [] -> update(checked, open(Review))
+    [first, ..] -> {
+      let #(next, fx) = close(Model(..checked, status: "请修正标出的字段"))
+      #(next, effect.batch([fx, effect.focus(first.field)]))
+    }
   }
 }
 
@@ -355,7 +404,7 @@ pub fn issues(draft: Draft) -> List(validation.Issue) {
       validation.Rule("studio-title", fn(draft: Draft) {
         validation.required(draft.title, "请输入计划名称。")
       }),
-      validation.Rule("studio-owner", fn(draft: Draft) {
+      validation.Rule("studio-owner-input", fn(draft: Draft) {
         case draft.owner {
           None -> Some("请选择一位负责人。")
           Some(_) -> None
@@ -408,77 +457,115 @@ pub fn schedule(draft: Draft) -> String {
   date.to_string(draft.date) <> " · " <> time.to_string(draft.time)
 }
 
-/// Owners correspond to enabled, identifiable members of the example team.
-pub fn owners() -> List(c.Choice(String)) {
-  [
-    c.Choice("lin", "林青", "林青", False),
-    c.Choice("wu", "吴川", "吴川", False),
-    c.Choice("shen", "沈然", "沈然 · 休假", True),
-    c.Choice("zhou", "周禾", "周禾", False),
-  ]
+pub const menu_items = [
+  Item("studio-menu", "计划操作", False),
+  Item("studio-preview", "预览操作", False),
+]
+
+pub fn bar_config() {
+  menubar.config("studio-bar", collection.from_items(menu_items))
 }
 
-/// Suggested venues; arbitrary additional venue names are accepted.
-pub fn venues() -> List(c.Choice(String)) {
-  [
-    c.Choice("hall", "展厅东门", "展厅东门", False),
-    c.Choice("workshop", "展厅工作间", "展厅工作间", False),
-    c.Choice("studio", "二楼放映室", "二楼放映室", False),
-  ]
-}
-
-fn panel_surface(
-  id: String,
-  title: String,
-  width: Int,
-  height: Int,
-) -> o.Surface {
-  o.Surface(id, title, "关闭 " <> title, width, height)
-}
-
-/// Identify and size each surface using the same values for rendering and focus.
-pub fn surface(panel: Panel) -> o.Surface {
-  case panel {
-    Help -> panel_surface("studio-help", "使用指南", 320, 222)
-    Menu -> panel_surface("studio-menu", "计划操作", 240, 228)
-    Context(_, _) -> panel_surface("studio-context", "预览操作", 230, 180)
-    Drawer -> panel_surface("studio-drawer", "发布摘要", 380, 0)
-    Command -> panel_surface("studio-palette", "查找命令", 468, 350)
-    Calendar -> panel_surface("studio-calendar", "选择发布日期", 368, 412)
-    Clock -> panel_surface("studio-time", "选择发布时间", 340, 278)
-    Accent -> panel_surface("studio-color", "选择主题色", 340, 278)
-    Review -> panel_surface("studio-review", "应用发布计划", 416, 268)
-    Reset -> panel_surface("studio-reset", "恢复默认设置？", 376, 190)
+pub fn config(model: Model, key: Control) -> ui.Config(Control) {
+  let draft = model.draft
+  case key {
+    Help ->
+      ui.PopoverConfig(
+        popover.Config(
+          ..popover.config("studio-help"),
+          outside_pointer: layer.Block,
+        ),
+        None,
+      )
+    Menu ->
+      ui.MenuConfig(
+        menu.config("studio-menu", [
+          menu.action_item("review", "核对并应用", False),
+          menu.action_item("inspect", "打开发布摘要", False),
+          menu.action_item("reset", "恢复默认设置", draft == default_draft()),
+        ]),
+        None,
+      )
+    PreviewMenu | Context -> {
+      let pin = case draft.pinned {
+        True -> "取消固定摘要"
+        False -> "固定摘要"
+      }
+      let entries = [
+        menu.action_item("pin", pin, False),
+        menu.action_item("inspect", "打开发布摘要", False),
+      ]
+      case key {
+        Context ->
+          ui.MenuConfig(menu.context_config("studio-context", entries), None)
+        _ -> ui.MenuConfig(menu.config("studio-preview", entries), None)
+      }
+    }
+    Owner -> {
+      let items =
+        combobox.filter_items(
+          [
+            Item("林青", "林青", False),
+            Item("吴川", "吴川", False),
+            Item("沈然", "沈然 · 休假", True),
+            Item("周禾", "周禾", False),
+          ],
+          draft.owner_query,
+        )
+      ui.ComboboxConfig(
+        combobox.config("studio-owner", items, draft.owner_query, draft.owner),
+        None,
+      )
+    }
+    Venue -> {
+      let items =
+        combobox.filter_items(
+          [
+            Item("展厅东门", "展厅东门", False),
+            Item("展厅工作间", "展厅工作间", False),
+            Item("二楼放映室", "二楼放映室", False),
+          ],
+          draft.venue,
+        )
+      ui.ComboboxConfig(
+        combobox.config("studio-venue", items, draft.venue, Some(draft.venue)),
+        None,
+      )
+    }
+    Commands ->
+      ui.CommandConfig(command.config(
+        "studio-command",
+        combobox.filter_items(
+          [
+            Item("inspect", "打开发布摘要", False),
+            Item("review", "核对并应用", False),
+            Item("agenda", "添加议程", False),
+            Item("reset", "恢复默认设置", False),
+          ],
+          model.query,
+        ),
+        model.query,
+      ))
+    Palette -> ui.DialogConfig(dialog.config("studio-palette"), None)
+    Drawer -> ui.DialogConfig(dialog.config("studio-drawer"), None)
+    Calendar -> ui.DialogConfig(dialog.config("studio-date"), None)
+    Clock -> ui.DialogConfig(dialog.config("studio-clock"), None)
+    Accent -> ui.DialogConfig(dialog.config("studio-accent"), None)
+    Review ->
+      ui.DialogConfig(
+        dialog.Config(
+          ..dialog.config("studio-review"),
+          dismiss_on_outside: False,
+        ),
+        None,
+      )
+    Reset ->
+      ui.DialogConfig(
+        dialog.Config(
+          ..dialog.config("studio-reset"),
+          dismiss_on_outside: False,
+        ),
+        None,
+      )
   }
-}
-
-/// The dropdown's action order also determines its keyboard navigation.
-pub fn menu_actions(draft: Draft) -> List(c.Choice(Action)) {
-  [
-    c.Choice("review", RequestReview, "核对并应用", False),
-    c.Choice("inspect", Inspect, "打开发布摘要", False),
-    c.Choice("reset", ResetDraft, "恢复默认设置", draft == default_draft()),
-  ]
-}
-
-/// Only actions on the current preview are presented in its context menu.
-pub fn context_actions(draft: Draft) -> List(c.Choice(Action)) {
-  let pin = case draft.pinned {
-    True -> "取消固定摘要"
-    False -> "固定摘要"
-  }
-  [
-    c.Choice("pin", TogglePin, pin, False),
-    c.Choice("inspect", Inspect, "打开发布摘要", False),
-  ]
-}
-
-/// Actions searchable in the global command palette.
-pub fn commands() -> List(c.Choice(Action)) {
-  [
-    c.Choice("inspect", Inspect, "打开发布摘要", False),
-    c.Choice("review", RequestReview, "核对并应用", False),
-    c.Choice("agenda", AddAgenda, "添加议程", False),
-    c.Choice("reset", ResetDraft, "恢复默认设置", False),
-  ]
 }

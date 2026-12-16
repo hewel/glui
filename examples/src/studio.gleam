@@ -2,45 +2,62 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui
+import glui.{type Node}
+import glui/anchor
 import glui/color
-import glui/components as c
 import glui/date
 import glui/effect
-import glui/forms
-import glui/forms/pickers as p
-import glui/overlay as o
+import glui/headless/dialog as h_dialog
+import glui/headless/disclosure
+import glui/headless/menu
+import glui/headless/menubar as h_bar
+import glui/headless/popover as h_popover
+import glui/headless/ui
 import glui/rows
 import glui/style as s
 import glui/subscription
 import glui/time
 import glui/validation
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/color_picker
+import glui_shadcn/combobox
+import glui_shadcn/command
+import glui_shadcn/context_menu
+import glui_shadcn/date_picker
+import glui_shadcn/dialog
+import glui_shadcn/dropdown_menu
+import glui_shadcn/field
+import glui_shadcn/input
+import glui_shadcn/layout as l
+import glui_shadcn/menubar
+import glui_shadcn/popover
+import glui_shadcn/separator
+import glui_shadcn/sheet
+import glui_shadcn/switch
+import glui_shadcn/time_picker
+import glui_shadcn/tokens as t
+import glui_shadcn/typography as text
 import lui_theme
 import studio/state.{
-  Accent, Calendar, Clock, Command, Context, Drawer, Help, Menu, Reset, Review,
+  type Control, type Model, type Msg, Accent, Calendar, Clock, Commands, Context,
+  Drawer, Help, Menu, Owner, Palette, PreviewMenu, Reset, Review, Ui, Venue,
 }
 
 pub const window = #("发布工作室", 1080, 780)
 
-/// Mount the release studio with a sample editable plan.
-pub fn init() -> #(state.Model, effect.Effect(state.Msg)) {
+pub fn init() -> #(Model, effect.Effect(Msg)) {
   let #(_, width, height) = window
-  state.init(o.Viewport(width, height))
+  state.init(width, height)
 }
 
-/// Update the studio's working draft and layer focus.
-pub fn update(
-  model: state.Model,
-  msg: state.Msg,
-) -> #(state.Model, effect.Effect(state.Msg)) {
+pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
   state.update(model, msg)
 }
 
-/// Keep floating layers aligned to the viewport and make the command palette global.
-pub fn subscriptions(
-  _model: state.Model,
-) -> subscription.Subscription(state.Msg) {
-  let commands = state.Open(state.Command, "")
+pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
+  let commands = state.open(Palette)
   subscription.batch([
     subscription.resize(state.Resize),
     subscription.key("Ctrl+k", commands),
@@ -48,30 +65,17 @@ pub fn subscriptions(
   ])
 }
 
-const toolbar_left = 16
-
-const toolbar_gap = 8
-
-const toolbar_height = 52
-
-const help_width = 80
-
-const ops_width = 80
-
-const toolbar_button_height = 32
-
-/// Render the release studio and its top-level portal host.
-pub fn view(model: state.Model) -> glui.Node(state.Msg) {
+pub fn view(model: Model) -> Node(Msg) {
   let content =
-    c.column([
-      toolbar(),
-      c.column([
-        c.column([
-          c.heading("发布工作室", 1),
+    l.column([
+      toolbar(model),
+      l.column([
+        l.column([
+          text.heading(1, "发布工作室"),
           muted("安排展览发布，核对时间、负责人和现场议程。"),
         ])
           |> glui.style([s.gap(1)]),
-        c.grid(2, [editor(model), preview(model)])
+        l.grid(2, [editor(model), preview(model)])
           |> glui.style([
             s.gap(5),
             s.items_start(),
@@ -90,213 +94,269 @@ pub fn view(model: state.Model) -> glui.Node(state.Msg) {
           s.at_max_width(680, [s.px(3)]),
         ]),
     ])
-    |> glui.style([s.w_percent(100), s.h_percent(100), s.gap(0)])
-  let layers = case model.layer {
-    None -> []
-    Some(layer) -> [floating(model, layer.panel)]
+    |> glui.style([s.w_percent(100), s.h_percent(100)])
+  let layers = case ui.top_layer(model.ui) {
+    None | Some(Owner) | Some(Venue) | Some(Commands) -> []
+    Some(Help) -> [guide(model)]
+    Some(key) if key == Menu || key == PreviewMenu -> {
+      let parts = menu_parts(model, key)
+      [dropdown_menu.content(parts, dropdown_menu.entries(parts))]
+    }
+    Some(Context) -> [context(model)]
+    Some(key) -> [modal(model, key)]
   }
-  o.portal(content, layers)
+  l.stack([content, ..layers])
   |> glui.style([
-    s.bg_token("surface"),
-    s.text_token("text"),
+    s.w_percent(100),
+    s.h_percent(100),
+    t.bg(t.Background),
+    t.text(t.Foreground),
   ])
   |> lui_theme.dark()
 }
 
-fn toolbar() -> glui.Node(state.Msg) {
-  c.row([
-    toolbar_button("studio-guide", "使用指南", state.Help, help_width),
-    toolbar_button("studio-ops", "计划操作", state.Menu, ops_width),
-    toolbar_button("studio-commands", "命令", state.Command, 72),
-    toolbar_button("studio-inspect", "发布摘要", state.Drawer, 80),
+fn muted(value: String) -> Node(msg) {
+  text.muted(value) |> glui.style([s.text_wrap()])
+}
+
+fn help_parts(model: Model) {
+  let assert ui.PopoverConfig(config, _) = state.config(model, Help)
+  ui.popover(model.ui, Help, config, Ui)
+}
+
+fn menu_parts(model: Model, key: Control) {
+  let assert ui.MenuConfig(config, _) = state.config(model, key)
+  ui.menu(model.ui, key, config, Ui)
+}
+
+fn toolbar(model: Model) -> Node(Msg) {
+  let bar = h_bar.connect(model.bar, state.bar_config(), state.Bar)
+  let triggers =
+    list.map(state.menu_items, fn(item) { menubar.trigger(bar, item) })
+  let guide =
+    popover.trigger(
+      help_parts(model),
+      glui.button("使用指南")
+        |> glui.style([
+          s.h(8),
+          s.px(3),
+          t.text(t.Foreground),
+          t.rounded(t.RadiusMd),
+          s.hover([t.bg(t.Accent)]),
+          t.focus_visible(),
+        ]),
+    )
+  l.row([
+    guide,
+    menubar.bar(bar, triggers),
+    button.ghost("命令", state.open(Palette)) |> glui.id("studio-palette-trigger"),
+    button.ghost("发布摘要", state.open(Drawer)) |> glui.id("studio-drawer-trigger"),
   ])
   |> glui.role("toolbar")
   |> glui.label("发布工作室操作")
   |> glui.style([
-    s.h_px(toolbar_height),
-    s.gap_x(toolbar_gap / 4),
-    s.padding(0, toolbar_left, 0, toolbar_left),
-    s.bg_token("panel"),
+    s.h_px(52),
+    s.items_center(),
+    s.gap(2),
+    s.px(4),
+    t.bg(t.Card),
     s.border_bottom_token(1, "border_subtle"),
     s.scroll(),
   ])
 }
 
-fn toolbar_button(
+fn guide(model: Model) -> Node(Msg) {
+  let close = Ui(ui.Popover(Help, h_popover.Close(disclosure.Trigger)))
+  popover.content_with(
+    help_parts(model),
+    [
+      header("使用指南", "studio-help-close", close),
+      muted("先选择负责人和发布时间，再核对并应用计划。本次会话会保留已应用的摘要。"),
+      separator.separator(),
+      muted("Ctrl+K 或 ⌘K 查找命令；Esc 关闭当前浮层。"),
+    ],
+    popover.Styles([s.w_px(320), s.max_w_percent(100)]),
+  )
+  |> glui.label("使用指南")
+}
+
+fn header(title: String, id: String, close: Msg) {
+  l.row([
+    text.heading(3, title),
+    l.spacer(),
+    button.icon_button(id, "close", "关闭 " <> title, button.Ghost, False, close),
+  ])
+  |> glui.style([s.items_center()])
+}
+
+fn edit(
   id: String,
-  title: String,
-  panel: state.Panel,
-  width: Int,
-) -> glui.Node(state.Msg) {
-  c.compact_button(id, title, c.Quiet, False, state.Open(panel, id))
-  |> glui.style([s.w_px(width), s.h_px(toolbar_button_height), s.px(1)])
+  label: String,
+  value: String,
+  placeholder: String,
+  change: fn(String) -> Msg,
+  submit: Msg,
+  error: Option(String),
+) {
+  input.input_with(
+    input.Config(
+      ..input.config(id, label, value, change),
+      placeholder:,
+      invalid: error != None,
+      on_submit: Some(submit),
+    ),
+    input.styles(),
+  )
 }
 
-fn muted(value: String) -> glui.Node(msg) {
-  c.muted(value) |> glui.style([s.text_wrap()])
+fn lookup(
+  model: Model,
+  key: Control,
+  label: String,
+  hint: String,
+  placeholder: String,
+  empty: String,
+  issues: List(validation.Issue),
+) {
+  let assert ui.ComboboxConfig(config, _) = state.config(model, key)
+  let parts = ui.combobox(model.ui, key, config, Ui)
+  let id = config.id <> "-input"
+  field.field(
+    id,
+    label,
+    Some(hint),
+    validation.error_for(issues, id),
+    key == Owner,
+    combobox.combobox(parts, placeholder, empty),
+  )
 }
 
-fn editor(model: state.Model) -> glui.Node(state.Msg) {
+fn editor(model: Model) -> Node(Msg) {
   let draft = model.draft
   let issues = case model.attempted {
     True -> state.issues(draft)
     False -> []
   }
+  let title_error = validation.error_for(issues, "studio-title")
   let title =
-    forms.field(
+    field.field(
+      "studio-title",
       "计划名称",
-      "",
-      c.input(
+      None,
+      title_error,
+      True,
+      edit(
         "studio-title",
         "计划名称",
         draft.title,
-        placeholder: "例如：春季展览发布",
-        invalid: False,
-        disabled: False,
-        change: state.Title,
-        submit: state.Apply,
+        "例如：春季展览发布",
+        state.Title,
+        state.Apply,
+        title_error,
       ),
-      validation.error_for(issues, "studio-title"),
     )
-  let owner_error = validation.error_for(issues, "studio-owner")
   let owner =
-    forms.field(
-      "负责人",
-      "从策展团队中选择。",
-      forms.combo_box(
-        "studio-owner",
-        "负责人",
-        "搜索姓名",
-        "没有匹配的负责人",
-        draft.owner_lookup,
-        state.owners(),
-        forms.LookupActions(
-          state.OwnerLookup,
-          state.OwnerPick,
-          state.Apply,
-          state.Ignore,
-        ),
-        invalid: owner_error != None,
-      ),
-      owner_error,
-    )
+    lookup(model, Owner, "负责人", "从策展团队中选择。", "搜索姓名", "没有匹配的负责人", issues)
   let venue =
-    forms.field(
+    lookup(
+      model,
+      Venue,
       "地点",
       "可直接填写其他地点。",
-      forms.auto_complete(
-        "studio-venue",
-        "地点",
-        "搜索或填写地点",
-        "没有匹配地点，可使用当前文字。",
-        draft.venue,
-        state.venues(),
-        forms.LookupActions(
-          state.VenueLookup,
-          state.VenuePick,
-          state.VenueSubmit,
-          state.Ignore,
-        ),
-        invalid: False,
-      ),
-      None,
+      "搜索或填写地点",
+      "没有匹配地点，可使用当前文字。",
+      issues,
     )
-  let mode =
-    c.switch("studio-remote", "包含远程说明", draft.remote, False, state.ShowRemote)
   let remote = case draft.remote {
-    True -> [
-      forms.field(
-        "会议链接",
-        "",
-        c.input(
+    True -> {
+      let error = validation.error_for(issues, "studio-remote-link")
+      [
+        field.field(
           "studio-remote-link",
           "会议链接",
-          draft.link,
-          placeholder: "https://",
-          disabled: False,
-          invalid: False,
-          change: state.Link,
-          submit: state.Apply,
+          None,
+          error,
+          True,
+          edit(
+            "studio-remote-link",
+            "会议链接",
+            draft.link,
+            "https://",
+            state.Link,
+            state.Apply,
+            error,
+          ),
         ),
-        validation.error_for(issues, "studio-remote-link"),
-      ),
-    ]
+      ]
+    }
     False -> []
   }
-  c.section([
-    c.heading("发布设置", 2),
+  card.card([
+    text.heading(2, "发布设置"),
     title,
-    c.grid(2, [owner, venue])
-      |> glui.style([s.at_max_width(480, [s.grid(1)])]),
-    picker_triggers(draft),
-    mode,
+    l.grid(2, [owner, venue])
+      |> glui.style([s.gap(3), s.at_max_width(480, [s.grid(1)])]),
+    l.grid(3, [
+      picker("studio-date-trigger", "日期", date.to_string(draft.date), Calendar),
+      picker("studio-clock-trigger", "时间", time.to_string(draft.time), Clock),
+      picker(
+        "studio-accent-trigger",
+        "主题色",
+        color.to_string(draft.color),
+        Accent,
+      ),
+    ])
+      |> glui.style([s.gap(2), s.at_max_width(460, [s.grid(1)])]),
+    switch.switch(
+      "studio-remote",
+      "包含远程说明",
+      draft.remote,
+      False,
+      state.ShowRemote,
+    ),
     ..list.append(remote, [
-      c.divider(),
+      separator.separator(),
       agenda(draft, issues),
-      footer(model.status),
+      l.row([
+        button.button("核对并应用", state.Apply) |> glui.id("studio-review-trigger"),
+        muted(model.status) |> glui.role("status"),
+      ])
+        |> glui.style([s.wrap(), s.items_center(), s.gap(2)]),
     ])
   ])
   |> glui.style([s.w_percent(100), s.min_w(0), s.gap(4)])
 }
 
-fn picker_triggers(draft: state.Draft) -> glui.Node(state.Msg) {
-  let date =
-    picker_button(
-      "studio-date",
-      "日期",
-      date.to_string(draft.date),
-      state.Calendar,
-    )
-  let time =
-    picker_button("studio-clock", "时间", time.to_string(draft.time), state.Clock)
-  let color =
-    picker_button(
-      "studio-accent",
-      "主题色",
-      color.to_string(draft.color),
-      state.Accent,
-    )
-  c.grid(3, [date, time, color])
-  |> glui.style([s.gap(2), s.at_max_width(460, [s.grid(1)])])
-}
-
-fn picker_button(
-  id: String,
-  label: String,
-  text: String,
-  panel: state.Panel,
-) -> glui.Node(state.Msg) {
-  forms.field(
+fn picker(id: String, label: String, value: String, key: Control) {
+  field.field(
+    id,
     label,
-    "",
-    c.button(id, text, c.Secondary, False, state.Open(panel, id))
-      |> glui.label(label <> "：" <> text)
-      |> glui.style([s.align_left(), s.truncate()]),
     None,
+    None,
+    False,
+    button.outline(value, state.open(key))
+      |> glui.id(id)
+      |> glui.label(label <> "：" <> value)
+      |> glui.has_popup(glui.DialogPopup)
+      |> glui.style([s.px(1), s.truncate(), s.tabular_nums()]),
   )
 }
 
-fn agenda(
-  draft: state.Draft,
-  issues: List(validation.Issue),
-) -> glui.Node(state.Msg) {
+fn agenda(draft: state.Draft, issues: List(validation.Issue)) -> Node(Msg) {
   let add =
-    c.compact_button(
-      "studio-add-agenda",
-      "添加议程",
-      c.Secondary,
-      False,
-      state.Run(state.AddAgenda),
-    )
-  c.column([
-    c.row([c.heading("现场议程", 3), c.spacer(), add])
-      |> glui.style([s.wrap(), s.gap(2)]),
+    button.secondary("添加议程", state.AddAgenda) |> glui.id("studio-add-agenda")
+  l.column([
+    l.row([text.heading(3, "现场议程"), l.spacer(), add])
+      |> glui.style([s.wrap(), s.items_center(), s.gap(2)]),
     case validation.error_for(issues, "studio-add-agenda") {
-      Some(message) ->
-        c.text(message)
-        |> glui.role("status")
-        |> glui.style([s.text_token("danger"), s.text_wrap()])
-      None -> forms.repeat(draft.agenda, fn(row) { agenda_row(row, issues) })
+      Some(message) -> field.error("studio-add-agenda", message)
+      None ->
+        glui.keyed_list_by(
+          rows.items(draft.agenda),
+          fn(row) { state.agenda_id(row.key) },
+          fn(row) { agenda_row(row, issues) },
+        )
+        |> glui.style([s.gap(2)])
     },
   ])
   |> glui.style([s.gap(2)])
@@ -305,133 +365,127 @@ fn agenda(
 fn agenda_row(
   row: rows.Row(String),
   issues: List(validation.Issue),
-) -> glui.Node(state.Msg) {
+) -> Node(Msg) {
   let id = state.agenda_id(row.key)
   let error = validation.error_for(issues, id)
-  let input =
-    c.input(
+  let editor =
+    edit(
       id,
       "议程内容",
       row.value,
-      placeholder: "例如：确认现场物料",
-      disabled: False,
-      invalid: error != None,
-      change: fn(value) { state.EditAgenda(row.key, value) },
-      submit: state.Apply,
+      "例如：确认现场物料",
+      state.EditAgenda(row.key, _),
+      state.Apply,
+      error,
     )
-    |> glui.style([s.basis_px(0), s.grow(), s.min_w(0), s.h_px(34), s.py(1)])
+    |> glui.style([s.basis_px(0), s.grow(), s.min_w(0)])
   let remove =
-    c.icon_button(
+    button.icon_button(
       id <> "-remove",
       "close",
       "移除议程：" <> row.value,
+      button.Ghost,
       False,
       state.RemoveAgenda(row.key),
     )
   let detail = case error {
-    Some(message) -> [
-      c.text(message)
-      |> glui.role("status")
-      |> glui.style([s.text_px(13), s.text_token("danger"), s.text_wrap()]),
-    ]
+    Some(message) -> [field.error(id, message)]
     None -> []
   }
-  c.column([c.row([input, remove]) |> glui.style([s.gap(1)]), ..detail])
+  l.column([l.row([editor, remove]) |> glui.style([s.gap(1)]), ..detail])
   |> glui.style([s.gap(1)])
 }
 
-fn footer(status: String) -> glui.Node(state.Msg) {
-  c.row([
-    c.button("studio-apply", "核对并应用", c.Primary, False, state.Apply),
-    muted(status) |> glui.role("status"),
-  ])
-  |> glui.style([s.wrap(), s.gap(2)])
-}
-
-fn preview(model: state.Model) -> glui.Node(state.Msg) {
+fn preview(model: Model) -> Node(Msg) {
   let draft = model.draft
-  let context_id = "studio-preview-actions"
-  let menu_button =
-    c.compact_button(
-      context_id,
-      "预览选项",
-      c.Secondary,
-      False,
-      state.Open(state.Context(model.viewport.width - 260, 184), context_id),
-    )
+  let open = Ui(ui.Menu(Context, menu.Open))
+  let options =
+    button.secondary("预览选项", open)
+    |> glui.id("studio-preview-actions")
+    |> glui.listen_keys(["Shift+F10", "ContextMenu"], fn(_) { #(open, True) })
   let title = case string.trim(draft.title) {
     "" -> "未命名计划"
     title -> title
   }
   let panel =
-    c.section([
-      c.row([c.heading("发布预览", 2), c.spacer(), menu_button])
-        |> glui.style([s.wrap(), s.gap(2)]),
-      c.panel([
-        c.box([])
+    card.card([
+      l.row([text.heading(2, "发布预览"), l.spacer(), options])
+        |> glui.style([s.wrap(), s.items_center(), s.gap(2)]),
+      l.column([
+        l.box([])
           |> glui.style([
             s.w(12),
             s.h(1),
             s.rounded_px(2),
             s.bg(color.rgb(draft.color)),
           ]),
-        c.heading(title, 2) |> glui.style([s.text_wrap()]),
-        c.label(state.schedule(draft)) |> glui.style([s.tabular_nums()]),
+        text.heading(2, title) |> glui.style([s.text_wrap()]),
+        text.small(state.schedule(draft)) |> glui.style([s.tabular_nums()]),
       ])
         |> glui.style([
+          s.p(4),
           s.gap(2),
-          s.rounded_px(8),
-          s.corners_continuous(),
-          s.bg_token("elevated"),
-          s.shadow_rgba(0, 6, 16, -4, 0x05070b55),
+          t.rounded(t.RadiusMd),
+          t.bg(t.Popover),
+          s.shadow_sm(),
         ]),
       facts(draft),
       case draft.pinned {
-        True -> c.badge("已固定摘要", c.Info) |> glui.style([s.start()])
+        True -> badge.badge("已固定摘要") |> glui.style([s.start()])
         False -> muted("可右键打开预览操作，或在预览选项上按 Shift+F10。")
       },
       ..published_panel(model.published)
     ])
-    |> glui.style([
-      s.w_percent(100),
-      s.min_w(0),
-      s.gap(4),
-      s.rounded_px(10),
-      s.corners_continuous(),
-    ])
-  o.context_trigger(
-    panel,
-    fn(x, y) { state.Open(state.Context(x, y), context_id) },
-    state.Ignore,
-  )
+    |> glui.style([s.w_percent(100), s.min_w(0), s.gap(4)])
+  context_menu.trigger(menu_parts(model, Context), panel)
+  |> glui.tab_index(-1)
+  |> glui.label("预览操作")
 }
 
-fn facts(draft: state.Draft) -> glui.Node(state.Msg) {
-  let owner = case draft.owner {
-    Some(name) -> name
-    None -> "未选择"
+fn context(model: Model) {
+  let parts = menu_parts(model, Context)
+  let panel = context_menu.content(parts, dropdown_menu.entries(parts))
+  case menu.anchor_point(parts) {
+    None ->
+      anchor.attach(
+        panel,
+        anchor.Id("studio-preview-actions"),
+        anchor.placement(anchor.Bottom),
+      )
+    Some(#(x, y)) ->
+      panel
+      |> glui.style([
+        s.w_px(230),
+        s.max_w_percent(100),
+        s.max_h(28),
+        s.scroll(),
+        s.left(int.clamp(x, 0, int.max(0, model.width - 230))),
+        s.top(int.clamp(y, 0, int.max(0, model.height - 112))),
+      ])
   }
-  let venue = case string.trim(forms.lookup_text(draft.venue)) {
+}
+
+fn facts(draft: state.Draft) -> Node(Msg) {
+  let owner = option.unwrap(draft.owner, "未选择")
+  let venue = case string.trim(draft.venue) {
     "" -> "尚未填写"
     venue -> venue
   }
-  c.grid(2, [fact("负责人", owner), fact("地点", venue)])
-  |> glui.style([s.items_start()])
+  l.grid(2, [fact("负责人", owner), fact("地点", venue)])
+  |> glui.style([s.items_start(), s.gap(2)])
 }
 
-fn fact(label: String, value: String) -> glui.Node(msg) {
-  c.column([muted(label), c.label(value) |> glui.style([s.text_wrap()])])
+fn fact(label: String, value: String) -> Node(msg) {
+  l.column([muted(label), text.small(value) |> glui.style([s.text_wrap()])])
   |> glui.style([s.gap(1)])
 }
 
-fn published_panel(
-  published: Option(state.Published),
-) -> List(glui.Node(state.Msg)) {
+fn published_panel(published: Option(state.Published)) -> List(Node(Msg)) {
   case published {
     None -> []
     Some(snapshot) -> [
-      c.divider(),
-      c.label("当前已应用：" <> snapshot.title) |> glui.style([s.text_wrap()]),
+      separator.separator(),
+      text.small("当前已应用：" <> snapshot.title) |> glui.style([s.text_wrap()]),
       muted(
         snapshot.schedule <> " · " <> int.to_string(snapshot.entries) <> " 项议程",
       ),
@@ -439,173 +493,191 @@ fn published_panel(
   }
 }
 
-fn floating(model: state.Model, panel: state.Panel) -> glui.Node(state.Msg) {
-  let viewport = model.viewport
-  let surface = state.surface(panel)
-  let dismiss = o.Dismiss(state.Dismiss, Some(state.Dismiss), state.Ignore)
-  case panel {
-    Help ->
-      o.anchored_popover(
-        "studio-guide",
-        o.placement(o.Bottom),
-        surface,
-        dismiss,
-        [
-          muted("先选择负责人和发布时间，再核对并应用计划。本次会话会保留已应用的摘要。"),
-          c.divider(),
-          muted("Ctrl+K 或 ⌘K 查找命令；Esc 关闭当前浮层。"),
-        ],
-      )
-    Menu ->
-      o.anchored_dropdown_menu(
-        "studio-ops",
-        o.placement(o.Bottom),
-        surface,
-        dismiss,
-        state.menu_actions(model.draft),
-        state.Focus,
-        state.Run,
-      )
-    Context(x, y) ->
-      o.context_menu(
-        viewport,
-        x,
-        y,
-        surface,
-        dismiss,
-        state.context_actions(model.draft),
-        state.Focus,
-        state.Run,
-      )
+fn modal(model: Model, key: Control) -> Node(Msg) {
+  let assert ui.DialogConfig(config, _) = state.config(model, key)
+  let parts = ui.dialog(model.ui, key, config, Ui)
+  let draft = model.draft
+  let close = state.dismiss(key)
+  let styles = dialog.Styles(..dialog.styles(), close_button: None)
+  case key {
     Drawer ->
-      o.drawer(viewport, surface, dismiss, [
-        c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
-        muted(state.schedule(model.draft)),
-        facts(model.draft),
-        c.divider(),
-        c.label("现场议程"),
-        ..list.map(rows.items(model.draft.agenda), fn(row) { muted(row.value) })
-      ])
-    Command ->
-      o.command_palette(
-        viewport,
-        surface,
-        dismiss,
+      sheet.content_with(
+        parts,
+        sheet.Right,
+        [
+          modal_title(parts, "发布摘要", "studio-drawer-close", close),
+          text.heading(2, draft.title) |> glui.style([s.text_wrap()]),
+          sheet.description(parts, state.schedule(draft)),
+          facts(draft),
+          separator.separator(),
+          text.small("现场议程"),
+          ..list.map(rows.items(draft.agenda), fn(row) { muted(row.value) })
+        ],
+        sheet.Styles(..sheet.styles(), close_button: None),
+      )
+    Palette -> {
+      let assert ui.CommandConfig(commands) = state.config(model, Commands)
+      command.command_dialog(
+        parts,
+        ui.command(model.ui, Commands, commands, Ui),
+        "查找命令",
         "搜索操作",
         "没有找到匹配的命令",
-        model.query,
-        state.commands(),
-        forms.LookupActions(
-          state.Search,
-          fn(item) { state.Run(item.value) },
-          state.Ignore,
-          state.Ignore,
-        ),
       )
+    }
     Calendar ->
-      o.dialog(viewport, surface, dismiss, [
-        p.date_picker(
+      dialog.content(parts, [
+        dialog.title(parts, "选择发布日期"),
+        date_picker.inline(
           "studio-day",
-          p.CalendarLabels("发布日历", "上月", "下月", [
-            "一",
-            "二",
-            "三",
-            "四",
-            "五",
-            "六",
-            "日",
-          ]),
+          "发布日历",
           model.date_cursor,
-          Some(model.draft.date),
           state.BrowseDate,
-          state.SelectDate,
-          state.Ignore,
         ),
+        button.button("使用此日期", state.AcceptDate) |> glui.id("studio-date-save"),
       ])
-    Clock ->
-      o.dialog(viewport, surface, dismiss, [
-        p.time_picker(
-          "studio-clock",
-          p.ClockLabels("小时", "分钟", "请输入 0–23。", "请输入 0–59。"),
-          model.clock,
-          times(),
-          state.EditClock,
-          state.AcceptClock,
-        ),
-        c.button(
-          "studio-clock-save",
-          "使用此时间",
-          c.Primary,
-          False,
-          state.AcceptClock,
-        )
-          |> glui.style([s.start()]),
-      ])
-    Accent ->
-      o.dialog(viewport, surface, dismiss, [
-        p.color_picker(
-          "studio-color-value",
-          "十六进制颜色",
-          "请输入 #RRGGBB 格式的颜色。",
-          model.color,
-          swatches(),
-          state.EditColor,
-          state.AcceptColor,
-        ),
-        c.button(
-          "studio-color-save",
-          "使用此颜色",
-          c.Primary,
-          False,
-          state.AcceptColor,
-        )
-          |> glui.style([s.start()]),
-      ])
+    Clock -> clock_dialog(model, parts)
+    Accent -> color_dialog(model, parts)
     Review ->
-      o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
-        c.heading(model.draft.title, 2) |> glui.style([s.text_wrap()]),
-        muted(state.schedule(model.draft)),
-        facts(model.draft),
-        dialog_actions("studio-confirm", "确认应用", state.Confirm),
-      ])
+      dialog.content_with(
+        parts,
+        [
+          modal_title(parts, "应用发布计划", "studio-review-close", close),
+          text.heading(2, draft.title) |> glui.style([s.text_wrap()]),
+          dialog.description(parts, state.schedule(draft)),
+          facts(draft),
+          dialog_actions("studio-confirm", "确认应用", state.Confirm, close),
+        ],
+        styles,
+      )
     Reset ->
-      o.dialog(viewport, surface, o.Dismiss(state.Dismiss, None, state.Ignore), [
-        muted("此操作会清空草稿修改，不会替换已应用的计划。"),
-        dialog_actions("studio-confirm-reset", "恢复默认", state.ConfirmReset),
-      ])
+      dialog.content_with(
+        parts,
+        [
+          modal_title(parts, "恢复默认设置？", "studio-reset-close", close),
+          dialog.description(parts, "此操作会清空草稿修改，不会替换已应用的计划。"),
+          dialog_actions(
+            "studio-confirm-reset",
+            "恢复默认",
+            state.ConfirmReset,
+            close,
+          ),
+        ],
+        styles,
+      )
+    _ -> panic as "Expected a studio dialog"
   }
 }
 
-fn dialog_actions(
-  id: String,
+fn modal_title(
+  parts: h_dialog.Parts(Msg),
   title: String,
-  confirm: state.Msg,
-) -> glui.Node(state.Msg) {
-  c.button_group("确认操作", [
-    c.button(id <> "-cancel", "返回草稿", c.Secondary, False, state.Dismiss),
-    c.button(id, title, c.Primary, False, confirm),
+  id: String,
+  close: Msg,
+) {
+  l.row([
+    dialog.title(parts, title),
+    l.spacer(),
+    button.icon_button(id, "close", "关闭 " <> title, button.Ghost, False, close),
   ])
-  |> glui.style([s.end()])
+  |> glui.style([s.items_center()])
 }
 
-fn times() -> List(c.Choice(time.Time)) {
-  let assert Ok(morning) = time.new(9, 30)
-  let assert Ok(afternoon) = time.new(14, 0)
-  let assert Ok(evening) = time.new(18, 30)
-  [
-    c.Choice("morning", morning, "09:30", False),
-    c.Choice("afternoon", afternoon, "14:00", False),
-    c.Choice("evening", evening, "18:30", False),
-  ]
+fn dialog_actions(id: String, title: String, confirm: Msg, close: Msg) {
+  dialog.footer([
+    button.secondary("返回草稿", close) |> glui.id(id <> "-cancel"),
+    button.button(title, confirm) |> glui.id(id),
+  ])
 }
 
-fn swatches() -> List(c.Choice(color.Color)) {
+fn clock_field(
+  id: String,
+  label: String,
+  value: String,
+  max: Int,
+  change: fn(String) -> Msg,
+) {
+  let error = case int.parse(value) {
+    Ok(n) if n >= 0 && n <= max -> None
+    _ -> Some("请输入 0–" <> int.to_string(max) <> "。")
+  }
+  field.field(
+    id,
+    label,
+    None,
+    error,
+    True,
+    edit(id, label, value, "00", change, state.AcceptClock, error),
+  )
+}
+
+fn clock_dialog(model: Model, parts: h_dialog.Parts(Msg)) {
+  let clock = model.clock
+  // The stepper clamps values. Keep raw manual edits until they validate.
+  let picker = case model.manual {
+    True ->
+      l.grid(2, [
+        clock_field("studio-clock-hour", "小时", clock.hour, 23, fn(hour) {
+          state.EditClock(time.Clock(..clock, hour:))
+        }),
+        clock_field("studio-clock-minute", "分钟", clock.minute, 59, fn(minute) {
+          state.EditClock(time.Clock(..clock, minute:))
+        }),
+      ])
+      |> glui.style([s.gap(3), s.items_start()])
+    False -> {
+      let assert Ok(value) = time.parse_clock(clock)
+      let assert Ok(morning) = time.new(9, 30)
+      let assert Ok(afternoon) = time.new(14, 0)
+      let assert Ok(evening) = time.new(18, 30)
+      time_picker.time_picker(
+        "studio-presets",
+        "发布时间",
+        value,
+        [morning, afternoon, evening],
+        False,
+        fn(value) { state.EditClock(time.clock(value)) },
+      )
+    }
+  }
+  dialog.content(parts, [
+    dialog.title(parts, "选择发布时间"),
+    switch.switch(
+      "studio-clock-manual",
+      "手动输入",
+      model.manual,
+      False,
+      state.Manual,
+    ),
+    picker,
+    button.button("使用此时间", state.AcceptClock) |> glui.id("studio-clock-save"),
+  ])
+}
+
+fn color_dialog(model: Model, parts: h_dialog.Parts(Msg)) {
   let assert Ok(teal) = color.new(0x235c50)
   let assert Ok(blue) = color.new(0x355b87)
   let assert Ok(clay) = color.new(0x9e4e3c)
-  [
-    c.Choice("teal", teal, "松绿", False),
-    c.Choice("blue", blue, "海蓝", False),
-    c.Choice("clay", clay, "陶红", False),
-  ]
+  let error = case color.parse(model.color) {
+    Ok(_) -> None
+    Error(_) -> Some("请输入 #RRGGBB 格式的颜色。")
+  }
+  let picker =
+    color_picker.color_picker_text(
+      "studio-color",
+      "十六进制颜色",
+      model.color,
+      model.draft.color,
+      [teal, blue, clay],
+      False,
+      state.EditColor,
+      fn(value) { state.EditColor(color.to_string(value)) },
+      color_picker.styles(),
+    )
+    |> glui.listen_keys(["Enter"], fn(_) { #(state.AcceptColor, True) })
+  dialog.content(parts, [
+    dialog.title(parts, "选择主题色"),
+    field.field("studio-color-hex", "十六进制颜色", None, error, True, picker),
+    button.button("使用此颜色", state.AcceptColor) |> glui.id("studio-color-save"),
+  ])
 }
