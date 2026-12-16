@@ -1,3 +1,4 @@
+import example_messages as messages
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -22,7 +23,6 @@ pub type Model {
   Model(
     language: Language,
     system: i18n.Locale,
-    translator: i18n.Translator,
     system_contrast: Bool,
     contrast: Option(Bool),
     count: Int,
@@ -46,9 +46,7 @@ pub type Msg {
 }
 
 pub fn init() -> #(Model, effect.Effect(Msg)) {
-  let assert Ok(bundle) = i18n.bundle(english(), [chinese(), arabic()])
-  let t = i18n.translator(bundle, [zh()])
-  #(Model(Chinese, i18n.en(), t, False, None, 2, "", ""), effect.none())
+  #(Model(Chinese, i18n.en(), False, None, 2, "", ""), effect.none())
 }
 
 pub fn subscriptions(_: Model) -> subscription.Subscription(Msg) {
@@ -60,8 +58,8 @@ pub fn subscriptions(_: Model) -> subscription.Subscription(Msg) {
 
 pub fn update(model: Model, message: Msg) -> #(Model, effect.Effect(Msg)) {
   let next = case message {
-    LanguageChanged(language) -> select_language(model, language, model.system)
-    SystemLocale(system) -> select_language(model, model.language, system)
+    LanguageChanged(language) -> Model(..model, language: language)
+    SystemLocale(system) -> Model(..model, system: system)
     SystemContrast(system_contrast) ->
       Model(..model, system_contrast: system_contrast)
     SetContrast(contrast) -> Model(..model, contrast: Some(contrast))
@@ -83,35 +81,64 @@ pub fn update(model: Model, message: Msg) -> #(Model, effect.Effect(Msg)) {
 }
 
 pub fn view(model: Model) -> glui.Node(Msg) {
-  let t = model.translator
+  let assert Ok(zh) = i18n.parse("zh-Hans")
+  let assert Ok(ar) = i18n.parse("ar")
+  let preferred = case model.language {
+    Chinese -> [zh]
+    English -> [i18n.en()]
+    Arabic -> [ar]
+    System ->
+      case i18n.language(model.system) {
+        "zh" -> [model.system, zh]
+        _ -> [model.system]
+      }
+  }
+  let t = messages.translator(preferred)
   let rtl = i18n.active_direction(t) == i18n.RightToLeft
-  let label = fn(key) { i18n.text(t, key, []) }
-  let example_title = label("example-title")
-  let title = label("title")
-  let pin = label("pin")
-  let pin_help = label("pin-help")
-  let language = label("language")
+  let example_title = messages.review_title_placeholder(t)
+  let title = messages.review_title_label(t)
+  let pin = messages.access_pin_label(t)
+  let pin_help = messages.access_pin_help(t)
+  let language = messages.language(t)
   let show_title = case string.trim(model.title) {
     "" -> example_title
     draft -> draft
   }
-  let count = i18n.text(t, "count", [#("count", i18n.Integer(model.count))])
+  let count = messages.invite_guests(t, count: model.count)
   let contrast = case model.contrast {
     Some(contrast) -> contrast
     None -> model.system_contrast
   }
   let content =
     c.column([
-      c.column([c.heading(label("heading"), 1), muted(label("intro"))])
+      c.column([c.heading(messages.heading(t), 1), muted(messages.intro(t))])
         |> glui.style([s.gap(2)]),
       c.column([
         c.heading(language, 3),
         c.button_group(language, [
-          language_button("简体中文", zh(), Chinese, model.language, rtl),
-          language_button("English", i18n.en(), English, model.language, rtl),
-          language_button("العربية", ar(), Arabic, model.language, rtl),
           language_button(
-            label("system") <> " (" <> i18n.tag(model.system) <> ")",
+            messages.language_chinese(t),
+            zh,
+            Chinese,
+            model.language,
+            rtl,
+          ),
+          language_button(
+            messages.language_english(t),
+            i18n.en(),
+            English,
+            model.language,
+            rtl,
+          ),
+          language_button(
+            messages.language_arabic(t),
+            ar,
+            Arabic,
+            model.language,
+            rtl,
+          ),
+          language_button(
+            messages.language_system(t, tag: i18n.tag(model.system)),
             i18n.active_locale(t),
             System,
             model.language,
@@ -122,14 +149,14 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         c.row([
           c.checkbox(
             "locale-contrast",
-            label("contrast"),
+            messages.contrast(t),
             contrast,
             False,
             SetContrast,
           ),
           c.button(
             "locale-contrast-system",
-            label("use-system-contrast"),
+            messages.use_system_contrast(t),
             c.Quiet,
             model.contrast == None,
             FollowContrast,
@@ -139,31 +166,31 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       ])
         |> glui.style([s.gap(2)]),
       c.card([
-        c.heading(label("preview"), 2),
+        c.heading(messages.preview(t), 2),
         c.panel([
           c.heading(show_title, 3),
           c.text(count)
             |> glui.attr("role", "status")
             |> glui.style([s.text_px(18)]),
         ]),
-        c.button_group(label("guests"), [
+        c.button_group(messages.guests(t), [
           c.button(
             "locale-add",
-            label("add"),
+            messages.add(t),
             c.Primary,
             model.count == 99_999,
             ChangeCount(1),
           ),
           c.button(
             "locale-remove",
-            label("remove"),
+            messages.remove(t),
             c.Secondary,
             model.count == 0,
             ChangeCount(-1),
           ),
           c.button(
             "locale-sample",
-            label("sample-count"),
+            messages.sample_count(t),
             c.Quiet,
             False,
             SampleCount,
@@ -183,7 +210,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
           change: EditTitle,
           submit: ConfirmTitle,
         )
-          |> glui.attr("description", label("title-help")),
+          |> glui.attr("description", messages.review_title_help(t)),
         c.label(pin),
         c.password_input(
           "locale-pin",
@@ -215,35 +242,6 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     ])
     |> i18n.apply(t)
   theme.high_contrast(content, contrast)
-}
-
-fn zh() -> i18n.Locale {
-  let assert Ok(locale) = i18n.parse("zh")
-  locale
-}
-
-fn ar() -> i18n.Locale {
-  let assert Ok(locale) = i18n.parse("ar")
-  locale
-}
-
-fn select_language(
-  model: Model,
-  language: Language,
-  system: i18n.Locale,
-) -> Model {
-  let preferred = case language {
-    Chinese -> zh()
-    English -> i18n.en()
-    Arabic -> ar()
-    System -> system
-  }
-  Model(
-    ..model,
-    language: language,
-    system: system,
-    translator: i18n.reselect(model.translator, [preferred]),
-  )
 }
 
 fn language_id(language: Language) -> String {
@@ -305,121 +303,4 @@ fn language_button(
 
 fn muted(text: String) -> glui.Node(msg) {
   c.text(text) |> glui.style([s.text_token("muted")])
-}
-
-fn chinese() -> i18n.Catalog {
-  let assert Ok(catalog) =
-    i18n.catalog(zh(), [
-      #("heading", i18n.Pattern("语言与可访问性")),
-      #("intro", i18n.Pattern("切换语言或对比度，查看评审邀请的排版与人数。")),
-      #("language", i18n.Pattern("界面语言")),
-      #("system", i18n.Pattern("跟随系统")),
-      #("contrast", i18n.Pattern("高对比度")),
-      #("use-system-contrast", i18n.Pattern("使用系统对比度")),
-      #("preview", i18n.Pattern("邀请预览")),
-      #("example-title", i18n.Pattern("产品设计评审")),
-      #("guests", i18n.Pattern("参与人数")),
-      #("add", i18n.Pattern("增加一人")),
-      #("remove", i18n.Pattern("减少一人")),
-      #("sample-count", i18n.Pattern("大数字示例")),
-      #("title", i18n.Pattern("评审名称")),
-      #("title-help", i18n.Pattern("评审名称会显示在邀请预览中。")),
-      #("pin", i18n.Pattern("访问口令")),
-      #("pin-help", i18n.Pattern("口令不会显示在预览中或向屏幕阅读器公开。按 Enter 清除。")),
-      #("count", i18n.Cardinal("count", [], [], i18n.Pattern("{count} 位参与者"))),
-    ])
-  catalog
-}
-
-fn arabic() -> i18n.Catalog {
-  let assert Ok(catalog) =
-    i18n.catalog(ar(), [
-      #("heading", i18n.Pattern("اللغة وإمكانية الوصول")),
-      #(
-        "intro",
-        i18n.Pattern(
-          "بدّل اللغة أو التباين لمراجعة تخطيط الدعوة وعدد المشاركين.",
-        ),
-      ),
-      #("language", i18n.Pattern("لغة الواجهة")),
-      #("system", i18n.Pattern("لغة النظام")),
-      #("contrast", i18n.Pattern("تباين عالٍ")),
-      #("use-system-contrast", i18n.Pattern("تباين النظام")),
-      #("preview", i18n.Pattern("معاينة الدعوة")),
-      #("example-title", i18n.Pattern("مراجعة تصميم المنتج")),
-      #("guests", i18n.Pattern("عدد المشاركين")),
-      #("add", i18n.Pattern("إضافة مشارك")),
-      #("remove", i18n.Pattern("إزالة مشارك")),
-      #("sample-count", i18n.Pattern("مثال لعدد كبير")),
-      #("title", i18n.Pattern("اسم المراجعة")),
-      #("title-help", i18n.Pattern("يظهر اسم المراجعة في معاينة الدعوة.")),
-      #("pin", i18n.Pattern("رمز الدخول")),
-      #(
-        "pin-help",
-        i18n.Pattern(
-          "لا يظهر الرمز في المعاينة ولا يُعرض لقارئ الشاشة. اضغط Enter لمسحه.",
-        ),
-      ),
-      #(
-        "count",
-        i18n.Cardinal(
-          "count",
-          [],
-          [
-            #(i18n.Zero, i18n.Pattern("لا يوجد مشاركون")),
-            #(i18n.One, i18n.Pattern("مشارك واحد")),
-            #(i18n.Two, i18n.Pattern("مشاركان")),
-            #(i18n.Few, i18n.Pattern("{count} مشاركين")),
-            #(i18n.Many, i18n.Pattern("{count} مشاركًا")),
-          ],
-          i18n.Pattern("{count} مشارك"),
-        ),
-      ),
-    ])
-  catalog
-}
-
-fn english() -> i18n.Catalog {
-  let assert Ok(catalog) =
-    i18n.catalog(i18n.en(), [
-      #("heading", i18n.Pattern("Language and accessibility")),
-      #(
-        "intro",
-        i18n.Pattern(
-          "Switch language or contrast to review the invitation layout and guest count.",
-        ),
-      ),
-      #("language", i18n.Pattern("Interface language")),
-      #("system", i18n.Pattern("Use system")),
-      #("contrast", i18n.Pattern("High contrast")),
-      #("use-system-contrast", i18n.Pattern("Use system contrast")),
-      #("preview", i18n.Pattern("Invitation preview")),
-      #("example-title", i18n.Pattern("Product design review")),
-      #("guests", i18n.Pattern("Guests")),
-      #("add", i18n.Pattern("Add one")),
-      #("remove", i18n.Pattern("Remove one")),
-      #("sample-count", i18n.Pattern("Try a large number")),
-      #("title", i18n.Pattern("Review name")),
-      #(
-        "title-help",
-        i18n.Pattern("The review name appears in the invitation preview."),
-      ),
-      #("pin", i18n.Pattern("Access code")),
-      #(
-        "pin-help",
-        i18n.Pattern(
-          "The code is not shown in the preview or exposed to screen readers. Press Enter to clear it.",
-        ),
-      ),
-      #(
-        "count",
-        i18n.Cardinal(
-          "count",
-          [],
-          [#(i18n.One, i18n.Pattern("{count} guest"))],
-          i18n.Pattern("{count} guests"),
-        ),
-      ),
-    ])
-  catalog
 }
