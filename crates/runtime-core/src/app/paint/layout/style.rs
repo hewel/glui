@@ -323,7 +323,7 @@ mod tests {
         assert!(focused.ring.is_some() && focused.focus_rule);
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let content = content_rect_parts(Rect::new(0., 0., 40., 30.), &focused, scale);
-            assert_eq!(content, Rect::new(3. * scale, 0., 40., 29.));
+            assert_eq!(content, Rect::new((3. * scale).floor().max(1.), 0., 40., 29.));
         }
     }
 }

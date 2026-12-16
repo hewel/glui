@@ -36,7 +36,7 @@ fn opaque_border_balances_outer_coverage_and_inner_seams() {
         style.bg = Some(Color::WHITE);
         style.border_colors = [Some(Color::WHITE); 4];
         let reference = render(shape, &style, 1.);
-        for (width, scale, tolerance) in [(-1., 2., 25), (1., 1.75, 8), (2., 1., 5), (8., 1., 5)] {
+        for (width, scale, tolerance) in [(-1., 2., 25), (1., 1.75, 25), (2., 1., 5), (8., 1., 5)] {
             style.border = [width; 4];
             if corners == CornerShape::Continuous {
                 style.gradient = Some((Color::BLACK, Color::from_rgb8(32, 0, 0), 45));
@@ -434,7 +434,7 @@ fn typed_decorations_clips_and_overlapping_opacity_match_cached_paint() {
             c.rects >= 2 && c.rounded >= 1 && c.rounded_clips >= 2 && c.rings >= 2,
             "{c:?}"
         );
-        assert_eq!(list.borders[0].widths, [1., 3.75, 5., 2.5]);
+        assert_eq!(list.borders[0].widths, [1., 3., 5., 2.]);
         assert!(
             list.batches
                 .iter()
@@ -3207,4 +3207,159 @@ fn password_geometry_reports_original_bytes_and_masks_composition() {
     assert_eq!(painter.preedit.as_ref().unwrap().combined, "••");
     assert_eq!(painter.caret_rect(2), fresh.caret_rect(2));
     assert_eq!(painter.access_selection(2), fresh.access_selection(2));
+}
+
+#[test]
+fn fractional_dpi_keeps_inset_indicators_and_icons_optically_centered() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        // Odd-parity 36x20 switch track + 16x16 thumb (at 1.75x: 35 - 28 = 7px),
+        // 16x16 bordered checkbox + 12x12 vector icon, and full-height progress fill.
+        let mut icon = node(5, Kind::Column, Some(3), &[("width", 12), ("height", 12)]);
+        icon.attrs.extra_mut().image = "icon:check".into();
+        let mut fill_node = node(
+            7,
+            Kind::Column,
+            Some(5),
+            &[("width", 50), ("radius", 9999), ("background", 0x171717)],
+        );
+        let mut fill_style = glui_bytecode::Style::default();
+        fill_style
+            .property(StyleRule::default(), "width", [50, 0, 0, 0])
+            .unwrap();
+        fill_style
+            .property(StyleRule::default(), "height", [100, 1, 0, 0])
+            .unwrap();
+        fill_style
+            .property(StyleRule::default(), "radius", [9999, 0, 0, 0])
+            .unwrap();
+        fill_style
+            .property(StyleRule::default(), "background", [0x171717, 0, 0, 0])
+            .unwrap();
+        fill_node.style = fill_style.into();
+        let mut scene = Scene {
+            nodes: vec![
+                node(1, Kind::Column, None, &[("gap", 8)]),
+                node(
+                    2,
+                    Kind::Row,
+                    Some(0),
+                    &[
+                        ("width", 36),
+                        ("height", 20),
+                        ("padding", 2),
+                        ("radius", 9999),
+                        ("background", 0x71717A),
+                        ("main", 1),
+                        ("cross", 2),
+                    ],
+                ),
+                node(
+                    3,
+                    Kind::Column,
+                    Some(1),
+                    &[
+                        ("width", 16),
+                        ("height", 16),
+                        ("radius", 9999),
+                        ("background", 0xFFFFFF),
+                    ],
+                ),
+                node(
+                    4,
+                    Kind::Column,
+                    Some(0),
+                    &[
+                        ("width", 16),
+                        ("height", 16),
+                        ("border", 1),
+                        ("radius", 4),
+                        ("cross", 2),
+                        ("main", 2),
+                    ],
+                ),
+                icon,
+                node(
+                    6,
+                    Kind::Row,
+                    Some(0),
+                    &[
+                        ("width", 100),
+                        ("height", 7),
+                        ("radius", 9999),
+                        ("background", 0xE5E5E5),
+                        ("overflow", 1),
+                    ],
+                ),
+                fill_node,
+                node(
+                    8,
+                    Kind::Row,
+                    Some(0),
+                    &[
+                        ("width", 36),
+                        ("height", 20),
+                        ("padding", 2),
+                        ("radius", 9999),
+                        ("background", 0x171717),
+                        ("main", 3),
+                        ("cross", 2),
+                    ],
+                ),
+                node(
+                    9,
+                    Kind::Column,
+                    Some(7),
+                    &[
+                        ("width", 16),
+                        ("height", 16),
+                        ("radius", 9999),
+                        ("background", 0xFFFFFF),
+                    ],
+                ),
+            ],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut painter = Painter::default();
+        let size = ((200. * scale) as u32, (200. * scale) as u32);
+        painter.prepare(&scene, size, scale);
+
+        let track = &painter.nodes[&2];
+        let thumb = &painter.nodes[&3];
+        let top = thumb.location.y;
+        let bottom = track.rect.height() - (thumb.location.y + thumb.rect.height());
+        assert!(
+            (top - bottom).abs() < 1e-4,
+            "switch off thumb off-center at {scale}x: top={top} bottom={bottom}"
+        );
+        let track_on = &painter.nodes[&8];
+        let thumb_on = &painter.nodes[&9];
+        let right_gap = track_on.rect.width() - (thumb_on.location.x + thumb_on.rect.width());
+        assert!(
+            (thumb.location.x - right_gap).abs() < 1e-4,
+            "switch on/off horizontal inset mismatch at {scale}x: left={} right={right_gap}",
+            thumb.location.x
+        );
+
+        let checkbox = &painter.nodes[&4];
+        let check = &painter.nodes[&5];
+        let c_top = check.location.y;
+        let c_bottom = checkbox.rect.height() - (check.location.y + check.rect.height());
+        let c_left = check.location.x;
+        let c_right = checkbox.rect.width() - (check.location.x + check.rect.width());
+        assert!(
+            (c_top - c_bottom).abs() < 1e-4 && (c_left - c_right).abs() < 1e-4,
+            "checkbox icon off-center at {scale}x: ({c_left},{c_right}) ({c_top},{c_bottom})"
+        );
+
+        // Full-height progress indicator fills its track edge-to-edge without hairline gaps.
+        let progress = &painter.nodes[&6];
+        let fill = &painter.nodes[&7];
+        assert_eq!(fill.location.y, 0.0, "progress fill y at {scale}x");
+        assert_eq!(
+            fill.rect.height(),
+            progress.rect.height(),
+            "progress fill height at {scale}x"
+        );
+    }
 }

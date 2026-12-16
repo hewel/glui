@@ -443,16 +443,38 @@ impl Painter {
             // Only the input's overflow can differ. Its box and clipping are
             // unchanged and it has no scroll range or dependent overlays.
             let _geometry = self.profile().enter(Stage::Geometry);
+            let parent_box = self.nodes[slot].parent.map(|parent| {
+                let p = &self.nodes[&parent];
+                (p.solver.unrounded_layout.size, p.solver.final_layout.size)
+            });
             let item = &mut self.nodes[slot];
-            item.sync_geometry(scene.nodes[item.index].id == root, self.bounds);
+            let node = &scene.nodes[item.index];
+            item.sync_geometry(
+                node.id == root,
+                self.bounds,
+                scale,
+                !node.text.is_empty(),
+                parent_box,
+            );
             item.fit_label(&mut self.shaper, scale);
             return;
         }
         self.constrain_overlays(scene, viewport, scale);
         let _geometry = self.profile().enter(Stage::Geometry);
         for (index, node) in scene.nodes.iter().enumerate() {
-            let item = self.nodes.get_slot_mut(self.order_slots[index], node.id);
-            item.sync_geometry(node.id == root, self.bounds);
+            let slot = self.order_slots[index];
+            let parent_box = self.nodes.get_slot(slot, node.id).parent.map(|parent| {
+                let p = &self.nodes[&parent];
+                (p.solver.unrounded_layout.size, p.solver.final_layout.size)
+            });
+            let item = self.nodes.get_slot_mut(slot, node.id);
+            item.sync_geometry(
+                node.id == root,
+                self.bounds,
+                scale,
+                !node.text.is_empty(),
+                parent_box,
+            );
             if item.eager_fit() {
                 item.fit_label(&mut self.shaper, scale);
             }
@@ -921,27 +943,102 @@ fn scroll_extent(rounded: f32, unrounded: f32) -> f64 {
     }
 }
 
+// Keep subpixel optical alignment for inset non-tiling leaves (circles, pills,
+// swatches, and vector/image icons) so odd/even physical-pixel parity at
+// fractional DPI cannot skew centered indicators by 1px.
+fn subpixel_axis(
+    unrounded_pos: f32,
+    unrounded_size: f32,
+    final_pos: f32,
+    final_size: f32,
+    parent_unrounded: f32,
+    parent_final: f32,
+) -> (f64, f64) {
+    let slack = f64::from(parent_unrounded - unrounded_size);
+    if slack <= 1e-3 {
+        return (f64::from(final_pos), f64::from(final_size));
+    }
+    let ratio = (f64::from(unrounded_pos) / slack).clamp(0.0, 1.0);
+    let pos = f64::from(unrounded_pos) + ratio * f64::from(parent_final - parent_unrounded);
+    (pos, f64::from(unrounded_size))
+}
+
 impl PaintedNode {
-    fn sync_geometry(&mut self, root: bool, bounds: Rect) {
+    pub(super) fn sync_geometry(
+        &mut self,
+        root: bool,
+        bounds: Rect,
+        scale: f64,
+        has_text: bool,
+        parent_box: Option<(taffy::Size<f32>, taffy::Size<f32>)>,
+    ) {
+        self.clips = root || self.style.overflow != Overflow::Visible;
         let layout = &self.solver.final_layout;
-        self.location = Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y));
-        // A dismissal shield follows its anchor's visibility, not its
-        // dimensions. Keep it out of the trigger's scrollable overflow.
-        let rect = if self.anchor_backdrop {
-            bounds
+        let unrounded = &self.solver.unrounded_layout;
+        let (location, rect) = if self.anchor_backdrop {
+            (
+                Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y)),
+                bounds,
+            )
+        } else if let Some((parent_unrounded, parent_final)) = parent_box
+            .filter(|_| !root && !self.clips && !has_text && self.subtree_end == self.index + 1)
+            .filter(|_| {
+                let uw = f64::from(unrounded.size.width);
+                let uh = f64::from(unrounded.size.height);
+                if uw <= 0.0 || uh <= 0.0 {
+                    return false;
+                }
+                let no_border = self.style.border == [0.0; 4];
+                let pure_asset = self.asset.is_some()
+                    && no_border
+                    && self.style.bg.is_none()
+                    && self.style.gradient.is_none();
+                let borderless_rounded = no_border
+                    && (self.style.bg.is_some() || self.style.gradient.is_some())
+                    && self.style.radius.iter().all(|&r| r > 0.0);
+                let min_side = uw.min(uh);
+                let bordered_circle = (uw - uh).abs() <= 1e-3
+                    && self
+                        .style
+                        .radius
+                        .iter()
+                        .all(|&r| f64::from(r) * scale * 2.0 >= min_side - 1e-3);
+                pure_asset || borderless_rounded || bordered_circle
+            })
+        {
+            let (x, w) = subpixel_axis(
+                unrounded.location.x,
+                unrounded.size.width,
+                layout.location.x,
+                layout.size.width,
+                parent_unrounded.width,
+                parent_final.width,
+            );
+            let (y, h) = subpixel_axis(
+                unrounded.location.y,
+                unrounded.size.height,
+                layout.location.y,
+                layout.size.height,
+                parent_unrounded.height,
+                parent_final.height,
+            );
+            (Vec2::new(x, y), Rect::new(0.0, 0.0, w, h))
         } else {
-            Rect::new(
-                0.0,
-                0.0,
-                f64::from(layout.size.width),
-                f64::from(layout.size.height),
+            (
+                Vec2::new(f64::from(layout.location.x), f64::from(layout.location.y)),
+                Rect::new(
+                    0.0,
+                    0.0,
+                    f64::from(layout.size.width),
+                    f64::from(layout.size.height),
+                ),
             )
         };
+        self.location = location;
         if self.rect != rect {
             self.rect = rect;
             *self.fragment.get_mut() = None;
         }
-        self.clips = root || self.style.overflow != Overflow::Visible;
         let was_scrollable = self.scroll_enabled;
         self.scroll_enabled = self.style.overflow == Overflow::Scroll
             || (root && self.style.overflow != Overflow::Clip);

@@ -1109,9 +1109,9 @@ pub(super) fn frame(
             }
         };
     let mut y = if multiline {
-        content.y0
+        content.y0.round()
     } else {
-        content.y0 + (content.height() - text_height) / 2.0
+        (content.y0 + (content.height() - text_height) / 2.0).round()
     };
     if let Some(caret) = caret {
         if x + caret.x0 < content.x0 {

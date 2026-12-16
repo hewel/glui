@@ -288,12 +288,18 @@ impl Painter {
             };
             self.measure_overlays(scene, viewport, scale);
             for index in range.rev() {
-                let item = &mut self.nodes[self.order_slots[index]];
-                item.sync_geometry(false, self.bounds);
+                let slot = self.order_slots[index];
+                let parent_box = self.nodes[slot].parent.map(|parent| {
+                    let p = &self.nodes[&parent];
+                    (p.solver.unrounded_layout.size, p.solver.final_layout.size)
+                });
+                let has_text = !scene.nodes[index].text.is_empty();
+                let item = &mut self.nodes[slot];
+                item.sync_geometry(false, self.bounds, scale, has_text, parent_box);
                 if item.eager_fit() {
                     item.fit_label(&mut self.shaper, scale);
                 }
-                self.refresh_bounds(&self.nodes[self.order_slots[index]]);
+                self.refresh_bounds(&self.nodes[slot]);
             }
             self.editor_dirty = true;
         } else if item.rect.height() != f64::from(height) {

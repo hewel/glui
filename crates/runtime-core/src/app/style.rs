@@ -660,7 +660,18 @@ impl Resolved {
     }
 
     pub fn border_px(&self, scale: f32) -> [f32; 4] {
-        self.border.map(|w| if w < 0.0 { 1.0 } else { w * scale })
+        self.border.map(|w| {
+            if w == 0.0 {
+                0.0
+            } else if w < 0.0 {
+                1.0
+            } else {
+                // Match Chromium/CSS device-pixel border snapping: integer
+                // physical pixels so 1px borders stay crisp at fractional DPI
+                // without shrinking inner boxes below their logical budget.
+                (w * scale).floor().max(1.0)
+            }
+        })
     }
 
     pub fn box_shape(&self, rect: kurbo::Rect, scale: f64) -> BoxShape {
