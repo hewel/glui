@@ -42,13 +42,19 @@ GLUI_TRACE_FILE="$GLUI_DATA_DIR/glui_examples.devtools/files/trace.json" \
 
 ## Local Read-Only IPC Inspector
 
-Launch any desktop runtime or `dev` session with an authenticated local read-only JSON-RPC inspector over a Unix domain socket or Windows named pipe:
+Enable the **Glui Inspector Protocol v1** for a desktop runtime or `dev` session:
 
 ```sh
 glui app.glui --inspector-socket /tmp/glui.sock --inspector-token-file /tmp/glui.token
 ```
 
-Both `--inspector-socket` and `--inspector-token-file` must be supplied together (or passed programmatically via `glui::RunOptions` / `glui::InspectorConfig` to `glui::run_with_options`). The runtime writes a 64-hex random bearer token to the token file and removes it on shutdown. Supported read-only RPC methods: `hello`, `windows.list`, `tree.snapshot`, `node.describe`, `node.query`, `focus.current`, `scroll.position`, `metrics.read`, and `wait.for`.
+Supply both flags together, or pass `glui::InspectorConfig` through `glui::RunOptions` to `glui::run_with_options`. The runtime creates a token file containing a random 64-hex-digit bearer token and removes it on shutdown.
+
+Send newline-delimited JSON (NDJSON) over the Unix domain socket or Windows named pipe. Each request is `{id, method, params}` with a string or integer `id` and an object `params`. Start within 5 seconds with `{"id":1,"method":"hello","params":{"protocol":1,"token":"<token file contents>"}}`. Replies are `{id, ok: true, result}` or `{id, ok: false, error: {code, message}}`. A failed handshake closes the connection.
+
+Read-only methods: `windows.list`, `tree.snapshot`, `node.describe`, `node.query`, `focus.current`, `scroll.position`, `metrics.read`, and `wait.for`. For `tree.snapshot` and `node.query`, pass the opaque `next_cursor` string back as `cursor` with the same query. Pages default to 100 nodes (maximum 200). Restart pagination on `stale_cursor`: the VM incarnation or `scene_revision` changed.
+
+Limits: four clients, one outstanding request per client, 16 KiB requests, 512 KiB replies, 30 seconds idle, 3 seconds to write a reply, and `wait.for` timeouts of 1–10,000 ms. Other error codes are `parse_error` (invalid JSON), `invalid_request` (bad envelope), `method_not_found`, `invalid_params` (including unknown fields or malformed cursors), `unauthorized`, `unsupported_protocol`, `busy`, `request_too_large`, `response_too_large`, `not_found`, `stale_ref`, and `not_scrollable`.
 
 ## Headless `.smoke` Tests
 

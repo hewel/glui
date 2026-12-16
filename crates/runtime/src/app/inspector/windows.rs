@@ -1,5 +1,8 @@
 //! Nonblocking, local-only byte pipes. Both kernel objects use a protected
 //! owner-rights DACL at creation, never a post-creation ACL change.
+use super::server::Interest;
+use crate::time::{Duration, Instant};
+use std::sync::mpsc;
 use std::{
     ffi::c_void,
     fs::File,
@@ -11,6 +14,34 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
 };
+
+#[derive(Clone)]
+pub(super) struct Waker(mpsc::SyncSender<()>);
+pub(super) struct Waiter(mpsc::Receiver<()>);
+
+pub(super) fn waker() -> io::Result<(Waker, Waiter)> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    Ok((Waker(tx), Waiter(rx)))
+}
+
+impl Waker {
+    pub(super) fn wake(&self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+impl Waiter {
+    pub(super) fn wait<'a>(
+        &mut self,
+        _listener: &Listener,
+        _streams: impl Iterator<Item = (&'a Stream, Interest)>,
+        _deadline: Option<Instant>,
+    ) -> io::Result<()> {
+        // PIPE_NOWAIT requires periodic probes for new connections and bytes.
+        let _ = self.0.recv_timeout(Duration::from_millis(4));
+        Ok(())
+    }
+}
 
 #[repr(C)]
 struct Security {

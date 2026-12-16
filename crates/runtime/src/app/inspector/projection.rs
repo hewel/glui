@@ -1,6 +1,22 @@
-use super::{Condition, Filter, Page, Reply, Window};
+use super::{Condition, MAX_RESPONSE_BYTES, Query, Reply, Window};
 use crate::app::{Node, access};
 use serde_json::{Value, json};
+
+struct Budget(usize);
+
+impl std::io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 fn bounded(s: &str) -> &str {
     &s[..s.floor_char_boundary(4096)]
@@ -112,7 +128,7 @@ impl Window<'_> {
         Ok(info)
     }
 
-    fn accepts(self, n: &Node, f: &Filter) -> bool {
+    fn accepts(self, n: &Node, f: &Query) -> bool {
         f.id.as_ref()
             .is_none_or(|id| !id.is_empty() && n.attrs.id == *id)
             && f.focused
@@ -124,13 +140,39 @@ impl Window<'_> {
             && f.text_contains.as_ref().is_none_or(|s| contains(n, s))
     }
 
+    fn offset(self, cursor: &str) -> Result<usize, &'static str> {
+        let mut parts = cursor.split(':');
+        if parts.next() != Some("v1") {
+            return Err("invalid_params");
+        }
+        let mut number = || {
+            parts
+                .next()
+                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or("invalid_params")
+        };
+        let vm = number()?;
+        let revision = number()?;
+        let offset = usize::try_from(number()?).map_err(|_| "invalid_params")?;
+        if parts.next().is_some() {
+            return Err("invalid_params");
+        }
+        if vm != self.app.vm_incarnation || revision != self.app.scene_revision {
+            return Err("stale_cursor");
+        }
+        Ok(offset)
+    }
+
     pub(super) fn page(
         self,
-        page: &Page,
+        cursor: Option<&str>,
+        limit: Option<usize>,
         root: Option<u64>,
         depth: Option<usize>,
-        filter: Option<&Filter>,
+        filter: Option<&Query>,
     ) -> Reply {
+        let cursor = cursor.map_or(Ok(0), |s| self.offset(s))?;
         let scene = &self.app.scene;
         let start = match root {
             Some(id) => {
@@ -145,8 +187,10 @@ impl Window<'_> {
             }
             None => 0,
         };
-        let cursor = page.cursor.unwrap_or(0);
-        let limit = page.limit.unwrap_or(100).clamp(1, 200);
+        let limit = limit.unwrap_or(100).clamp(1, 200);
+        // Count escaped JSON without a scratch buffer. The transport also
+        // bounds the complete envelope, including the caller's request ID.
+        let mut budget = Budget(MAX_RESPONSE_BYTES);
         let mut nodes = Vec::new();
         let mut skipped = 0;
         let mut more = false;
@@ -181,10 +225,17 @@ impl Window<'_> {
                 more = true;
                 break;
             }
-            nodes.push(self.summary(n));
+            let node = self.summary(n);
+            serde_json::to_writer(&mut budget, &node).map_err(|_| "response_too_large")?;
+            nodes.push(node);
         }
         let mut result = self.version();
-        result["next_cursor"] = json!(more.then(|| cursor + nodes.len()));
+        result["next_cursor"] = json!(more.then(|| format!(
+            "v1:{}:{}:{}",
+            self.app.vm_incarnation,
+            self.app.scene_revision,
+            cursor + nodes.len()
+        )));
         result["has_more"] = json!(more);
         result["nodes"] = Value::Array(nodes);
         Ok(result)

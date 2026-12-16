@@ -247,6 +247,126 @@ fn authentication_and_read_only_allowlist() {
 }
 
 #[test]
+fn partial_handshake_expires_before_authenticated_idle() {
+    let mut h = Harness::new();
+    let mut authenticated = h.login();
+    let mut guest = h.connect();
+    guest
+        .0
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(7)))
+        .unwrap();
+    guest.0.get_mut().write_all(b"{").unwrap();
+    assert!(guest.0.fill_buf().unwrap().is_empty());
+    assert_eq!(
+        h.ask(&mut authenticated, "windows.list", json!({}))["ok"],
+        true
+    );
+}
+
+#[test]
+fn malformed_frames_and_strict_envelopes() {
+    let mut h = Harness::new();
+    let mut guest = h.connect();
+    guest.0.get_mut().write_all(b"{\n").unwrap();
+    assert_eq!(guest.read()["error"]["code"], "parse_error");
+    assert!(guest.0.fill_buf().unwrap().is_empty());
+
+    let mut c = h.login();
+    c.0.get_mut()
+        .write_all(b"{\n{\"id\":7,\"method\":\"windows.list\",\"params\":{}}\n")
+        .unwrap();
+    assert_eq!(c.read()["error"]["code"], "parse_error");
+    h.pump();
+    let reply = c.read();
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["ok"], true);
+
+    for frame in [
+        json!(null),
+        json!({"method":"windows.list","params":{}}),
+        json!({"id":false,"method":"windows.list","params":{}}),
+        json!({"id":1,"method":"windows.list"}),
+        json!({"id":1,"method":"windows.list","params":[]}),
+        json!({"id":1,"method":"windows.list","params":{},"extra":0}),
+    ] {
+        writeln!(c.0.get_mut(), "{frame}").unwrap();
+        assert_eq!(c.read()["error"]["code"], "invalid_request");
+    }
+}
+
+#[test]
+fn unknown_parameters_never_broaden_queries() {
+    let mut h = Harness::new();
+    let mut guest = h.connect();
+    guest.send("hello", json!({"protocol":1,"token":h.token,"extra":0}));
+    assert_eq!(guest.read()["error"]["code"], "invalid_params");
+    let mut c = h.login();
+    let node = json!({"window_id":"main","vm_incarnation":1,"node_id":1,"extra":0});
+    for (method, params) in [
+        ("windows.list", json!({"extra":0})),
+        ("node.query", json!({"text_contain":"pub"})),
+        ("tree.snapshot", json!({"limits":2})),
+        ("tree.snapshot", json!({"cursor":null})),
+        ("node.query", json!({"cursor":1})),
+        ("node.describe", json!({"ref":node})),
+        ("scroll.position", json!({"ref":node})),
+        ("focus.current", json!({"extra":0})),
+        ("metrics.read", json!({"extra":0})),
+        (
+            "wait.for",
+            json!({"timeout_ms":10,"condition":{"idle":true,"extra":0}}),
+        ),
+    ] {
+        c.send(method, params);
+        assert_eq!(c.read()["error"]["code"], "invalid_params", "{method}");
+    }
+}
+
+#[test]
+fn write_half_close_preserves_pending_reply() {
+    let mut h = Harness::new();
+    let mut c = h.login();
+    c.send(
+        "wait.for",
+        json!({"timeout_ms":10000,"condition":{"scene_revision_gt":h.app.scene_revision}}),
+    );
+    c.0.get_mut().shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(h.pump().is_some());
+    h.app.update(glui_vm::Value::Int(42)).unwrap();
+    assert!(h.tick().is_none());
+    assert_eq!(c.read()["result"]["matched"], true);
+    assert!(c.0.fill_buf().unwrap().is_empty());
+}
+
+#[test]
+fn cursors_require_the_original_scene() {
+    for method in ["tree.snapshot", "node.query"] {
+        let mut h = Harness::new();
+        let mut c = h.login();
+        let first = h.ask(&mut c, method, json!({"limit":1}));
+        let cursor = &first["result"]["next_cursor"];
+        assert!(cursor.is_string());
+        for bad in ["garbage", "v1:1:0:x", "v1:1:0:2:3"] {
+            assert_eq!(
+                h.ask(&mut c, method, json!({"cursor":bad}))["error"]["code"],
+                "invalid_params"
+            );
+        }
+        h.app.update(glui_vm::Value::Int(42)).unwrap();
+        assert_eq!(
+            h.ask(&mut c, method, json!({"cursor":cursor}))["error"]["code"],
+            "stale_cursor"
+        );
+        let wrong_vm = format!("v1:2:{}:1", h.app.scene_revision);
+        assert_eq!(
+            h.ask(&mut c, method, json!({"cursor":wrong_vm}))["error"]["code"],
+            "stale_cursor"
+        );
+    }
+}
+
+#[test]
 fn public_tree_and_private_subtrees() {
     let mut h = Harness::new();
     let mut c = h.login();

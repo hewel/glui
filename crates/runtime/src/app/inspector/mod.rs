@@ -20,6 +20,7 @@ mod unix;
 mod windows;
 
 const MAX_CLIENTS: usize = 4;
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const COMMANDS: [&str; 9] = [
     "hello",
     "windows.list",
@@ -44,6 +45,7 @@ pub(super) struct Window<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NodeRef {
     window_id: String,
     vm_incarnation: u64,
@@ -73,8 +75,12 @@ enum Condition {
     },
 }
 
-#[derive(Deserialize, Default)]
-struct Filter {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    window_id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
     id: Option<String>,
     role: Option<String>,
     text_contains: Option<String>,
@@ -83,13 +89,7 @@ struct Filter {
 }
 
 #[derive(Deserialize)]
-struct Page {
-    cursor: Option<usize>,
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "method", content = "params")]
+#[serde(tag = "method", content = "params", deny_unknown_fields)]
 enum Command {
     #[serde(rename = "hello")]
     Hello {},
@@ -100,17 +100,11 @@ enum Command {
         window_id: Option<String>,
         root_node_id: Option<u64>,
         max_depth: Option<usize>,
-        #[serde(flatten)]
-        page: Page,
+        cursor: Option<String>,
+        limit: Option<usize>,
     },
     #[serde(rename = "node.query")]
-    Query {
-        window_id: Option<String>,
-        #[serde(flatten)]
-        filter: Filter,
-        #[serde(flatten)]
-        page: Page,
-    },
+    Query(Query),
     #[serde(rename = "node.describe")]
     Describe { r#ref: NodeRef },
     #[serde(rename = "scroll.position")]
@@ -135,7 +129,7 @@ struct Request {
 }
 
 pub(super) struct InspectorHost {
-    _server: server::InspectorServer,
+    server: server::InspectorServer,
     incoming: mpsc::Receiver<Request>,
     waiting: Vec<Request>,
 }
@@ -147,7 +141,7 @@ impl InspectorHost {
     ) -> io::Result<Self> {
         let (tx, incoming) = mpsc::sync_channel(MAX_CLIENTS);
         Ok(Self {
-            _server: server::InspectorServer::start(config, tx, wake)?,
+            server: server::InspectorServer::start(config, tx, wake)?,
             incoming,
             waiting: Vec::new(),
         })
@@ -166,21 +160,18 @@ impl InspectorHost {
             if request.connected.strong_count() == 0 {
                 return false;
             }
-            let result = request.evaluate(windows.clone());
-            match result {
+            let reply = match request.evaluate(windows.clone()) {
                 Ok(Outcome::Pending(deadline)) => {
                     next = Some(next.map_or(deadline, |at: Instant| at.min(deadline)));
-                    true
+                    return true;
                 }
-                Ok(Outcome::Ready(value)) => {
-                    let _ = request.reply.try_send(Ok(value));
-                    false
-                }
-                Err(code) => {
-                    let _ = request.reply.try_send(Err(code));
-                    false
-                }
+                Ok(Outcome::Ready(value)) => Ok(value),
+                Err(code) => Err(code),
+            };
+            if request.reply.try_send(reply).is_ok() {
+                self.server.wake();
             }
+            false
         });
         next
     }
@@ -218,13 +209,22 @@ impl Request {
                 window_id,
                 root_node_id,
                 max_depth,
-                page,
-            } => window(window_id.as_deref())?.page(page, *root_node_id, *max_depth, None)?,
-            Query {
-                window_id,
-                filter,
-                page,
-            } => window(window_id.as_deref())?.page(page, None, None, Some(filter))?,
+                cursor,
+                limit,
+            } => window(window_id.as_deref())?.page(
+                cursor.as_deref(),
+                *limit,
+                *root_node_id,
+                *max_depth,
+                None,
+            )?,
+            Query(query) => window(query.window_id.as_deref())?.page(
+                query.cursor.as_deref(),
+                query.limit,
+                None,
+                None,
+                Some(query),
+            )?,
             Focus { window_id } => window(window_id.as_deref())?.focus(),
             Metrics { window_id } => window(window_id.as_deref())?.metrics(),
             Describe { r#ref: node } | Scroll { r#ref: node } => {

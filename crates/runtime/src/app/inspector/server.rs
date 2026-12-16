@@ -2,7 +2,7 @@
 use super::unix as local;
 #[cfg(windows)]
 use super::windows as local;
-use super::{COMMANDS, Command, InspectorConfig, MAX_CLIENTS, Reply, Request};
+use super::{COMMANDS, Command, InspectorConfig, MAX_CLIENTS, MAX_RESPONSE_BYTES, Reply, Request};
 use crate::time::{Duration, Instant};
 use serde_json::{Value, json};
 use std::{
@@ -14,12 +14,19 @@ use std::{
 };
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
-const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub(super) enum Interest {
+    Read,
+    Write,
+    Pending,
+}
+
 pub(super) struct InspectorServer {
     stop: mpsc::Sender<()>,
+    waker: local::Waker,
     worker: Option<thread::JoinHandle<()>>,
     _token: Cleanup,
 }
@@ -34,6 +41,7 @@ impl Drop for Cleanup {
 impl Drop for InspectorServer {
     fn drop(&mut self) {
         let _ = self.stop.send(());
+        self.wake();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -41,6 +49,10 @@ impl Drop for InspectorServer {
 }
 
 impl InspectorServer {
+    pub(super) fn wake(&self) {
+        self.waker.wake();
+    }
+
     pub(super) fn start(
         config: InspectorConfig,
         tx: mpsc::SyncSender<Request>,
@@ -63,13 +75,14 @@ impl InspectorServer {
         file.write_all(&token)?;
         drop(file);
         let (stop, shutdown) = mpsc::channel();
+        let (waker, mut waiter) = local::waker()?;
         let worker = thread::Builder::new()
             .name("glui-inspector".into())
             .spawn(move || {
                 let mut clients = Vec::<Client>::new();
                 // All handles are nonblocking. One bounded read/write per client per
                 // pass, including during authentication, backpressure and long waits.
-                loop {
+                while shutdown.try_recv().is_err() {
                     clients.retain_mut(|client| {
                         if client.step(&token, &tx, &wake).unwrap_or(false) {
                             return true;
@@ -85,23 +98,41 @@ impl InspectorServer {
                             break;
                         };
                         if clients.len() == MAX_CLIENTS {
-                            let _ = stream.write(&response(&Value::Null, Err("busy")));
+                            send_busy(&mut stream);
                         } else {
                             clients.push(Client::new(stream));
                         }
                     }
-                    if shutdown.recv_timeout(Duration::from_millis(4))
-                        != Err(mpsc::RecvTimeoutError::Timeout)
-                    {
+                    let deadline = clients.iter().map(|c| c.deadline).min();
+                    let streams = clients.iter().map(|c| (&c.stream, c.interest()));
+                    if waiter.wait(&listener, streams, deadline).is_err() {
                         break;
                     }
                 }
             })?;
         Ok(Self {
             stop,
+            waker,
             worker: Some(worker),
             _token: cleanup,
         })
+    }
+}
+
+fn send_busy(stream: &mut local::Stream) {
+    let frame = response(&Value::Null, Err("busy"));
+    let mut remaining = frame.as_slice();
+    let deadline = Instant::now() + Duration::from_millis(10);
+    while !remaining.is_empty() && Instant::now() < deadline {
+        match stream.write(remaining) {
+            Ok(0) => break,
+            Ok(n) => remaining = &remaining[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => break,
+        }
     }
 }
 
@@ -129,8 +160,18 @@ impl Client {
             id: Value::Null,
             output: Vec::new(),
             written: 0,
-            deadline: Instant::now() + IDLE,
+            deadline: Instant::now() + AUTH_TIMEOUT,
             closing: false,
+        }
+    }
+
+    fn interest(&self) -> Interest {
+        if self.pending.is_some() {
+            Interest::Pending
+        } else if !self.output.is_empty() {
+            Interest::Write
+        } else {
+            Interest::Read
         }
     }
 
@@ -169,13 +210,16 @@ impl Client {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
                 Err(e) => return Err(e),
             }
-            if self.written == self.output.len() {
-                self.output = Vec::new();
-                self.written = 0;
-                self.deadline = Instant::now() + IDLE;
-                return Ok(!self.closing);
+            if self.written < self.output.len() {
+                return Ok(true);
             }
-            return Ok(true);
+            if self.closing {
+                return Ok(false);
+            }
+            self.output = Vec::new();
+            self.written = 0;
+            self.deadline = Instant::now() + IDLE;
+            // A pipelined frame may already be buffered, with no new read event.
         }
         if !self.input.contains(&b'\n') {
             let mut buf = [0; 8192];
@@ -195,13 +239,12 @@ impl Client {
             }
             return Ok(true);
         };
-        let request = serde_json::from_slice::<Value>(&self.input[..end]).unwrap_or_default();
+        self.id = Value::Null;
+        let parsed = serde_json::from_slice(&self.input[..end])
+            .map_err(|_| "parse_error")
+            .and_then(|request| self.parse(request, token));
         self.input.drain(..=end);
-        self.id = match &request["id"] {
-            id if id.is_string() || id.is_i64() || id.is_u64() => id.clone(),
-            _ => Value::Null,
-        };
-        let command = match self.parse(request, token) {
+        let command = match parsed {
             Ok(command) => command,
             Err(code) => {
                 self.closing = !self.authenticated;
@@ -226,17 +269,35 @@ impl Client {
         Ok(true)
     }
 
-    fn parse(&mut self, request: Value, token: &[u8; 64]) -> Result<Command, &'static str> {
-        let method = request["method"].as_str().unwrap_or_default();
-        if !self.authenticated || method == "hello" {
-            if method != "hello" || self.id.is_null() {
-                return Err("unauthorized");
+    fn parse(&mut self, mut request: Value, token: &[u8; 64]) -> Result<Command, &'static str> {
+        let fields = request.as_object_mut().ok_or("invalid_request")?;
+        self.id = fields
+            .remove("id")
+            .filter(|id| id.is_string() || id.is_i64() || id.is_u64())
+            .ok_or("invalid_request")?;
+        let method = fields
+            .get("method")
+            .and_then(Value::as_str)
+            .ok_or("invalid_request")?;
+        let params = fields
+            .get("params")
+            .and_then(Value::as_object)
+            .ok_or("invalid_request")?;
+        if fields.len() != 2 {
+            return Err("invalid_request");
+        }
+        if method == "hello" {
+            if params.keys().any(|k| k != "protocol" && k != "token") {
+                return Err("invalid_params");
             }
-            let params = &request["params"];
-            if params["protocol"].as_u64() != Some(1) {
+            if params.get("protocol").and_then(Value::as_u64) != Some(1) {
                 return Err("unsupported_protocol");
             }
-            let supplied = params["token"].as_str().unwrap_or_default().as_bytes();
+            let supplied = params
+                .get("token")
+                .and_then(Value::as_str)
+                .ok_or("unauthorized")?
+                .as_bytes();
             if supplied.len() != token.len() {
                 return Err("unauthorized");
             }
@@ -250,11 +311,17 @@ impl Client {
             self.authenticated = true;
             return Ok(Command::Hello {});
         }
+        if !self.authenticated {
+            return Err("unauthorized");
+        }
         if !COMMANDS.contains(&method) {
             return Err("method_not_found");
         }
-        if self.id.is_null() || !request["params"].is_object() {
-            return Err("invalid_request");
+        if params
+            .get("cursor")
+            .is_some_and(|cursor| !cursor.is_string())
+        {
+            return Err("invalid_params");
         }
         serde_json::from_value(request).map_err(|_| "invalid_params")
     }
