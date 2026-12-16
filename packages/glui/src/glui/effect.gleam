@@ -1,5 +1,4 @@
 import gleam/list
-import glui/i18n
 
 /// Recoverable filesystem, SQL, network, or desktop operation failures.
 pub type Error {
@@ -436,32 +435,6 @@ pub fn sidecar(
   on_result: fn(Result(String, Error)) -> msg,
 ) -> Effect(msg) {
   Sidecar(helper, input, timeout_ms, on_result)
-}
-
-/// Turn a recoverable failure into a short message suitable for display.
-pub fn error_message(error: Error) -> String {
-  error_message_localized(i18n.english(), error)
-}
-
-/// Translate built-in errors while preserving details supplied by the host.
-pub fn error_message_for(locale: i18n.Locale, error: Error) -> String {
-  error_message_localized(i18n.labels(locale), error)
-}
-
-pub fn error_message_localized(labels: i18n.Labels, error: Error) -> String {
-  case error {
-    NotFound -> labels.not_found
-    InvalidPath -> labels.invalid_path
-    PermissionDenied -> labels.permission_denied
-    Timeout -> labels.timeout
-    AlreadyExists -> labels.already_exists
-    Network(message)
-    | Io(message)
-    | Clipboard(message)
-    | InvalidRequest(message)
-    | Database(message)
-    | Platform(message) -> message
-  }
 }
 
 pub fn map(effect: Effect(a), transform: fn(a) -> b) -> Effect(b) {

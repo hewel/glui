@@ -5,7 +5,6 @@ import gleam/option.{type Option, None, Some}
 import glui
 import glui/components as c
 import glui/effect.{type Effect}
-import glui/i18n
 import glui/native
 import glui/style as s
 import glui/subscription
@@ -34,9 +33,9 @@ pub type Model {
 
 pub type Msg {
   WindowId(String)
-  Display(Result(desktop.Display, String))
-  Displays(Result(List(desktop.Monitor), String))
-  Dropped(Result(List(String), String))
+  Display(Result(desktop.Display, desktop.DecodeError))
+  Displays(Result(List(desktop.Monitor), desktop.DecodeError))
+  Dropped(Result(List(String), desktop.DecodeError))
   Open(String)
   Opened(String)
   Minimize
@@ -52,7 +51,7 @@ pub type Msg {
   Action(String)
   ShortcutBind
   ShortcutRelease
-  ShortcutRegistered(Result(desktop.Shortcut, String))
+  ShortcutRegistered(Result(desktop.Shortcut, desktop.DecodeError))
   ShortcutReleased(String)
   ShortcutUsed(String)
   Pick
@@ -79,13 +78,13 @@ pub fn subscriptions(_model: Model) -> subscription.Subscription(Msg) {
   subscription.batch([
     desktop.on_id(WindowId),
     desktop.on_opened(Opened),
-    desktop.on_display_localized(i18n.chinese(), Display),
-    desktop.on_displays_localized(i18n.chinese(), Displays),
-    desktop.on_file_drop_localized(i18n.chinese(), Dropped),
+    desktop.on_display(Display),
+    desktop.on_displays(Displays),
+    desktop.on_file_drop(Dropped),
     desktop.on_menu(Action),
     desktop.on_tray(Action),
     desktop.on_shortcut(ShortcutUsed),
-    desktop.on_shortcut_registered_localized(i18n.chinese(), ShortcutRegistered),
+    desktop.on_shortcut_registered(ShortcutRegistered),
     desktop.on_error(Failed),
     subscription.platform("shortcut_unregistered", ShortcutReleased),
     subscription.platform("menu_set", fn(_) { Report("系统菜单已安装。") }),
@@ -113,8 +112,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Display(Error(error))
     | Displays(Error(error))
     | Dropped(Error(error))
-    | ShortcutRegistered(Error(error))
-    | Failed(error) -> failed(model, error)
+    | ShortcutRegistered(Error(error)) ->
+      case error {
+        desktop.MalformedJson(reason) -> failed(model, reason)
+        desktop.InvalidResponse -> failed(model, "原生桌面响应无效")
+      }
+    Failed(error) -> failed(model, error)
     Displays(Ok(monitors)) ->
       report(model, "已读取 " <> int.to_string(list.length(monitors)) <> " 台显示器。")
     Dropped(Ok(paths)) -> selected(model, paths)
@@ -167,7 +170,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     | Copied(Error(error))
     | Pasted(Error(error))
     | NativeDone(_, Error(error)) ->
-      failed(model, effect.error_message_localized(i18n.chinese(), error))
+      failed(model, effect_message(error))
     Copy ->
       case model.files {
         [first, ..] -> #(model, effect.write_clipboard(first, Copied))
@@ -209,6 +212,22 @@ fn title(id: String) -> String {
 
 fn report(model: Model, status: String) -> #(Model, Effect(Msg)) {
   #(Model(..model, status: status, warning: False), effect.none())
+}
+
+fn effect_message(error: effect.Error) -> String {
+  case error {
+    effect.NotFound -> "未找到"
+    effect.InvalidPath -> "路径无效"
+    effect.PermissionDenied -> "权限不足"
+    effect.Timeout -> "请求超时"
+    effect.AlreadyExists -> "已存在"
+    effect.Network(message)
+    | effect.Io(message)
+    | effect.Clipboard(message)
+    | effect.InvalidRequest(message)
+    | effect.Database(message)
+    | effect.Platform(message) -> message
+  }
 }
 
 fn failed(model: Model, status: String) -> #(Model, Effect(Msg)) {

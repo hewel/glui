@@ -51,7 +51,7 @@ pub fn init() -> #(Model, effect.Effect(Msg)) {
 pub fn subscriptions(_: Model) -> subscription.Subscription(Msg) {
   subscription.batch([
     i18n.system_locale(SystemLocale),
-    i18n.system_contrast(SystemContrast),
+    theme.system_contrast(SystemContrast),
   ])
 }
 
@@ -206,7 +206,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
       s.at_max_width(600, [s.px(4), s.py(4), s.gap(4)]),
     ])
     |> i18n.apply(locale)
-  i18n.high_contrast(content, contrast)
+  theme.high_contrast(content, contrast)
 }
 
 fn active_locale(model: Model) -> i18n.Locale {

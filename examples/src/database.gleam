@@ -126,7 +126,14 @@ fn failure(
     effect.InvalidPath -> "请使用不包含目录的数据库名称。"
     effect.PermissionDenied -> "没有权限，请检查此应用的数据库访问权限或语句。"
     effect.Timeout -> "执行超时，请缩小查询范围后重试。"
-    _ -> effect.error_message_localized(i18n.chinese(), error)
+    effect.NotFound -> "未找到"
+    effect.AlreadyExists -> "已存在"
+    effect.Network(message)
+    | effect.Io(message)
+    | effect.Clipboard(message)
+    | effect.InvalidRequest(message)
+    | effect.Database(message)
+    | effect.Platform(message) -> message
   }
   idle(Model(..model, status: Failed(operation <> "：" <> reason)))
 }

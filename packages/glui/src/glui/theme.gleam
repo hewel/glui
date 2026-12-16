@@ -1,8 +1,23 @@
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import glui
 import glui/style.{type Style, Property, Token, TokenRgba}
 import glui/subscription
+
+/// Override inherited contrast. Leave this unset to follow the host setting.
+pub fn high_contrast(node: glui.Node(msg), enabled: Bool) -> glui.Node(msg) {
+  glui.attr(node, "contrast", case enabled {
+    True -> "high"
+    False -> "normal"
+  })
+}
+
+/// Receive the host high-contrast preference (`GLUI_HIGH_CONTRAST` on
+/// hosts without a system preference), independently of the app override.
+pub fn system_contrast(then: fn(Bool) -> msg) -> subscription.Subscription(msg) {
+  subscription.platform("contrast", fn(value) { then(value == "high") })
+}
 
 /// Receive the platform's optional accent as an sRGB 0xRRGGBB integer, or
 /// None when unavailable. Apps choose whether to apply it.

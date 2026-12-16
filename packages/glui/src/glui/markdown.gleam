@@ -40,6 +40,19 @@ pub type Element {
   Group(List(Element))
 }
 
+pub type DecodeError {
+  MalformedJson(String)
+  InvalidDocument
+  InvalidHeading
+  InvalidList
+  InvalidElement
+}
+
+pub type ParseError {
+  Host(effect.Error)
+  Decode(DecodeError)
+}
+
 pub type Options(msg) {
   Options(
     labels: i18n.Labels,
@@ -54,25 +67,26 @@ pub fn options() -> Options(msg) {
 
 pub fn parse(
   source: String,
-  then: fn(Result(Document, effect.Error)) -> msg,
+  then: fn(Result(Document, ParseError)) -> msg,
 ) -> effect.Effect(msg) {
   effect.markdown(source, fn(response) {
     then(case response {
-      Ok(raw) -> decode(raw) |> result.map_error(effect.InvalidRequest)
-      Error(error) -> Error(error)
+      Ok(raw) -> decode(raw) |> result.map_error(Decode)
+      Error(error) -> Error(Host(error))
     })
   })
 }
 
-pub fn decode(raw: String) -> Result(Document, String) {
+pub fn decode(raw: String) -> Result(Document, DecodeError) {
   case json.parse(raw) {
     Ok(json.Array(nodes)) ->
       list.try_map(nodes, decode_element) |> result.map(Document)
-    _ -> Error(i18n.english().invalid_markdown)
+    Ok(_) -> Error(InvalidDocument)
+    Error(reason) -> Error(MalformedJson(reason))
   }
 }
 
-fn decode_element(value: json.Value) -> Result(Element, String) {
+fn decode_element(value: json.Value) -> Result(Element, DecodeError) {
   case value {
     json.Array([json.String(kind), json.String(text), json.Array(nodes)]) -> {
       use children <- result.try(list.try_map(nodes, decode_element))
@@ -90,7 +104,7 @@ fn decode_element(value: json.Value) -> Result(Element, String) {
         "heading" ->
           case int.parse(text) {
             Ok(level) if level >= 1 && level <= 6 -> Ok(Heading(level, children))
-            _ -> Error(i18n.english().invalid_markdown)
+            _ -> Error(InvalidHeading)
           }
         "quote" -> Ok(Quote(children))
         "literal" | "fence" -> Ok(Fence(text, children))
@@ -98,7 +112,7 @@ fn decode_element(value: json.Value) -> Result(Element, String) {
         "ol" ->
           case int.parse(text) {
             Ok(first) -> Ok(Items(Some(first), children))
-            _ -> Error(i18n.english().invalid_markdown)
+            _ -> Error(InvalidList)
           }
         "item" -> Ok(Item(children))
         "table" -> Ok(Table(children))
@@ -106,10 +120,10 @@ fn decode_element(value: json.Value) -> Result(Element, String) {
         "cell" -> Ok(Cell(children))
         "rule" -> Ok(Rule)
         "group" -> Ok(Group(children))
-        _ -> Error(i18n.english().invalid_markdown)
+        _ -> Error(InvalidElement)
       }
     }
-    _ -> Error(i18n.english().invalid_markdown)
+    _ -> Error(InvalidElement)
   }
 }
 

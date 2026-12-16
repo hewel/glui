@@ -96,7 +96,7 @@ pub opaque type Msg {
   Confirm
   Dismiss
   Parse(Int)
-  Parsed(Int, Result(markdown.Document, effect.Error))
+  Parsed(Int, Result(markdown.Document, markdown.ParseError))
   TogglePreview
   Flush
   Checkpointed(Int, Result(Nil, effect.Error))

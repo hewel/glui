@@ -7,8 +7,8 @@ import gleam/string
 import glui
 import glui/internal/i18n_numbers as numbers
 import glui/internal/i18n_pattern as pattern
-import glui/internal/sub
 import glui/json
+import glui/subscription
 
 pub opaque type Locale {
   Locale(
@@ -501,27 +501,9 @@ pub fn with_direction(
   })
 }
 
-/// Override inherited contrast. Leave this unset to follow the host setting.
-pub fn high_contrast(node: glui.Node(msg), enabled: Bool) -> glui.Node(msg) {
-  glui.attr(node, "contrast", case enabled {
-    True -> "high"
-    False -> "normal"
-  })
-}
-
 /// Receive the host locale at app startup, including `GLUI_LOCALE` overrides.
-pub fn system_locale(
-  then: fn(Locale) -> msg,
-) -> sub.Subscription(msg, source, event) {
-  sub.Platform("locale", fn(value) { then(locale(value)) })
-}
-
-/// Receive the host high-contrast preference (`GLUI_HIGH_CONTRAST` on
-/// hosts without a system preference), independently of the app override.
-pub fn system_contrast(
-  then: fn(Bool) -> msg,
-) -> sub.Subscription(msg, source, event) {
-  sub.Platform("contrast", fn(value) { then(value == "high") })
+pub fn system_locale(then: fn(Locale) -> msg) -> subscription.Subscription(msg) {
+  subscription.platform("locale", fn(value) { then(locale(value)) })
 }
 
 pub fn plural(value: Locale, count: Int) -> Plural {

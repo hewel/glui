@@ -71,7 +71,13 @@ fn markdown() {
     md.decode(
       "[[\"paragraph\",\"\",[[\"strong\",\"\",[[\"text\",\"ab\",[]]]],[\"strong\",\"\",[[\"text\",\"cd\",[]]]]]]]",
     )
-  let assert Error(_) = md.decode("[[\"text\",1,[]]]")
+  let assert Error(md.MalformedJson(reason)) = md.decode("[")
+  assert reason != ""
+  assert md.decode("{}") == Error(md.InvalidDocument)
+  assert md.decode("[[\"heading\",\"7\",[]]]") == Error(md.InvalidHeading)
+  assert md.decode("[[\"ol\",\"bad\",[]]]") == Error(md.InvalidList)
+  assert md.decode("[[\"text\",1,[]]]") == Error(md.InvalidElement)
+  assert md.decode("[[\"unknown\",\"\",[]]]") == Error(md.InvalidElement)
   let attrs = copy(md.view(doc))
   assert list.contains(attrs, #("spans", "v1;4,b"))
   assert list.contains(attrs, #("selectable", "true"))
@@ -138,6 +144,25 @@ fn clicks(node: glui.Node(String)) {
       list.flat_map(children, clicks)
     _ -> []
   }
+}
+
+fn desktop_events() {
+  let assert sub.Platform("file_drop", drop) =
+    window.on_file_drop(fn(result) { result })
+  let assert Error(window.MalformedJson(reason)) = drop("[")
+  assert reason != ""
+  assert drop("[1]") == Error(window.InvalidResponse)
+  assert drop("[\"a\",\"b\"]") == Ok(["a", "b"])
+}
+
+fn contrast() {
+  let node = glui.text("sample")
+  expect_copy(copy(theme.high_contrast(node, True)), "contrast", ["high"])
+  expect_copy(copy(theme.high_contrast(node, False)), "contrast", ["normal"])
+  let assert sub.Platform("contrast", decode) =
+    theme.system_contrast(fn(enabled) { enabled })
+  assert decode("high")
+  assert !decode("normal")
 }
 
 fn system_accent() {
@@ -289,6 +314,8 @@ pub fn main() {
   i18n_test.run()
   menu_bar()
   markdown()
+  desktop_events()
+  contrast()
   system_accent()
   live_regions()
   localization()
@@ -363,11 +390,6 @@ fn localization() {
   let select =
     c.select_localized(custom, "s", "Color", [], state, False, fn(_) { Nil })
   assert list.contains(copy(select), #("label", "Choose (Color)"))
-  assert effect.error_message(effect.Timeout) == "Request timed out"
-  assert effect.error_message_for(i18n.locale("zh-CN"), effect.Timeout)
-    == "请求超时"
-  assert effect.error_message_for(i18n.locale("zh"), effect.Io("detail"))
-    == "detail"
 
   let grid =
     data.Grid(

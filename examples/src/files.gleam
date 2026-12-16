@@ -8,7 +8,6 @@ import glui
 import glui/components as c
 import glui/data
 import glui/effect.{type Effect, type FileEntry}
-import glui/i18n
 import glui/native
 import glui/style as s
 import glui/subscription
@@ -207,7 +206,13 @@ fn failure(
     effect.PermissionDenied -> "没有权限，请检查此应用的文件访问权限。"
     effect.NotFound -> "项目不存在，请刷新目录。"
     effect.AlreadyExists -> "同名项目已存在，原有内容没有更改。"
-    _ -> effect.error_message_localized(i18n.chinese(), error)
+    effect.Timeout -> "请求超时"
+    effect.Network(message)
+    | effect.Io(message)
+    | effect.Clipboard(message)
+    | effect.InvalidRequest(message)
+    | effect.Database(message)
+    | effect.Platform(message) -> message
   }
   idle(Model(..model, status: Failed(operation <> "：" <> detail)))
 }
