@@ -35,6 +35,15 @@ use Stage::*;
 #[derive(Default, Clone, Copy)]
 pub struct StageCounters {
     times: [Duration; CpuPresent as usize + 1],
+    pub animation_tracks_started: u64,
+    pub animation_tracks_cancelled: u64,
+    pub animation_tracks_sampled: u64,
+    pub animation_pending: u64,
+    pub animation_completed: u64,
+    pub animation_settle_passes: u64,
+    pub presentation_paint_updates: u64,
+    pub presentation_geometry_updates: u64,
+    pub animation_deadline_wakes: u64,
     pub rows_created: u64,
     pub rows_reused: u64,
     pub rows_removed: u64,

@@ -5,8 +5,8 @@ use crate::{
 };
 use anyhow::{Error, Result};
 use glui_runtime_core::{
-    Cursor, Duration, EventOutcome, HostAction, InputEvent, Instant, Package, Session, Viewport,
-    WakePlan, app::SystemPreferences,
+    Cursor, EventOutcome, HostAction, InputEvent, Instant, Package, Session, Viewport, WakePlan,
+    app::SystemPreferences,
 };
 use std::sync::Arc;
 
@@ -20,8 +20,7 @@ pub struct WebHost {
     canvas: CpuCanvas,
     fonts: SiteFonts,
     pub(crate) epoch: u64,
-    hidden_since: Option<Instant>,
-    paused: Duration,
+    hidden: bool,
 }
 
 pub(crate) fn mac_platform() -> bool {
@@ -87,6 +86,9 @@ impl WebHost {
             effects.catalog.clone(),
         )?;
         session.activate()?;
+        if viewport.size == (0, 0) {
+            session.set_occluded(true);
+        }
         Ok(Self {
             session,
             effects,
@@ -97,8 +99,7 @@ impl WebHost {
             canvas: CpuCanvas::default(),
             fonts: SiteFonts::default(),
             epoch: 0,
-            hidden_since: None,
-            paused: Duration::ZERO,
+            hidden: false,
         })
     }
 
@@ -140,8 +141,9 @@ impl WebHost {
         self.effects = effects;
         self.text_input = Some(HostAction::DisableTextInput);
         self.cursor = Cursor::Default;
-        self.paused = Duration::ZERO;
-        self.hidden_since = self.hidden_since.map(|_| Instant::now());
+        if self.hidden || self.size() == (0, 0) {
+            self.session.set_occluded(true);
+        }
         Ok(())
     }
 
@@ -161,7 +163,7 @@ impl WebHost {
         if next.size != old.size || next.scale != old.scale {
             self.session.set_viewport(next)?;
             self.session
-                .set_occluded(next.size == (0, 0) || self.hidden_since.is_some());
+                .set_occluded(next.size == (0, 0) || self.hidden);
             self.drain_actions();
         }
         Ok(())
@@ -172,26 +174,21 @@ impl WebHost {
     }
 
     pub fn set_visibility(&mut self, visible: bool, now: Instant) {
-        self.session.set_occluded(!visible || self.size() == (0, 0));
-        match (visible, self.hidden_since) {
-            (false, None) => self.hidden_since = Some(now),
-            (true, Some(start)) => {
-                self.paused += now.saturating_duration_since(start);
-                self.hidden_since = None;
-            }
-            _ => {}
-        }
+        self.hidden = !visible;
+        self.session
+            .set_occluded_at(self.hidden || self.size() == (0, 0), now);
     }
 
     pub fn wake_plan(&mut self, now: Instant) -> WakePlan {
         self.drain_actions();
-        if self.hidden_since.is_some() {
+        if self.hidden {
             return WakePlan::default();
         }
         let mut plan = self.session.wake_plan(now);
         if self.size() == (0, 0) {
             plan.redraw = false;
             plan.wants_frame = false;
+            plan.is_animating = false;
         }
         plan
     }
@@ -235,19 +232,15 @@ impl WebHost {
     }
 
     pub fn paint(&mut self, now: Instant) -> Result<Option<&[u8]>> {
-        if self.hidden_since.is_some() || self.size() == (0, 0) {
+        if self.hidden || self.size() == (0, 0) {
             return Ok(None);
         }
         let plan = self.session.pump(now)?;
         self.drain_actions();
-        // Deadlines use wall time, but animation time excludes hidden intervals.
-        if plan.wants_frame {
-            self.session.frame(now - self.paused)?;
-            self.drain_actions();
-        } else if !plan.redraw {
+        if !plan.needs_frame() {
             return Ok(None);
         }
-        let pixels = self.canvas.render(self.session.prepare_frame()?);
+        let pixels = self.canvas.render(self.session.advance_frame(now)?);
         drain_actions(&mut self.session, &mut self.cursor, &mut self.text_input);
         Ok(Some(pixels))
     }
@@ -286,6 +279,7 @@ mod tests {
     use glui_bytecode::{
         AttrSource, Content, Function, Kind, Modifier, Op, Site, Style, abi::Subscription,
     };
+    use glui_runtime_core::Duration;
     use glui_runtime_core::app::input::editor_package;
 
     #[test]
@@ -644,12 +638,16 @@ mod tests {
         assert!(host.wake_plan(start).wants_frame);
         host.paint(start)?;
         let first = elapsed(&host);
+        assert!(!host.wake_plan(start).is_animating);
         host.set_visibility(false, start);
         let resume = start + Duration::from_secs(90);
+        host.set_visibility(false, resume);
+        assert!(host.paint(resume)?.is_none());
         assert_eq!(host.wake_plan(resume), WakePlan::default());
         host.set_visibility(true, resume);
         host.paint(resume + Duration::from_millis(16))?;
         assert_eq!(elapsed(&host), first + 16);
+        assert!(!host.wake_plan(resume).is_animating);
         let end = resume + Duration::from_secs(60);
         host.paint(end)?;
         assert_eq!(elapsed(&host), first + 60_000);
@@ -895,7 +893,7 @@ mod tests {
         let mut host = WebHost::new(&label().encode()?, 0., 80., 2.)?;
         for (w, h) in [(0., 80.), (120., 0.)] {
             host.resize(w, h, 2.)?;
-            assert!(!host.wake_plan(Instant::now()).redraw);
+            assert_eq!(host.wake_plan(Instant::now()), WakePlan::default());
             assert!(host.paint(Instant::now())?.is_none());
         }
         host.set_visibility(false, Instant::now());
@@ -905,6 +903,13 @@ mod tests {
         host.set_visibility(true, Instant::now());
         assert_eq!(host.paint(Instant::now())?.unwrap().len(), 240 * 160 * 4);
         assert_eq!(host.wake_plan(Instant::now()), WakePlan::default());
+        host.resize(0., 0., 1.)?;
+        host.replace_package(&animation().encode()?)?;
+        assert_eq!(host.wake_plan(Instant::now()), WakePlan::default());
+        host.resize(120., 80., 1.)?;
+        assert!(host.paint(Instant::now())?.is_some());
+        let plan = host.wake_plan(Instant::now());
+        assert!(plan.wants_frame && !plan.is_animating && !plan.redraw);
         Ok(())
     }
 }

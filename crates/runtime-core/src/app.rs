@@ -15,6 +15,7 @@ use glui_bytecode::{
 use glui_vm::{ExecutionPlan, Step, Value, Vm};
 
 pub mod access;
+pub(crate) mod animation;
 mod branch;
 pub mod budget;
 pub mod canvas;
@@ -129,6 +130,7 @@ fn verify_runtime_support(template: &Template) -> Result<()> {
 }
 
 pub use access::SystemPreferences;
+use animation::{AnimationClock, AnimationDriver, AnimationRuntime};
 use effects::{Effects, WindowMessage, backend::EffectBackend};
 
 pub trait AppBackend: EffectBackend + Sized {
@@ -897,6 +899,11 @@ pub struct App<B> {
     pub plan: ExecutionPlan,
     pub windows: Rc<RefCell<SystemPreferences>>,
     pub preferences: SystemPreferences,
+    pub(crate) clock: AnimationClock,
+    pub(crate) animations: AnimationRuntime,
+    host_paused: bool,
+    animation_wake_pending: bool,
+    system_reduced_motion: bool,
     pub theme: Option<bool>,
     pub window_theme: Option<bool>,
     pub tools: tools::Tools,
@@ -1018,6 +1025,11 @@ impl<B: AppBackend> App<B> {
             template: Rc::clone(&template),
             plan,
             preferences: windows.borrow().clone(),
+            clock: AnimationClock::new(Instant::now()),
+            animations: AnimationRuntime::default(),
+            host_paused: false,
+            animation_wake_pending: false,
+            system_reduced_motion: windows.borrow().reduced_motion,
             windows: Rc::clone(&windows),
             theme: None,
             window_theme: None,
@@ -1753,9 +1765,20 @@ impl<B: AppBackend> App<B> {
         Ok(())
     }
 
+    pub fn set_system_reduced_motion(&mut self, reduced: bool) {
+        self.system_reduced_motion = reduced;
+    }
+
+    pub fn system_reduced_motion(&self) -> bool {
+        self.system_reduced_motion
+    }
+
     pub fn platform(&mut self, name: &str, data: &str) -> Result<()> {
         if self.tools.paused() {
             return self.tools.defer(name, data);
+        }
+        if name == "motion" {
+            self.set_system_reduced_motion(data == "reduced");
         }
         self.vm.begin();
         for msg in self.effects.platform(name, data, &mut self.vm)? {
@@ -1791,17 +1814,22 @@ impl<B: AppBackend> App<B> {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
+        self.deadline_at(Instant::now())
+    }
+
+    pub fn deadline_at(&self, now: Instant) -> Option<Instant> {
         if self.tools.paused() {
             return self.painter.asset_deadline();
         }
         if !self.tools.deferred.is_empty() {
-            return Some(Instant::now());
+            return Some(now);
         }
         self.effects
             .deadline()
             .into_iter()
             .chain(self.painter.asset_deadline())
             .chain(self.effects.surfaces.deadline())
+            .chain(self.animation_deadline(now))
             .min()
     }
 
@@ -1915,6 +1943,10 @@ impl<B: AppBackend> App<B> {
         next.vm_incarnation = self.vm_incarnation + 1;
         next.scene_revision += self.scene_revision;
         next.preflight_replacement(self, compatible)?;
+        next.clock = self.clock;
+        next.host_paused = self.host_paused;
+        next.sync_clock(Instant::now());
+        self.animations.clear();
         // Drop the outgoing jobs and leases before claiming replacement slots.
         *self = next;
         self.publish_resources(assets);

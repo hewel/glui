@@ -181,7 +181,6 @@ struct Surface {
     input: input::Input,
     perf: Option<perf::Metrics>,
     presentation: Presentation,
-    frame_origin: Instant,
     chrome: Chrome,
     placement: Placement,
     display: Option<Display>,
@@ -331,8 +330,11 @@ impl ApplicationHandler for Driver {
                 }
                 return;
             }
-            if surface.presentation.retry_due(Instant::now())
-                || surface.app.drain_surface_wakes(Instant::now())
+            let now = Instant::now();
+            let animation_due = surface.app.wake_animation(now);
+            if surface.presentation.retry_due(now)
+                || animation_due
+                || surface.app.drain_surface_wakes(now)
             {
                 surface.redraw();
             }
@@ -555,6 +557,7 @@ impl Driver {
             adapter::theme(window),
         );
         access.focused(input.active);
+        app.rebase_clock(Instant::now());
         let mut surface = Surface {
             dev: if key == PRIMARY {
                 self.dev.take()
@@ -567,7 +570,6 @@ impl Driver {
             renderer: Renderer::new(chrome.transparent),
             perf,
             presentation: Presentation::default(),
-            frame_origin: Instant::now(),
             handle,
             surface_size: None,
             input,
@@ -810,7 +812,10 @@ impl Surface {
         let window = self.handle.as_ref().as_ref();
         if let WindowEvent::Occluded(hidden) = event {
             self.app.set_occluded(hidden);
-            if !hidden {
+            if hidden {
+                self.app.pause_clock(Instant::now());
+            } else {
+                self.app.resume_clock(Instant::now());
                 self.redraw();
             }
         }
@@ -940,16 +945,19 @@ impl Surface {
             return Ok(());
         }
         let started = Instant::now();
-        if self.presentation.deadline.is_none()
-            && self.app.wants_frame()
-            && let Err(error) = self.app.frame(started - self.frame_origin)
+        if let Err(error) = self
+            .app
+            .begin_frame(started, self.presentation.deadline.is_none())
         {
             self.app.handle_error(error);
         }
         let profile = self.app.painter.profile().clone();
         let mut prepare = || {
             let _prepare = profile.enter(Stage::Update);
-            if let Err(error) = self.input.prepare_frame(&mut self.app, &Desktop(window)) {
+            if let Err(error) = self
+                .app
+                .settle_frame(|app| self.input.prepare_frame(app, &Desktop(window)))
+            {
                 self.app.handle_error(error);
             }
         };
@@ -989,7 +997,7 @@ impl Surface {
         }
         app.frame_elapsed(finished - started);
         self.access.sync(app, window);
-        if app.wants_frame() {
+        if !app.clock_paused() && (app.wants_frame() || app.is_animating()) {
             window.request_redraw();
         }
         if self.chrome.transparent && !self.renderer.is_gpu() && !self.reported_transparency {
@@ -1513,9 +1521,11 @@ pub(super) mod tests {
         app.effects.take_window();
         app.platform("motion", "full")?;
         assert!(app.wants_frame());
+        assert!(!app.system_reduced_motion());
         app.frame(Duration::from_millis(8))?;
         assert_eq!(app.model.int()?, 8);
         app.platform("motion", "reduced")?;
+        assert!(app.system_reduced_motion());
         assert_eq!(app.model.text()?, "reduced");
         assert!(!app.wants_frame());
         assert!(app.deadline().is_none());

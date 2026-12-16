@@ -8,7 +8,9 @@ use crate::app::{
     effects::{Effects, backend::*},
     input::Input,
 };
-use crate::{EventOutcome, Host, HostAction, InputEvent, Instant, Package, PaintList, Viewport};
+use crate::{
+    Duration, EventOutcome, Host, HostAction, InputEvent, Instant, Package, PaintList, Viewport,
+};
 use anyhow::{Result, bail, ensure};
 use glui_bytecode::abi::StreamFormat;
 
@@ -20,7 +22,6 @@ pub struct Session {
     app: App<Portable>,
     input: Input,
     host: Surface,
-    origin: Instant,
     dirty: bool,
 }
 
@@ -37,13 +38,20 @@ impl Host for Surface {
     }
 }
 
-/// Schedule a paint for `redraw`, animation callbacks for `wants_frame`, and
-/// pump at `deadline` even when no animation is running.
+/// Schedule a paint for `redraw`, Gleam subscriptions (`wants_frame`) or
+/// runtime motion (`is_animating`). Pump at `deadline` even without a paint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WakePlan {
     pub redraw: bool,
     pub wants_frame: bool,
+    pub is_animating: bool,
     pub deadline: Option<Instant>,
+}
+
+impl WakePlan {
+    pub fn needs_frame(&self) -> bool {
+        self.redraw || self.wants_frame || self.is_animating
+    }
 }
 
 /// A settled view, borrowed until the host has finished painting or recording.
@@ -216,7 +224,6 @@ impl Session {
         services: Portable,
     ) -> Result<Self> {
         validate(viewport)?;
-        let origin = Instant::now();
         let assets = std::mem::take(&mut package.assets);
         let mut app = App::stage(
             package,
@@ -241,12 +248,20 @@ impl Session {
             app,
             input,
             host,
-            origin,
             dirty: true,
         })
     }
 
     pub fn set_occluded(&mut self, hidden: bool) {
+        self.set_occluded_at(hidden, Instant::now());
+    }
+
+    pub fn set_occluded_at(&mut self, hidden: bool, now: Instant) {
+        if hidden {
+            self.pause_clock(now);
+        } else {
+            self.resume_clock(now);
+        }
         self.app.set_occluded(hidden);
         self.dirty |= !hidden;
     }
@@ -313,6 +328,7 @@ impl Session {
 
     /// Service timers, completed work and drag scrolling, without advancing animation.
     pub fn pump(&mut self, now: Instant) -> Result<WakePlan> {
+        self.dirty |= self.app.wake_animation(now);
         self.dirty |= self.app.painter.poll_assets();
         self.dirty |= self.app.drain_surface_wakes(now);
         self.dirty |= self
@@ -323,36 +339,75 @@ impl Session {
         Ok(self.wake_plan(now))
     }
 
-    /// Deliver one subscribed animation tick, using elapsed time since mount.
+    pub fn pause_clock(&mut self, now: Instant) {
+        self.app.pause_clock(now);
+    }
+
+    pub fn resume_clock(&mut self, now: Instant) {
+        self.app.resume_clock(now);
+    }
+
+    pub fn tick_clock(&mut self, delta: Duration) -> Result<()> {
+        self.app.tick_clock(delta)?;
+        self.settle_frame()
+    }
+
+    /// Resolve a host frame, delivering at most one Gleam frame event.
     pub fn frame(&mut self, now: Instant) -> Result<bool> {
-        if !self.app.wants_frame() {
+        if self.app.clock.paused() {
             return Ok(false);
         }
-        self.app.frame(now.saturating_duration_since(self.origin))?;
-        self.dirty = true;
-        self.input.settle(&mut self.app, &self.host)?;
+        if !self.wake_plan(now).needs_frame() && !self.app.wake_animation(now) {
+            return Ok(false);
+        }
+        self.app.begin_frame(now, true)?;
+        self.settle_frame()?;
         Ok(true)
     }
 
+    fn settle_frame(&mut self) -> Result<()> {
+        self.dirty = true;
+        self.app.settle_frame(|app| {
+            self.input.settle(app, &self.host)?;
+            Ok(())
+        })
+    }
+
+    /// Resolve and prepare a scheduled paint in one driver bracket.
+    pub fn advance_frame(&mut self, now: Instant) -> Result<PreparedFrame<'_>> {
+        self.app.begin_frame(now, true)?;
+        self.app.settle_frame(|app| {
+            self.input.settle(app, &self.host)?;
+            self.input.prepare_frame(app, &self.host)
+        })?;
+        Ok(self.prepared())
+    }
+
+    /// Prepare again without ticking subscriptions or sampling a new frame.
     pub fn prepare_frame(&mut self) -> Result<PreparedFrame<'_>> {
         self.input.prepare_frame(&mut self.app, &self.host)?;
+        Ok(self.prepared())
+    }
+
+    fn prepared(&mut self) -> PreparedFrame<'_> {
         self.dirty = false;
         let Viewport { size, scale } = self.host.viewport;
-        Ok(PreparedFrame {
+        PreparedFrame {
             app: RefCell::new(&mut self.app),
             active: self.input.active,
             size,
             scale,
-        })
+        }
     }
 
     pub fn wake_plan(&self, now: Instant) -> WakePlan {
         WakePlan {
             redraw: self.dirty || self.app.effects.has_scrolls() || self.app.surface_due(now),
-            wants_frame: self.app.wants_frame(),
+            wants_frame: !self.app.clock.paused() && self.app.wants_frame(),
+            is_animating: !self.app.clock.paused() && self.app.is_animating(),
             deadline: self
                 .app
-                .deadline()
+                .deadline_at(now)
                 .into_iter()
                 .chain(self.input.deadline())
                 .min()

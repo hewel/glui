@@ -277,6 +277,7 @@ impl<B: crate::app::AppBackend> App<B> {
             })?;
         }
         self.tools.cursor = Some(index);
+        self.sync_clock(crate::Instant::now());
         Ok(())
     }
 
@@ -301,6 +302,7 @@ impl<B: crate::app::AppBackend> App<B> {
     pub fn resume_live(&mut self) -> Result<()> {
         if let Some(live) = self.tools.live.take() {
             self.tools.cursor = None;
+            self.sync_clock(crate::Instant::now());
             self.model = live.model;
             self.scene = live.scene;
             self.scene_revision += 1;

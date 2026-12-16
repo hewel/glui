@@ -30,12 +30,33 @@ impl super::input::Host for SmokeHost {
 // Settling I/O or awaiting idle must not drive a perpetual animation.
 const FRAME_STEP: Duration = Duration::from_millis(16);
 
-fn step_frame(app: &mut App, elapsed: &mut Duration) -> Result<()> {
-    if !app.wants_frame() {
-        return Ok(());
+fn motion_pending(app: &App) -> bool {
+    app.is_animating() || app.has_pending_animation()
+}
+
+fn tick(app: &mut App, input: &mut Input, delta: Duration) -> Result<()> {
+    app.tick_clock(delta)?;
+    app.settle_frame(|app| input.settle_headless(app))
+}
+
+fn step_frame(app: &mut App, input: &mut Input) -> Result<()> {
+    if app.wants_frame() || motion_pending(app) {
+        tick(app, input, FRAME_STEP)?;
+    } else if app.effects.has_scrolls() {
+        input.settle_headless(app)?;
     }
-    *elapsed += FRAME_STEP;
-    app.frame(*elapsed)
+    Ok(())
+}
+
+fn await_motion(app: &mut App, input: &mut Input) -> Result<()> {
+    let mut remaining = Duration::from_secs(10);
+    while motion_pending(app) {
+        ensure!(!remaining.is_zero(), "motion did not settle within 10s");
+        let delta = FRAME_STEP.min(remaining);
+        tick(app, input, delta)?;
+        remaining -= delta;
+    }
+    Ok(())
 }
 
 fn paint(app: &mut App, renderer: &mut VelloCpuImageRenderer, pixels: &mut Vec<u8>) {
@@ -73,7 +94,7 @@ pub(super) fn settled(app: &mut App, input: &mut Input, idle: bool) -> Result<()
         input.settle_headless(app)?;
     }
     app.painter.prepare(&app.scene, app.size, 1.0);
-    wait_until(app, input, None, |app| {
+    wait_until(app, input, false, |app| {
         (!idle || (app.effects.is_idle() && app.tools.deferred.is_empty()))
             && !app.effects.pending_io()
             && app.painter.asset_deadline().is_none()
@@ -189,7 +210,7 @@ pub(super) fn semantic(app: &App, input: &Input, action: &str, arg: &str) -> Res
 fn wait_until(
     app: &mut App,
     input: &mut Input,
-    mut clock: Option<&mut Duration>,
+    drive_frames: bool,
     ready: impl Fn(&App) -> bool,
 ) -> Result<()> {
     let limit = Instant::now() + Duration::from_secs(5);
@@ -217,12 +238,9 @@ fn wait_until(
         }
         ensure!(Instant::now() < limit, "timed out waiting for application");
         let mut deadline = app.deadline();
-        if let Some(elapsed) = clock.as_deref_mut()
-            && app.wants_frame()
-        {
+        if drive_frames && (app.wants_frame() || motion_pending(app)) {
             if Instant::now() >= next_frame {
-                step_frame(app, elapsed)?;
-                input.settle_headless(app)?;
+                step_frame(app, input)?;
                 app.painter.prepare(&app.scene, app.size, 1.0);
                 next_frame = Instant::now() + FRAME_STEP;
                 continue;
@@ -269,10 +287,9 @@ pub(super) fn run(
         app.painter.set_profile(profile.clone());
         profile
     });
-    let mut elapsed = Duration::ZERO;
     app.event("open", "")?;
-    step_frame(&mut app, &mut elapsed)?;
     let mut input = Input::headless();
+    step_frame(&mut app, &mut input)?;
     settled(&mut app, &mut input, false)?;
     if matches!(mode, Headless::Smoke(Some(_))) {
         input.settle_headless(&mut app)?;
@@ -324,11 +341,8 @@ pub(super) fn run(
                 if let Some(id) = scroll {
                     app.dispatch(id, "wheel", if i % 2 == 0 { "0,120" } else { "0,-120" })?;
                 }
-                step_frame(&mut app, &mut elapsed)?;
+                step_frame(&mut app, &mut input)?;
                 drop(update);
-                if app.effects.has_scrolls() {
-                    input.settle_headless(&mut app)?;
-                }
                 paint(&mut app, &mut renderer, &mut pixels);
                 *sample = start.elapsed().as_micros() as u64;
                 stages[i] = profile.take();
@@ -380,7 +394,7 @@ pub(super) fn run(
         let (action, arg) = step.split_once(' ').unwrap_or((step, ""));
         if action == "restart" {
             app.event("close", "")?;
-            wait_until(&mut app, &mut input, None, |app| !app.effects.pending_io())?;
+            wait_until(&mut app, &mut input, false, |app| !app.effects.pending_io())?;
             ensure!(!app.scene.prevent_close(), "application declined to close");
             let hosts = app.effects.hosts().clone();
             let trace = app.slot_trace.take();
@@ -391,11 +405,10 @@ pub(super) fn run(
             if let Some(profile) = &profile {
                 app.painter.set_profile(profile.clone());
             }
-            elapsed = Duration::ZERO;
             app.enable_tools();
             app.event("open", "")?;
-            step_frame(&mut app, &mut elapsed)?;
             input = Input::headless();
+            step_frame(&mut app, &mut input)?;
             settled(&mut app, &mut input, false)?;
             input.settle_headless(&mut app)?;
             renderer.resize(app.size.0, app.size.1);
@@ -405,7 +418,20 @@ pub(super) fn run(
         }
         let mut execute = || -> Result<()> {
             match action {
-                "wait" => wait_until(&mut app, &mut input, Some(&mut elapsed), |app| {
+                "tick" | "await_motion" => {
+                    if action == "tick" {
+                        let ms = arg
+                            .parse::<u64>()
+                            .context("expected integer milliseconds")?;
+                        tick(&mut app, &mut input, Duration::from_millis(ms))?;
+                    } else {
+                        ensure!(arg.is_empty(), "await_motion takes no arguments");
+                        await_motion(&mut app, &mut input)?;
+                    }
+                    paint(&mut app, &mut renderer, &mut pixels);
+                    return Ok(());
+                }
+                "wait" => wait_until(&mut app, &mut input, true, |app| {
                     app.scene
                         .nodes
                         .iter()
@@ -715,10 +741,13 @@ pub(super) fn run(
                 }
                 _ => bail!("unknown smoke action {action}"),
             }
-            if !matches!(action, "wait" | "await_idle") {
-                step_frame(&mut app, &mut elapsed)?;
+            if !matches!(action, "wait" | "await_idle")
+                && (app.wants_frame() || motion_pending(&app))
+            {
+                tick(&mut app, &mut input, FRAME_STEP)?;
+            } else {
+                input.settle_headless(&mut app)?;
             }
-            input.settle_headless(&mut app)?;
             paint(&mut app, &mut renderer, &mut pixels);
             Ok(())
         };
@@ -726,7 +755,51 @@ pub(super) fn run(
         println!("{}: {action}", line + 1);
     }
     app.event("close", "")?;
-    wait_until(&mut app, &mut input, None, |app| !app.effects.pending_io())?;
+    wait_until(&mut app, &mut input, false, |app| !app.effects.pending_io())?;
     println!("Glui native smoke OK: {}", app.title);
     Ok(())
+}
+
+#[test]
+fn explicit_motion_steps_do_not_drive_perpetual_frames_while_waiting() -> Result<()> {
+    use glui_bytecode::{Content, Op, Slot, SlotKind, abi::Subscription};
+
+    let mut package = super::input::editor_package();
+    package.program.functions[1]
+        .code
+        .insert(0, Op::IntToString(1, 1));
+    package.program.slots.push(Slot {
+        function: 3,
+        reads: None,
+        owner: 0,
+        inputs: vec![],
+        kind: SlotKind::Binding,
+    });
+    package.template.subs[0].sites.push(glui_bytecode::Site {
+        parent: Some(0),
+        content: Content::Element {
+            kind: Kind::Text,
+            style: 0,
+            text: String::new(),
+            placeholder: String::new(),
+            binding: Some(0),
+            click: None,
+            input: None,
+        },
+        modifiers: vec![],
+    });
+    package.program.functions[2].code = vec![
+        Op::Closure(1, 3, vec![]),
+        Op::MakeVariant(2, Subscription::Frame as u16, vec![1]),
+        Op::Return(2),
+    ];
+    let dir = tempfile::tempdir()?;
+    let effects = super::Effects::at(&package.namespace, dir.path())?;
+    let app = App::new(package, None, 1, effects, "main", None)?;
+    let script = dir.path().join("clock.smoke");
+    std::fs::write(
+        &script,
+        "see 16\ntick 0\nsee 16\ntick 50\nsee 66\nawait_motion\nsee 66\nplatform motion | reduced\nsee 82\nplatform motion | full\nsee 98\n",
+    )?;
+    run(app, None, dir.path(), Headless::Smoke(Some(&script)))
 }

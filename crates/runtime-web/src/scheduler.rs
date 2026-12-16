@@ -67,7 +67,7 @@ impl Scheduler {
     }
 
     pub fn sync(&mut self, plan: WakePlan) -> Result<(), JsValue> {
-        if plan.redraw || plan.wants_frame {
+        if plan.needs_frame() {
             if self.frame.is_none() {
                 self.frame = Some(
                     self.window

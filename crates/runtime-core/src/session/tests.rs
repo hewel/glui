@@ -11,6 +11,87 @@ const VIEW: Viewport = Viewport {
     scale: 2.,
 };
 
+#[test]
+fn runtime_motion_and_delayed_wakes_do_not_subscribe_gleam() -> Result<()> {
+    let mut session = Session::new(editor_package(), VIEW)?;
+    session.drain_actions();
+    let start = Instant::now();
+    session.app.rebase_clock(start);
+    session.prepare_frame()?;
+    assert_eq!(session.wake_plan(start), WakePlan::default());
+    session.app.animations.active = true;
+    assert_eq!(
+        session.wake_plan(start),
+        WakePlan {
+            is_animating: true,
+            ..Default::default()
+        }
+    );
+    assert!(session.frame(start)?);
+    let frozen = session.app.clock.resolve_at_frame_time();
+    session.prepare_frame()?;
+    session.prepare_frame()?;
+    assert_eq!(session.app.clock.resolve_at_frame_time(), frozen);
+    session.app.animations.active = false;
+    let delay = Duration::from_millis(50);
+    session.app.animations.pending = Some(delay);
+    let due = start + delay;
+    assert_eq!(
+        session.pump(start + delay / 2)?,
+        WakePlan {
+            deadline: Some(due),
+            ..Default::default()
+        }
+    );
+    let profile = crate::app::FrameProfile::enabled();
+    session.app.painter.set_profile(profile.clone());
+    for _ in 0..2 {
+        assert_eq!(
+            session.pump(due)?,
+            WakePlan {
+                redraw: true,
+                ..Default::default()
+            }
+        );
+    }
+    assert_eq!(profile.take().animation_deadline_wakes, 1);
+    session.advance_frame(due)?;
+    assert_eq!(session.wake_plan(due), WakePlan::default());
+    assert_eq!(session.app.model.text()?, "unsaved");
+    Ok(())
+}
+
+#[test]
+fn replay_and_occlusion_must_both_end_before_frames_resume() -> Result<()> {
+    let mut package = editor_package();
+    package.program.functions[2].code = vec![
+        Op::Closure(1, 3, vec![]),
+        Op::MakeVariant(2, glui_bytecode::abi::Subscription::Frame as u16, vec![1]),
+        Op::Return(2),
+    ];
+    let mut session = Session::new(package, VIEW)?;
+    session.drain_actions();
+    session.app.enable_tools();
+    // Keep real DevTools timestamps behind the synthetic frame.
+    let start = Instant::now() + Duration::from_secs(60);
+    session.app.rebase_clock(start);
+    let step = Duration::from_millis(16);
+    session.advance_frame(start + step)?;
+    assert_eq!(session.app.model.int()?, 16);
+    let plan = session.wake_plan(start + step);
+    assert!(plan.wants_frame && !plan.is_animating && plan.deadline.is_none());
+    session.app.rewind(1)?;
+    assert!(session.app.clock.paused());
+    session.pause_clock(start + step);
+    session.app.resume_live()?;
+    let later = start + Duration::from_secs(60);
+    assert!(!session.frame(later)?);
+    session.resume_clock(later);
+    session.frame(later + step)?;
+    assert_eq!(session.app.model.int()?, 32);
+    Ok(())
+}
+
 fn editor(password: bool) -> Package {
     let mut package = editor_package();
     package.program.functions.push(Function {
