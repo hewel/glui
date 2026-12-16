@@ -176,6 +176,7 @@ pub fn calendar_with(
             s.align_center(),
             s.tabular_nums(),
             t.rounded(t.RadiusSm),
+            t.corners(),
             s.hover([t.bg(t.Accent), t.text(t.AccentForeground)]),
             t.focus_visible(),
             s.disabled([s.opacity(40)]),

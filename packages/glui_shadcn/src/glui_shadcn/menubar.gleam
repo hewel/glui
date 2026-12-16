@@ -37,6 +37,7 @@ pub fn bar_with(
       t.bg(t.Background),
       t.border(t.Border),
       t.rounded(t.RadiusMd),
+      t.corners(),
       ..styles.bar
     ])
   h_menubar.bar(parts)(node)
@@ -79,6 +80,7 @@ pub fn trigger_with(
       s.min_h(8),
       t.padding_x(t.Space3),
       t.rounded(t.RadiusXs),
+      t.corners(),
       s.text_px(t.text_px(t.TextSm)),
       s.weight(t.weight_value(t.Medium)),
       t.text(t.Foreground),

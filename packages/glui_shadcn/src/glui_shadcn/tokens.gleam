@@ -76,6 +76,21 @@ pub fn rounded(radius: Radius) -> Style {
   s.rounded_px(radius_px(radius))
 }
 
+pub fn corners() -> Style {
+  s.corners_continuous()
+}
+
+/// Leave square corners, circles and stadium pills at their native shape.
+pub fn rounded_continuous(radius: Radius) -> List(Style) {
+  case radius {
+    RadiusNone | RadiusFull -> [rounded(radius)]
+    RadiusXs | RadiusSm | RadiusMd | RadiusLg | RadiusXl -> [
+      rounded(radius),
+      corners(),
+    ]
+  }
+}
+
 pub type TextSize {
   TextXs
   TextSm

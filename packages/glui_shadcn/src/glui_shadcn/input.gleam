@@ -150,6 +150,7 @@ pub fn editor(
       t.text(t.Foreground),
       t.bg(t.Background),
       t.rounded(t.RadiusMd),
+      t.corners(),
       t.border(t.Input),
     ],
     [],

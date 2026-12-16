@@ -71,6 +71,7 @@ pub fn trigger_content(
       t.padding_x(t.Space3),
       t.padding_y(t.Space1),
       t.rounded(t.RadiusMd),
+      t.corners(),
       t.border(t.Input),
       t.bg(t.Background),
       t.text(t.Foreground),

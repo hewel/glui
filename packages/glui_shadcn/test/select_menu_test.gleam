@@ -1,3 +1,4 @@
+import base_test
 import gleam/list
 import gleam/option.{None, Some}
 import glui.{
@@ -83,6 +84,15 @@ fn selects() {
   let closed = h_select.connect(h_select.init(), config, identity)
   let assert [opener] = children(select.select(closed, "Choose"))
   assert has_text(opener, "Ada")
+  base_test.assert_corners(opener, [s.corners_continuous()])
+  base_test.assert_corners(
+    select.trigger_with(
+      closed,
+      "Choose",
+      select.Styles(..select.styles(), trigger: [s.corners_round()]),
+    ),
+    [s.corners_continuous(), s.corners_round()],
+  )
   assert attr(opener, "a11y_expanded") == "false"
   assert select.content(closed, [select.item(closed, ada)]) == Column([])
   let empty =

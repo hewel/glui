@@ -127,7 +127,7 @@ fn view(
   let indicator =
     glui.column(mark)
     |> glui.style(control.compose(
-      [s.items_center(), s.center(), t.rounded(t.RadiusXs)],
+      [s.items_center(), s.center(), t.rounded(t.RadiusXs), t.corners()],
       colors,
       [s.w_px(16), s.h_px(16)],
       [],
@@ -139,6 +139,7 @@ fn view(
     s.items_center(),
     t.gap(t.Space2),
     t.rounded(t.RadiusXs),
+    t.corners(),
     s.min_h(10),
     t.focus_visible(),
     s.disabled([s.opacity(50)]),

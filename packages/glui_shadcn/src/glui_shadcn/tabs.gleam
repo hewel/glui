@@ -78,6 +78,7 @@ pub fn list_with(
       t.bg(t.Muted),
       t.padding(t.Space1),
       t.rounded(t.RadiusLg),
+      t.corners(),
       ..styles.list
     ])
   headless.list(parts.headless)(strip)

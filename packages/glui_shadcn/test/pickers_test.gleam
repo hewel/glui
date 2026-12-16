@@ -1,3 +1,4 @@
+import base_test
 import gleam/list
 import gleam/option.{Some}
 import gleam/string
@@ -86,6 +87,7 @@ fn calendars() {
     assert list.length(cells) == 42
     list.each(cells, fn(cell) {
       let assert Styled(_, paint) = cell
+      base_test.assert_corners(cell, [s.corners_continuous()])
       assert list.contains(paint, s.w_percent(100))
       assert list.contains(paint, s.h_px(36))
     })
@@ -125,8 +127,11 @@ fn calendars() {
       Some(low),
       Some(high),
       identity,
-      calendar.styles(),
+      calendar.Styles(..calendar.styles(), day: [s.corners_round()]),
     ))
+  list.each(children(limited), fn(cell) {
+    base_test.assert_corners(cell, [s.corners_continuous(), s.corners_round()])
+  })
   assert key(limited, "ArrowUp") == low
   assert key(limited, "PageUp") == low
   assert key(limited, "ArrowDown") == high

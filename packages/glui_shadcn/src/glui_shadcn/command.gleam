@@ -40,6 +40,7 @@ pub fn root_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
     s.stretch(),
     s.start(),
     t.rounded(t.RadiusMd),
+    t.corners(),
     t.border(t.Border),
     t.bg(t.Popover),
     t.text(t.PopoverForeground),

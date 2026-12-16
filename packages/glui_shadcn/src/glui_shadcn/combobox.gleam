@@ -62,6 +62,7 @@ pub fn input_with(
       s.center(),
       t.padding(t.Space2),
       t.rounded(t.RadiusSm),
+      t.corners(),
       t.text(t.MutedForeground),
       s.hover([t.bg(t.Accent), t.text(t.Foreground)]),
       control.disabled(),
@@ -84,6 +85,7 @@ pub fn input_with(
     s.min_h(10),
     t.padding_x(t.Space1),
     t.rounded(t.RadiusMd),
+    t.corners(),
     t.border(t.Input),
     t.bg(t.Background),
     ..styles.input_shell

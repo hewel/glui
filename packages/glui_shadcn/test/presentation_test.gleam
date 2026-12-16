@@ -1,3 +1,4 @@
+import base_test
 import gleam/list
 import gleam/option.{None, Some}
 import glui.{
@@ -47,6 +48,14 @@ fn changed(value: String) {
 
 fn editors() {
   let password = input.password("pw", "Password", "secret", changed)
+  base_test.assert_corners(password, [s.corners_continuous()])
+  base_test.assert_corners(
+    input.input_with(
+      input.config("email", "Email", "", changed),
+      input.Styles(..input.styles(), input: [s.corners_round()]),
+    ),
+    [s.corners_continuous(), s.corners_round()],
+  )
   assert attr(password, "mode") == Some("password")
   assert attr(password, "a11y_value") == None
   let area =
@@ -188,6 +197,8 @@ fn notices() {
 }
 
 fn surfaces() {
+  base_test.assert_corners(skeleton.circle(36), [])
+  base_test.assert_corners(skeleton.skeleton(48, 32), [s.corners_continuous()])
   let photo = avatar.avatar(Some("ada.png"), "AL", "Ada", t.Md)
   assert attr(photo, "label") == Some("Ada")
   let assert Row([image]) = base(photo)

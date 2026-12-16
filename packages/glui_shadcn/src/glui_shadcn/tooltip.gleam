@@ -51,6 +51,7 @@ pub fn attach_with(
         t.padding_x(t.Space3),
         t.padding_y(t.Space1),
         t.rounded(t.RadiusSm),
+        t.corners(),
         ..t.elevation(t.ElevationSm)
       ]
       let surface =

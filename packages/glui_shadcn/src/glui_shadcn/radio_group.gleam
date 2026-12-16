@@ -125,6 +125,7 @@ pub fn item_node(
       s.items_center(),
       t.gap(t.Space2),
       t.rounded(t.RadiusXs),
+      t.corners(),
       t.focus_visible(),
       s.disabled([s.opacity(50)]),
       ..styles.item

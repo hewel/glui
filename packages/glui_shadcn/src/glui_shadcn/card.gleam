@@ -37,6 +37,7 @@ pub fn card_with(children: List(Node(msg)), styles: Styles) -> Node(msg) {
     t.padding(t.Space6),
     t.gap(t.Space6),
     t.rounded(t.RadiusLg),
+    t.corners(),
     t.border(t.Border),
     t.bg(t.Card),
     t.text(t.CardForeground),

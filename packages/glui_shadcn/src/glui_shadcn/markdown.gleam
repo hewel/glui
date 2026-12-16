@@ -128,6 +128,7 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
       |> glui.style([
         t.bg(t.Muted),
         t.rounded(t.RadiusMd),
+        t.corners(),
         t.padding(t.Space3),
         t.gap(t.Space2),
         ..opts.styles.code
@@ -159,6 +160,7 @@ fn block(element: Element, opts: Options(msg)) -> glui.Node(msg) {
         t.gap(t.Space1),
         s.clip(),
         t.rounded(t.RadiusMd),
+        t.corners(),
         ..opts.styles.table
       ])
     Row(header, cells) ->
@@ -320,6 +322,7 @@ fn inline(elements, opts, styles) {
             s.hover([t.text(t.PrimaryHover)]),
             s.active([t.text(t.PrimaryPressed)]),
             t.rounded(t.RadiusXs),
+            t.corners(),
             t.focus_visible(),
             ..opts.styles.link
           ])

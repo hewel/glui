@@ -155,6 +155,15 @@ pub fn button_with(config: Config(msg), styles: Styles) -> Node(msg) {
   glui.style(node, appearance(config.variant, config.size, styles.root))
 }
 
+// Group radii replace the child's radius, but its shape override must still win.
+fn group_end(child: Node(msg), edges: List(Style)) -> Node(msg) {
+  case child {
+    glui.Styled(node, styles) ->
+      glui.style(glui.style(node, [t.corners(), ..styles]), edges)
+    _ -> glui.style(child, [t.corners(), ..edges])
+  }
+}
+
 pub fn button_group(children: List(Node(msg))) -> Node(msg) {
   let joined = case children {
     [] | [_] -> children
@@ -163,9 +172,9 @@ pub fn button_group(children: List(Node(msg))) -> Node(msg) {
       let last = list.length(children) - 1
       list.index_map(children, fn(child, index) {
         case index {
-          0 -> glui.style(child, [s.rounded_left(radius)])
+          0 -> group_end(child, [s.rounded_left(radius)])
           _ if index == last ->
-            glui.style(child, [s.rounded_right(radius), s.border_left(0, 0)])
+            group_end(child, [s.rounded_right(radius), s.border_left(0, 0)])
           _ -> glui.style(child, [s.rounded_px(0), s.border_left(0, 0)])
         }
       })

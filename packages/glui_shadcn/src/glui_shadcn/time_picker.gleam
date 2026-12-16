@@ -99,7 +99,12 @@ pub fn time_picker_with(
               [glui.text(time.to_string(preset))],
             ),
             button.Styles(
-              [t.rounded(t.RadiusFull), s.tabular_nums(), ..paint],
+              [
+                t.rounded(t.RadiusFull),
+                s.corners_round(),
+                s.tabular_nums(),
+                ..paint
+              ],
               [],
             ),
           )

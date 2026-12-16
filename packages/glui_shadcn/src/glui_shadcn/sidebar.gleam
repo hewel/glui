@@ -174,6 +174,7 @@ pub fn item_with(
         s.items_center(),
         t.gap(t.Space2),
         t.rounded(t.RadiusSm),
+        t.corners(),
         s.text_px(t.text_px(t.TextSm)),
       ],
       variant,

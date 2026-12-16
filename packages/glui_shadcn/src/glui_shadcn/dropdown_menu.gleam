@@ -43,6 +43,7 @@ pub fn panel(children: List(Node(msg)), overrides: List(Style)) -> Node(msg) {
     t.text(t.PopoverForeground),
     t.border(t.Border),
     t.rounded(t.RadiusMd),
+    t.corners(),
     ..list.append(t.elevation(t.ElevationMd), overrides)
   ])
 }
@@ -261,6 +262,7 @@ pub fn item_surface(
     t.padding_y(t.Space1),
     s.min_h(8),
     t.rounded(t.RadiusXs),
+    t.corners(),
     s.text_px(t.text_px(t.TextSm)),
     t.text(ink),
     s.disabled([t.text(t.DisabledInk), s.opacity(50)]),

@@ -21,6 +21,7 @@ pub fn chrome() -> List(Style) {
     s.center(),
     t.gap(t.Space2),
     t.rounded(t.RadiusMd),
+    t.corners(),
   ]
 }
 

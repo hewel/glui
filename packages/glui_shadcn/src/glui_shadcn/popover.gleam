@@ -64,6 +64,7 @@ pub fn card(children: List(Node(msg)), overrides: List(Style)) -> Node(msg) {
     t.text(t.PopoverForeground),
     t.border(t.Border),
     t.rounded(t.RadiusMd),
+    t.corners(),
     ..t.elevation(t.ElevationMd)
   ]
   glui.style(glui.column(children), list.append(base, overrides))

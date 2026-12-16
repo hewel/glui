@@ -56,6 +56,7 @@ pub fn content_with(
       s.max_h_percent(100),
       s.at_max_width(544, [s.min_w(0), s.max_w_percent(100)]),
       t.rounded(t.RadiusLg),
+      t.corners(),
       t.border(t.Border),
     ],
   )
@@ -128,6 +129,7 @@ pub fn close_icon(label: String, overrides: List(Style)) -> Node(msg) {
     s.center(),
     t.padding(t.Space2),
     t.rounded(t.RadiusSm),
+    t.corners(),
     t.text(t.MutedForeground),
     s.hover([t.bg(t.Accent), t.text(t.Foreground)]),
     t.focus_visible(),

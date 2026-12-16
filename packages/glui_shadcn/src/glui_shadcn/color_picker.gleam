@@ -81,6 +81,7 @@ pub fn color_picker_text(
       s.w_px(side),
       s.h_px(side),
       t.rounded(t.RadiusMd),
+      t.corners(),
       t.border(t.Border),
       s.bg(color.rgb(current)),
       ..styles.preview
@@ -129,6 +130,7 @@ pub fn color_picker_text(
             |> glui.style([
               s.h_px(t.control_height(t.Sm)),
               t.rounded(t.RadiusSm),
+              t.corners(),
               t.border(t.Border),
               s.bg(color.rgb(choice)),
               s.hover([t.border(t.Foreground)]),

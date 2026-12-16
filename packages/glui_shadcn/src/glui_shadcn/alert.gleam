@@ -54,6 +54,7 @@ pub fn alert_with(
       s.w_percent(100),
       t.border(t.Border),
       t.rounded(t.RadiusLg),
+      t.corners(),
       t.padding(t.Space4),
       t.gap(t.Space1),
     ],

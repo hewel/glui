@@ -61,6 +61,16 @@ fn scales() {
     t.RadiusFull,
   ]
   assert list.map(radii, t.radius_px) == [0, 4, 6, 8, 12, 16, 9999]
+  assert t.corners() == s.corners_continuous()
+  assert t.rounded_continuous(t.RadiusNone) == [s.rounded_px(0)]
+  assert t.rounded_continuous(t.RadiusFull) == [s.rounded_px(9999)]
+  list.each([t.RadiusXs, t.RadiusSm, t.RadiusMd, t.RadiusLg, t.RadiusXl], fn(r) {
+    assert t.rounded_continuous(r)
+      == [
+        s.rounded_px(t.radius_px(r)),
+        s.corners_continuous(),
+      ]
+  })
   let sizes = [t.Xs, t.Sm, t.Md, t.Lg]
   assert list.map(sizes, t.control_height) == [28, 32, 40, 44]
   assert list.map(sizes, t.icon_size) == [12, 16, 20, 24]

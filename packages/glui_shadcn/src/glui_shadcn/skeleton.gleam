@@ -50,13 +50,17 @@ fn surface(
   radius: t.Radius,
   styles: Styles,
 ) -> Node(msg) {
+  let overrides = case radius {
+    t.RadiusNone | t.RadiusFull -> styles.root
+    _ -> [t.corners(), ..styles.root]
+  }
   glui.column([])
   |> glui.attr("a11y_hidden", "true")
   |> glui.style([
     t.bg(t.Muted),
-    t.rounded(radius),
     width,
     s.h_px(int.max(0, height)),
-    ..styles.root
+    t.rounded(radius),
+    ..overrides
   ])
 }

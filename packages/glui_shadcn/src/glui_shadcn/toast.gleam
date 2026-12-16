@@ -137,6 +137,7 @@ fn item(
     t.gap(t.Space3),
     t.padding(t.Space4),
     t.rounded(t.RadiusMd),
+    t.corners(),
     t.bg(surface),
     t.border(t.Border),
     ..t.elevation(t.ElevationMd)

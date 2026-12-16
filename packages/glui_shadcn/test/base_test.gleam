@@ -29,6 +29,18 @@ pub fn run() {
   assert list.contains(container, s.Property("max_width", 513, 0, 0, 0))
 }
 
+pub fn assert_corners(node: glui.Node(msg), expected: List(s.Style)) {
+  case node {
+    Decorated(child, _) | Handle(child, _, _, _) ->
+      assert_corners(child, expected)
+    Styled(_, styles) -> {
+      let shapes = [s.corners_continuous(), s.corners_round()]
+      assert list.filter(styles, list.contains(shapes, _)) == expected
+    }
+    _ -> panic as "Expected a styled component"
+  }
+}
+
 fn buttons() {
   let config =
     b.Config("save", b.Default, b.DefaultSize(t.Md), False, 42, [Text("Save")])
@@ -57,7 +69,7 @@ fn buttons() {
     })
   })
   let override = s.disabled([t.bg(t.WarningSurface)])
-  let slots = b.Styles([s.h_px(50), override], [s.bold()])
+  let slots = b.Styles([s.h_px(50), override, s.corners_round()], [s.bold()])
   let assert Styled(
     Decorated(
       Decorated(
@@ -80,6 +92,7 @@ fn buttons() {
   assert label == [s.bold()]
   let ordered = [
     t.rounded(t.RadiusMd),
+    s.corners_continuous(),
     t.bg(t.Primary),
     s.h_px(40),
     s.hover([t.bg(t.PrimaryHover)]),
@@ -87,6 +100,7 @@ fn buttons() {
     control.disabled(),
     s.h_px(50),
     override,
+    s.corners_round(),
   ]
   assert list.filter(root, list.contains(ordered, _)) == ordered
   let assert Decorated(
@@ -104,6 +118,7 @@ fn buttons() {
   assert list.contains(group, s.gap(0))
   assert list.contains(left, s.rounded_left(t.radius_px(t.RadiusMd)))
   assert list.contains(right, s.border_left(0, 0))
+  assert_corners(b.button("Go", 3), [s.corners_continuous()])
   let assert Styled(glui.OnClick(glui.Button("Go"), 3), _) = b.button("Go", 3)
   Nil
 }
@@ -123,6 +138,7 @@ fn badges() {
     let assert Styled(Row([Styled(Text("State"), label)]), root) =
       badge.badge_with(variant, "State", slots)
     assert list.contains(root, paint)
+    assert !list.contains(root, s.corners_continuous())
     assert list.last(root) == Ok(s.h_px(30))
     assert label == [s.bold()]
   })
@@ -157,6 +173,11 @@ fn cards() {
     root,
   ) = node
   assert list.contains(root, t.bg(t.Card))
+  assert_corners(node, [s.corners_continuous()])
+  assert_corners(
+    card.card_with([], card.Styles(..slots, root: [s.corners_round()])),
+    [s.corners_continuous(), s.corners_round()],
+  )
   assert list.last(title) == Ok(s.bold())
   assert list.contains(description, t.text(t.MutedForeground))
   assert list.last(footer) == Ok(s.end())

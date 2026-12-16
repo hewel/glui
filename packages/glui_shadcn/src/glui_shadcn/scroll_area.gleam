@@ -11,7 +11,7 @@ pub fn styles() -> Styles {
 }
 
 pub fn bordered() -> Styles {
-  Styles([t.border(t.BorderSubtle), t.rounded(t.RadiusMd)], [])
+  Styles([t.border(t.BorderSubtle), t.rounded(t.RadiusMd), t.corners()], [])
 }
 
 pub fn scroll_area(id: String, children: List(Node(msg))) -> Node(msg) {

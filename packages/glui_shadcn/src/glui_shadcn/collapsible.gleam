@@ -49,6 +49,7 @@ pub fn trigger_with(
         s.between(),
         t.gap(t.Space2),
         t.rounded(t.RadiusSm),
+        t.corners(),
         s.text_px(t.text_px(t.TextSm)),
         s.weight(t.weight_value(t.Medium)),
       ],

@@ -1,3 +1,4 @@
+import base_test
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -138,6 +139,10 @@ fn dialogs() {
       ]),
     ])
   let panel = modal(root, "dialog")
+  base_test.assert_corners(panel, [s.corners_continuous()])
+  let slots = dialog.Styles(..dialog.styles(), content: [s.corners_round()])
+  let assert [custom] = children(dialog.content_with(parts, [], slots))
+  base_test.assert_corners(custom, [s.corners_continuous(), s.corners_round()])
   let assert [_, Handle(_, "click", _, close)] = children(panel)
   assert close("") == #(#(False, disclosure.Trigger), True)
   let alert =

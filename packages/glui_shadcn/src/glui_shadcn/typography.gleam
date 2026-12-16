@@ -44,6 +44,7 @@ pub fn code(content: String) -> Node(msg) {
     s.align_left(),
     t.bg(t.Muted),
     t.rounded(t.RadiusXs),
+    t.corners(),
     t.padding_x(t.Space1),
     ..t.typography(t.TextSm, t.Normal, t.Semibold)
   ])

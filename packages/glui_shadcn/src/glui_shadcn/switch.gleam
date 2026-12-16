@@ -89,6 +89,7 @@ pub fn switch_content(
     s.items_center(),
     t.gap(t.Space2),
     t.rounded(t.RadiusXs),
+    t.corners(),
     s.min_h(10),
     t.focus_visible(),
     s.disabled([s.opacity(50)]),
