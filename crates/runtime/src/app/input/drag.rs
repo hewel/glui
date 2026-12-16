@@ -1,11 +1,11 @@
 use crate::time::{Duration, Instant};
 
+use super::Host;
 use anyhow::Result;
 use kurbo::{Point, Vec2};
-use winit::window::Window;
 
-use super::super::pointer::{Drag, Position, Wheel};
 use super::pointer::{drop_target, press_blocked, set_drop_target};
+use super::state::{Drag, Position, Wheel};
 use super::{Input, focus, has_handler, prepare_pointer};
 use crate::app::App;
 use crate::app::paint::DragGhost;
@@ -90,14 +90,14 @@ impl Input {
     pub(in crate::app) fn tick(
         &mut self,
         app: &mut App,
-        window: Option<&dyn Window>,
+        host: Option<&dyn Host>,
         now: Instant,
     ) -> Result<bool> {
         if self.deadline().is_none_or(|at| now < at) || app.tools.paused() {
             return Ok(false);
         }
-        let scale = window.map_or(1., Window::scale_factor);
-        prepare_pointer(app, window, self.active);
+        let scale = host.map_or(1., Host::scale_factor);
+        prepare_pointer(app, host, self.active);
         let changed = self.reconcile_pointer(app, scale)?;
         let Some(scroll) = &mut self.drag_scroll else {
             return Ok(changed);
@@ -126,15 +126,15 @@ impl Input {
             // A declined wheel can still update the model. Park against the
             // resulting projection, not the one preceding that callback.
             if target.is_some() {
-                prepare_pointer(app, window, self.active);
+                prepare_pointer(app, host, self.active);
             }
             scroll.idle_projection = Some(app.painter.projection);
             return Ok(self.reconcile_pointer(app, scale)? || changed || target.is_some());
         }
         self.reveal = false;
-        prepare_pointer(app, window, self.active);
+        prepare_pointer(app, host, self.active);
         self.update_hover(app, Some(point), scale)?;
-        prepare_pointer(app, window, self.active);
+        prepare_pointer(app, host, self.active);
         for press in &mut self.pointer.pressed {
             if press.drag == Drag::Started && press.point == point && !press_blocked(app, press) {
                 let next = drop_target(app, press);

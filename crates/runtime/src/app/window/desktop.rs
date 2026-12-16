@@ -56,14 +56,6 @@ impl SendNotice {
     }
 }
 
-pub(in crate::app) fn valid_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 64
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
 pub(super) fn validate_title(title: &str) -> Result<()> {
     ensure!(
         !title.trim().is_empty() && title.len() <= 256 && !title.contains('\0'),

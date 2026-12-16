@@ -58,7 +58,7 @@ fn element(parent: usize, kind: Kind, modifiers: Vec<Modifier>) -> Site {
 }
 
 fn modifier_app(dir: &tempfile::TempDir, sites: Vec<Site>, fields: Vec<Value>) -> Result<App> {
-    let mut package = window::tests::editor_package();
+    let mut package = input::editor_package();
     package.program.subscriptions = None;
     package.template.subs[0].sites.extend(sites);
     for field in 0..fields.len() as u16 {
@@ -210,7 +210,7 @@ fn modifier_cache_is_atomic_across_rejection_and_playback() -> Result<()> {
 #[test]
 fn modifier_changes_refresh_interaction_anchors_and_accessibility() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let callback = Vm::new(window::tests::editor_package().program)?
+    let callback = Vm::new(input::editor_package().program)?
         .call(2, &[&Value::Int(0)])?
         .field(1)?
         .clone();
@@ -310,7 +310,7 @@ fn modifier_changes_refresh_interaction_anchors_and_accessibility() -> Result<()
 #[test]
 fn button_validates_dynamic_handler_and_disabled_together() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut vm = Vm::new(window::tests::editor_package().program)?;
+    let mut vm = Vm::new(input::editor_package().program)?;
     let mut fields = |name, capture, disabled| -> Result<_> {
         let cb = vm.call(2, &[&Value::Int(0)])?.field(1)?.clone();
         Ok(vec![
@@ -347,7 +347,7 @@ fn button_validates_dynamic_handler_and_disabled_together() -> Result<()> {
 }
 
 fn app(dir: &tempfile::TempDir) -> Result<App> {
-    let mut package = window::tests::editor_package();
+    let mut package = input::editor_package();
     // Messages are (next model, command). Each evaluation can trap independently.
     let functions = &mut package.program.functions;
     functions[1].code = vec![Op::Return(1)];

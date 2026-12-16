@@ -1,94 +1,89 @@
-use super::super::focus;
-use super::super::pointer::{Drag, Position, Press, Wheel};
 use super::keyboard::editor;
+use super::state::{Drag, Position, Press, Wheel};
+use super::{
+    Cursor, ElementState, EventOutcome, Host, HostAction, InputEvent, MouseButton, PointerId,
+    PointerKind, WheelDelta, WheelPhase, focus,
+};
 use super::{Input, activate, has_handler, prepare, prepare_pointer};
 use crate::app::paint::ScrollbarHit;
 use crate::app::{App, NodeId, Scene};
 use crate::time::Instant;
 use anyhow::{Result, ensure};
 use kurbo::Vec2;
-use winit::cursor::CursorIcon;
-use winit::event::{
-    ButtonSource, ElementState, FingerId, MouseButton, MouseScrollDelta, PointerKind,
-    PointerSource, TouchPhase, WindowEvent,
-};
-use winit::window::Window;
 
 #[derive(Clone, Copy)]
 pub(super) struct ScrollbarDrag {
     hit: ScrollbarHit,
-    finger: Option<FingerId>,
+    finger: Option<PointerId>,
 }
 
 impl Input {
     pub(super) fn pointer_event(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
-        event: WindowEvent,
-    ) -> Result<bool> {
+        host: &dyn Host,
+        event: InputEvent<'_>,
+    ) -> Result<EventOutcome> {
+        let mut consumed = false;
         let changed = match event {
-            WindowEvent::PointerEntered {
-                primary: true,
-                position,
-                ..
-            } => {
-                prepare(app, window, self.active);
-                self.update_hover(app, Some(position), window.scale_factor())?
+            InputEvent::PointerEntered { position, .. } => {
+                prepare(app, host, self.active);
+                self.update_hover(app, Some(position), host.scale_factor())?
             }
-            WindowEvent::PointerMoved {
-                primary: true,
-                position,
-                source,
-                ..
-            } => {
-                prepare(app, window, self.active);
-                let finger = match source {
-                    PointerSource::Touch { finger_id, .. } => Some(finger_id),
-                    _ => None,
-                };
-                let changed = self.pointer_move(app, position, window.scale_factor(), finger)?;
+            InputEvent::PointerMoved { position, kind, .. } => {
+                prepare(app, host, self.active);
+                let finger = kind.finger();
+                consumed = self.scrollbar_drag.is_some()
+                    || self.pointer.pressed.iter().any(|p| p.finger == finger);
+                let changed = self.pointer_move(app, position, host.scale_factor(), finger)?;
                 // No handlers ran and no button capture needs reconciliation. In
                 // particular, don't sync the focused editor on every mouse sample.
                 if !changed && self.pointer.pressed.is_empty() && self.scrollbar_drag.is_none() {
-                    self.sync_cursor(app, window);
-                    return Ok(false);
+                    self.sync_cursor(app, host);
+                    return Ok(EventOutcome::default());
                 }
                 changed
             }
-            WindowEvent::PointerLeft {
-                primary: true,
-                position,
+            InputEvent::PointerLeft { position, kind, .. } => {
+                self.pointer_left(app, position, kind, host.scale_factor())?
+            }
+            InputEvent::PointerButton {
                 kind,
-                ..
-            } => self.pointer_left(app, position, kind, window.scale_factor())?,
-            WindowEvent::PointerButton {
-                primary: true,
                 button,
                 position,
                 state,
                 ..
             } => {
-                let Some((button, finger)) = pointer_button_id(button) else {
-                    return Ok(false);
-                };
+                let finger = kind.finger();
                 if state == ElementState::Pressed {
                     app.painter.set_focus_visible(false);
                 }
-                prepare(app, window, self.active);
-                self.pointer_button(app, Some(window), button, position, state, finger)?
+                prepare(app, host, self.active);
+                let captured = self.scrollbar_drag.is_some()
+                    || self
+                        .pointer
+                        .pressed
+                        .iter()
+                        .any(|p| p.is_button(button, finger));
+                let changed =
+                    self.pointer_button(app, Some(host), button, position, state, finger)?;
+                consumed = captured
+                    || self.scrollbar_drag.is_some()
+                    || self
+                        .pointer
+                        .pressed
+                        .iter()
+                        .any(|p| p.is_button(button, finger));
+                changed
             }
             // All sources, including OS momentum, already carry the movement to apply.
-            WindowEvent::MouseWheel { delta, phase, .. } => {
-                prepare(app, window, self.active);
-                self.wheel(app, delta, phase, window.scale_factor())?
+            InputEvent::Wheel { delta, phase, .. } => {
+                prepare(app, host, self.active);
+                let outcome = self.wheel(app, delta, phase, host.scale_factor())?;
+                return self.finish_event(app, host, outcome);
             }
-            WindowEvent::PinchGesture {
-                delta,
-                phase: TouchPhase::Started | TouchPhase::Moved,
-                ..
-            } if delta.is_finite() && delta != 0.0 => {
-                prepare(app, window, self.active);
+            InputEvent::Pinch(delta) if delta.is_finite() && delta != 0.0 => {
+                prepare(app, host, self.active);
                 let id = self
                     .pointer
                     .position
@@ -103,15 +98,16 @@ impl Input {
                     } else {
                         step.min(-1)
                     };
+                    consumed = true;
                     app.dispatch(id, "zoom", &step.to_string())?;
                     true
                 } else {
                     false
                 }
             }
-            _ => return Ok(false),
+            _ => return Ok(EventOutcome::default()),
         };
-        self.finish_event(app, window, changed)
+        self.finish_event(app, host, EventOutcome::new(changed, consumed))
     }
 
     pub(super) fn pointer_left(
@@ -152,14 +148,14 @@ impl Input {
         Ok(self.sync_drag(app) || changed)
     }
 
-    pub(super) fn sync_cursor(&mut self, app: &App, window: &dyn Window) {
+    pub(super) fn sync_cursor(&mut self, app: &App, host: &dyn Host) {
         let icon = if self.scrollbar_hover.is_some() || self.scrollbar_drag.is_some() {
-            CursorIcon::Default
+            Cursor::Default
         } else {
             self.pointer.cursor(&app.scene)
         };
         if icon != self.cursor {
-            window.set_cursor(icon.into());
+            host.emit(HostAction::SetCursor(icon));
             self.cursor = icon;
         }
     }
@@ -259,7 +255,7 @@ impl Input {
         app: &mut App,
         position: Position,
         scale: f64,
-        finger: Option<FingerId>,
+        finger: Option<PointerId>,
     ) -> Result<bool> {
         if let Some(drag) = self.scrollbar_drag {
             if drag.finger == finger {
@@ -327,18 +323,18 @@ impl Input {
     pub(super) fn pointer_button(
         &mut self,
         app: &mut App,
-        window: Option<&dyn Window>,
+        host: Option<&dyn Host>,
         button: MouseButton,
         position: Position,
         state: ElementState,
-        finger: Option<FingerId>,
+        finger: Option<PointerId>,
     ) -> Result<bool> {
-        let scale = window.map_or(1.0, |window| window.scale_factor());
+        let scale = host.map_or(1.0, |host| host.scale_factor());
         let physical_button = button;
-        let button = if cfg!(target_os = "macos")
+        let button = if self.mac
             && finger.is_none()
             && button == MouseButton::Left
-            && self.modifiers.control_key()
+            && self.modifiers.control
         {
             MouseButton::Right
         } else {
@@ -407,18 +403,18 @@ impl Input {
                 if !press_blocked(app, &press) {
                     if press.default && button == MouseButton::Left {
                         if let Some(id) = focus::pointer_focus(&app.scene, &app.painter, target) {
-                            if let Some(window) = window
+                            if let Some(host) = host
                                 && self.ime.field == Some(id)
                                 && app.painter.is_composing()
                             {
-                                self.ime.reset(app, window);
+                                self.ime.reset(app, host);
                             }
                             self.request_focus(app, Some(id));
-                            prepare_pointer(app, window, self.active);
+                            prepare_pointer(app, host, self.active);
                             if let Some(byte) =
                                 app.painter.text_position(id, position.x, position.y)
                             {
-                                let extend = self.modifiers.shift_key();
+                                let extend = self.modifiers.shift;
                                 self.edit(app, id, |editor, _| {
                                     editor.place(byte, extend);
                                     false
@@ -455,7 +451,7 @@ impl Input {
                 if prevented || press_blocked(app, &press) {
                     finish_drag(app, &mut press, scale, true)?;
                 } else if press.drag == Drag::Started {
-                    prepare_pointer(app, window, self.active);
+                    prepare_pointer(app, host, self.active);
                     finish_drag(app, &mut press, scale, false)?;
                 }
                 if press.default
@@ -477,7 +473,7 @@ impl Input {
                                 && !app.scene.blocked(id)
                                 && !app.dispatch(id, "double_click", &data)?
                             {
-                                prepare_pointer(app, window, self.active);
+                                prepare_pointer(app, host, self.active);
                                 if let Some(byte) =
                                     app.painter.text_position(id, position.x, position.y)
                                 {
@@ -570,38 +566,37 @@ impl Input {
     pub(super) fn wheel(
         &mut self,
         app: &mut App,
-        delta: MouseScrollDelta,
-        phase: TouchPhase,
+        delta: WheelDelta,
+        phase: WheelPhase,
         scale: f64,
-    ) -> Result<bool> {
+    ) -> Result<EventOutcome> {
         let previous = self.pointer.wheel.take();
-        if phase == TouchPhase::Cancelled {
-            return Ok(false);
+        if phase == WheelPhase::Cancelled {
+            return Ok(EventOutcome::default());
         }
         let Some(point) = self.pointer.position else {
-            return Ok(false);
+            return Ok(EventOutcome::default());
         };
         let (logical, mut physical) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => {
+            WheelDelta::LineDelta(x, y) => {
                 let logical = Vec2::new(-f64::from(x), -f64::from(y)) * 40.0;
                 (logical, logical * scale)
             }
-            MouseScrollDelta::PixelDelta(point) => {
+            WheelDelta::PixelDelta(point) => {
                 let physical = Vec2::new(-point.x, -point.y);
                 (physical / scale, physical)
             }
-            _ => return Ok(false),
         };
         if !logical.is_finite() || !physical.is_finite() {
-            return Ok(false);
+            return Ok(EventOutcome::default());
         }
         let Some(id) = Self::pointer_target(app, point) else {
-            return Ok(false);
+            return Ok(EventOutcome::default());
         };
         let mut dispatched = false;
         if has_handler(&app.scene, id, "wheel") {
             let mut wheel = previous
-                .filter(|wheel| wheel.target == id && phase != TouchPhase::Started)
+                .filter(|wheel| wheel.target == id && phase != WheelPhase::Started)
                 .unwrap_or_else(|| Wheel::new(id));
             let (x, y) = wheel.step(logical);
             dispatched = (x, y) != (0, 0);
@@ -614,11 +609,11 @@ impl Input {
                 wheel.pending += physical;
             }
             let bubble = wheel.bubbling;
-            if phase != TouchPhase::Ended {
+            if phase != WheelPhase::Ended {
                 self.pointer.wheel = Some(wheel);
             }
             if !bubble {
-                return Ok(dispatched);
+                return Ok(EventOutcome::new(dispatched, logical != Vec2::ZERO));
             }
         }
         let moved = app
@@ -628,12 +623,12 @@ impl Input {
             self.reveal = false;
             self.update_hover(app, Some(point), scale)?;
         }
-        Ok(dispatched || moved)
+        Ok(EventOutcome::new(dispatched || moved, moved))
     }
 }
 
 impl Input {
-    /// Keep the grab live between smoke frames, just as in a native window.
+    /// Keep the grab live between smoke frames, just as in a native host.
     pub(in crate::app) fn drag_to(
         &mut self,
         app: &mut App,
@@ -717,14 +712,6 @@ fn dispatch_pointer(
         return Ok(false);
     }
     app.dispatch(id, name, &pointer_data(app, id, point, scale))
-}
-
-pub(super) fn pointer_button_id(button: ButtonSource) -> Option<(MouseButton, Option<FingerId>)> {
-    let finger = match &button {
-        ButtonSource::Touch { finger_id, .. } => Some(*finger_id),
-        _ => None,
-    };
-    Some((button.mouse_button()?, finger))
 }
 
 fn logical(physical: f64, scale: f64) -> i64 {

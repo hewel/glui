@@ -23,7 +23,7 @@ fn focusable(node: &Node) -> bool {
         )
 }
 
-pub(super) fn ancestors(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node> {
+pub(in crate::app) fn ancestors(scene: &Scene, id: NodeId) -> impl Iterator<Item = &Node> {
     std::iter::successors(scene.node(id), |node| {
         node.parent.map(|parent| &scene.nodes[parent])
     })
@@ -268,9 +268,9 @@ mod tests {
 
     #[test]
     fn cursor_follows_enabled_controls_and_capture_before_returning_to_hover() {
-        use super::super::pointer::{Pointer, Position, Press};
+        use super::super::state::{Pointer, Position, Press};
         use crate::app::budget::Budget;
-        use winit::{cursor::CursorIcon, event::MouseButton};
+        use crate::app::input::{Cursor, MouseButton};
 
         let mut scene = scene(vec![
             node(1, None, Attributes::default()),
@@ -285,26 +285,26 @@ mod tests {
         scene.nodes[5].kind = Kind::Button;
         let mut pointer = Pointer::default();
         pointer.hit = Some(1);
-        assert_eq!(pointer.cursor(&scene), CursorIcon::Default);
+        assert_eq!(pointer.cursor(&scene), Cursor::Default);
         pointer.hit = Some(2);
-        assert_eq!(pointer.cursor(&scene), CursorIcon::Pointer);
+        assert_eq!(pointer.cursor(&scene), Cursor::Pointer);
         scene.nodes[1].attrs.disabled = true;
-        assert_eq!(pointer.cursor(&scene), CursorIcon::Default);
+        assert_eq!(pointer.cursor(&scene), Cursor::Default);
         pointer.hit = Some(3);
-        assert_eq!(pointer.cursor(&scene), CursorIcon::Text);
+        assert_eq!(pointer.cursor(&scene), Cursor::Text);
 
         let mut budget = Budget::new(0, 0).unwrap();
         scene.nodes[3].click = Some(glui_vm::Value::Int(0));
         for (name, icon) in [
-            ("default", CursorIcon::Default),
-            ("pointer", CursorIcon::Pointer),
-            ("text", CursorIcon::Text),
-            ("row-resize", CursorIcon::RowResize),
-            ("move", CursorIcon::Move),
-            ("not-allowed", CursorIcon::NotAllowed),
-            ("grabbing", CursorIcon::Grabbing),
-            ("grab", CursorIcon::Grab),
-            ("col-resize", CursorIcon::ColResize),
+            ("default", Cursor::Default),
+            ("pointer", Cursor::Pointer),
+            ("text", Cursor::Text),
+            ("row-resize", Cursor::RowResize),
+            ("move", Cursor::Move),
+            ("not-allowed", Cursor::NotAllowed),
+            ("grabbing", Cursor::Grabbing),
+            ("grab", Cursor::Grab),
+            ("col-resize", Cursor::ColResize),
         ] {
             scene.nodes[3]
                 .attrs
@@ -321,21 +321,21 @@ mod tests {
                 (0., 0.),
             ));
             pointer.hit = Some(3);
-            let captured = if icon == CursorIcon::Grab {
-                CursorIcon::Grabbing
+            let captured = if icon == Cursor::Grab {
+                Cursor::Grabbing
             } else {
                 icon
             };
             assert_eq!(pointer.cursor(&scene), captured);
             pointer.release(MouseButton::Left, None);
-            assert_eq!(pointer.cursor(&scene), CursorIcon::Text);
+            assert_eq!(pointer.cursor(&scene), Cursor::Text);
         }
         scene.nodes[3]
             .attrs
             .set("cursor", "grab", &mut budget)
             .unwrap();
         pointer.hit = Some(6);
-        assert_eq!(pointer.cursor(&scene), CursorIcon::Pointer);
+        assert_eq!(pointer.cursor(&scene), Cursor::Pointer);
     }
 
     #[test]

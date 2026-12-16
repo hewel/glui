@@ -5,7 +5,8 @@ use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
 use serde::Deserialize;
 use winit::window::{Window, WindowId};
 
-use super::{Notice, SendNotice, valid_key};
+use super::{Notice, SendNotice};
+use crate::app::input::valid_key;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use muda::Submenu;

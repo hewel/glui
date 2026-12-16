@@ -1,7 +1,3 @@
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase};
-use winit::window::ImeSurroundingText;
-
-use super::super::pointer::Position;
 use super::ime::ime_context;
 use super::*;
 
@@ -12,7 +8,7 @@ mod scroll;
 
 fn editor_app(storage: &std::path::Path) -> Result<App> {
     use glui_bytecode::{Content, Function, Op, Site, Slot};
-    let mut package = super::super::tests::editor_package();
+    let mut package = editor_package();
     // Both controls display the model. Input echoes the new text; submit sends
     // a distinct message so an accidental submit cannot pass as an edit.
     for code in [
@@ -84,7 +80,7 @@ fn editor_app(storage: &std::path::Path) -> Result<App> {
 fn list_app(storage: &std::path::Path, keyed: bool, moved: &[&str]) -> Result<App> {
     use glui_bytecode::{Content, Function, Op, Slot, ViewTag};
 
-    let mut package = super::super::tests::editor_package();
+    let mut package = editor_package();
     package.template.subs[0].sites[0].content = Content::Fragment {
         slot: 0,
         shape: glui_bytecode::FragmentShape::Node,
@@ -214,7 +210,7 @@ fn profile_counts_keyed_work_and_only_shapes_invalidated_text() -> Result<()> {
 
 #[test]
 fn scrolling_one_row_or_shifting_named_inputs_never_transfers_undo() -> Result<()> {
-    use super::super::pointer::Press;
+    use super::state::Press;
     for keyed in [true, false] {
         let dir = tempfile::tempdir()?;
         let mut app = list_app(dir.path(), keyed, &["B", "C"])?;
@@ -460,7 +456,7 @@ fn selectable_rich_text_copies_without_editing() -> Result<()> {
     button(&mut input, &mut app, end, ElementState::Released)?;
     assert_eq!(input.selection(&app, id), Some((0, 5)));
     input.press(&mut app, "Ctrl+C")?;
-    assert!(matches!(&input.clipboard, keyboard::Clipboard::Memory(Some(s)) if s == "hello"));
+    assert!(matches!(&input.clipboard, keyboard::Backend::Memory(Some(s)) if s == "hello"));
     for _ in 0..2 {
         button(&mut input, &mut app, inside, ElementState::Pressed)?;
         button(&mut input, &mut app, inside, ElementState::Released)?;
@@ -481,14 +477,93 @@ fn selectable_rich_text_copies_without_editing() -> Result<()> {
     }
     assert!(!input.access_replace(&mut app, id, "changed")?);
     assert_eq!(app.scene.node(id).unwrap().text, "hello world");
-    assert!(matches!(&input.clipboard, keyboard::Clipboard::Memory(Some(s)) if s == "hello"));
+    assert!(matches!(&input.clipboard, keyboard::Backend::Memory(Some(s)) if s == "hello"));
+    Ok(())
+}
+
+#[derive(Default)]
+struct TestHost(std::cell::RefCell<Vec<HostAction>>);
+impl Host for TestHost {
+    fn viewport(&self) -> Viewport {
+        Viewport {
+            size: (640, 480),
+            scale: 1.0,
+        }
+    }
+    fn emit(&self, action: HostAction) {
+        self.0.borrow_mut().push(action)
+    }
+}
+
+#[test]
+fn host_edits_and_composition_share_selection_and_protect_passwords() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = editor_app(dir.path())?;
+    let mut input = Input::headless();
+    let host = TestHost::default();
+    let id = app.scene.nodes[1].id;
+    input.access_focus(&mut app, id, &host)?;
+    input.access_selection(&mut app, id, 0, 7)?;
+    let copy = input.event(&mut app, &host, EditCommand::Copy.into())?;
+    assert!(copy.prevent_default && !copy.changed);
+    let paste = input.event(
+        &mut app,
+        &host,
+        InputEvent::Edit(EditCommand::Paste("文".into())),
+    )?;
+    assert!(paste.changed && paste.prevent_default);
+    input.event(
+        &mut app,
+        &host,
+        InputEvent::Composition(CompositionEvent::Enabled),
+    )?;
+    input.event(
+        &mut app,
+        &host,
+        InputEvent::Composition(CompositionEvent::Preedit("字".into(), Some((3, 3)))),
+    )?;
+    assert!(app.painter.is_composing());
+    input.event(
+        &mut app,
+        &host,
+        InputEvent::Composition(CompositionEvent::Commit("字".into())),
+    )?;
+    assert_eq!(app.model.text()?, "文字");
+    input.event(
+        &mut app,
+        &host,
+        InputEvent::Composition(CompositionEvent::DeleteSurrounding {
+            before_bytes: 3,
+            after_bytes: 0,
+        }),
+    )?;
+    assert_eq!(app.model.text()?, "文");
+    assert!(
+        matches!(host.0.borrow().last(),Some(HostAction::SyncTextInput(TextInputState{surrounding:Some(s),..})) if s.text=="文" && s.caret==3)
+    );
+    host.0.borrow_mut().clear();
+    app.scene.nodes[1].attrs.extra_mut().mode = "password".into();
+    input.settle(&mut app, &host)?;
+    assert!(matches!(
+        host.0.borrow().as_slice(),
+        [
+            HostAction::DisableTextInput,
+            HostAction::SyncTextInput(TextInputState {
+                enable: Some(Mode::Password),
+                surrounding: None,
+                ..
+            })
+        ]
+    ));
+    input.press(&mut app, "Ctrl+A")?;
+    input.event(&mut app, &host, EditCommand::Cut.into())?;
+    assert_eq!(app.model.text()?, "文");
+    assert!(matches!(&input.clipboard, keyboard::Backend::Memory(Some(s)) if s=="unsaved"));
     Ok(())
 }
 
 #[test]
 fn native_enter_submits_only_single_line_inputs() -> Result<()> {
-    use winit::event::KeyEvent;
-    use winit::keyboard::{KeyCode, KeyLocation, NamedKey};
     let dir = tempfile::tempdir()?;
     let mut app = editor_app(dir.path())?;
     let mut input = Input {
@@ -496,14 +571,12 @@ fn native_enter_submits_only_single_line_inputs() -> Result<()> {
         ..Input::default()
     };
     let enter = KeyEvent {
-        physical_key: KeyCode::Enter.into(),
-        logical_key: NamedKey::Enter.into(),
-        key_without_modifiers: NamedKey::Enter.into(),
-        location: KeyLocation::Standard,
+        physical_key: KeyCode(1),
+        logical_key: Key::Named("Enter"),
+        key_without_modifiers: Key::Named("Enter"),
         state: ElementState::Pressed,
         repeat: false,
-        text: Some("\r".into()),
-        text_with_all_modifiers: Some("\r".into()),
+        text: Some("\r"),
     };
     for (index, expected) in [(2, "unsaved\n"), (1, "submitted")] {
         app.focused = Some(app.scene.nodes[index].id);
@@ -654,8 +727,19 @@ fn wheel_app(storage: &std::path::Path, stop: bool) -> Result<(App, Input)> {
     Ok((app, input))
 }
 
-fn pixels(x: f64, y: f64) -> MouseScrollDelta {
-    MouseScrollDelta::PixelDelta(Position::new(-x, -y))
+fn pixels(x: f64, y: f64) -> WheelDelta {
+    WheelDelta::PixelDelta(Position::new(-x, -y))
+}
+
+#[test]
+fn declined_wheel_at_scroll_boundary_changes_model_without_preventing_default() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut app, mut input) = wheel_app(dir.path(), false)?;
+    let outcome = input.wheel(&mut app, pixels(0., -2.), WheelPhase::Started, 1.)?;
+    assert_eq!(app.model.text()?, "0,-2");
+    assert!(outcome.changed);
+    assert!(!outcome.consumed && !outcome.prevent_default);
+    Ok(())
 }
 
 #[test]
@@ -666,14 +750,18 @@ fn wheel_tracks_logical_pixels_and_lines_across_dpi() -> Result<()> {
         let mut sum = 0;
         for _ in 0..576 {
             let delta = pixels(0., (800. / 576.) * scale);
-            assert!(input.wheel(&mut app, delta, TouchPhase::Moved, scale)?);
+            assert!(
+                input
+                    .wheel(&mut app, delta, WheelPhase::Moved, scale)?
+                    .changed
+            );
             let payload = app.model.text()?;
             sum += payload.strip_prefix("0,").unwrap().parse::<i64>()?;
         }
         assert!((sum - 800).abs() <= 1);
         assert!((0.99..=1.01).contains(&(sum as f64 / 800.)));
-        let lines = MouseScrollDelta::LineDelta(-0.5, 1.);
-        input.wheel(&mut app, lines, TouchPhase::Moved, scale)?;
+        let lines = WheelDelta::LineDelta(-0.5, 1.);
+        input.wheel(&mut app, lines, WheelPhase::Moved, scale)?;
         assert_eq!(app.model.text()?, "20,-40");
     }
     Ok(())
@@ -686,8 +774,9 @@ fn wheel_microsteps_skip_empty_messages_and_bubble_only_if_declined() -> Result<
         let (mut app, mut input) = wheel_app(dir.path(), stop)?;
         let mut messages = 0;
         for _ in 0..40 {
-            let changed = input.wheel(&mut app, pixels(0., 0.25), TouchPhase::Moved, 1.)?;
-            if stop && changed {
+            let changed = input.wheel(&mut app, pixels(0., 0.25), WheelPhase::Moved, 1.)?;
+            assert!(changed.consumed && changed.prevent_default);
+            if stop && changed.changed {
                 messages += 1;
             }
             if let Ok(payload) = app.model.text() {
@@ -700,7 +789,7 @@ fn wheel_microsteps_skip_empty_messages_and_bubble_only_if_declined() -> Result<
             assert_eq!(offset(&app), 0.);
         } else {
             assert_eq!(offset(&app), 10.);
-            input.wheel(&mut app, pixels(0., 1.375), TouchPhase::Moved, 1.)?;
+            input.wheel(&mut app, pixels(0., 1.375), WheelPhase::Moved, 1.)?;
             assert_eq!(offset(&app), 11.375);
         }
     }
@@ -712,17 +801,23 @@ fn wheel_resets_on_gesture_boundaries_blur_invalid_input_and_unmount() -> Result
     let dir = tempfile::tempdir()?;
     let (mut app, mut input) = wheel_app(dir.path(), true)?;
     let step = |input: &mut Input, app: &mut App| {
-        input.wheel(app, pixels(0., 0.375), TouchPhase::Moved, 1.)
+        input
+            .wheel(app, pixels(0., 0.375), WheelPhase::Moved, 1.)
+            .map(|o| o.changed)
     };
-    for phase in [TouchPhase::Ended, TouchPhase::Cancelled] {
+    for phase in [WheelPhase::Ended, WheelPhase::Cancelled] {
         assert!(!step(&mut input, &mut app)?);
-        assert!(!input.wheel(&mut app, pixels(0., 0.), phase, 1.)?);
+        assert!(!input.wheel(&mut app, pixels(0., 0.), phase, 1.)?.changed);
     }
     assert!(!step(&mut input, &mut app)?);
     input.cancel_pointer(&mut app, 1.)?;
     assert!(!step(&mut input, &mut app)?);
     for invalid in [f64::NAN, f64::INFINITY] {
-        assert!(!input.wheel(&mut app, pixels(invalid, 1.), TouchPhase::Moved, 1.)?);
+        assert!(
+            !input
+                .wheel(&mut app, pixels(invalid, 1.), WheelPhase::Moved, 1.)?
+                .changed
+        );
         assert!(!step(&mut input, &mut app)?);
     }
     let id = app.scene.nodes[1].id;
@@ -742,10 +837,14 @@ fn wheel_resets_on_gesture_boundaries_blur_invalid_input_and_unmount() -> Result
 fn wheel_reversal_discards_only_the_reversing_axis() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut app, mut input) = wheel_app(dir.path(), true)?;
-    assert!(!input.wheel(&mut app, pixels(0.4, 0.4), TouchPhase::Started, 1.)?);
-    input.wheel(&mut app, pixels(-0.7, 0.4), TouchPhase::Moved, 1.)?;
+    assert!(
+        !input
+            .wheel(&mut app, pixels(0.4, 0.4), WheelPhase::Started, 1.)?
+            .changed
+    );
+    input.wheel(&mut app, pixels(-0.7, 0.4), WheelPhase::Moved, 1.)?;
     assert_eq!(app.model.text()?, "-1,1");
-    input.wheel(&mut app, pixels(-0.7, -0.7), TouchPhase::Ended, 1.)?;
+    input.wheel(&mut app, pixels(-0.7, -0.7), WheelPhase::Ended, 1.)?;
     assert_eq!(app.model.text()?, "0,-1");
     Ok(())
 }
@@ -794,7 +893,7 @@ fn ime_context_keeps_multibyte_reversed_selection_in_a_bounded_excerpt() {
     let world = "文".repeat(1700);
     let text = format!("{world}你好{world}");
     let ime = ime_context(&text, world.len() + "你好".len(), world.len());
-    assert_eq!(&ime.text()[ime.cursor()..ime.anchor()], "你好");
-    assert!(ime.text().len() < ImeSurroundingText::MAX_TEXT_BYTES);
-    assert!(ime.text().starts_with('文') && ime.text().ends_with('文'));
+    assert_eq!(&ime.text[ime.caret..ime.anchor], "你好");
+    assert!(ime.text.len() < 4000);
+    assert!(ime.text.starts_with('文') && ime.text.ends_with('文'));
 }

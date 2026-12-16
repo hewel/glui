@@ -27,6 +27,7 @@ mod derived;
 pub(crate) mod effects;
 mod events;
 mod fragment;
+pub(super) mod input;
 mod inspector;
 mod keyed;
 mod matcher;
@@ -1554,7 +1555,7 @@ impl App {
         Ok(self.apply_focus() || changed)
     }
 
-    fn tick(&mut self, input: &mut window::input::Input) -> Result<bool> {
+    fn tick(&mut self, input: &mut input::Input) -> Result<bool> {
         let changed = self.tick_until(Instant::now() + TURN_BUDGET)?;
         if self.effects.has_scrolls() {
             input.settle_headless(self)?;

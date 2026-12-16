@@ -5,12 +5,11 @@ use anyhow::{Context, Result, bail, ensure};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 
-use super::window::{
-    input::{Input, activate},
-    perf,
-};
 use super::{
-    App, FrameProfile, Headless, Kind, NodeId, Scene, Stage, access, profile::StageCounters,
+    App, FrameProfile, Headless, Kind, NodeId, Scene, Stage, access,
+    input::{Input, activate},
+    profile::StageCounters,
+    window::perf,
 };
 
 mod fixture;

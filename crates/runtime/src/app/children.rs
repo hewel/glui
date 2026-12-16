@@ -3,8 +3,8 @@ use glui_bytecode::{
     FragmentShape::{Children, Node as Single},
     Function, Op, Site, Slot, ViewTag,
 };
+use input::Input;
 use serde_json::json;
-use window::input::Input;
 
 fn variant(tag: u16, fields: Vec<Value>) -> Value {
     Value::variant(tag, fields).unwrap()
@@ -24,7 +24,7 @@ fn attr(node: Value, key: &str, value: &str) -> Value {
 }
 
 fn package(shapes: &[FragmentShape]) -> Package {
-    let mut package = window::tests::editor_package();
+    let mut package = input::editor_package();
     let program = &mut package.program;
     program.model_schema = "fields".into();
     program.subscriptions = None;

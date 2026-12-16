@@ -775,7 +775,7 @@ fn flatten(
         (Subscription::WindowMessage, [channel, then]) => {
             let channel = channel.text()?;
             ensure!(
-                crate::app::window::valid_key(channel),
+                crate::app::input::valid_key(channel),
                 "invalid window message channel"
             );
             (Source::WindowMessage(channel.to_owned()), callback(then)?)

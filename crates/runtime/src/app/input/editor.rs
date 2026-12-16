@@ -4,7 +4,7 @@ use std::{borrow::Cow, ops::Range, rc::Rc};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
+pub(in crate::app) enum Mode {
     Text,
     Multiline,
     Password,

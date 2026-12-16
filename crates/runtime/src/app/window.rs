@@ -14,19 +14,21 @@ use winit::{
     window::{ResizeDirection, Window, WindowAttributes, WindowId},
 };
 
+#[cfg(not(test))]
+use super::input;
+#[cfg(test)]
+pub(super) use super::input;
 use super::{
     App, Stage, access, inspector,
     renderer::{PresentStatus, Renderer},
 };
-pub(super) use desktop::valid_key;
+use adapter::Desktop;
 use desktop::{Display, DropTransfer, Native, Notice, Placement};
+use input::{focus, valid_key};
 
+pub(super) mod adapter;
 mod desktop;
-mod editor;
-pub(super) mod focus;
-pub(super) mod input;
 pub(super) mod perf;
-mod pointer;
 
 const PRIMARY: &str = "main";
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
@@ -493,7 +495,10 @@ impl Driver {
         let mut access = access::Bridge::new(window, move || proxy.wake_up());
         let proxy = event_loop.create_proxy();
         app.effects.set_wakeup(move || proxy.wake_up());
-        let mut input = input::Input::default();
+        let mut input = input::Input::new(
+            Box::new(adapter::Clipboard::default()),
+            cfg!(target_os = "macos"),
+        );
         window.set_visible(true);
         let perf = perf::Metrics::from_env(window.id());
         if let Some(metrics) = &perf {
@@ -504,7 +509,12 @@ impl Driver {
             self.secondary_incarnation += 1;
             app.vm_incarnation = self.secondary_incarnation;
         }
-        let opened = input.open(&mut app, window);
+        let opened = input.open(
+            &mut app,
+            &Desktop(window),
+            window.has_focus(),
+            adapter::theme(window),
+        );
         access.focused(input.active);
         let mut surface = Surface {
             key,
@@ -570,7 +580,7 @@ impl Driver {
             }
             "open" => {
                 ensure!(
-                    desktop::valid_key(data),
+                    valid_key(data),
                     "window ID must contain 1–64 ASCII letters, digits, hyphens or underscores"
                 );
                 if let Some(surface) = self.windows.values().find(|surface| surface.key == data) {
@@ -742,7 +752,7 @@ impl Surface {
                 | WindowEvent::Focused(_)
                 | WindowEvent::Occluded(_)
         );
-        let changed = self.input.event(&mut self.app, window, event)?;
+        let changed = adapter::event(&mut self.input, &mut self.app, window, event)?.changed;
         if geometry {
             self.publish_display(desktop::is_wayland(event_loop))?;
         }
@@ -863,7 +873,7 @@ impl Surface {
         let profile = self.app.painter.profile().clone();
         let mut prepare = || {
             let _prepare = profile.enter(Stage::Update);
-            if let Err(error) = self.input.prepare_frame(&mut self.app, window) {
+            if let Err(error) = self.input.prepare_frame(&mut self.app, &Desktop(window)) {
                 self.app.handle_error(error);
             }
         };
@@ -947,13 +957,15 @@ impl Surface {
         let focused = !background && window.has_focus();
         self.access.focused(focused);
         if background {
-            self.input.window_focus(&mut self.app, window, false)?;
+            self.input
+                .window_focus(&mut self.app, &Desktop(window), false)?;
             self.app.event("background", "true")?;
         } else {
             self.app.event("background", "false")?;
-            self.input.window_focus(&mut self.app, window, focused)?;
+            self.input
+                .window_focus(&mut self.app, &Desktop(window), focused)?;
         }
-        self.input.settle(&mut self.app, window)?;
+        self.input.settle(&mut self.app, &Desktop(window))?;
         if !background {
             self.redraw();
         }
@@ -983,7 +995,9 @@ impl Surface {
         if !destroyed {
             let window = self.handle.as_ref().as_ref();
             self.placement.observe(window, self.app.size);
-            let result = self.input.window_focus(&mut self.app, window, false);
+            let result = self
+                .input
+                .window_focus(&mut self.app, &Desktop(window), false);
             if result.is_err() {
                 self.recover(result.map(|_| ()));
                 self.restore_focus();
@@ -1010,7 +1024,7 @@ impl Surface {
         self.access.focused(active);
         let result = self
             .input
-            .window_focus(&mut self.app, window, active)
+            .window_focus(&mut self.app, &Desktop(window), active)
             .map(|_| ());
         self.recover(result);
         self.redraw();
@@ -1044,7 +1058,12 @@ impl Surface {
         let remount = self.app.remount.take();
         let reopened = matches!(remount, Some(super::Remount::Reopen));
         if let Some(reason) = remount {
-            self.input.remount(&mut self.app, window, reason);
+            self.input.remount(
+                &mut self.app,
+                &Desktop(window),
+                reason,
+                adapter::theme(window),
+            );
         }
         if reopened {
             let cleared = native.clear(window);
@@ -1058,7 +1077,7 @@ impl Surface {
         if !self.app.tools.paused() {
             changed |= self.input.tick(
                 &mut self.app,
-                Some(self.handle.as_ref().as_ref()),
+                Some(&Desktop(self.handle.as_ref().as_ref())),
                 Instant::now(),
             )?;
             self.sync_chrome(wayland);
@@ -1066,9 +1085,14 @@ impl Surface {
         if reopened || changed {
             let window = self.handle.as_ref().as_ref();
             if reopened {
-                self.input.open(&mut self.app, window)?;
+                self.input.open(
+                    &mut self.app,
+                    &Desktop(window),
+                    window.has_focus(),
+                    adapter::theme(window),
+                )?;
             } else {
-                self.input.settle(&mut self.app, window)?;
+                self.input.settle(&mut self.app, &Desktop(window))?;
             }
             window.set_title(&self.app.title);
             self.redraw();
@@ -1083,7 +1107,7 @@ impl Surface {
         {
             // Rebuild from the current scene even if no more frames are requested.
             let window = self.handle.as_ref().as_ref();
-            input::prepare(&mut self.app, window, self.input.active);
+            input::prepare(&mut self.app, &Desktop(window), self.input.active);
             self.access.sync(&self.app, window);
         }
         Ok(())
@@ -1190,7 +1214,8 @@ fn require(app: &App, permission: &str) -> Result<()> {
 pub(super) mod tests {
     use super::*;
     use crate::app::Effects;
-    use glui_bytecode::{Content, Function, Kind, Op, Package, Program, Site, Template};
+    use glui_bytecode::Op;
+    pub(in crate::app) use input::editor_package;
 
     #[test]
     fn window_order_rotates_and_survives_removals() {
@@ -1220,88 +1245,6 @@ pub(super) mod tests {
             assert_eq!(served, 1);
         }
         assert_eq!(seen, [a, b, c, a]);
-    }
-
-    pub(in crate::app) fn editor_package() -> Package {
-        let function = |name: &str, arity, code| Function {
-            name: name.into(),
-            arity,
-            registers: 4,
-            code,
-            locations: vec![],
-        };
-        // Init queues a title change; update replaces the model with the message.
-        Package {
-            namespace: "isolation".into(),
-            permissions: vec![],
-            symbols: Default::default(),
-            assets: Default::default(),
-            window: glui_bytecode::Window {
-                title: "Editor".into(),
-                width: 640,
-                height: 480,
-            },
-            template: Template {
-                subs: vec![glui_bytecode::SubTemplate {
-                    params: 0,
-                    sites: vec![Site {
-                        parent: None,
-                        content: Content::Element {
-                            kind: Kind::Column,
-                            style: 0,
-                            text: String::new(),
-                            placeholder: String::new(),
-                            binding: None,
-                            click: None,
-                            input: None,
-                        },
-                        modifiers: vec![],
-                    }],
-                }],
-                styles: vec![Default::default()],
-            },
-            program: Program {
-                functions: vec![
-                    function(
-                        "init",
-                        0,
-                        vec![
-                            Op::Text(0, "unsaved".into()),
-                            Op::Text(1, "title".into()),
-                            Op::MakeVariant(2, 17, vec![1, 0]),
-                            Op::MakeVariant(3, 0, vec![0, 2]),
-                            Op::Return(3),
-                        ],
-                    ),
-                    function(
-                        "update",
-                        2,
-                        vec![
-                            Op::MakeVariant(2, 0, vec![]),
-                            Op::MakeVariant(3, 0, vec![1, 2]),
-                            Op::Return(3),
-                        ],
-                    ),
-                    function(
-                        "subscriptions",
-                        1,
-                        vec![
-                            Op::Text(1, "window_error".into()),
-                            Op::Closure(2, 3, vec![]),
-                            Op::MakeVariant(3, 12, vec![1, 2]),
-                            Op::Return(3),
-                        ],
-                    ),
-                    function("error", 1, vec![Op::Return(0)]),
-                ],
-                init: 0,
-                update: 1,
-                slots: vec![],
-                effects: true,
-                subscriptions: Some(2),
-                model_schema: String::new(),
-            },
-        }
     }
 
     fn preference_app(dir: &std::path::Path) -> Result<App> {

@@ -4,7 +4,6 @@ use crate::time::Duration;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::Vec2;
-use winit::event::{FingerId, PointerKind};
 
 const BOTTOM: Position = Position::new(50., 98.);
 
@@ -75,7 +74,7 @@ fn board(path: &std::path::Path, virtual_list: Option<bool>) -> Result<App> {
     Ok(app)
 }
 
-fn grab(app: &mut App, finger: Option<FingerId>) -> Result<Input> {
+fn grab(app: &mut App, finger: Option<PointerId>) -> Result<Input> {
     let mut input = Input::headless();
     input.pointer_button(
         app,
@@ -243,7 +242,7 @@ fn leaving_edges_and_ending_capture_stop_the_timer_immediately() -> Result<()> {
         "drop", "escape", "blur", "unmount", "disable", "modal", "mouse", "touch", "center",
     ] {
         let mut app = board(dir.path(), None)?;
-        let finger = FingerId::from_raw(1);
+        let finger = PointerId(1);
         let mut input = grab(&mut app, (event == "touch").then_some(finger))?;
         let at = input.deadline().unwrap();
         assert!(app.painter.drag_ghost.is_some());

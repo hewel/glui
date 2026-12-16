@@ -1,23 +1,21 @@
-use super::super::pointer::Position;
-use super::pointer::pointer_button_id;
-use super::{Input, logical_size};
+use super::{
+    EventOutcome, Host, Input, InputEvent, Modifiers, MouseButton, PointerId, PointerKind,
+    Position, logical_size,
+};
 use crate::app::App;
 use anyhow::Result;
-use winit::event::{FingerId, MouseButton, PointerKind, WindowEvent};
-use winit::keyboard::ModifiersState;
-use winit::window::{Theme, Window};
 
 #[derive(Default)]
 pub(super) struct PlaybackInput {
     pub(super) position: Option<Position>,
     pub(super) active: bool,
-    pub(super) modifiers: ModifiersState,
+    pub(super) modifiers: Modifiers,
     pub(super) lost_focus: bool,
     buttons_changed: bool,
-    released: Vec<(MouseButton, Option<FingerId>)>,
+    released: Vec<(MouseButton, Option<PointerId>)>,
     ime_changed: bool,
     resized: bool,
-    theme: Option<Theme>,
+    theme: Option<bool>,
 }
 
 impl Input {
@@ -33,71 +31,58 @@ impl Input {
     pub(super) fn playback_event(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
-        event: WindowEvent,
-    ) -> Result<bool> {
+        host: &dyn Host,
+        event: InputEvent<'_>,
+    ) -> Result<EventOutcome> {
         self.playback_input();
         match event {
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } => {
-                let changed = self.key(app, Some(window), &event)?;
+            InputEvent::KeyboardInput(event) => {
+                let changed = self.key(app, Some(host), &event)?;
                 if !app.tools.paused() {
-                    self.restore_playback(app, window)?;
+                    self.restore_playback(app, host)?;
                 }
                 return Ok(changed);
             }
-            WindowEvent::Focused(active) => return self.window_focus(app, window, active),
-            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            InputEvent::Focused(active) => {
+                return Ok(EventOutcome::new(
+                    self.window_focus(app, host, active)?,
+                    false,
+                ));
+            }
+            InputEvent::SurfaceResized(_) | InputEvent::ScaleFactorChanged => {
                 self.playback_input().resized = true;
-                return Ok(true);
+                return Ok(EventOutcome::new(true, false));
             }
-            WindowEvent::ThemeChanged(theme) => self.playback_input().theme = Some(theme),
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.playback_input().modifiers = modifiers.state();
+            InputEvent::ThemeChanged(theme) => self.playback_input().theme = Some(theme),
+            InputEvent::ModifiersChanged(modifiers) => {
+                self.playback_input().modifiers = modifiers;
             }
-            WindowEvent::PointerEntered {
-                primary: true,
-                position,
-                ..
-            }
-            | WindowEvent::PointerMoved {
-                primary: true,
-                position,
-                ..
-            } => {
+            InputEvent::PointerEntered { position, .. }
+            | InputEvent::PointerMoved { position, .. } => {
                 self.playback_input().position = Some(position);
             }
-            WindowEvent::PointerLeft {
-                primary: true,
-                kind,
-                ..
-            } => {
+            InputEvent::PointerLeft { kind, .. } => {
                 self.playback_input().position = None;
                 if let PointerKind::Touch(finger) = kind {
                     self.playback_button(MouseButton::Left, Some(finger));
                 }
             }
-            WindowEvent::PointerButton {
-                primary: true,
+            InputEvent::PointerButton {
                 button,
+                kind,
                 position,
                 ..
             } => {
                 self.playback_input().position = Some(position);
-                if let Some((button, finger)) = pointer_button_id(button) {
-                    self.playback_button(button, finger);
-                }
+                self.playback_button(button, kind.finger());
             }
-            WindowEvent::Ime(_) => self.playback_input().ime_changed = true,
+            InputEvent::Composition(_) => self.playback_input().ime_changed = true,
             _ => {}
         }
-        Ok(false)
+        Ok(EventOutcome::default())
     }
 
-    fn playback_button(&mut self, button: MouseButton, finger: Option<FingerId>) {
+    fn playback_button(&mut self, button: MouseButton, finger: Option<PointerId>) {
         let was_captured = self
             .pointer
             .pressed
@@ -110,7 +95,7 @@ impl Input {
         }
     }
 
-    pub(super) fn restore_playback(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+    pub(super) fn restore_playback(&mut self, app: &mut App, host: &dyn Host) -> Result<()> {
         let Some(playback) = self.playback.take() else {
             return Ok(());
         };
@@ -139,10 +124,10 @@ impl Input {
         }
         self.update_pressed(app);
         if playback.lost_focus || playback.ime_changed {
-            self.ime.reset(app, window);
+            self.ime.reset(app, host);
         }
         if playback.resized {
-            self.size = Some(logical_size(window.surface_size(), window.scale_factor()));
+            self.size = Some(logical_size(host.viewport().size, host.scale_factor()));
         }
         if let Some(theme) = playback.theme {
             self.theme(app, theme)?;

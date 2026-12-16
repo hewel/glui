@@ -1,14 +1,11 @@
 use crate::time::{Duration, Instant};
 
 use kurbo::Vec2;
-use winit::cursor::CursorIcon;
-use winit::dpi::PhysicalPosition;
-use winit::event::{FingerId, MouseButton};
 
 use super::super::{Kind, NodeId, Scene};
-use super::focus;
+use super::{Cursor, MouseButton, PointerId, focus};
 
-pub(super) type Position = PhysicalPosition<f64>;
+pub(super) type Position = kurbo::Point;
 
 const DRAG_DISTANCE: f64 = 4.0;
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
@@ -23,7 +20,7 @@ pub(super) enum Drag {
 #[derive(Clone, Copy)]
 pub(super) struct Press {
     physical_button: MouseButton,
-    pub(super) finger: Option<FingerId>,
+    pub(super) finger: Option<PointerId>,
     pub(super) button: MouseButton,
     pub(super) target: NodeId,
     pub(super) drag_target: NodeId,
@@ -38,7 +35,7 @@ pub(super) struct Press {
 impl Press {
     pub(super) fn new(
         button: MouseButton,
-        finger: Option<FingerId>,
+        finger: Option<PointerId>,
         target: NodeId,
         drag_target: NodeId,
         start: Position,
@@ -59,7 +56,7 @@ impl Press {
         }
     }
 
-    pub(super) fn is_button(self, button: MouseButton, finger: Option<FingerId>) -> bool {
+    pub(super) fn is_button(self, button: MouseButton, finger: Option<PointerId>) -> bool {
         self.physical_button == button && self.finger == finger
     }
 
@@ -136,36 +133,36 @@ impl Pointer {
         self.last_click = self.last_click.filter(|(id, ..)| live(id));
     }
 
-    pub(super) fn cursor(&self, scene: &Scene) -> CursorIcon {
+    pub(super) fn cursor(&self, scene: &Scene) -> Cursor {
         let capture = self
             .pressed
             .iter()
             .find(|press| press.finger.is_none() && press.button == MouseButton::Left);
         let Some(id) = capture.map(|press| press.drag_target).or(self.hit) else {
-            return CursorIcon::Default;
+            return Cursor::Default;
         };
         if scene.blocked(id) {
-            return CursorIcon::Default;
+            return Cursor::Default;
         }
         for node in focus::ancestors(scene, id) {
             if let Some(icon) = node.attrs.cursor {
-                return if icon == CursorIcon::Grab && capture.is_some() {
-                    CursorIcon::Grabbing
+                return if icon == Cursor::Grab && capture.is_some() {
+                    Cursor::Grabbing
                 } else {
                     icon
                 };
             }
             if node.kind == Kind::Input || node.selectable() {
-                return CursorIcon::Text;
+                return Cursor::Text;
             }
             if node.click.is_some() || node.pointer_control() {
-                return CursorIcon::Pointer;
+                return Cursor::Pointer;
             }
             if node.attrs.modal {
                 break;
             }
         }
-        CursorIcon::Default
+        Cursor::Default
     }
 
     pub(super) fn press(&mut self, press: Press) {
@@ -176,7 +173,7 @@ impl Pointer {
     pub(super) fn release(
         &mut self,
         button: MouseButton,
-        finger: Option<FingerId>,
+        finger: Option<PointerId>,
     ) -> Option<Press> {
         let index = self
             .pressed
@@ -240,7 +237,7 @@ mod tests {
     fn releasing_mouse_does_not_end_touch_capture() {
         let mut pointer = Pointer::default();
         let origin = Position::new(0.0, 0.0);
-        let finger = FingerId::from_raw(7);
+        let finger = PointerId(7);
         pointer.press(Press::new(
             MouseButton::Left,
             Some(finger),

@@ -39,7 +39,7 @@ fn retained_roots_skip_inactive_slots_and_share_param_allocations() -> Result<()
 }
 
 fn package() -> Package {
-    let mut p = window::tests::editor_package();
+    let mut p = input::editor_package();
     p.program.model_schema = "derived-test".into();
     p.program.effects = false;
     p.program.subscriptions = None;

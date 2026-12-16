@@ -1,6 +1,6 @@
+use super::input::Cursor;
 use anyhow::{Context, Result, bail, ensure};
 use glui_vm::Value;
-use winit::cursor::CursorIcon;
 
 use super::{App, NodeId, Scene, budget::Budget};
 
@@ -140,7 +140,7 @@ pub(super) struct ExtraAttributes {
     pub anchor: Option<(Anchor, Placement)>,
     pub anchor_backdrop: bool,
     pub role: String,
-    pub cursor: Option<CursorIcon>,
+    pub cursor: Option<Cursor>,
     pub label: String,
     pub mode: String,
     pub spans: String,
@@ -519,7 +519,7 @@ mod tests {
             side: Side::Top, align: Align::Start, gap: 1, padding: 2, flip: true, shift: false
         })) if id == "trigger"));
         check!(anchor_backdrop, "true", true);
-        check!(cursor, "grab", Some(CursorIcon::Grab));
+        check!(cursor, "grab", Some(Cursor::Grab));
         check!(tab_index, "-1", -1);
         check!(a11y_hidden, "true", true);
         check!(a11y_private, "true", true);

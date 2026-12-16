@@ -1,100 +1,138 @@
-use super::super::editor::{Edit, Editor, Mode, Move};
-use super::super::focus;
-use super::super::pointer::Position;
+use super::editor::{Edit, Editor, Mode, Move};
+use super::focus;
 use super::pointer::{context_menu, pointer_data};
+use super::state::Position;
+use super::{EditCommand, ElementState, EventOutcome, Host, Key, KeyCode, KeyEvent, Modifiers};
 use super::{Input, activate, has_handler, prepare_pointer};
 use crate::app::{App, NodeId, Scene};
 use anyhow::Result;
 use std::collections::HashMap;
-use winit::event::{ElementState, KeyEvent};
-use winit::keyboard::{Key, KeyLocation, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey};
-use winit::window::Window;
 
-#[derive(Default)]
-pub(super) enum Clipboard {
-    #[default]
-    Unopened,
-    System(arboard::Clipboard),
-    Memory(Option<String>),
+macro_rules! recognize_names {
+     ($($name:ident)*) => {
+         fn named(key:&str)->bool {matches!(key,$(stringify!($name))|*)}
+     };
+ }
+super::named_keys!(recognize_names);
+
+pub(in crate::app) trait Clipboard {
+    fn write(&mut self, text: String) -> bool;
+    fn read(&mut self) -> Option<String>;
+    // DOM hosts leave shortcuts to the browser and send explicit edit commands.
+    fn shortcuts(&self) -> bool {
+        true
+    }
 }
 
-impl Clipboard {
-    fn open(&mut self) -> &mut Self {
-        if matches!(self, Self::Unopened) {
-            match arboard::Clipboard::new() {
-                Ok(clipboard) => *self = Self::System(clipboard),
-                Err(error) => eprintln!("Clipboard unavailable: {error}"),
-            }
-        }
-        self
-    }
-
+impl Clipboard for Option<String> {
     fn write(&mut self, text: String) -> bool {
-        match self.open() {
-            Self::System(clipboard) => clipboard.set_text(text).is_ok(),
-            Self::Memory(value) => {
-                *value = Some(text);
-                true
-            }
-            Self::Unopened => false,
-        }
+        *self = Some(text);
+        true
     }
-
     fn read(&mut self) -> Option<String> {
-        match self.open() {
-            Self::System(clipboard) => clipboard.get_text().ok(),
-            Self::Memory(value) => value.clone(),
-            Self::Unopened => None,
+        self.clone()
+    }
+}
+
+pub(super) enum Backend {
+    Memory(Option<String>),
+    External(Box<dyn Clipboard>),
+}
+impl Default for Backend {
+    fn default() -> Self {
+        Self::Memory(None)
+    }
+}
+impl Backend {
+    fn backend(&mut self) -> &mut dyn Clipboard {
+        match self {
+            Self::Memory(value) => value,
+            Self::External(backend) => backend.as_mut(),
         }
     }
 }
 
 impl Input {
+    pub(super) fn edit_command(
+        &mut self,
+        app: &mut App,
+        command: EditCommand,
+    ) -> Result<EventOutcome> {
+        let Some(id) = app
+            .focused
+            .filter(|&id| self.active && !app.scene.blocked(id))
+        else {
+            return Ok(EventOutcome::default());
+        };
+        let Some(node) = app.scene.node(id).filter(|node| node.supports_selection()) else {
+            return Ok(EventOutcome::default());
+        };
+        if node.selectable() && !matches!(command, EditCommand::Copy) {
+            return Ok(EventOutcome::default());
+        }
+        let changed = match command {
+            EditCommand::Paste(text) => self.edit(app, id, |editor, mode| {
+                editor.insert(&text, mode, Edit::Separate)
+            })?,
+            EditCommand::Copy | EditCommand::Cut => {
+                let selected = editor(&mut self.editors, app, id)
+                    .filter(|(editor, mode)| {
+                        *mode != Mode::Password && !editor.selected_text().is_empty()
+                    })
+                    .map(|(editor, _)| editor.selected_text().to_owned());
+                if let Some(text) = selected
+                    && self.clipboard.backend().write(text)
+                    && matches!(command, EditCommand::Cut)
+                {
+                    self.edit(app, id, Editor::cut_selection)?
+                } else {
+                    false
+                }
+            }
+        };
+        Ok(EventOutcome::new(changed, true))
+    }
     pub(in crate::app) fn press(&mut self, app: &mut App, mut key: &str) -> Result<()> {
-        let mut modifiers = ModifiersState::empty();
+        let mut modifiers = Modifiers::default();
         while let Some((prefix, rest)) = key.split_once('+') {
-            modifiers |= match prefix {
-                "Ctrl" => ModifiersState::CONTROL,
-                "Alt" => ModifiersState::ALT,
-                "Shift" => ModifiersState::SHIFT,
-                "Meta" => ModifiersState::META,
+            match prefix {
+                "Ctrl" => modifiers.control = true,
+                "Alt" => modifiers.alt = true,
+                "Shift" => modifiers.shift = true,
+                "Meta" => modifiers.meta = true,
                 _ => break,
-            };
+            }
             key = rest;
         }
         let key = if key == "Space" { " " } else { key };
-        let logical_key: Key = key
-            .parse::<NamedKey>()
-            .map(Key::Named)
-            .unwrap_or_else(|_| Key::Character(key.into()));
+        let logical_key = if named(key) {
+            Key::Named(key)
+        } else {
+            Key::Character(key)
+        };
         let mut event = KeyEvent {
-            physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
-            text: match &logical_key {
-                Key::Character(text) => Some(text.clone()),
-                _ => None,
-            },
-            key_without_modifiers: logical_key.clone(),
+            physical_key: KeyCode(0),
             logical_key,
-            location: KeyLocation::Standard,
+            key_without_modifiers: logical_key,
+            text: matches!(logical_key, Key::Character(_)).then_some(key),
             state: ElementState::Pressed,
             repeat: false,
-            text_with_all_modifiers: None,
         };
         self.modifiers = modifiers;
         self.key(app, None, &event)?;
         self.settle_headless(app)?;
         event.state = ElementState::Released;
         self.key(app, None, &event)?;
-        self.modifiers = ModifiersState::empty();
+        self.modifiers = Modifiers::default();
         self.settle_headless(app)
     }
 
     pub(super) fn key(
         &mut self,
         app: &mut App,
-        window: Option<&dyn Window>,
+        host: Option<&dyn Host>,
         event: &KeyEvent,
-    ) -> Result<bool> {
+    ) -> Result<EventOutcome> {
         let (active, modifiers) = self
             .playback
             .as_ref()
@@ -102,7 +140,7 @@ impl Input {
                 (playback.active, playback.modifiers)
             });
         if !active {
-            return Ok(false);
+            return Ok(EventOutcome::default());
         }
         let pressed = event.state == ElementState::Pressed;
         if let Some(index) = self
@@ -113,7 +151,7 @@ impl Input {
             if !pressed {
                 self.intercepted.swap_remove(index);
             }
-            return Ok(false);
+            return Ok(EventOutcome::new(false, true));
         }
         let paused = app.tools.paused();
         if !pressed {
@@ -121,21 +159,21 @@ impl Input {
                 && let Some(id) = app.focused.or_else(|| key_target(&app.scene))
                 && has_handler(&app.scene, id, "key_up")
             {
-                let chord = chord(event.key_without_modifiers.as_ref(), modifiers);
+                let chord = chord(event.key_without_modifiers, modifiers);
                 app.dispatch(id, "key_up", &chord)?;
-                return Ok(true);
+                return Ok(EventOutcome::new(true, true));
             }
-            return Ok(false);
+            return Ok(EventOutcome::default());
         }
-        let chord = chord(event.key_without_modifiers.as_ref(), modifiers);
+        let chord = chord(event.key_without_modifiers, modifiers);
         if !event.repeat {
             if chord == "Escape"
                 && !paused
                 && (self.scrollbar_drag.is_some() || !self.pointer.pressed.is_empty())
             {
                 self.intercepted.push(event.physical_key);
-                self.cancel_pointer(app, window.map_or(1.0, Window::scale_factor))?;
-                return Ok(true);
+                self.cancel_pointer(app, host.map_or(1.0, Host::scale_factor))?;
+                return Ok(EventOutcome::new(true, true));
             }
             if matches!(
                 chord.as_str(),
@@ -143,205 +181,184 @@ impl Input {
             ) && app.debug_key(&chord)?
             {
                 self.intercepted.push(event.physical_key);
-                return Ok(true);
+                return Ok(EventOutcome::new(true, true));
             }
         }
         if paused {
             self.intercepted.push(event.physical_key);
-            return Ok(false);
+            return Ok(EventOutcome::default());
         }
         app.painter.set_focus_visible(true);
         if let Some(id) = app.focused.or_else(|| key_target(&app.scene))
             && (app.dispatch(id, "key_down", &chord)?
                 || (event.repeat && app.dispatch(id, "key_repeat", &chord)?))
         {
-            return Ok(true);
+            return Ok(EventOutcome::new(true, true));
         }
         if !app.painter.is_composing() {
             app.event("key", &chord)?;
-            self.default_key(app, window, event)?;
+            return Ok(EventOutcome::new(true, self.default_key(app, host, event)?));
         }
-        Ok(true)
+        Ok(EventOutcome::new(true, false))
     }
 
     fn default_key(
         &mut self,
         app: &mut App,
-        window: Option<&dyn Window>,
+        host: Option<&dyn Host>,
         event: &KeyEvent,
-    ) -> Result<()> {
-        let scale = || window.map_or(1.0, Window::scale_factor);
-        let key = event.logical_key.as_ref();
-        if key == Key::Named(NamedKey::Tab)
-            && !self.modifiers.control_key()
-            && !self.modifiers.alt_key()
-            && !self.modifiers.meta_key()
+    ) -> Result<bool> {
+        let scale = || host.map_or(1.0, Host::scale_factor);
+        let key = event.logical_key;
+        if key == Key::Named("Tab")
+            && !self.modifiers.control
+            && !self.modifiers.alt
+            && !self.modifiers.meta
         {
-            let next = focus::tab(
-                &app.scene,
-                &app.painter,
-                app.focused,
-                self.modifiers.shift_key(),
-            );
+            let next = focus::tab(&app.scene, &app.painter, app.focused, self.modifiers.shift);
             self.request_focus(app, next);
-            return Ok(());
+            return Ok(true);
         }
         let focused = app.focused.filter(|&id| !app.scene.blocked(id));
         let Some(id) = focused
             .or_else(|| key_target(&app.scene))
             .filter(|&id| !app.scene.blocked(id))
         else {
-            return Ok(());
+            return Ok(false);
         };
         let node = app.scene.node(id).unwrap();
         let has_selection = focused.is_some() && node.supports_selection();
         if !event.repeat
-            && (key == Key::Named(NamedKey::ContextMenu)
-                || (key == Key::Named(NamedKey::F10) && self.modifiers.shift_key()))
+            && (key == Key::Named("ContextMenu")
+                || (key == Key::Named("F10") && self.modifiers.shift))
         {
-            prepare_pointer(app, window, self.active);
+            prepare_pointer(app, host, self.active);
             let (x, y) = app.painter.center(id);
             context_menu(app, id, Position::new(x, y), scale())?;
-            return Ok(());
+            return Ok(true);
         }
         if has_selection {
             if node.input.is_some()
-                && key == Key::Named(NamedKey::Enter)
+                && key == Key::Named("Enter")
                 && Mode::from(node.attrs.mode.as_str()) != Mode::Multiline
             {
                 if !event.repeat {
                     activate(app, id, "submit", "")?;
                 }
             } else {
-                self.editor_key(app, window, id, event)?;
+                return self.editor_key(app, host, id, event);
             }
         } else if focused.is_some()
             && !event.repeat
             && focus::can_activate(node)
-            && (key == Key::Named(NamedKey::Enter) || key == Key::Character(" "))
-            && !self.modifiers.control_key()
-            && !self.modifiers.alt_key()
-            && !self.modifiers.meta_key()
+            && (key == Key::Named("Enter") || key == Key::Character(" "))
+            && !self.modifiers.control
+            && !self.modifiers.alt
+            && !self.modifiers.meta
         {
-            prepare_pointer(app, window, self.active);
+            prepare_pointer(app, host, self.active);
             let (x, y) = app.painter.center(id);
             let data = pointer_data(app, id, Position::new(x, y), scale());
             activate(app, id, "click", &data)?;
         } else {
             let line = 40.0 * scale();
-            let page = f64::from(window.map_or(app.size.1, |w| w.surface_size().height)) * 0.9;
+            let page = f64::from(host.map_or(app.size.1, |w| w.viewport().size.1)) * 0.9;
             let (dx, dy) = match key {
-                Key::Named(NamedKey::ArrowUp) => (0.0, -line),
-                Key::Named(NamedKey::ArrowDown) => (0.0, line),
-                Key::Named(NamedKey::ArrowLeft) => (-line, 0.0),
-                Key::Named(NamedKey::ArrowRight) => (line, 0.0),
-                Key::Named(NamedKey::PageUp) => (0.0, -page),
-                Key::Named(NamedKey::PageDown) => (0.0, page),
-                _ => return Ok(()),
+                Key::Named("ArrowUp") => (0.0, -line),
+                Key::Named("ArrowDown") => (0.0, line),
+                Key::Named("ArrowLeft") => (-line, 0.0),
+                Key::Named("ArrowRight") => (line, 0.0),
+                Key::Named("PageUp") => (0.0, -page),
+                Key::Named("PageDown") => (0.0, page),
+                _ => return Ok(false),
             };
-            prepare_pointer(app, window, self.active);
+            prepare_pointer(app, host, self.active);
             let Some(visible) = app.painter.visible_rect(id) else {
-                return Ok(());
+                return Ok(false);
             };
             let center = visible.center();
-            if app.painter.scroll_xy_at(center.x, center.y, dx, dy) {
-                self.reveal = false;
+            if !app.painter.scroll_xy_at(center.x, center.y, dx, dy) {
+                return Ok(false);
             }
+            self.reveal = false;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn editor_key(
         &mut self,
         app: &mut App,
-        window: Option<&dyn Window>,
+        host: Option<&dyn Host>,
         id: NodeId,
         event: &KeyEvent,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let modifiers = self.modifiers;
-        let extend = modifiers.shift_key();
-        let alt_graph = modifiers.control_key() && modifiers.alt_key() && !modifiers.meta_key();
-        let mac = cfg!(target_os = "macos") && window.is_some();
+        let extend = modifiers.shift;
+        let alt_graph = modifiers.control && modifiers.alt && !modifiers.meta;
+        let mac = self.mac;
         let primary = if mac {
-            modifiers.meta_key()
+            modifiers.meta
         } else {
-            modifiers.control_key() && !alt_graph
+            modifiers.control && !alt_graph
         };
-        let word = if mac { modifiers.alt_key() } else { primary };
+        let word = if mac { modifiers.alt } else { primary };
         let read_only = app.scene.node(id).unwrap().selectable();
-        let key = event.logical_key.as_ref();
+        let key = event.logical_key;
         if primary {
-            match event.key_without_modifiers.as_ref() {
+            match event.key_without_modifiers {
                 Key::Character("a" | "A") => {
                     return self
                         .edit(app, id, |editor, _| {
                             editor.select_all();
                             false
                         })
-                        .map(|_| ());
+                        .map(|_| true);
                 }
-                Key::Character("c" | "C" | "x" | "X") => {
-                    let cut = matches!(
-                        event.key_without_modifiers.as_ref(),
-                        Key::Character("x" | "X")
-                    );
-                    if cut && read_only {
-                        return Ok(());
+                Key::Character("c" | "C" | "x" | "X" | "v" | "V") => {
+                    if !self.clipboard.backend().shortcuts() {
+                        return Ok(false);
                     }
-                    let selected = editor(&mut self.editors, app, id)
-                        .filter(|(editor, mode)| {
-                            *mode != Mode::Password && !editor.selected_text().is_empty()
-                        })
-                        .map(|(editor, _)| editor.selected_text().to_owned());
-                    if let Some(selected) = selected
-                        && self.clipboard.write(selected)
-                        && cut
-                    {
-                        self.edit(app, id, Editor::cut_selection)?;
-                    }
-                    return Ok(());
-                }
-                Key::Character("v" | "V") if !read_only => {
-                    if let Some(text) = self.clipboard.read() {
-                        self.edit(app, id, |editor, mode| {
-                            editor.insert(&text, mode, Edit::Separate)
-                        })?;
-                    }
-                    return Ok(());
+                    let command = match event.key_without_modifiers {
+                        Key::Character("x" | "X") => EditCommand::Cut,
+                        Key::Character("v" | "V") if !read_only => {
+                            let Some(text) = self.clipboard.backend().read() else {
+                                return Ok(true);
+                            };
+                            EditCommand::Paste(text)
+                        }
+                        Key::Character("v" | "V") => return Ok(false),
+                        _ => EditCommand::Copy,
+                    };
+                    return Ok(self.edit_command(app, command)?.consumed);
                 }
                 Key::Character("z" | "Z" | "y" | "Y") if !read_only => {
-                    let redo = extend
-                        || matches!(
-                            event.key_without_modifiers.as_ref(),
-                            Key::Character("y" | "Y")
-                        );
+                    let redo =
+                        extend || matches!(event.key_without_modifiers, Key::Character("y" | "Y"));
                     self.edit(app, id, |editor, _| editor.history(redo))?;
-                    return Ok(());
+                    return Ok(true);
                 }
                 _ => {}
             }
         }
         let movement = match key {
-            Key::Named(NamedKey::ArrowLeft) if primary && mac => Some(Move::Start),
-            Key::Named(NamedKey::ArrowRight) if primary && mac => Some(Move::End),
-            Key::Named(NamedKey::ArrowLeft) => Some(if word {
+            Key::Named("ArrowLeft") if primary && mac => Some(Move::Start),
+            Key::Named("ArrowRight") if primary && mac => Some(Move::End),
+            Key::Named("ArrowLeft") => Some(if word {
                 Move::PreviousWord
             } else {
                 Move::Previous
             }),
-            Key::Named(NamedKey::ArrowRight) => {
-                Some(if word { Move::NextWord } else { Move::Next })
-            }
-            Key::Named(NamedKey::ArrowUp) if primary && mac => Some(Move::DocumentStart),
-            Key::Named(NamedKey::ArrowDown) if primary && mac => Some(Move::DocumentEnd),
-            Key::Named(NamedKey::ArrowUp) => Some(Move::Line(-1)),
-            Key::Named(NamedKey::ArrowDown) => Some(Move::Line(1)),
-            Key::Named(NamedKey::Home) => Some(if primary {
+            Key::Named("ArrowRight") => Some(if word { Move::NextWord } else { Move::Next }),
+            Key::Named("ArrowUp") if primary && mac => Some(Move::DocumentStart),
+            Key::Named("ArrowDown") if primary && mac => Some(Move::DocumentEnd),
+            Key::Named("ArrowUp") => Some(Move::Line(-1)),
+            Key::Named("ArrowDown") => Some(Move::Line(1)),
+            Key::Named("Home") => Some(if primary {
                 Move::DocumentStart
             } else {
                 Move::Start
             }),
-            Key::Named(NamedKey::End) => Some(if primary {
+            Key::Named("End") => Some(if primary {
                 Move::DocumentEnd
             } else {
                 Move::End
@@ -352,7 +369,7 @@ impl Input {
             let visual = match movement {
                 Move::DocumentStart | Move::DocumentEnd => None,
                 _ => {
-                    prepare_pointer(app, window, self.active);
+                    prepare_pointer(app, host, self.active);
                     self.editors.get(&id).and_then(|editor| {
                         let (direction, word) = match movement {
                             Move::Line(lines) => {
@@ -379,23 +396,27 @@ impl Input {
                 false
             })?;
         } else if read_only {
-            return Ok(());
-        } else if key == Key::Named(NamedKey::Backspace) || key == Key::Named(NamedKey::Delete) {
+            return Ok(false);
+        } else if key == Key::Named("Backspace") || key == Key::Named("Delete") {
             self.edit(app, id, |editor, mode| {
-                editor.delete(key == Key::Named(NamedKey::Backspace), word, mode)
+                editor.delete(key == Key::Named("Backspace"), word, mode)
             })?;
-        } else if !primary && !modifiers.meta_key() && (!modifiers.control_key() || alt_graph) {
-            if key == Key::Named(NamedKey::Enter) {
+        } else if !primary && !modifiers.meta && (!modifiers.control || alt_graph) {
+            if key == Key::Named("Enter") {
                 self.edit(app, id, |editor, mode| {
                     editor.insert("\n", mode, Edit::Separate)
                 })?;
-            } else if let Some(text) = event.text.as_deref() {
+            } else if let Some(text) = event.text {
                 self.edit(app, id, |editor, mode| {
                     editor.insert(text, mode, Edit::Typing)
                 })?;
+            } else {
+                return Ok(false);
             }
+        } else {
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn edit(
@@ -452,29 +473,29 @@ fn key_target(scene: &Scene) -> Option<NodeId> {
         .map(|index| scene.nodes[index].id)
 }
 
-fn chord(key: Key<&str>, modifiers: ModifiersState) -> String {
+fn chord(key: Key<'_>, modifiers: Modifiers) -> String {
     let mut data = String::new();
     let named = if let Key::Named(named) = key {
         Some(named)
     } else {
         None
     };
-    if modifiers.control_key() && named != Some(NamedKey::Control) {
+    if modifiers.control && named != Some("Control") {
         data.push_str("Ctrl+");
     }
-    if modifiers.alt_key() && !matches!(named, Some(NamedKey::Alt | NamedKey::AltGraph)) {
+    if modifiers.alt && !matches!(named, Some("Alt" | "AltGraph")) {
         data.push_str("Alt+");
     }
-    if modifiers.shift_key() && named != Some(NamedKey::Shift) {
+    if modifiers.shift && named != Some("Shift") {
         data.push_str("Shift+");
     }
-    if modifiers.meta_key() && named != Some(NamedKey::Meta) {
+    if modifiers.meta && named != Some("Meta") {
         data.push_str("Meta+");
     }
     match key {
         Key::Character(" ") => data.push_str("Space"),
         Key::Character(value) => {
-            if modifiers.intersects(ModifiersState::CONTROL | ModifiersState::META)
+            if (modifiers.control || modifiers.meta)
                 && let [letter] = value.as_bytes()
                 && letter.is_ascii_uppercase()
             {
@@ -483,12 +504,7 @@ fn chord(key: Key<&str>, modifiers: ModifiersState) -> String {
                 data.push_str(value);
             }
         }
-        Key::Named(key) => {
-            use std::fmt::Write as _;
-            let _ = write!(&mut data, "{key:?}");
-        }
-        Key::Dead(_) => data.push_str("Dead"),
-        Key::Unidentified(_) => data.push_str("Unidentified"),
+        Key::Named(key) => data.push_str(key),
     }
     data
 }

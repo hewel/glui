@@ -35,7 +35,7 @@ fn style(properties: &[(&str, i64)]) -> Style {
 
 // Init scrolls the root; update returns the incoming command with the same model.
 fn panes(storage: &std::path::Path) -> Result<App> {
-    let mut package = crate::app::window::tests::editor_package();
+    let mut package = crate::app::input::editor_package();
     package.program.subscriptions = None;
     package.program.functions[0].code = vec![
         Op::Text(0, "list".into()),

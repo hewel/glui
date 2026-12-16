@@ -19,9 +19,9 @@ use winit::window::Window;
 
 use super::{
     App, Kind, Node, NodeId, Scene,
-    window::{
+    input::{
+        self, Input,
         focus::{can_activate, can_focus},
-        input::{self, Input},
     },
 };
 
@@ -756,13 +756,15 @@ pub(super) fn apply(
     match request.action {
         Action::Click => input::activate(app, id, "click", "")?,
         Action::Focus => {
-            let accepted = input.access_focus(app, id, window)?;
+            let accepted = input.access_focus(app, id, &super::window::adapter::Desktop(window))?;
             if accepted && !window.has_focus() {
                 window.focus_window();
             }
             return Ok(accepted);
         }
-        Action::Blur => return input.access_blur(app, id, window),
+        Action::Blur => {
+            return input.access_blur(app, id, &super::window::adapter::Desktop(window));
+        }
         Action::SetValue => {
             let value = match request.data {
                 Some(ActionData::Value(value)) => value.into_string(),

@@ -1,18 +1,24 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, bail};
-use winit::cursor::CursorIcon;
-use winit::dpi::PhysicalSize;
-use winit::event::WindowEvent;
-use winit::keyboard::{ModifiersState, PhysicalKey};
-use winit::window::{Theme, Window};
 
-use super::editor::{Edit, Editor, Mode};
-use super::focus::{self, Focus};
-use super::pointer::Pointer;
+use self::editor::{Edit, Editor};
 use crate::app::{App, Kind, NodeId, Scene};
+use focus::Focus;
+use state::{Pointer, Position};
 
 mod drag;
+mod editor;
+pub(super) mod focus;
+mod protocol;
+mod state;
+pub(super) use editor::Mode;
+pub(super) use keyboard::Clipboard;
+pub(super) use protocol::*;
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+pub(super) use fixture::editor_package;
 mod ime;
 mod keyboard;
 mod playback;
@@ -31,30 +37,39 @@ pub(in crate::app) struct Input {
     drag_scroll: Option<drag::EdgeScroll>,
     scrollbar_hover: Option<(NodeId, bool)>,
     scrollbar_drag: Option<ScrollbarDrag>,
-    cursor: CursorIcon,
-    modifiers: ModifiersState,
-    intercepted: Vec<PhysicalKey>,
+    cursor: Cursor,
+    modifiers: Modifiers,
+    intercepted: Vec<KeyCode>,
     focus: Focus,
     announced_focus: Option<NodeId>,
     reveal: bool,
     ime: ImeState,
     editors: HashMap<NodeId, Editor>,
-    clipboard: keyboard::Clipboard,
+    clipboard: keyboard::Backend,
+    mac: bool,
     size: Option<(u32, u32)>,
     playback: Option<PlaybackInput>,
     silent_hover: bool,
 }
 
 impl Input {
+    pub(super) fn new(clipboard: Box<dyn Clipboard>, mac: bool) -> Self {
+        Self {
+            clipboard: keyboard::Backend::External(clipboard),
+            mac,
+            ..Self::default()
+        }
+    }
     pub(super) fn remount(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
+        host: &dyn Host,
         reason: crate::app::Remount,
+        theme: Option<bool>,
     ) {
         // Node IDs belong to the old VM. A preserved model must not receive
         // synthetic focus or hover messages just because the view recompiled.
-        self.ime.reset(app, window);
+        self.ime.reset(app, host);
         self.clear_scrollbar(app);
         self.pointer.pressed.clear();
         self.clear_drag(app);
@@ -69,7 +84,7 @@ impl Input {
             app.focused = self.focus.reconcile(&app.scene, &app.painter, app.focused);
             self.announced_focus = app.focused.filter(|_| self.active);
             self.reveal = app.focused.is_some();
-            app.window_theme = window.theme().map(|theme| theme == Theme::Dark);
+            app.window_theme = theme;
             if let Some(dark) = app.preferences.color_scheme.or(app.window_theme) {
                 app.theme = Some(dark);
                 app.painter.set_system_dark(dark);
@@ -79,63 +94,80 @@ impl Input {
         }
     }
 
-    pub(super) fn open(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+    pub(super) fn open(
+        &mut self,
+        app: &mut App,
+        host: &dyn Host,
+        active: bool,
+        theme: Option<bool>,
+    ) -> Result<()> {
         self.size = None;
-        self.active = window.has_focus();
-        app.window_theme = window.theme().map(|theme| theme == Theme::Dark);
+        self.active = active;
+        app.window_theme = theme;
         if let Some(dark) = app.preferences.color_scheme.or(app.window_theme) {
             app.apply_theme(dark)?;
         }
         app.event("open", "")?;
-        self.resize(app, window, window.surface_size())?;
+        self.resize(app, host, host.viewport().size)?;
         app.event("focus", if self.active { "true" } else { "false" })?;
-        self.settle(app, window)?;
+        self.settle(app, host)?;
         Ok(())
     }
 
     pub(super) fn event(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
-        event: WindowEvent,
-    ) -> Result<bool> {
+        host: &dyn Host,
+        event: InputEvent<'_>,
+    ) -> Result<EventOutcome> {
         if app.tools.paused() {
-            return self.playback_event(app, window, event);
+            return self.playback_event(app, host, event);
         }
-        self.restore_playback(app, window)?;
+        self.restore_playback(app, host)?;
         let changed = match event {
-            WindowEvent::SurfaceResized(size) => {
-                self.resize(app, window, size)?;
+            InputEvent::SurfaceResized(size) => {
+                self.resize(app, host, size)?;
                 true
             }
-            WindowEvent::ScaleFactorChanged { .. } => true,
-            WindowEvent::ThemeChanged(theme) => self.theme(app, theme)?,
-            WindowEvent::Focused(active) => self.window_focus(app, window, active)?,
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = modifiers.state();
+            InputEvent::ScaleFactorChanged => true,
+            InputEvent::ThemeChanged(theme) => self.theme(app, theme)?,
+            InputEvent::Focused(active) => self.window_focus(app, host, active)?,
+            InputEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
                 false
             }
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } => self.key(app, Some(window), &event)?,
-            WindowEvent::Ime(event) => self.ime_event(app, event)?,
-            event => return self.pointer_event(app, window, event),
+            InputEvent::KeyboardInput(event) => {
+                let outcome = self.key(app, Some(host), &event)?;
+                return self.finish_event(app, host, outcome);
+            }
+            InputEvent::Edit(command) => {
+                let outcome = self.edit_command(app, command)?;
+                return self.finish_event(app, host, outcome);
+            }
+            InputEvent::Composition(event) => {
+                let changed = self.ime_event(app, event)?;
+                return self.finish_event(app, host, EventOutcome::new(changed, changed));
+            }
+            event => return self.pointer_event(app, host, event),
         };
-        self.finish_event(app, window, changed)
+        self.finish_event(app, host, EventOutcome::new(changed, false))
     }
 
-    fn finish_event(&mut self, app: &mut App, window: &dyn Window, changed: bool) -> Result<bool> {
-        let changed = self.settle(app, window)? || changed;
-        self.sync_cursor(app, window);
-        Ok(changed)
+    fn finish_event(
+        &mut self,
+        app: &mut App,
+        host: &dyn Host,
+        mut outcome: EventOutcome,
+    ) -> Result<EventOutcome> {
+        outcome.changed |= self.settle(app, host)?;
+        self.sync_cursor(app, host);
+        Ok(outcome)
     }
 
     pub(super) fn window_focus(
         &mut self,
         app: &mut App,
-        window: &dyn Window,
+        host: &dyn Host,
         active: bool,
     ) -> Result<bool> {
         if app.tools.paused() {
@@ -147,14 +179,14 @@ impl Input {
             if !active {
                 playback.lost_focus = true;
                 playback.position = None;
-                playback.modifiers = ModifiersState::empty();
+                playback.modifiers = Modifiers::default();
                 self.pointer.wheel = None;
                 self.intercepted.clear();
             }
             return Ok(true);
         }
-        self.restore_playback(app, window)?;
-        self.set_window_focus(app, active, window.scale_factor())
+        self.restore_playback(app, host)?;
+        self.set_window_focus(app, active, host.scale_factor())
     }
 
     fn set_window_focus(&mut self, app: &mut App, active: bool, scale: f64) -> Result<bool> {
@@ -165,20 +197,15 @@ impl Input {
         if !active {
             self.cancel_pointer(app, scale)?;
             self.update_hover(app, None, scale)?;
-            self.modifiers = ModifiersState::empty();
+            self.modifiers = Modifiers::default();
             self.intercepted.clear();
         }
         app.event("focus", if active { "true" } else { "false" })?;
         Ok(true)
     }
 
-    fn resize(
-        &mut self,
-        app: &mut App,
-        window: &dyn Window,
-        size: PhysicalSize<u32>,
-    ) -> Result<()> {
-        let size = logical_size(size, window.scale_factor());
+    fn resize(&mut self, app: &mut App, host: &dyn Host, size: (u32, u32)) -> Result<()> {
+        let size = logical_size(size, host.scale_factor());
         if self.size != Some(size) {
             self.size = Some(size);
             app.event("resize", &format!("{},{}", size.0, size.1))?;
@@ -186,44 +213,43 @@ impl Input {
         Ok(())
     }
 
-    fn theme(&mut self, app: &mut App, theme: Theme) -> Result<bool> {
-        let dark = theme == Theme::Dark;
+    fn theme(&mut self, app: &mut App, dark: bool) -> Result<bool> {
         app.window_theme = Some(dark);
         app.apply_theme(dark)
     }
 
-    pub(super) fn prepare_frame(&mut self, app: &mut App, window: &dyn Window) -> Result<()> {
+    pub(super) fn prepare_frame(&mut self, app: &mut App, host: &dyn Host) -> Result<()> {
         if app.tools.paused() {
             self.playback_input();
             self.clear_drag(app);
-            prepare(app, window, self.active);
+            prepare(app, host, self.active);
             return Ok(());
         }
-        self.restore_playback(app, window)?;
-        self.resize(app, window, window.surface_size())?;
+        self.restore_playback(app, host)?;
+        self.resize(app, host, host.viewport().size)?;
         if app.effects.has_scrolls() {
-            self.settle_focus(app, Some(window))?;
+            self.settle_focus(app, Some(host))?;
         }
-        prepare(app, window, self.active);
+        prepare(app, host, self.active);
         self.post_layout(app);
         if self.silent_hover {
             self.hit_hover(app, self.pointer.position);
         } else {
-            self.update_hover(app, self.pointer.position, window.scale_factor())?;
+            self.update_hover(app, self.pointer.position, host.scale_factor())?;
         }
-        self.settle_focus(app, Some(window))?;
-        prepare(app, window, self.active);
+        self.settle_focus(app, Some(host))?;
+        prepare(app, host, self.active);
         if self.post_layout(app) {
             // Hover/focus handlers may have scrolled again. Refresh the hit
             // without recursively dispatching another round of handlers.
             self.hit_hover(app, self.pointer.position);
             if app.scene.has_anchors {
-                self.settle_focus(app, Some(window))?;
+                self.settle_focus(app, Some(host))?;
             }
         }
         self.sync_drag(app);
-        self.sync_cursor(app, window);
-        self.sync_ime(app, window);
+        self.sync_cursor(app, host);
+        self.sync_ime(app, host);
         Ok(())
     }
 
@@ -236,26 +262,26 @@ impl Input {
         app.apply_scrolls()
     }
 
-    pub(super) fn settle(&mut self, app: &mut App, window: &dyn Window) -> Result<bool> {
+    pub(super) fn settle(&mut self, app: &mut App, host: &dyn Host) -> Result<bool> {
         if app.tools.paused() {
             self.playback_input();
             return Ok(false);
         }
-        self.restore_playback(app, window)?;
-        let changed = self.settle_focus(app, Some(window))?;
-        self.sync_ime(app, window);
+        self.restore_playback(app, host)?;
+        let changed = self.settle_focus(app, Some(host))?;
+        self.sync_ime(app, host);
         Ok(changed)
     }
 
-    fn settle_focus(&mut self, app: &mut App, window: Option<&dyn Window>) -> Result<bool> {
+    fn settle_focus(&mut self, app: &mut App, host: Option<&dyn Host>) -> Result<bool> {
         let previous = self.announced_focus;
         let mut visited = Vec::new();
         let mut cancelled = false;
-        let scale = window.map_or(1.0, |w| w.scale_factor());
+        let scale = host.map_or(1.0, |w| w.scale_factor());
         loop {
             // Focus and cancellation handlers can themselves unmount controls.
             if app.scene.has_anchors {
-                prepare_pointer(app, window, self.active);
+                prepare_pointer(app, host, self.active);
                 if app
                     .hovered
                     .is_some_and(|id| app.painter.is_overlay_hidden(id))
@@ -277,8 +303,8 @@ impl Input {
                 if let Some(editor) = self.editors.get_mut(&old) {
                     editor.end_group();
                 }
-                if let Some(window) = window {
-                    self.ime.reset(app, window);
+                if let Some(host) = host {
+                    self.ime.reset(app, host);
                 } else {
                     self.ime = ImeState::default();
                     app.painter.clear_preedit();
@@ -310,7 +336,6 @@ impl Input {
     pub(in crate::app) fn headless() -> Self {
         Self {
             active: true,
-            clipboard: keyboard::Clipboard::Memory(None),
             ..Self::default()
         }
     }
@@ -351,7 +376,7 @@ impl Input {
     pub(in crate::app) fn selection(&self, app: &App, id: NodeId) -> Option<(usize, usize)> {
         let node = app.scene.node(id)?;
         node.supports_selection().then_some(())?;
-        if super::super::access::is_private(&app.scene, id) {
+        if crate::app::access::is_private(&app.scene, id) {
             return None;
         }
         let end = node.text.len();
@@ -380,14 +405,14 @@ impl Input {
         &mut self,
         app: &mut App,
         id: NodeId,
-        window: &dyn Window,
+        host: &dyn Host,
     ) -> Result<bool> {
         if app.tools.paused() || !focus::can_focus(&app.scene, &app.painter, id) {
             return Ok(false);
         }
         app.painter.set_focus_visible(true);
         self.request_focus(app, Some(id));
-        self.settle(app, window)?;
+        self.settle(app, host)?;
         Ok(true)
     }
 
@@ -395,13 +420,13 @@ impl Input {
         &mut self,
         app: &mut App,
         id: NodeId,
-        window: &dyn Window,
+        host: &dyn Host,
     ) -> Result<bool> {
         if app.tools.paused() || app.focused != Some(id) {
             return Ok(false);
         }
         self.request_focus(app, None);
-        self.settle(app, window)?;
+        self.settle(app, host)?;
         Ok(true)
     }
 
@@ -472,9 +497,11 @@ fn has_handler(scene: &Scene, id: NodeId, name: &str) -> bool {
     })
 }
 
-fn logical_size(size: PhysicalSize<u32>, scale: f64) -> (u32, u32) {
-    let size = size.to_logical::<u32>(scale);
-    (size.width, size.height)
+fn logical_size(size: (u32, u32), scale: f64) -> (u32, u32) {
+    (
+        (f64::from(size.0) / scale).round() as u32,
+        (f64::from(size.1) / scale).round() as u32,
+    )
 }
 
 pub(in crate::app) fn activate(app: &mut App, id: NodeId, name: &str, data: &str) -> Result<()> {
@@ -489,14 +516,14 @@ pub(in crate::app) fn activate(app: &mut App, id: NodeId, name: &str, data: &str
     Ok(())
 }
 
-pub(super) fn prepare(app: &mut App, window: &dyn Window, active: bool) {
-    prepare_pointer(app, Some(window), active);
+pub(super) fn prepare(app: &mut App, host: &dyn Host, active: bool) {
+    prepare_pointer(app, Some(host), active);
 }
 
-fn prepare_pointer(app: &mut App, window: Option<&dyn Window>, active: bool) {
-    let (size, scale) = window.map_or((app.size, 1.0), |window| {
-        let size = window.surface_size();
-        ((size.width, size.height), window.scale_factor())
+fn prepare_pointer(app: &mut App, host: Option<&dyn Host>, active: bool) {
+    let (size, scale) = host.map_or((app.size, 1.0), |host| {
+        let viewport = host.viewport();
+        (viewport.size, viewport.scale)
     });
     app.painter.set_hover(app.hovered);
     app.painter.set_focus(app.focused.filter(|_| active));
