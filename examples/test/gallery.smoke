@@ -6,13 +6,13 @@ click_id history-plan
 see 实时预览
 
 # Select skips its disabled option and supports both pointer and keyboard.
-click_id review-room
+click_id review-room-trigger
 see 档案室（不可用）
-click_id review-room-studio
+click_id review-room-item-studio
 absent 档案室（不可用）
 see 设计工坊
-key review-room | ArrowDown
-key review-room | Enter
+key review-room-trigger | ArrowDown
+key review-room-trigger | Enter
 see 主会议室
 key preview-zoom | End
 see 100%
@@ -24,7 +24,7 @@ see 提醒：请提前 5 分钟进入会议。
 # Remote settings validate numbers and access codes, and update the workbench.
 click_id more-settings
 see 参与者与访问
-key format-room | ArrowRight
+key format-item-room | ArrowRight
 input_at review-name | 键盘交互评审
 input_at review-notes | 检查选择器和滚动
 input_at review-guests | 25
@@ -64,9 +64,9 @@ image 由走廊连通的三个会议区，每区有两张桌子。
 see 林舟
 click_id nav-feedback
 see 就地反馈
-focus feedback-copy
+focus feedback-copy-trigger
 see 复制到桌面剪贴板
-key feedback-copy | Escape
+key feedback-copy-trigger | Escape
 absent 复制到桌面剪贴板
 click_id feedback-notice
 see 通知已送达

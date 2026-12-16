@@ -1,4 +1,4 @@
-import gallery/forms.{muted}
+import gallery/forms.{action, link}
 import gallery/state.{
   type Draft, type Model, type Msg, type Snapshot, CancelPreview, Done, Forms,
   History, Idle, Navigate, Plan, Reset, Running, Save, ShowTab, StartPreview,
@@ -6,34 +6,61 @@ import gallery/state.{
 }
 import gleam/int
 import gleam/list
+import gleam/option.{Some}
 import glui
-import glui/components as c
+import glui/canvas.{CubicTo, Point}
+import glui/headless/collection
+import glui/headless/slider as zoom
 import glui/style as s
+import glui_shadcn/alert
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card.{card}
+import glui_shadcn/label.{label}
+import glui_shadcn/layout.{box, column, grid, row, spacer}
+import glui_shadcn/progress
+import glui_shadcn/separator.{separator}
+import glui_shadcn/slider
+import glui_shadcn/tabs
+import glui_shadcn/typography.{heading, muted, text}
 import lui_theme
 
 pub fn view(model: Model) -> glui.Node(Msg) {
-  c.column([
-    c.tabs(
-      "preview-tab",
-      "工作台视图",
-      [
-        c.Choice("plan", Plan, "评审计划", False),
-        c.Choice("history", History, "预览记录", False),
-      ],
-      model.tab,
-      ShowTab,
-    ),
-    case model.tab {
-      Plan -> plan(model)
-      History -> history(model.history)
-    }
-      |> glui.attr("role", "tabpanel"),
+  let items = [
+    collection.Item(state.tab_id(Plan), "评审计划", False),
+    collection.Item(state.tab_id(History), "预览记录", False),
+  ]
+  let selected = state.tab_id(model.tab)
+  let parts =
+    tabs.connect(
+      "preview",
+      items,
+      Some(selected),
+      glui.Horizontal,
+      False,
+      True,
+      fn(id) {
+        case id {
+          "history" -> ShowTab(History)
+          _ -> ShowTab(Plan)
+        }
+      },
+    )
+  column([
+    tabs.list(parts, list.map(items, tabs.trigger(parts, _)))
+      |> glui.label("工作台视图"),
+    tabs.panel(parts, selected, [
+      case model.tab {
+        Plan -> plan(model)
+        History -> history(model.history)
+      },
+    ]),
   ])
   |> glui.style([s.gap(5)])
 }
 
 fn plan(model: Model) -> glui.Node(Msg) {
-  c.grid(2, [settings(model), preview(model)])
+  grid(2, [settings(model), preview(model)])
   |> glui.style([s.gap(5), s.at_max_width(1072, [s.grid(1)])])
 }
 
@@ -44,34 +71,35 @@ fn settings(model: Model) -> glui.Node(Msg) {
   }
   let validation = case model.show_errors, state.snapshot(model.draft) {
     True, Error(error) -> [
-      c.alert(c.Warning, "请检查评审设置", error),
+      alert.simple(alert.Warning, "请检查评审设置", error),
     ]
     _, _ -> []
   }
-  c.section(list.append(
+  card(list.append(
     [
-      c.column([c.heading("评审设置", 2), muted("修改设置时，右侧预览会同步更新。")])
+      column([heading(2, "评审设置"), muted("修改设置时，右侧预览会同步更新。")])
         |> glui.style([s.gap(1)]),
       forms.name(model.draft, model.show_errors, StartPreview),
-      forms.room(model.draft),
-      c.divider(),
+      forms.room(model),
+      separator(),
       forms.preferences(model.draft),
-      c.button_group("预览操作", [
-        c.button("preview-start", "生成预览", c.Primary, running, StartPreview),
+      button.button_group([
+        action("preview-start", "生成预览", button.Default, running, StartPreview),
         case running {
           True ->
-            c.button(
+            action(
               "preview-cancel",
               "取消生成",
-              c.Secondary,
+              button.Secondary,
               False,
               CancelPreview,
             )
-          False -> c.button("preview-reset", "恢复默认", c.Secondary, False, Reset)
+          False ->
+            action("preview-reset", "恢复默认", button.Secondary, False, Reset)
         },
-      ]),
-      c.link("more-settings", "编辑参与者和议程", Navigate(Forms))
-        |> glui.style([s.start()]),
+      ])
+        |> glui.label("预览操作"),
+      link("more-settings", "编辑参与者和议程", Navigate(Forms)),
     ],
     validation,
   ))
@@ -89,31 +117,64 @@ fn preview(model: Model) -> glui.Node(Msg) {
     Running(_, phase) -> #("正在生成预览", { phase + 1 } * 11, phase)
     Done(_) -> #("预览已生成", 100, -1)
   }
-  c.section([
-    c.row([
-      c.heading("实时预览", 2),
-      c.spacer(),
-      c.badge(state.format_name(draft.format), c.Info),
+  card([
+    row([
+      heading(2, "实时预览"),
+      spacer(),
+      badge.badge(state.format_name(draft.format)),
     ]),
     projection(draft),
-    c.grid(2, [
-      fact("会议地点", state.room_name(state.current_room(draft))),
+    grid(2, [
+      fact("会议地点", state.room_name(draft.room)),
       fact("参与人数", guests),
     ]),
-    c.divider(),
-    c.row([
-      c.label("显示比例"),
-      c.spacer(),
-      c.badge(int.to_string(draft.zoom) <> "%", c.Neutral),
+    separator(),
+    row([
+      label("显示比例"),
+      spacer(),
+      badge.badge_with(
+        badge.Secondary,
+        int.to_string(draft.zoom) <> "%",
+        badge.styles(),
+      ),
     ]),
-    c.slider("preview-zoom", "显示比例", 50, 100, draft.zoom, 360, False, Zoom),
-    c.row(case progress.2 < 0 {
+    slider.slider(
+      "preview-zoom",
+      "显示比例",
+      zoom.range(50, 100, 1),
+      draft.zoom,
+      360,
+      False,
+      Zoom,
+    ),
+    row(case progress.2 < 0 {
       True -> [muted(progress.0)]
-      False -> [c.spinner(progress.0, progress.2), muted(progress.0)]
-    }),
-    c.progress("预览生成进度", progress.1),
+      False -> [spinner(progress.0, progress.2), muted(progress.0)]
+    })
+      |> glui.style([s.gap(3), s.items_center()]),
+    progress.progress(progress.1, 100, "预览生成进度"),
   ])
   |> glui.style([s.gap(3), s.rounded_px(8), s.corners_continuous()])
+}
+
+fn spinner(title: String, phase: Int) -> glui.Node(Msg) {
+  let arc =
+    canvas.path(Point(20.0, 11.0), [
+      CubicTo(Point(20.0, 15.97), Point(15.97, 20.0), Point(11.0, 20.0)),
+      CubicTo(Point(6.03, 20.0), Point(2.0, 15.97), Point(2.0, 11.0)),
+      CubicTo(Point(2.0, 6.03), Point(6.03, 2.0), Point(11.0, 2.0)),
+    ])
+  row([])
+  |> canvas.draw(canvas.Logical, [
+    canvas.stroke(
+      arc,
+      canvas.StrokeStyle(2.5, canvas.RoundCap, canvas.RoundJoin),
+      canvas.Solid(canvas.rgb(0x238d79)),
+    ),
+  ])
+  |> glui.role("status")
+  |> glui.label(title)
+  |> glui.style([s.w_px(22), s.h_px(22), s.rotate(phase % 8 * 45)])
 }
 
 fn projection(draft: Draft) -> glui.Node(Msg) {
@@ -121,9 +182,9 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
     True -> "未命名评审"
     False -> draft.name
   }
-  c.column([
-    c.column([
-      c.heading(title, 2)
+  column([
+    column([
+      heading(2, title)
         |> glui.style([
           s.text_px(12 + draft.zoom / 8),
           s.text_color(lui_theme.ink_dark_fg),
@@ -132,13 +193,13 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
         ]),
       case draft.captions {
         True ->
-          c.text("评审环境预览")
+          text("评审环境预览")
           |> glui.style([
             s.text_px(13),
             s.text_color(lui_theme.muted_dark),
             s.align_center(),
           ])
-        False -> c.box([]) |> glui.style([s.h(4)])
+        False -> box([]) |> glui.style([s.h(4)])
       },
     ])
       |> glui.style([
@@ -147,11 +208,7 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
         s.p(3),
         s.center(),
         s.gap(2),
-        s.gradient_angle(
-          0x27272a,
-          lui_theme.subtle_dark,
-          145,
-        ),
+        s.gradient_angle(0x27272a, lui_theme.subtle_dark, 145),
         s.border(1, lui_theme.border_dark),
         s.shadow_rgba(0, 6, 16, -4, 0x09090b38),
         s.rounded_px(8),
@@ -159,7 +216,7 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
       ]),
     case draft.reminder {
       True -> muted("提醒：请提前 5 分钟进入会议。")
-      False -> c.box([])
+      False -> box([])
     },
   ])
   |> glui.style([
@@ -176,32 +233,31 @@ fn projection(draft: Draft) -> glui.Node(Msg) {
 }
 
 fn fact(title: String, value: String) -> glui.Node(msg) {
-  c.column([muted(title), c.label(value)]) |> glui.style([s.gap(1)])
+  column([muted(title), label(value)]) |> glui.style([s.gap(1)])
 }
 
 fn history(snapshots: List(Snapshot)) -> glui.Node(Msg) {
   case snapshots {
     [] ->
-      c.panel([
-        c.heading("还没有预览记录", 2),
+      card([
+        heading(2, "还没有预览记录"),
         muted("在评审计划中生成预览，摘要会显示在这里。"),
-        c.link("history-plan", "返回评审计划", ShowTab(Plan, "preview-tab-plan"))
-          |> glui.style([s.start()]),
+        link("history-plan", "返回评审计划", ShowTab(Plan)),
       ])
     _ ->
-      c.column([
-        c.heading("本次会话的预览", 2),
+      column([
+        heading(2, "本次会话的预览"),
         muted("每条记录保留生成当时的设置。保存时会替换上次导出的摘要文件。"),
-        c.column(list.index_map(snapshots, history_item)),
+        column(list.index_map(snapshots, history_item)),
       ])
   }
 }
 
 fn history_item(snapshot: Snapshot, index: Int) -> glui.Node(Msg) {
-  c.card([
-    c.row([
-      c.column([
-        c.heading(snapshot.name, 3) |> glui.style([s.truncate()]),
+  card([
+    row([
+      column([
+        heading(3, snapshot.name) |> glui.style([s.truncate()]),
         muted(
           state.format_name(snapshot.format)
           <> " · "
@@ -212,10 +268,10 @@ fn history_item(snapshot: Snapshot, index: Int) -> glui.Node(Msg) {
         ),
       ])
         |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
-      c.button(
+      action(
         "history-save-" <> int.to_string(index),
         "保存摘要",
-        c.Secondary,
+        button.Secondary,
         False,
         Save(snapshot),
       ),

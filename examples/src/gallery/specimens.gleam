@@ -1,21 +1,51 @@
-import gallery/forms.{muted}
+import gallery/forms.{action, link}
 import gallery/state.{
-  type Model, type Msg, Copy, ExampleNotice, Navigate, Tooltip, Workbench,
+  type Model, type Msg, Copy, ExampleNotice, FeedbackEvent, Navigate, Workbench,
 }
 import gleam/int
 import gleam/list
+import gleam/option.{None}
 import glui
-import glui/components as c
+import glui/assets
+import glui/headless/tooltip as copy_tip
+import glui/headless/ui
 import glui/style as s
+import glui_shadcn/alert
+import glui_shadcn/avatar
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card.{card}
+import glui_shadcn/label.{label}
+import glui_shadcn/layout.{box, column, grid, row, spacer, stack}
+import glui_shadcn/scroll_area
+import glui_shadcn/separator.{separator}
+import glui_shadcn/tokens
+import glui_shadcn/tooltip
+import glui_shadcn/typography.{heading, muted, text}
+
+fn panel(children: List(glui.Node(msg))) -> glui.Node(msg) {
+  column(children)
+  |> glui.style([
+    s.p(4),
+    s.gap(3),
+    s.rounded_px(10),
+    s.bg_token("subtle"),
+    s.border_px_token(1, "border_subtle"),
+  ])
+}
 
 pub fn layout() -> glui.Node(Msg) {
-  c.grid(2, [
-    c.card([
-      c.heading("布局组合", 2),
+  grid(2, [
+    card([
+      heading(2, "布局组合"),
       muted("行对齐操作，列组织内容，网格分配等宽区域。"),
-      c.box([
-        c.row([c.label("评审席位"), c.spacer(), c.badge("三组", c.Neutral)]),
-        c.grid(3, [zone("主会场", "6 席"), zone("讨论区", "4 席"), zone("观察席", "2 席")]),
+      box([
+        row([
+          label("评审席位"),
+          spacer(),
+          badge.badge_with(badge.Secondary, "三组", badge.styles()),
+        ]),
+        grid(3, [zone("主会场", "6 席"), zone("讨论区", "4 席"), zone("观察席", "2 席")]),
       ])
         |> glui.style([
           s.p(4),
@@ -23,13 +53,13 @@ pub fn layout() -> glui.Node(Msg) {
           s.bg_token("surface"),
           s.rounded_px(10),
         ]),
-      c.divider(),
-      c.heading("层叠与留白", 3),
+      separator(),
+      heading(3, "层叠与留白"),
       muted("提示标记独立于底层布局，叠放在右上角。"),
-      c.stack([
-        c.panel([c.heading("主会场", 3), muted("会议桌与投影区域")])
+      stack([
+        panel([heading(3, "主会场"), muted("会议桌与投影区域")])
           |> glui.style([s.h(24), s.center(), s.gap(1)]),
-        c.row([c.spacer(), c.badge("推荐", c.Success)])
+        row([spacer(), badge.badge_with(badge.Success, "推荐", badge.styles())])
           |> glui.style([
             s.absolute(),
             s.inset(10, 10, 10, 10),
@@ -38,12 +68,11 @@ pub fn layout() -> glui.Node(Msg) {
       ]),
     ])
       |> glui.style([s.gap(4)]),
-    c.card([
-      c.heading("独立滚动区", 2),
+    card([
+      heading(2, "独立滚动区"),
       muted("滚动下方议程，或按 Tab 聚焦后用方向键浏览。"),
-      c.scroll_area(
-        "评审议程",
-        244,
+      scroll_area.scroll_area_with(
+        "review-agenda",
         list.index_map(
           [
             #("入场与签到", "确认参与者与设备状态"),
@@ -55,15 +84,21 @@ pub fn layout() -> glui.Node(Msg) {
           ],
           agenda_line,
         ),
+        scroll_area.Styles([], [s.gap(2)]),
       )
+        |> glui.role("region")
+        |> glui.label("评审议程")
+        |> glui.tab_index(0)
         |> glui.style([
+          s.h_px(244),
+          s.w_percent(100),
+          tokens.focus_visible(),
           s.p(3),
-          s.gap(2),
           s.bg_token("surface"),
           s.rounded_px(10),
         ]),
-      c.panel([
-        c.label("边界提示"),
+      panel([
+        label("边界提示"),
         muted("卡片划分独立内容；面板在同一内容区内归组。"),
       ])
         |> glui.style([s.gap(1)]),
@@ -74,46 +109,53 @@ pub fn layout() -> glui.Node(Msg) {
 }
 
 fn zone(title: String, detail: String) -> glui.Node(msg) {
-  c.column([c.label(title), muted(detail)])
+  column([label(title), muted(detail)])
   |> glui.style([s.p(2), s.gap(1), s.rounded_px(8), s.bg_token("panel")])
 }
 
 fn agenda_line(item: #(String, String), index: Int) -> glui.Node(msg) {
-  c.row([
-    c.badge(int.to_string(index + 1), c.Neutral) |> glui.style([s.w(6)]),
-    c.column([c.label(item.0), muted(item.1)]) |> glui.style([s.gap(1)]),
+  row([
+    badge.badge_with(badge.Secondary, int.to_string(index + 1), badge.styles())
+      |> glui.style([s.w(6)]),
+    column([label(item.0), muted(item.1)]) |> glui.style([s.gap(1)]),
   ])
-  |> glui.style([s.p(3), s.bg_token("panel"), s.rounded_px(8)])
+  |> glui.style([
+    s.p(3),
+    s.gap(3),
+    s.items_center(),
+    s.bg_token("panel"),
+    s.rounded_px(8),
+  ])
 }
 
 pub fn media() -> glui.Node(Msg) {
-  c.grid(2, [
-    c.card([
-      c.heading("内容层级", 2),
-      c.panel([
-        c.heading("周五设计评审", 1),
-        c.label("会议说明"),
-        c.text("本次评审聚焦桌面端导航与输入体验。请先了解议程，并在讨论时记录实际遇到的问题。")
+  grid(2, [
+    card([
+      heading(2, "内容层级"),
+      panel([
+        heading(1, "周五设计评审"),
+        label("会议说明"),
+        text("本次评审聚焦桌面端导航与输入体验。请先了解议程，并在讨论时记录实际遇到的问题。")
           |> glui.style([s.text_wrap()]),
       ]),
-      c.divider(),
-      c.row([
-        c.avatar("林", "林舟"),
-        c.column([c.label("林舟"), muted("评审主持人")]) |> glui.style([s.gap(1)]),
-        c.spacer(),
-        c.badge("已确认", c.Success),
-      ]),
-      c.link("media-workbench", "返回评审工作台", Navigate(Workbench))
-        |> glui.style([s.start()]),
+      separator(),
+      row([
+        avatar.avatar(None, "林", "林舟", tokens.Md),
+        column([label("林舟"), muted("评审主持人")]) |> glui.style([s.gap(1)]),
+        spacer(),
+        badge.badge_with(badge.Success, "已确认", badge.styles()),
+      ])
+        |> glui.style([s.gap(3), s.items_center()]),
+      link("media-workbench", "返回评审工作台", Navigate(Workbench)),
     ])
       |> glui.style([s.gap(4)]),
-    c.card([
-      c.heading("会场平面示意", 2),
-      c.image(floor_plan, "由走廊连通的三个会议区，每区有两张桌子。")
+    card([
+      heading(2, "会场平面示意"),
+      assets.image_source(floor_plan, "由走廊连通的三个会议区，每区有两张桌子。")
         |> glui.style([s.clip()]),
       muted("示意图：三处讨论区由同一条走廊相连，入口位于下方。"),
-      c.divider(),
-      c.row([
+      separator(),
+      row([
         icon_label("info", "会场指引"),
         icon_label("check", "入口确认"),
         icon_label("warning", "勿占走廊"),
@@ -126,39 +168,57 @@ pub fn media() -> glui.Node(Msg) {
 }
 
 fn icon_label(icon: String, description: String) -> glui.Node(msg) {
-  c.row([
-    c.icon(icon, description) |> glui.style([s.text_token("accent")]),
+  row([
+    assets.icon_by_name(icon, description)
+      |> glui.style([s.text_token("accent")]),
     muted(description),
   ])
   |> glui.style([s.gap(1)])
 }
 
 pub fn feedback(model: Model) -> glui.Node(Msg) {
-  c.grid(2, [
-    c.card([
-      c.heading("就地反馈", 2),
+  grid(2, [
+    card([
+      heading(2, "就地反馈"),
       muted("关键信息留在操作附近，不打断当前工作。"),
-      c.alert(c.Info, "预览只在本机生成", "安装包不包含网页运行时；这些交互在桌面窗口中运行。"),
-      c.alert(c.Warning, "远程评审需要访问口令", "切换评审方式后，请在输入与选择页填写至少 4 个字符。"),
-      c.alert(c.Success, "评审准备就绪", "当设置通过校验时，即可生成本地摘要。"),
+      alert.simple(alert.Info, "预览只在本机生成", "安装包不包含网页运行时；这些交互在桌面窗口中运行。"),
+      alert.simple(alert.Warning, "远程评审需要访问口令", "切换评审方式后，请在输入与选择页填写至少 4 个字符。"),
+      alert.simple(alert.Success, "评审准备就绪", "当设置通过校验时，即可生成本地摘要。"),
     ])
       |> glui.style([s.gap(4)]),
-    c.card([
-      c.heading("即时提示", 2),
+    card([
+      heading(2, "即时提示"),
       muted("悬停或聚焦可查看提示；按 Esc 收起。"),
-      c.tooltip(
-        c.button("feedback-copy", "复制评审摘要", c.Secondary, False, Copy),
+      tooltip.text(
+        ui.tooltip(
+          model.feedback,
+          "feedback-copy",
+          copy_tip.config("feedback-copy"),
+          FeedbackEvent,
+        ),
+        button.secondary("复制评审摘要", Copy),
         "复制到桌面剪贴板",
-        model.tooltip,
-        Tooltip,
       ),
-      c.divider(),
-      c.heading("短时通知", 3),
+      separator(),
+      heading(3, "短时通知"),
       muted("通知出现在窗口右下角，五秒后自动收起。"),
-      c.button_group("通知演示", [
-        c.button("feedback-notice", "发送测试通知", c.Primary, False, ExampleNotice),
-        c.button("feedback-disabled", "不可用操作", c.Secondary, True, ExampleNotice),
-      ]),
+      button.button_group([
+        action(
+          "feedback-notice",
+          "发送测试通知",
+          button.Default,
+          False,
+          ExampleNotice,
+        ),
+        action(
+          "feedback-disabled",
+          "不可用操作",
+          button.Secondary,
+          True,
+          ExampleNotice,
+        ),
+      ])
+        |> glui.label("通知演示"),
     ])
       |> glui.style([s.gap(4)]),
   ])

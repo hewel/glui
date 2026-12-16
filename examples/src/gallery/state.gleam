@@ -1,8 +1,14 @@
-import glui/effect
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import glui/components as c
+import glui/effect
+import glui/headless/collection
+import glui/headless/navigation
+import glui/headless/part
+import glui/headless/select
+import glui/headless/tabs
+import glui/headless/ui
+import glui_shadcn/alert
 
 pub type Page {
   Workbench
@@ -41,7 +47,7 @@ pub type Draft {
     notes: String,
     guests: String,
     pin: String,
-    room: c.SelectState(Room),
+    room: Room,
     format: Format,
     captions: Bool,
     reminder: Bool,
@@ -69,7 +75,7 @@ pub type Job {
 }
 
 pub type Notice {
-  Notice(title: String, body: String, tone: c.Tone)
+  Notice(title: String, body: String, tone: alert.Variant)
 }
 
 pub type Model {
@@ -80,17 +86,18 @@ pub type Model {
     job: Job,
     history: List(Snapshot),
     show_errors: Bool,
-    tooltip: c.TooltipState,
+    room_select: select.State,
+    feedback: ui.State(String),
     notice: Option(Notice),
   )
 }
 
 pub type Msg {
   Navigate(Page)
-  ShowTab(Tab, String)
+  ShowTab(Tab)
   Edit(Field, String)
-  ChooseRoom(c.SelectState(Room))
-  ChooseFormat(Format, String)
+  RoomEvent(select.Event)
+  ChooseFormat(Format)
   Caption(Bool)
   Remind(Bool)
   Zoom(Int)
@@ -99,7 +106,7 @@ pub type Msg {
   StartPreview
   AdvancePreview
   CancelPreview
-  Tooltip(c.TooltipState)
+  FeedbackEvent(ui.Event(String))
   ExampleNotice
   DismissNotice
   Copy
@@ -114,7 +121,7 @@ fn defaults() -> Draft {
     notes: "讨论侧边栏、键盘操作和窄窗口下的布局。",
     guests: "6",
     pin: "",
-    room: c.select_state(MainRoom),
+    room: MainRoom,
     format: InPerson,
     captions: True,
     reminder: False,
@@ -124,7 +131,17 @@ fn defaults() -> Draft {
 
 pub fn init() -> #(Model, effect.Effect(Msg)) {
   #(
-    Model(Workbench, Plan, defaults(), Idle, [], False, c.tooltip_state(), None),
+    Model(
+      Workbench,
+      Plan,
+      defaults(),
+      Idle,
+      [],
+      False,
+      select.init(),
+      ui.init(),
+      None,
+    ),
     effect.none(),
   )
 }
@@ -136,12 +153,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
       Model(
         ..model,
         page: page,
-        tooltip: c.tooltip_state(),
-        draft: Draft(..draft, room: c.select_state(c.select_value(draft.room))),
+        room_select: select.init(),
+        feedback: ui.init(),
       ),
-      effect.none(),
+      effect.cancel_scope("gallery-controls"),
     )
-    ShowTab(tab, id) -> #(Model(..model, tab: tab), focus(id))
+    ShowTab(tab) -> #(
+      Model(..model, tab: tab, room_select: select.init()),
+      effect.focus(tabs.trigger_id("preview", tab_id(tab))),
+    )
     Edit(field, value) -> {
       let draft = case field {
         Name -> Draft(..draft, name: value)
@@ -151,13 +171,24 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
       }
       #(Model(..model, draft: draft), effect.none())
     }
-    ChooseRoom(room) -> #(
-      Model(..model, draft: Draft(..draft, room: room)),
-      effect.none(),
-    )
-    ChooseFormat(format, id) -> #(
+    RoomEvent(event) -> {
+      let config = room_config(draft.room)
+      let event = wrap_room_move(model.room_select, config, event)
+      let #(control, intent, fx) =
+        select.update(model.room_select, event, config)
+      let draft = case intent {
+        select.Selected("main") -> Draft(..draft, room: MainRoom)
+        select.Selected("studio") -> Draft(..draft, room: Studio)
+        _ -> draft
+      }
+      #(
+        Model(..model, room_select: control, draft: draft),
+        effect.scope("gallery-controls", effect.map(fx, RoomEvent)),
+      )
+    }
+    ChooseFormat(format) -> #(
       Model(..model, draft: Draft(..draft, format: format)),
-      focus(id),
+      effect.focus(part.item_id("format", format_id(format))),
     )
     Caption(captions) -> #(
       Model(..model, draft: Draft(..draft, captions: captions)),
@@ -172,15 +203,26 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
       effect.none(),
     )
     Reset -> #(
-      Model(..model, draft: defaults(), show_errors: False),
-      effect.none(),
+      Model(
+        ..model,
+        draft: defaults(),
+        room_select: select.init(),
+        show_errors: False,
+      ),
+      effect.cancel_scope("gallery-controls"),
     )
     Apply ->
       case snapshot(draft) {
         Ok(_) ->
           notify(
-            Model(..model, page: Workbench, tab: Plan, show_errors: False),
-            Notice("设置已应用", "工作台已同步当前评审的设置。", c.Success),
+            Model(
+              ..model,
+              page: Workbench,
+              tab: Plan,
+              room_select: select.init(),
+              show_errors: False,
+            ),
+            Notice("设置已应用", "工作台已同步当前评审的设置。", alert.Success),
           )
         Error(_) -> #(Model(..model, show_errors: True), effect.none())
       }
@@ -205,7 +247,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
               preview,
               ..model.history
             ]),
-            Notice("预览已生成", "可在预览记录中查看或保存摘要。", c.Success),
+            Notice("预览已生成", "可在预览记录中查看或保存摘要。", alert.Success),
           )
         _ -> #(model, effect.none())
       }
@@ -217,9 +259,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
         )
         _ -> #(model, effect.none())
       }
-    Tooltip(state) -> #(Model(..model, tooltip: state), effect.none())
+    FeedbackEvent(event) -> {
+      let #(feedback, _, fx) = ui.update(model.feedback, event, fn(_) { None })
+      #(
+        Model(..model, feedback: feedback),
+        effect.scope("gallery-controls", effect.map(fx, FeedbackEvent)),
+      )
+    }
     ExampleNotice ->
-      notify(model, Notice("通知已送达", "这条通知会自动消失，也可以手动关闭。", c.Info))
+      notify(model, Notice("通知已送达", "这条通知会自动消失，也可以手动关闭。", alert.Info))
     DismissNotice -> #(
       Model(..model, notice: None),
       effect.cancel("gallery-notice"),
@@ -230,12 +278,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
           model,
           effect.write_clipboard(summary(preview), Copied),
         )
-        Error(error) -> notify(model, Notice("无法复制摘要", error, c.Warning))
+        Error(error) -> notify(model, Notice("无法复制摘要", error, alert.Warning))
       }
     Copied(Ok(_)) ->
-      notify(model, Notice("摘要已复制", "可以将文本粘贴到评审邀请或聊天窗口。", c.Success))
+      notify(model, Notice("摘要已复制", "可以将文本粘贴到评审邀请或聊天窗口。", alert.Success))
     Copied(Error(_)) ->
-      notify(model, Notice("无法访问剪贴板", "请确认桌面剪贴板可用后重试。", c.Danger))
+      notify(model, Notice("无法访问剪贴板", "请确认桌面剪贴板可用后重试。", alert.Destructive))
     Save(preview) -> #(
       model,
       effect.write_file("review/preview.txt", summary(preview), Saved),
@@ -243,17 +291,24 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
     Saved(Ok(_)) ->
       notify(
         model,
-        Notice("摘要已保存", "文件位于应用数据目录的 review/preview.txt。", c.Success),
+        Notice("摘要已保存", "文件位于应用数据目录的 review/preview.txt。", alert.Success),
       )
     Saved(Error(_)) ->
-      notify(model, Notice("无法保存摘要", "请检查应用数据目录是否可写后重试。", c.Danger))
+      notify(model, Notice("无法保存摘要", "请检查应用数据目录是否可写后重试。", alert.Destructive))
   }
 }
 
-fn focus(id: String) -> effect.Effect(Msg) {
-  case id {
-    "" -> effect.none()
-    _ -> effect.focus(id)
+pub fn tab_id(tab: Tab) -> String {
+  case tab {
+    Plan -> "plan"
+    History -> "history"
+  }
+}
+
+pub fn format_id(format: Format) -> String {
+  case format {
+    InPerson -> "room"
+    Remote -> "remote"
   }
 }
 
@@ -268,8 +323,48 @@ fn notify(model: Model, notice: Notice) -> #(Model, effect.Effect(Msg)) {
   )
 }
 
-pub fn current_room(draft: Draft) -> Room {
-  c.select_value(draft.room)
+pub fn room_config(room: Room) -> select.Config {
+  let items =
+    collection.from_items([
+      collection.Item("main", room_name(MainRoom), False),
+      collection.Item("studio", room_name(Studio), False),
+      collection.Item("archive", room_name(Archive), True),
+    ])
+  let selected = case room {
+    MainRoom -> "main"
+    Studio -> "studio"
+    Archive -> "archive"
+  }
+  select.config("review-room", items, Some(selected))
+}
+
+// The gallery cycles past disabled rooms; select normally stops at either end.
+fn wrap_room_move(
+  control: select.State,
+  config: select.Config,
+  event: select.Event,
+) -> select.Event {
+  let current = case select.is_open(control) {
+    True -> select.highlighted(control)
+    False -> config.selected
+  }
+  case event {
+    select.Navigate(navigation.Next) ->
+      case
+        current == navigation.move(config.items, None, navigation.Last, False)
+      {
+        True -> select.Navigate(navigation.First)
+        False -> event
+      }
+    select.Navigate(navigation.Previous) ->
+      case
+        current == navigation.move(config.items, None, navigation.First, False)
+      {
+        True -> select.Navigate(navigation.Last)
+        False -> event
+      }
+    _ -> event
+  }
 }
 
 pub fn room_name(room: Room) -> String {
@@ -312,7 +407,7 @@ pub fn snapshot(draft: Draft) -> Result(Snapshot, String) {
         string.trim(draft.name),
         string.trim(draft.notes),
         guests,
-        current_room(draft),
+        draft.room,
         draft.format,
         draft.captions,
         draft.reminder,

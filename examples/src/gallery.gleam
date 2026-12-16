@@ -1,4 +1,4 @@
-import gallery/forms.{muted}
+import gallery/forms
 import gallery/specimens
 import gallery/state.{
   type Model, type Msg, type Page, DismissNotice, Feedback, Forms, Layout, Media,
@@ -7,9 +7,15 @@ import gallery/state.{
 import gallery/workbench
 import gleam/option.{None, Some}
 import glui
-import glui/components as c
 import glui/effect
 import glui/style as s
+import glui_shadcn/alert
+import glui_shadcn/breadcrumb
+import glui_shadcn/button
+import glui_shadcn/layout.{column, row, stack}
+import glui_shadcn/separator.{separator}
+import glui_shadcn/sidebar
+import glui_shadcn/typography.{heading, muted}
 import lui_theme
 
 pub const window = #("组件库 · 评审工作台", 1168, 792)
@@ -24,7 +30,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, effect.Effect(Msg)) {
 
 pub fn view(model: Model) -> glui.Node(Msg) {
   let shell =
-    c.row([
+    row([
       navigation(model.page),
       glui.keyed_list(
         items: [model],
@@ -44,14 +50,22 @@ pub fn view(model: Model) -> glui.Node(Msg) {
     None -> [shell]
     Some(notice) -> [
       shell,
-      c.toast(
-        notice.tone,
-        notice.title,
-        notice.body,
-        "dismiss-notice",
-        "关闭通知",
-        DismissNotice,
-      )
+      alert.alert(notice.tone, [
+        row([
+          column([alert.title(notice.title), alert.description(notice.body)])
+            |> glui.style([s.gap(1), s.grow(), s.min_w(0)]),
+          button.icon_button(
+            "dismiss-notice",
+            "close",
+            "关闭通知",
+            button.Ghost,
+            False,
+            DismissNotice,
+          ),
+        ])
+        |> glui.style([s.items_center(), s.gap(3)]),
+      ])
+        |> glui.label(notice.title)
         |> glui.style([
           s.w(96),
           s.max_w(96),
@@ -60,7 +74,7 @@ pub fn view(model: Model) -> glui.Node(Msg) {
         ]),
     ]
   }
-  c.stack(layers)
+  stack(layers)
   |> glui.style([
     s.w_percent(100),
     s.h_percent(100),
@@ -73,23 +87,28 @@ pub fn view(model: Model) -> glui.Node(Msg) {
 }
 
 fn navigation(current: Page) -> glui.Node(Msg) {
-  c.sidebar(
+  let item = fn(id, page) {
+    sidebar.item(
+      id,
+      None,
+      state.page_title(page),
+      page == current,
+      False,
+      Navigate(page),
+    )
+  }
+  sidebar.sidebar(
+    "gallery-nav",
     "组件库页面",
-    c.column([
-      c.heading("组件库", 2),
-      muted("桌面交互示例"),
-    ])
-      |> glui.style([s.px(2), s.py(2), s.gap(1)]),
+    [heading(2, "组件库"), muted("桌面交互示例")],
     [
-      #("nav-workbench", state.page_title(Workbench), Workbench),
-      #("nav-forms", state.page_title(Forms), Forms),
-      #("nav-layout", state.page_title(Layout), Layout),
-      #("nav-media", state.page_title(Media), Media),
-      #("nav-feedback", state.page_title(Feedback), Feedback),
+      item("nav-workbench", Workbench),
+      item("nav-forms", Forms),
+      item("nav-layout", Layout),
+      item("nav-media", Media),
+      item("nav-feedback", Feedback),
     ],
-    current,
-    Navigate,
-    c.column([c.divider(), muted("本机工作区")]) |> glui.style([s.px(2), s.gap(3)]),
+    [separator(), muted("本机工作区")],
   )
   |> glui.style([
     s.w(46),
@@ -108,18 +127,17 @@ fn page(model: Model) -> glui.Node(Msg) {
     Feedback -> #("在同一场景下比较常驻提示、按需说明和短时通知。", specimens.feedback(model))
   }
   let sections = [
-    c.column([c.heading(title, 1), muted(description)])
+    column([heading(1, title), muted(description)])
       |> glui.style([s.gap(2)]),
     content,
   ]
-  c.column(case model.page {
+  column(case model.page {
     Workbench -> sections
     _ -> [
-      c.breadcrumb(
-        "面包屑导航",
-        [#("breadcrumb-workbench", "评审工作台", Navigate(Workbench))],
-        title,
-      ),
+      breadcrumb.breadcrumb("面包屑导航", [
+        breadcrumb.Link("breadcrumb-workbench", "评审工作台", Navigate(Workbench)),
+        breadcrumb.Current(title),
+      ]),
       ..sections
     ]
   })
