@@ -17,6 +17,7 @@ mod dev;
 pub(super) use dev::compile;
 mod lower;
 mod report;
+pub mod session;
 mod view;
 
 type Result<T, E = (SrcSpan, &'static str)> = std::result::Result<T, E>;
@@ -122,6 +123,8 @@ fn lower(
     compile().inspect_err(|error| emit_diagnostic(error, roots, dependencies))
 }
 
+const ENCODE_ERROR: &str = "Cannot encode native package.";
+
 pub(crate) fn lower_bytes(
     name: &str,
     roots: &[Module],
@@ -135,8 +138,7 @@ pub(crate) fn lower_bytes(
     package.assets = std::mem::take(assets);
     let encoded = package.encode();
     *assets = package.assets;
-    let bytes =
-        encoded.map_err(|_| diagnostic(entry, (location, "Cannot encode native package.")))?;
+    let bytes = encoded.map_err(|_| diagnostic(entry, (location, ENCODE_ERROR)))?;
     let report = report.map(|report| {
         report
             .json(entry, &package.template, &package.program.slots)
@@ -303,7 +305,7 @@ pub fn view(_model: Int) { glui.Column([glui.Text("ready")]) }"#,
         let _ = assets.insert("x".repeat(glui_bytecode::PACKAGE_BYTES_LIMIT), vec![]);
         assert!(matches!(
             lower(&mut assets, &options),
-            Err(Error::NativeView(d)) if d.text == "Cannot encode native package."
+            Err(Error::NativeView(d)) if d.text == ENCODE_ERROR
         ));
         assert_eq!(assets.len(), 2);
         assert_eq!(assets["img/icon.bin"].as_ptr(), original);
