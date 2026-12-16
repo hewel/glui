@@ -5,12 +5,12 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
+import glui/anchor as wire
 import glui/components as c
 import glui/effect
 import glui/forms
 import glui/headless/disclosure
 import glui/headless/menu as navigation
-import glui/overlay/anchor as wire
 import glui/overlay/choices
 import glui/style as s
 import glui/window
@@ -69,7 +69,7 @@ pub fn anchor_parent(
   node: glui.Node(msg),
   placement: Placement,
 ) -> glui.Node(msg) {
-  anchor(node, "parent", placement)
+  anchor(node, wire.Parent, placement)
 }
 
 /// Float relative to a unique, enabled `glui.id` in the active modal scope.
@@ -80,26 +80,39 @@ pub fn anchor_to(
   id: String,
   placement: Placement,
 ) -> glui.Node(msg) {
-  anchor(node, "id:" <> id, placement)
+  anchor(node, wire.Id(id), placement)
 }
 
 fn anchor(
   node: glui.Node(msg),
-  target: String,
+  target: wire.Target,
   p: Placement,
 ) -> glui.Node(msg) {
   let side = case p.side {
-    Top -> "top"
-    Right -> "right"
-    Bottom -> "bottom"
-    Left -> "left"
+    Top -> wire.Top
+    Right -> wire.Right
+    Bottom -> wire.Bottom
+    Left -> wire.Left
   }
   let align = case p.align {
-    Start -> "start"
-    AlignCenter -> "center"
-    End -> "end"
+    Start -> wire.Start
+    AlignCenter -> wire.Center
+    End -> wire.End
   }
-  wire.attach(node, target, side, align, p.gap, p.padding, p.flip, p.shift)
+  wire.position(
+    node,
+    target,
+    wire.Placement(
+      side,
+      align,
+      p.gap,
+      p.padding,
+      p.flip,
+      p.shift,
+      wire.Intrinsic,
+      False,
+    ),
+  )
 }
 
 /// A tooltip with explicit runtime placement, using the same controlled state

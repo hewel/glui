@@ -1,17 +1,10 @@
-//// Wire encoding shared by components and the public overlay builders.
+//// Compatibility helpers for callers of the original string-based API.
 
-import gleam/int
 import glui
-
-fn flag(value: Bool) -> String {
-  case value {
-    True -> "true"
-    False -> "false"
-  }
-}
+import glui/anchor
 
 pub fn parent(node: glui.Node(msg)) -> glui.Node(msg) {
-  attach(node, "parent", "bottom", "start", 8, 8, True, True)
+  anchor.position(node, anchor.Parent, anchor.placement(anchor.Bottom))
 }
 
 pub fn attach(
@@ -24,21 +17,5 @@ pub fn attach(
   flip: Bool,
   shift: Bool,
 ) -> glui.Node(msg) {
-  glui.attr(
-    node,
-    "anchor",
-    side
-      <> ","
-      <> align
-      <> ","
-      <> int.to_string(gap)
-      <> ","
-      <> int.to_string(padding)
-      <> ","
-      <> flag(flip)
-      <> ","
-      <> flag(shift)
-      <> ","
-      <> target,
-  )
+  anchor.encode(node, target, side, align, gap, padding, flip, shift)
 }

@@ -51,6 +51,14 @@ pub enum Label {
 
 const AA: AntiAliasing = AntiAliasing::Enabled;
 
+struct AnchorState {
+    spec: (super::events::Anchor, super::events::Placement),
+    width: super::events::AnchorWidth,
+    max_available_height: bool,
+    constrained: bool,
+    natural_height: Option<f32>,
+}
+
 struct PaintedNode {
     flex: Rc<taffy::Style>,
     solver: layout::SolverState,
@@ -84,7 +92,7 @@ struct PaintedNode {
     inherited_key: InheritedKey,
     stacking: bool,
     popup: bool,
-    anchor_attr: Option<Box<(super::events::Anchor, super::events::Placement)>>,
+    anchor_attr: Option<Box<AnchorState>>,
     anchor_backdrop: bool,
     states: u8,
     state_mask: u8,
@@ -256,6 +264,7 @@ pub struct Painter {
     modal: Option<usize>,
     anchors: layout::Anchors,
     constrained: Vec<NodeId>,
+    anchor_reflow: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub layout_runs: usize,
     layers: Vec<(usize, NodeId)>,
@@ -307,6 +316,7 @@ impl Painter {
             modal: None,
             anchors: layout::Anchors::default(),
             constrained: Vec::new(),
+            anchor_reflow: false,
             #[cfg(any(test, feature = "test-support"))]
             layout_runs: 0,
             layers: Vec::new(),
@@ -589,6 +599,9 @@ impl Painter {
         {
             let _layout = self.profile().enter(super::Stage::Layout);
             self.layout(scene, size, scale);
+        }
+        if self.anchor_reflow {
+            self.update_visible(Some(scene));
         }
         if std::mem::take(&mut self.editor_dirty) {
             self.prepare_editor(scene, scale);

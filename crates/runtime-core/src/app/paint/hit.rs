@@ -78,7 +78,7 @@ impl Painter {
         item.scroll = Vec2::new(x as f64 * scale, y as f64 * scale);
         item.clamp_scroll();
         if item.scroll != previous {
-            self.update_visible();
+            self.update_visible(None);
         }
         true
     }
@@ -90,7 +90,7 @@ impl Painter {
         if !item.scroll_by(delta) {
             return false;
         }
-        self.update_visible();
+        self.update_visible(None);
         true
     }
 

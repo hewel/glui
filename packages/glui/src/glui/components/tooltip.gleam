@@ -2,8 +2,8 @@ import glui
 import glui/components/primitives.{stack, text}
 import glui/style as s
 
+import glui/anchor
 import glui/headless/disclosure
-import glui/overlay/anchor
 
 pub type TooltipState =
   disclosure.TooltipState
@@ -18,7 +18,11 @@ pub fn tooltip(
   state: TooltipState,
   change: fn(TooltipState) -> msg,
 ) -> glui.Node(msg) {
-  tooltip_with_placement(trigger, value, state, change, anchor.parent)
+  tooltip_with_placement(trigger, value, state, change, anchor.position(
+    _,
+    anchor.Parent,
+    anchor.placement(anchor.Bottom),
+  ))
 }
 
 pub fn tooltip_with_placement(

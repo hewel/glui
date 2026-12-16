@@ -2,6 +2,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import glui
+import glui/anchor
 import glui/components as c
 import glui/data
 import glui/effect
@@ -267,6 +268,27 @@ fn system_accent() {
 
 fn anchors() {
   let node = glui.text("hint")
+  let placement = anchor.placement(anchor.Bottom)
+  assert anchor.attach(node, anchor.Parent, placement)
+    == {
+      node
+      |> glui.attr("anchor", "bottom,start,8,8,true,true,parent")
+      |> glui.attr("anchor_width", "intrinsic")
+      |> glui.attr("anchor_max_available_height", "false")
+    }
+  let matched =
+    placement |> anchor.width(anchor.Match) |> anchor.max_available_height(True)
+  assert anchor.attach(node, anchor.Id("row,1"), matched)
+    == {
+      node
+      |> glui.attr("anchor", "bottom,start,8,8,true,true,id:row,1")
+      |> glui.attr("anchor_width", "match")
+      |> glui.attr("anchor_max_available_height", "true")
+    }
+  let wider = anchor.width(placement, anchor.AtLeast)
+  expect_copy(copy(anchor.attach(node, anchor.Parent, wider)), "anchor_width", [
+    "at_least",
+  ])
   let p = overlay.placement(overlay.Bottom)
   assert p == overlay.Placement(overlay.Bottom, overlay.Start, 8, 8, True, True)
   assert overlay.anchor_parent(node, p)

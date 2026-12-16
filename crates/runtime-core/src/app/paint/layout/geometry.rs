@@ -1,6 +1,6 @@
 use kurbo::{Affine, Point, Rect, Vec2};
 
-use super::{Kind, NodeId, PaintedNode, Painter, Resolved, TextWrap};
+use super::{Kind, NodeId, PaintedNode, Painter, Resolved, Scene, TextWrap};
 use crate::app::paint::{NodeRef, Shaper, text};
 
 pub(in crate::app::paint) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
@@ -34,7 +34,7 @@ pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: 
 }
 
 impl Painter {
-    pub(super) fn update_geometry(&mut self) {
+    pub(super) fn update_geometry(&mut self, scene: &Scene) {
         self.profile()
             .count(|c| c.geometry_visits += self.order.len() as u64);
         for index in (0..self.order.len()).rev() {
@@ -43,7 +43,7 @@ impl Painter {
                     .get_slot(self.order_slots[index], self.order[index]),
             );
         }
-        self.update_visible();
+        self.update_visible(Some(scene));
     }
 
     // Child bounds already include their local transforms. A clipping
@@ -95,7 +95,8 @@ impl Painter {
         transform
     }
 
-    pub(in crate::app::paint) fn update_visible(&mut self) {
+    pub(in crate::app::paint) fn update_visible(&mut self, scene: Option<&Scene>) {
+        self.anchor_reflow = false;
         self.projection = self.projection.wrapping_add(1);
         let _visibility = self.profile().enter(crate::app::Stage::Visibility);
         let scale = self.viewport.unwrap().1;
@@ -118,7 +119,7 @@ impl Painter {
                 self.collect_visible(start..modal.subtree_end, base, scale);
             }
         }
-        self.position_overlays(scale);
+        self.position_overlays(scene, scale);
         for &entry in &self.visible {
             self.nodes
                 .get_slot_mut(entry.slot, entry.id)

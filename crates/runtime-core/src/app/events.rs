@@ -43,6 +43,14 @@ pub struct Placement {
     pub shift: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnchorWidth {
+    #[default]
+    Intrinsic,
+    Match,
+    AtLeast,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Anchor {
     Parent,
@@ -194,6 +202,8 @@ pub struct Attributes {
 pub struct ExtraAttributes {
     pub anchor: Option<(Anchor, Placement)>,
     pub anchor_backdrop: bool,
+    pub anchor_width: AnchorWidth,
+    pub anchor_max_available_height: bool,
     pub role: String,
     pub cursor: Option<Cursor>,
     pub label: String,
@@ -245,6 +255,8 @@ impl ExtraAttributes {
         Self {
             anchor: None,
             anchor_backdrop: false,
+            anchor_width: AnchorWidth::Intrinsic,
+            anchor_max_available_height: false,
             role: String::new(),
             cursor: None,
             label: String::new(),
@@ -392,6 +404,18 @@ impl Attributes {
                 self.extra_mut().anchor = Some(anchor);
             }
             "anchor_backdrop" => set_extra!(anchor_backdrop, value.parse()?),
+            "anchor_width" => set_extra!(
+                anchor_width,
+                match value {
+                    "intrinsic" => AnchorWidth::Intrinsic,
+                    "match" => AnchorWidth::Match,
+                    "at_least" => AnchorWidth::AtLeast,
+                    _ => bail!("invalid anchor width"),
+                }
+            ),
+            "anchor_max_available_height" => {
+                set_extra!(anchor_max_available_height, value.parse()?)
+            }
             "role" => text!(role),
             "cursor" => self.extra_mut().cursor = Some(value.parse().context("invalid cursor")?),
             "label" => text!(label),
@@ -692,6 +716,8 @@ mod tests {
             side: Side::Top, align: Align::Start, gap: 1, padding: 2, flip: true, shift: false
         })) if id == "trigger"));
         check!(anchor_backdrop, "true", true);
+        check!(anchor_width, "match", AnchorWidth::Match);
+        check!(anchor_max_available_height, "true", true);
         check!(cursor, "grab", Some(Cursor::Grab));
         check!(tab_index, "-1", -1);
         check!(a11y_hidden, "true", true);

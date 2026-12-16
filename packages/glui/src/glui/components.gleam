@@ -1,6 +1,7 @@
 import gleam/list
 import gleam/option.{None, Some}
 import glui
+import glui/anchor
 import glui/components/inputs
 import glui/components/primitives.{control, focus_ring, selection_style}
 import glui/components/slider
@@ -8,7 +9,6 @@ import glui/components/toggles
 import glui/components/tooltip
 import glui/headless/disclosure
 import glui/headless/select as selection
-import glui/overlay/anchor
 import glui/style as s
 
 pub type Emphasis {
@@ -339,7 +339,7 @@ pub fn select(
           |> glui.style([s.w_percent(100), s.align_left(), selection_style()])
         }),
       )
-        |> anchor.parent
+        |> anchor.position(anchor.Parent, anchor.placement(anchor.Bottom))
         |> glui.attr("role", "listbox")
         |> glui.tab_index(-1)
         |> glui.label(title)

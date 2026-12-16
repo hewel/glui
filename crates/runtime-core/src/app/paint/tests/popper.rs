@@ -31,6 +31,214 @@ fn scene(x: i64, y: i64, spec: &str) -> Scene {
     scene
 }
 
+fn constraints(node: &mut Node, width: &str, available: bool) {
+    let mut budget = Budget::new(1, crate::app::budget::retained_bytes(node)).unwrap();
+    node.attrs.set("anchor_width", width, &mut budget).unwrap();
+    node.attrs
+        .set(
+            "anchor_max_available_height",
+            if available { "true" } else { "false" },
+            &mut budget,
+        )
+        .unwrap();
+}
+
+#[test]
+fn matched_overlay_uses_trigger_width_at_fractional_scale() {
+    let mut scene = scene(10, 10, "bottom,start,4,8,true,true,id:trigger");
+    constraints(&mut scene.nodes[2], "match", false);
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (250, 250), 1.25);
+    assert_eq!(painter.rect(2).unwrap().width(), 50.);
+    assert_eq!(
+        painter.rect(1).unwrap().width(),
+        painter.rect(2).unwrap().width()
+    );
+    painter.prepare(&scene, (55, 250), 1.25);
+    assert_eq!(painter.visible_rect(2).unwrap().width(), 35.);
+}
+
+#[test]
+fn at_least_width_preserves_wider_intrinsic_content() {
+    let mut scene = scene(10, 10, "bottom,start,4,8,true,true,id:trigger");
+    scene.nodes[2] = node(2, Kind::Column, Some(0), &[]);
+    attach(&mut scene.nodes[2], "bottom,start,4,8,true,true,id:trigger");
+    constraints(&mut scene.nodes[2], "at_least", false);
+    scene.nodes.push(node(
+        3,
+        Kind::Column,
+        Some(2),
+        &[("width", 92), ("height", 20)],
+    ));
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (240, 200), 1.);
+    assert_eq!(painter.rect(2).unwrap().width(), 92.);
+    painter.prepare(&scene, (86, 200), 1.);
+    assert_eq!(painter.rect(2).unwrap().width(), 70.);
+    scene.nodes[3] = node(3, Kind::Column, Some(2), &[("width", 18), ("height", 20)]);
+    painter.invalidate(3);
+    painter.prepare(&scene, (240, 200), 1.);
+    assert_eq!(painter.rect(2).unwrap().width(), 40.);
+}
+
+#[test]
+fn available_height_uses_flipped_side() {
+    // Center the trigger so neither horizontal side exposes more area than Top.
+    let mut scene = scene(70, 130, "bottom,start,6,8,true,true,id:trigger");
+    scene.nodes[2].style = node(2, Kind::Button, Some(0), &[("width", 100), ("height", 240)]).style;
+    constraints(&mut scene.nodes[2], "intrinsic", true);
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (180, 180), 1.);
+    assert_eq!(
+        painter.visible_rect(2),
+        Some(Rect::new(70., 8., 170., 124.))
+    );
+    let runs = painter.layout_runs;
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (180, 180), 1.);
+    assert_eq!(painter.layout_runs, runs);
+
+    for side in ["left", "right"] {
+        attach(
+            &mut scene.nodes[2],
+            &format!("{side},start,6,8,false,true,id:trigger"),
+        );
+        painter.invalidate(2);
+        painter.prepare(&scene, (260, 180), 1.);
+        assert_eq!(painter.rect(2).unwrap().height(), 164.);
+    }
+    attach(
+        &mut scene.nodes[2],
+        "bottom,start,20,8,false,true,id:trigger",
+    );
+    painter.invalidate(2);
+    painter.prepare(&scene, (180, 180), 1.);
+    assert_eq!(painter.nodes[&2].rect.height(), 0.);
+}
+
+#[test]
+fn narrowing_reflows_content_within_height_cap() {
+    let mut scene = scene(20, 10, "bottom,start,4,8,false,true,id:trigger");
+    scene.nodes[2].kind = Kind::Row;
+    scene.nodes[2].style = node(
+        2,
+        Kind::Row,
+        Some(0),
+        &[
+            ("width", 160),
+            ("wrap", 1),
+            ("overflow", 2),
+            ("max_height", 68),
+        ],
+    )
+    .style;
+    for id in 3..7 {
+        scene.nodes.push(node(
+            id,
+            Kind::Column,
+            Some(2),
+            &[("width", 36), ("height", 24), ("shrink", 0)],
+        ));
+    }
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (240, 200), 1.);
+    assert_eq!(painter.rect(2).unwrap().height(), 24.);
+    constraints(&mut scene.nodes[2], "match", true);
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (240, 200), 1.);
+    assert_eq!(painter.rect(2).unwrap().size(), kurbo::Size::new(40., 68.));
+    assert!(painter.rect(4).unwrap().y0 > painter.rect(3).unwrap().y0);
+    painter.prepare(&scene, (240, 108), 1.);
+    assert_eq!(painter.rect(2).unwrap().height(), 56.);
+    assert!(painter.scroll_range(2).unwrap().2.y > 0.);
+}
+
+#[test]
+fn scroll_and_resize_recompute_overlay_constraints() {
+    let mut scene = scene(20, 80, "bottom,start,4,8,false,true,id:trigger");
+    scene.nodes[2].style = node(2, Kind::Button, Some(0), &[("width", 60), ("height", 220)]).style;
+    constraints(&mut scene.nodes[2], "match", true);
+    scene.nodes.push(node(
+        3,
+        Kind::Column,
+        Some(0),
+        &[("width", 100), ("height", 500), ("shrink", 0)],
+    ));
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (240, 180), 1.);
+    assert_eq!(painter.rect(2).unwrap().height(), 58.);
+    assert!(painter.scroll_to(0, 0, 40));
+    assert_eq!(
+        painter.visible_rect(2),
+        Some(Rect::new(20., 74., 60., 172.))
+    );
+    painter.prepare(&scene, (240, 180), 1.);
+    assert_eq!(painter.nodes[&2].solver.final_layout.size.height, 98.);
+    assert!(painter.access_scroll_by(0, Vec2::new(0., -20.)));
+    painter.prepare(&scene, (240, 180), 1.);
+    assert_eq!(painter.rect(2).unwrap().height(), 78.);
+    painter.prepare(&scene, (240, 220), 1.);
+    assert_eq!(painter.rect(2).unwrap().height(), 118.);
+    scene.nodes[1].style = node(
+        1,
+        Kind::Column,
+        Some(0),
+        &[("position", 1), ("top", 40), ("width", 64), ("height", 30)],
+    )
+    .style;
+    painter.invalidate(1);
+    painter.prepare(&scene, (240, 220), 1.);
+    assert_eq!(painter.rect(2).unwrap().size(), kurbo::Size::new(64., 158.));
+}
+
+#[test]
+fn removing_constraints_restores_natural_size() {
+    let mut scene = scene(15, 20, "bottom,start,4,8,false,true,id:trigger");
+    scene.nodes[2].style = node(2, Kind::Button, Some(0), &[("width", 110), ("height", 100)]).style;
+    constraints(&mut scene.nodes[2], "match", true);
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (180, 140), 1.);
+    assert_eq!(painter.rect(2).unwrap().size(), kurbo::Size::new(40., 78.));
+    constraints(&mut scene.nodes[2], "intrinsic", false);
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (180, 140), 1.);
+    assert_eq!(
+        painter.rect(2).unwrap().size(),
+        kurbo::Size::new(110., 100.)
+    );
+    constraints(&mut scene.nodes[2], "match", true);
+    scene.nodes[2].attrs.extra_mut().anchor_backdrop = true;
+    painter.mark_changed(2, false);
+    painter.prepare(&scene, (180, 140), 1.);
+    assert_eq!(painter.visible_rect(2), Some(painter.bounds));
+}
+
+#[test]
+fn nested_anchors_follow_constrained_parent() {
+    let mut scene = scene(10, 20, "bottom,start,4,8,false,true,id:trigger");
+    scene.nodes[2].style = node(2, Kind::Column, Some(0), &[("width", 100), ("height", 180)]).style;
+    constraints(&mut scene.nodes[2], "match", true);
+    let mut child = node(3, Kind::Button, Some(2), &[("width", 12), ("height", 20)]);
+    attach(&mut child, "right,end,2,8,false,true,parent");
+    constraints(&mut child, "match", true);
+    scene.nodes.push(child);
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (200, 160), 1.);
+    assert_eq!(
+        painter.visible_rect(2),
+        Some(Rect::new(10., 54., 50., 152.))
+    );
+    assert_eq!(
+        painter.visible_rect(3),
+        Some(Rect::new(52., 132., 92., 152.))
+    );
+    assert_eq!(painter.hit(90., 150.), Some(3));
+}
+
 #[test]
 fn anchored_repaint_keeps_constraints_until_placement_changes() {
     let mut scene = scene(40, 20, "bottom,start,4,8,true,true,id:trigger");
@@ -66,6 +274,12 @@ fn anchored_repaint_keeps_constraints_until_placement_changes() {
 fn validation_and_replacement_budget() {
     let mut attrs = Attributes::default();
     let mut budget = Budget::new(0, 0).unwrap();
+    assert!(attrs.set("anchor_width", "wide", &mut budget).is_err());
+    assert!(
+        attrs
+            .set("anchor_max_available_height", "1", &mut budget)
+            .is_err()
+    );
     for value in [
         "x,start,8,8,true,true,parent",
         "top,middle,0,8,true,true,parent",

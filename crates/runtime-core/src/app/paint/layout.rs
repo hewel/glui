@@ -183,7 +183,7 @@ impl Painter {
         if removed != 0 {
             let _teardown = self.profile().enter(Stage::TreeTeardown);
             if bulk {
-                self.constrained.clear();
+                self.constrained.retain(|id| scene.index.contains_key(id));
                 self.responsive.clear();
                 self.nodes.retain_compact(|id, item| {
                     if !scene.index.contains_key(id) {
@@ -348,6 +348,7 @@ impl Painter {
             self.visible.clear();
             self.anchors = Anchors::default();
             self.constrained.clear();
+            self.anchor_reflow = false;
             return;
         };
         let refresh = self.profile().enter(Stage::Refresh);
@@ -402,7 +403,7 @@ impl Painter {
         }
         if !pass.layout_changed {
             if pass.geometry_changed {
-                self.update_visible();
+                self.update_visible(Some(scene));
             }
             self.assets.start_pending();
             return;
@@ -414,6 +415,10 @@ impl Painter {
         for id in self.constrained.drain(..) {
             let slot = self.nodes.slot(&id).unwrap();
             let item = &mut self.nodes[slot];
+            if let Some(anchor) = &mut item.anchor_attr {
+                anchor.constrained = false;
+                anchor.natural_height = None;
+            }
             *Rc::make_mut(&mut item.flex) = flex_style(
                 &scene.nodes[item.index],
                 &item.style,
@@ -437,10 +442,7 @@ impl Painter {
             item.fit_label(&mut self.shaper, scale);
             return;
         }
-        if self.constrain_overlays(scene, scale) {
-            self.profile().count(|c| c.anchor_second_passes += 1);
-            self.measure_tree(scene, viewport, zoom, None);
-        }
+        self.constrain_overlays(scene, viewport, scale);
         let _geometry = self.profile().enter(Stage::Geometry);
         for (index, node) in scene.nodes.iter().enumerate() {
             let item = self.nodes.get_slot_mut(self.order_slots[index], node.id);
@@ -449,7 +451,7 @@ impl Painter {
                 item.fit_label(&mut self.shaper, scale);
             }
         }
-        self.update_geometry();
+        self.update_geometry(scene);
     }
 
     fn apply_changes(&mut self, scene: &Scene, pass: &mut LayoutPass, previous: Interaction) {
@@ -647,11 +649,23 @@ impl Painter {
         let anchored = node.attrs.anchor.is_some();
         if pass.refresh_sources {
             let backdrop = anchored && node.attrs.anchor_backdrop;
-            if item.anchor_attr.as_deref() != node.attrs.anchor.as_ref() {
-                item.anchor_attr = node.attrs.anchor.clone().map(Box::new);
-                pass.layout_changed = true;
-            }
-            if item.anchor_backdrop != backdrop {
+            let old = item.anchor_attr.as_deref();
+            if old.map(|a| &a.spec) != node.attrs.anchor.as_ref()
+                || old.is_some_and(|a| {
+                    a.width != node.attrs.anchor_width
+                        || a.max_available_height != node.attrs.anchor_max_available_height
+                })
+                || item.anchor_backdrop != backdrop
+            {
+                item.anchor_attr = node.attrs.anchor.clone().map(|spec| {
+                    Box::new(super::AnchorState {
+                        spec,
+                        width: node.attrs.anchor_width,
+                        max_available_height: node.attrs.anchor_max_available_height,
+                        constrained: false,
+                        natural_height: None,
+                    })
+                });
                 item.anchor_backdrop = backdrop;
                 pass.layout_changed = true;
             }
@@ -909,7 +923,14 @@ impl PaintedNode {
             );
             self.scroll_min = Vec2::new(overflow.x.min(0.0), overflow.y.min(0.0));
             self.scroll_max = Vec2::new(overflow.x.max(0.0), overflow.y.max(0.0));
-            if self.scroll != Vec2::ZERO {
+            // Available-height overlays clamp once their trigger has world geometry.
+            if self.scroll != Vec2::ZERO
+                && (self.anchor_backdrop
+                    || !self
+                        .anchor_attr
+                        .as_ref()
+                        .is_some_and(|a| a.max_available_height))
+            {
                 self.clamp_scroll();
             }
         } else if was_scrollable {

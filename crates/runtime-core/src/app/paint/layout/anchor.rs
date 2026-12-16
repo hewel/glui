@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use kurbo::{Affine, Rect, Vec2};
 
 use super::{NodeId, Painter, Scene, positive};
-use crate::app::events::{Align, Anchor, Placement, Side};
+use crate::app::events::{Align, Anchor, AnchorWidth, Placement, Side};
 use crate::app::paint::NodeRef;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -179,42 +179,146 @@ impl Painter {
         }
     }
 
-    pub(super) fn constrain_overlays(&mut self, scene: &Scene, scale: f64) -> bool {
+    pub(super) fn constrain_overlays(
+        &mut self,
+        scene: &Scene,
+        viewport: taffy::Size<f32>,
+        scale: f64,
+    ) {
         use taffy::prelude::length;
-        let _style = self.profile().enter(crate::app::Stage::Style);
-        for overlay in &self.anchors.overlays {
+
+        // Independent overlays share a solve. Flush pending widths before
+        // reading a trigger inside a reflowing overlay, even for forward IDs.
+        let mut pending = false;
+        for index in 0..self.anchors.order.len() {
+            let i = self.anchors.order[index];
+            let overlay = &self.anchors.overlays[i];
             if overlay.backdrop {
                 continue;
             }
-            let slot = self.nodes.slot(&overlay.id).unwrap();
-            let item = &mut self.nodes[slot];
-            let size = item.solver.final_layout.size;
+            let id = overlay.id;
+            let target = overlay.target.ok();
             let view = overlay.placement.viewport(self.bounds, scale);
+            let slot = self.nodes.slot(&id).unwrap();
+            let policy = self.nodes[slot].anchor_attr.as_ref().unwrap().width;
+            if pending
+                && policy != AnchorWidth::Intrinsic
+                && (overlay.parent.is_some()
+                    || target.is_some_and(|id| self.anchors.owner[self.nodes[&id].index].is_some()))
+            {
+                self.measure_overlays(scene, viewport, scale);
+                pending = false;
+            }
+            let _style = self.profile().enter(crate::app::Stage::Style);
+            let size = self.nodes[slot].solver.final_layout.size;
             let width = view.width().floor() as f32;
             let height = view.height().floor() as f32;
-            if size.width <= width && size.height <= height {
+            let trigger = target.map(|id| self.nodes[&id].solver.final_layout.size.width);
+            let desired = match (policy, trigger) {
+                (AnchorWidth::Match, Some(w)) => w,
+                (AnchorWidth::AtLeast, Some(w)) => w.max(size.width),
+                _ => size.width,
+            }
+            .min(width);
+            let item = &mut self.nodes[slot];
+            // Available height is applied to the reflowed scrollport, not
+            // to this measurement: flipping needs its full authored height.
+            let state = item.anchor_attr.as_mut().unwrap();
+            let available = state.max_available_height;
+            if size.width == desired && (available || size.height <= height) {
                 continue;
             }
             let style = std::rc::Rc::make_mut(&mut item.flex);
-            if size.width > width {
-                style.max_size.width = length(width);
-                style.min_size.width = length(0.);
+            if size.width != desired {
+                style.max_size.width = length(desired);
+                style.min_size.width = length(if policy == AnchorWidth::Intrinsic {
+                    0.
+                } else {
+                    desired
+                });
             }
-            // Narrowing can introduce wrapping in the second (final) pass.
-            if size.height > height || item.style.max_height == crate::app::style::Dimension::Auto {
+            if !available
+                && (size.height > height
+                    || item.style.max_height == crate::app::style::Dimension::Auto)
+            {
                 style.max_size.height = length(height);
                 if size.height > height {
                     style.min_size.height = length(0.);
                 }
             }
+            state.constrained = true;
             self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
             self.shaper.profile.count(|c| c.styles_written += 1);
-            self.constrained.push(overlay.id);
+            self.constrained.push(id);
+            pending = true;
         }
-        !self.constrained.is_empty()
+        if pending {
+            self.measure_overlays(scene, viewport, scale);
+        }
     }
 
-    pub(super) fn position_overlays(&mut self, scale: f64) {
+    fn measure_overlays(&mut self, scene: &Scene, viewport: taffy::Size<f32>, scale: f64) {
+        self.profile().count(|c| c.anchor_second_passes += 1);
+        self.measure_tree(scene, viewport, scale as f32, None);
+    }
+
+    fn apply_overlay_height(&mut self, scene: Option<&Scene>, id: NodeId, height: f32, scale: f64) {
+        use taffy::prelude::length;
+        let slot = self.nodes.slot(&id).unwrap();
+        let item = &mut self.nodes[slot];
+        let measured = item.solver.final_layout.size.height;
+        if measured != height
+            && let Some(scene) = scene
+        {
+            let state = item.anchor_attr.as_mut().unwrap();
+            state.natural_height.get_or_insert(measured);
+            if !state.constrained {
+                state.constrained = true;
+                self.constrained.push(id);
+            }
+            let style = std::rc::Rc::make_mut(&mut item.flex);
+            style.max_size.height = length(height);
+            style.min_size.height = length(0.);
+            let range = item.index..item.subtree_end;
+            self.nodes.mark_dirty_slot(slot, scene, &self.order_slots);
+            self.shaper.profile.count(|c| c.styles_written += 1);
+            let viewport = taffy::Size {
+                width: self.bounds.width() as f32,
+                height: self.bounds.height() as f32,
+            };
+            self.measure_overlays(scene, viewport, scale);
+            for index in range.rev() {
+                let item = &mut self.nodes[self.order_slots[index]];
+                item.sync_geometry(false, self.bounds);
+                if item.eager_fit() {
+                    item.fit_label(&mut self.shaper, scale);
+                }
+                self.refresh_bounds(&self.nodes[self.order_slots[index]]);
+            }
+            self.editor_dirty = true;
+        } else if item.rect.height() != f64::from(height) {
+            // Scrolling has no Scene. Project the new hit/clip box immediately;
+            // prepare finishes descendant layout before the next paint.
+            item.rect.y1 = f64::from(height);
+            *item.fragment.get_mut() = None;
+            self.refresh_bounds(&self.nodes[slot]);
+        }
+        let item = &mut self.nodes[slot];
+        self.anchor_reflow |= scene.is_none() && measured != height;
+        if item.scroll_enabled {
+            let layout = &item.solver.final_layout;
+            let overflow =
+                f64::from((layout.scroll_height() + layout.size.height - height).max(0.));
+            if layout.scrollable_overflow_rect.is_reversed().y {
+                item.scroll_min.y = -overflow;
+            } else {
+                item.scroll_max.y = overflow;
+            }
+            item.clamp_scroll();
+        }
+    }
+
+    pub(super) fn position_overlays(&mut self, scene: Option<&Scene>, scale: f64) {
         for index in 0..self.anchors.order.len() {
             let i = self.anchors.order[index];
             let overlay = &self.anchors.overlays[i];
@@ -223,6 +327,7 @@ impl Painter {
             let hidden = overlay
                 .parent
                 .is_some_and(|j| self.anchors.overlays[j].hidden)
+                || !positive(anchor.clip)
                 || !positive(anchor.visual_rect.intersect(anchor.clip));
             let id = overlay.id;
             let placement = overlay.placement;
@@ -233,19 +338,54 @@ impl Painter {
                 continue;
             }
             let item = &self.nodes[&id];
-            let local = item.local_transform(scale);
-            let bounds = local.transform_rect_bbox(item.rect);
+            let rtl = item.style.rtl || anchor.style.rtl;
+            let trigger = anchor.visual_rect;
+            let mut bounds = item.local_transform(scale).transform_rect_bbox(item.rect);
             let origin = if backdrop {
                 Vec2::ZERO
+            } else if item.anchor_attr.as_ref().unwrap().max_available_height {
+                // Never feed the previous scroll position's cap back into flip selection.
+                let natural = f64::from(
+                    item.anchor_attr
+                        .as_ref()
+                        .unwrap()
+                        .natural_height
+                        .unwrap_or(item.solver.final_layout.size.height),
+                );
+                let full = Rect {
+                    y1: natural,
+                    ..item.rect
+                };
+                let popup = item.local_transform(scale).transform_rect_bbox(full);
+                let (side, pos) = placement.solve(trigger, popup, self.bounds, scale, rtl);
+                let view = placement.viewport(self.bounds, scale);
+                let gap = f64::from(placement.gap) * scale;
+                let available = match side {
+                    Side::Top => trigger.y0 - view.y0 - gap,
+                    Side::Bottom => view.y1 - trigger.y1 - gap,
+                    Side::Left | Side::Right => view.height(),
+                }
+                .max(0.)
+                .floor();
+                let height = natural.min(available);
+                self.apply_overlay_height(scene, id, height as f32, scale);
+                let item = &self.nodes[&id];
+                bounds = item.local_transform(scale).transform_rect_bbox(item.rect);
+                if bounds.size() == popup.size() {
+                    pos
+                } else {
+                    Placement {
+                        side,
+                        flip: false,
+                        ..placement
+                    }
+                    .solve(trigger, bounds, self.bounds, scale, rtl)
+                    .1
+                }
             } else {
-                placement.solve(
-                    anchor.visual_rect,
-                    bounds,
-                    self.bounds,
-                    scale,
-                    item.style.rtl || anchor.style.rtl,
-                )
+                placement.solve(trigger, bounds, self.bounds, scale, rtl).1
             };
+            let item = &self.nodes[&id];
             let base = Affine::translate(origin - bounds.origin().to_vec2());
             let range = item.index..item.subtree_end;
             // A named target may itself live in a tooltip. Resolve in dependency
@@ -271,7 +411,14 @@ impl Placement {
         )
     }
 
-    fn solve(self, anchor: Rect, popup: Rect, viewport: Rect, scale: f64, rtl: bool) -> Vec2 {
+    fn solve(
+        self,
+        anchor: Rect,
+        popup: Rect,
+        viewport: Rect,
+        scale: f64,
+        rtl: bool,
+    ) -> (Side, Vec2) {
         use Side::*;
         let view = self.viewport(viewport, scale);
         let gap = f64::from(self.gap) * scale;
@@ -294,7 +441,7 @@ impl Placement {
                 pos
             }
         };
-        let mut best = Vec2::ZERO;
+        let mut best = (self.side, Vec2::ZERO);
         let mut area = -1.;
         for side in sides {
             let (pos, fits) = match side {
@@ -318,15 +465,15 @@ impl Placement {
                 }
             };
             if fits || !self.flip {
-                return pos.round();
+                return (side, pos.round());
             }
             let visible = Rect::from_origin_size(pos.to_point(), popup.size()).intersect(view);
             let score = visible.width() * visible.height();
             if score > area {
                 area = score;
-                best = pos;
+                best = (side, pos.round());
             }
         }
-        best.round()
+        best
     }
 }
