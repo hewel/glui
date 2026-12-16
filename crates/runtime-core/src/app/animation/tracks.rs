@@ -1,6 +1,7 @@
 use super::presentation::PresentationOverride;
-use super::sampling::{Sample, color, duration_ms, premultiply};
+use super::sampling::{Sample, color, premultiply};
 use crate::Duration;
+use crate::app::style::ResolvedKeyValue;
 use crate::app::{NodeId, style::Resolved};
 use MotionProperty::*;
 use glui_bytecode::{MotionProperty, TimingSpec};
@@ -54,15 +55,25 @@ impl TrackKey {
 
 // A scalar, translation or premultiplied color fits in one segment. Only
 // independently colored border sides require additional storage.
+impl ResolvedKeyValue {
+    pub(super) fn channels(self) -> [f32; 4] {
+        match self {
+            Self::Scalar(x) | Self::Inline(x) => [x, 0., 0., 0.],
+            Self::Translation(x, y) => [x, y, 0., 0.],
+            Self::Color(color) => premultiply(Some(color)),
+        }
+    }
+}
+
 #[derive(Default)]
-struct Segment {
-    from: [f32; 4],
-    to: [f32; 4],
-    velocity: [f32; 4],
+pub(super) struct Segment {
+    pub from: [f32; 4],
+    pub to: [f32; 4],
+    pub velocity: [f32; 4],
 }
 
 impl Segment {
-    fn target(style: &Resolved, property: MotionProperty, side: usize) -> [f32; 4] {
+    pub fn target(style: &Resolved, property: MotionProperty, side: usize) -> [f32; 4] {
         match property {
             Opacity => [style.opacity.unwrap_or(1.), 0., 0., 0.],
             Translate => [style.translate.0, style.translate.1, 0., 0.],
@@ -90,6 +101,7 @@ impl Segment {
 pub(super) struct ActiveTrack {
     pub start_at: Duration,
     pub end_at: Duration,
+    pub entering: bool,
     timing: TimingSpec,
     first: Segment,
     sides: Option<Box<[Segment; 3]>>,
@@ -105,9 +117,10 @@ impl ActiveTrack {
         previous: Option<Self>,
     ) -> Self {
         let start_at = now.saturating_add(Duration::from_millis(new.delay_ms(property).into()));
-        let end_at = start_at.saturating_add(Duration::from_millis(duration_ms(timing).into()));
+        let end_at = start_at.saturating_add(Duration::from_millis(timing.duration_ms().into()));
         let initial = previous.is_none();
         let mut track = previous.unwrap_or_else(|| Self {
+            entering: false,
             start_at,
             end_at,
             timing,
@@ -146,10 +159,34 @@ impl ActiveTrack {
                 retarget(side, i + 1);
             }
         }
+        track.entering = false;
         track.start_at = start_at;
         track.end_at = end_at;
         track.timing = timing;
         track
+    }
+
+    pub fn enter(
+        property: MotionProperty,
+        style: &Resolved,
+        value: ResolvedKeyValue,
+        timing: TimingSpec,
+        now: Duration,
+    ) -> Self {
+        let segment = |side| Segment {
+            from: value.channels(),
+            to: Segment::target(style, property, side),
+            ..Default::default()
+        };
+        Self {
+            entering: true,
+            start_at: now,
+            end_at: now.saturating_add(Duration::from_millis(timing.duration_ms().into())),
+            timing,
+            first: segment(0),
+            sides: matches!(property, BorderColor | InnerBorderColor)
+                .then(|| Box::new(std::array::from_fn(|i| segment(i + 1)))),
+        }
     }
 
     fn sample(&self, now: Duration) -> Sample {
@@ -160,19 +197,30 @@ impl ActiveTrack {
     }
 
     pub fn present(&self, now: Duration, property: MotionProperty, out: &mut PresentationOverride) {
-        let sample = self.sample(now);
-        let value = |i| self.first.channel(&sample, i).0;
+        self.first
+            .write(self.sides.as_deref(), self.sample(now), property, out);
+    }
+}
+
+impl Segment {
+    pub fn write(
+        &self,
+        sides: Option<&[Segment; 3]>,
+        sample: Sample,
+        property: MotionProperty,
+        out: &mut PresentationOverride,
+    ) {
+        let value = |i| self.channel(&sample, i).0;
         match property {
             Opacity => out.opacity = Some(value(0).clamp(0., 1.)),
             Translate => out.translate = Some((value(0), value(1))),
             Rotate => out.rotate = Some(value(0)),
             Scale => out.scale = Some(value(0)),
-            Background => out.background = Some(self.first.color(&sample)),
-            TextColor => out.ink = Some(self.first.color(&sample)),
+            Background => out.background = Some(self.color(&sample)),
+            TextColor => out.ink = Some(self.color(&sample)),
             BorderColor | InnerBorderColor => {
-                let sides = self.sides.as_ref().unwrap();
                 let colors = std::array::from_fn(|i| {
-                    let segment = if i == 0 { &self.first } else { &sides[i - 1] };
+                    let segment = if i == 0 { self } else { &sides.unwrap()[i - 1] };
                     (segment.from[3] != 0. || segment.to[3] != 0.).then(|| segment.color(&sample))
                 });
                 if property == BorderColor {

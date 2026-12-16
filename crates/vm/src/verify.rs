@@ -129,22 +129,41 @@ impl super::Vm {
 
     /// Verify all scopes and group slots in evaluation order, not site order.
     pub fn verify_execution_plan(&self, template: &Template) -> Result<ExecutionPlan> {
-        use glui_bytecode::{BezierSpec, EasingSpec, StyleField, StyleValue, TimingSpec};
+        use glui_bytecode::{ClipRef, StyleField, StyleValue};
+        let durations = template
+            .keyframes
+            .iter()
+            .map(|clip| clip.validate().map_err(anyhow::Error::msg))
+            .collect::<Result<Vec<_>>>()?;
         for declaration in template.styles.iter().flat_map(|s| &s.declarations) {
             match &declaration.value {
-                StyleValue::Transition(_, TimingSpec::Tween(_, EasingSpec::CubicBezier(curve))) => {
-                    let (x1, y1, x2, y2) = curve.as_f64();
-                    ensure!(
-                        BezierSpec::new(x1, y1, x2, y2) == Ok(*curve),
-                        "invalid transition curve"
-                    );
+                StyleValue::Transition(_, timing) => {
+                    ensure!(timing.valid(), "invalid transition curve")
                 }
-                // Serde already bounds property tags and unsigned milliseconds.
-                StyleValue::Transition(..) | StyleValue::TransitionDelay(..) => (),
+                StyleValue::TransitionDelay(..) | StyleValue::TransformOrigin(_) => (),
+                StyleValue::EnterFrom(value, timing) | StyleValue::ExitTo(value, timing) => {
+                    ensure!(value.valid() && timing.valid(), "invalid motion value");
+                }
+                StyleValue::Animation(reference, mode) => {
+                    let ClipRef::Static(index) = reference else {
+                        anyhow::bail!("expected a static keyframe index");
+                    };
+                    let duration = durations
+                        .get(*index as usize)
+                        .context("invalid keyframe index")?;
+                    mode.validate(*duration).map_err(anyhow::Error::msg)?;
+                }
                 value => ensure!(
                     !matches!(
                         value.field(),
-                        Some(StyleField::Transition | StyleField::TransitionDelay)
+                        Some(
+                            StyleField::Transition
+                                | StyleField::TransitionDelay
+                                | StyleField::TransformOrigin
+                                | StyleField::EnterFrom
+                                | StyleField::ExitTo
+                                | StyleField::Animation
+                        )
                     ),
                     "invalid transition payload"
                 ),

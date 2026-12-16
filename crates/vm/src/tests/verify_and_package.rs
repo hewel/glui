@@ -147,6 +147,7 @@ fn decoded_counter_updates_and_renders_beyond_u32() {
             height: 240,
         },
         template: Template {
+            keyframes: vec![],
             styles: vec![Style::default()],
             subs: vec![SubTemplate {
                 params: 0,
@@ -184,6 +185,7 @@ fn verifies_motion_payloads_before_execution() {
     };
     let vm = Vm::new(slot_program(0)).unwrap();
     let mut template = Template {
+        keyframes: vec![],
         styles: vec![Style::default()],
         subs: vec![sub(root(Content::Element {
             kind: Kind::Text,
@@ -230,6 +232,47 @@ fn verifies_motion_payloads_before_execution() {
         ))
         .is_err()
     );
+}
+
+#[test]
+fn verifies_clip_indices_stops_curves_and_total_duration() {
+    use glui_bytecode::{
+        BezierSpec, ClipRef, EasingSpec, KeyValueSpec as V, KeyframeClip, KeyframeStep,
+        PlaybackSpec, StyleValue, TimingSpec,
+    };
+    let vm = Vm::new(slot_program(0)).unwrap();
+    let verify = |index, steps| {
+        let mut style = Style::default();
+        style.push(
+            Default::default(),
+            StyleValue::Animation(ClipRef::Static(index), PlaybackSpec::DecorativeLoop),
+        );
+        vm.verify_template(&Template {
+            styles: vec![style],
+            subs: vec![sub(column())],
+            keyframes: vec![KeyframeClip {
+                initial: vec![],
+                steps,
+            }],
+        })
+    };
+    let step = |ms| KeyframeStep {
+        timing: TimingSpec::Spring(ms),
+        values: vec![V::Opacity(100)],
+    };
+    verify(0, vec![step(1); 128]).unwrap();
+    assert!(verify(1, vec![step(1)]).is_err());
+    assert!(verify(0, vec![step(0)]).is_err());
+    assert!(verify(0, vec![step(1); 129]).is_err());
+    assert!(verify(0, vec![step(u32::MAX), step(1)]).is_err());
+    let mut invalid = step(1);
+    invalid.values.push(V::Opacity(90));
+    assert!(verify(0, vec![invalid]).is_err());
+    let mut invalid = step(1);
+    let mut curve = BezierSpec::new(0., 0., 1., 1.).unwrap();
+    curve.y2 = f64::INFINITY.to_bits();
+    invalid.timing = TimingSpec::Tween(100, EasingSpec::CubicBezier(curve));
+    assert!(verify(0, vec![invalid]).is_err());
 }
 
 fn slot_program(count: usize) -> Program {
@@ -303,6 +346,7 @@ fn template_requires_one_target_per_binding_and_valid_styles_and_roots() {
                 params: 0,
                 sites: vec![site],
             }],
+            keyframes: vec![],
             styles: vec![Style::default()],
         })
     };
@@ -454,6 +498,7 @@ fn scoped() -> (Program, Template) {
     (
         p,
         Template {
+            keyframes: vec![],
             styles: vec![Style::default()],
             subs,
         },
@@ -465,6 +510,7 @@ fn flat_plan_evaluates_derived_and_binding_slots() {
     let mut p = slot_program(2);
     p.slots[1].kind = SlotKind::Binding;
     let t = Template {
+        keyframes: vec![],
         styles: vec![],
         subs: vec![sub(root(Content::Fragment {
             slot: 1,
@@ -554,6 +600,7 @@ fn keyed_and_branch_steps_follow_slot_order_not_site_order() {
         parent.sites.push(child);
     }
     let t = Template {
+        keyframes: vec![],
         styles: vec![Style::default()],
         subs: vec![parent, row, sub(column()), sub(column())],
     };
@@ -739,6 +786,7 @@ fn children_arms_allow_empty_and_multiple_roots_but_no_range_modifiers() {
         })
     };
     let mut t = Template {
+        keyframes: vec![],
         styles: vec![Style::default()],
         subs: vec![
             sub(column()),
@@ -777,6 +825,7 @@ fn structural_depth_is_bounded_across_subtemplates() {
     for n in [abi::UI_DEPTH_LIMIT, abi::UI_DEPTH_LIMIT + 1] {
         let mut p = slot_program(n - 1);
         let mut t = Template {
+            keyframes: vec![],
             styles: vec![Style::default()],
             subs: vec![],
         };
@@ -803,6 +852,7 @@ fn template_rejects_interleaved_non_preorder_children() {
     let mut interleaved = column();
     interleaved.parent = Some(1);
     let template = Template {
+        keyframes: vec![],
         styles: vec![Style::default()],
         subs: vec![SubTemplate {
             params: 0,

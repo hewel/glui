@@ -669,7 +669,9 @@ impl Painter {
         let parent_changed = std::mem::take(&mut item.parent_changed);
         let style = resolved.as_ref().unwrap_or(&item.style);
         let style_changed = is_new || (!Rc::ptr_eq(&item.style, style) && **style != *item.style);
-        if !is_new && style_changed {
+        if is_new {
+            self.animations.mount(node.id, style, &profile);
+        } else if style_changed {
             self.animations
                 .reconcile(node.id, &item.style, style, &profile);
         }
@@ -730,7 +732,8 @@ impl Painter {
                 || item.style.ring != style.ring
                 || item.style.translate != style.translate
                 || item.style.rotate != style.rotate
-                || item.style.scale != style.scale);
+                || item.style.scale != style.scale
+                || item.style.origin() != style.origin());
         item.disabled = disabled;
         item.blocked = blocked;
         item.inert = inert;

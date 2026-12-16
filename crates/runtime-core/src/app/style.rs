@@ -4,11 +4,13 @@ use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use glui_bytecode::{
-    MotionProperty, StyleField, StyleRule, StyleValue, TimingSpec, TransitionSetting, Utility,
+    ClipRef, KeyValueSpec, KeyframeClip, MotionProperty, OriginSpec, PlaybackSpec, StyleField,
+    StyleRule, StyleValue, TimingSpec, TransitionSetting, Utility,
 };
 use glui_vm::{SequenceWeak, Value};
 use peniko::Color;
@@ -153,6 +155,26 @@ impl From<&glui_bytecode::Style> for Style {
     }
 }
 
+// After verification, replace package-local indices before any layer reaches
+// the thread-local interner. Shared references compare and hash by content.
+pub(super) fn link_keyframes(template: &mut glui_bytecode::Template) {
+    let clips: Vec<_> = std::mem::take(&mut template.keyframes)
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    for declaration in template
+        .styles
+        .iter_mut()
+        .flat_map(|style| &mut style.declarations)
+    {
+        if let StyleValue::Animation(reference, _) = &mut declaration.value
+            && let ClipRef::Static(index) = reference
+        {
+            *reference = ClipRef::Shared(Arc::clone(&clips[*index as usize]));
+        }
+    }
+}
+
 pub fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
     style
         .declarations
@@ -162,7 +184,16 @@ pub fn retained_text_bytes(style: &glui_bytecode::Style) -> usize {
             | StyleValue::TokenRgba(name, _)
             | StyleValue::Tint(_, name, ..)
             | StyleValue::ColorToken(_, name) => name.len(),
-            StyleValue::Number(..)
+            StyleValue::EnterFrom(v, _) | StyleValue::ExitTo(v, _) => v.text_bytes(),
+            StyleValue::Animation(ClipRef::Shared(clip), _) => clip
+                .initial
+                .iter()
+                .chain(clip.steps.iter().flat_map(|step| &step.values))
+                .map(KeyValueSpec::text_bytes)
+                .sum(),
+            StyleValue::Animation(ClipRef::Static(_), _) => unreachable!("unlinked clip"),
+            StyleValue::TransformOrigin(_)
+            | StyleValue::Number(..)
             | StyleValue::Layer(..)
             | StyleValue::Corners(_)
             | StyleValue::Transition(..)
@@ -324,7 +355,14 @@ fn apply(
         let error = anyhow::Error::msg;
         if !matches!(
             utility,
-            Utility::Hover | Utility::Rule | Utility::Transitions | Utility::TransitionDelay
+            Utility::Hover
+                | Utility::Rule
+                | Utility::Transitions
+                | Utility::TransitionDelay
+                | Utility::TransformOrigin
+                | Utility::EnterFrom
+                | Utility::ExitTo
+                | Utility::Animate
         ) {
             // Inserting a declaration can scan and move existing declarations.
             budget.charge_style_work(style.declarations.len())?;
@@ -344,6 +382,21 @@ fn apply(
                 depth + 1,
                 budget,
             )?,
+            Utility::TransformOrigin | Utility::EnterFrom | Utility::ExitTo | Utility::Animate => {
+                style
+                    .push_motion(rule, utility, f, |work, bytes| {
+                        budget
+                            .charge_style_work(work)
+                            .map_err(|_| "scene style work limit exceeded")?;
+                        if bytes != 0 {
+                            budget
+                                .charge_bytes(bytes)
+                                .map_err(|_| "scene text and attribute byte limit exceeded")?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(error)?;
+            }
             Utility::Transitions | Utility::TransitionDelay => {
                 let setting = TransitionSetting::decode(utility, &f[1]).map_err(error)?;
                 for property in f[0].list_iter()? {
@@ -522,10 +575,39 @@ pub struct InnerBorder {
     pub colors: [Option<Color>; 4],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ResolvedKeyValue {
+    Scalar(f32),
+    Translation(f32, f32),
+    Inline(f32),
+    Color(Color),
+}
+
+impl ResolvedKeyValue {
+    pub fn resolve(value: &KeyValueSpec, style: &Resolved) -> Option<Self> {
+        use KeyValueSpec::*;
+        Some(match value {
+            Opacity(v) => Self::Scalar(f32::from(*v) / 100.),
+            Scale(v) => Self::Scalar(f32::from(*v) / 100.),
+            Rotate(v) => Self::Scalar(f32::from(*v)),
+            Translate(x, y) => Self::Translation(f32::from(*x), f32::from(*y)),
+            TranslateInline(x) => Self::Inline(f32::from(if style.rtl { -*x } else { *x })),
+            BgRgba(v) | TextRgba(v) | BorderRgba(v) | InnerBorderRgba(v) => Self::Color(rgba(*v)),
+            BgToken(name) | TextToken(name) | BorderToken(name) | InnerBorderToken(name) => {
+                Self::Color(style.palette.color(name)?)
+            }
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedMotion {
     pub timings: [Option<TimingSpec>; MotionProperty::COUNT],
     pub delays: [u32; MotionProperty::COUNT],
+    pub transform_origin: OriginSpec,
+    pub enter_from: [Option<(ResolvedKeyValue, TimingSpec)>; MotionProperty::COUNT],
+    pub exit_to: [Option<(ResolvedKeyValue, TimingSpec)>; MotionProperty::COUNT],
+    pub animation: Option<(Arc<KeyframeClip>, PlaybackSpec)>,
 }
 
 impl FocusRing {
@@ -615,6 +697,12 @@ pub struct InheritedKey {
 }
 
 impl Resolved {
+    pub fn origin(&self) -> OriginSpec {
+        self.motion
+            .as_ref()
+            .map_or(OriginSpec::default(), |m| m.transform_origin)
+    }
+
     pub fn timing(&self, property: MotionProperty) -> Option<TimingSpec> {
         self.motion.as_ref()?.timings[property.index()]
     }
@@ -972,6 +1060,31 @@ impl Style {
                 );
             let (field, [a, b, c, d]) = match &winner.value {
                 StyleValue::Number(field, args) => (*field, *args),
+                StyleValue::TransformOrigin(origin) => {
+                    result
+                        .motion
+                        .get_or_insert_with(Default::default)
+                        .transform_origin = *origin;
+                    continue;
+                }
+                StyleValue::EnterFrom(v, timing) | StyleValue::ExitTo(v, timing) => {
+                    if let Some(value) = ResolvedKeyValue::resolve(v, &result) {
+                        let motion = result.motion.get_or_insert_with(Default::default);
+                        let stops = if matches!(winner.value, StyleValue::EnterFrom(..)) {
+                            &mut motion.enter_from
+                        } else {
+                            &mut motion.exit_to
+                        };
+                        stops[v.property().index()] = Some((value, *timing));
+                    }
+                    continue;
+                }
+                StyleValue::Animation(ClipRef::Shared(clip), mode) => {
+                    result.motion.get_or_insert_with(Default::default).animation =
+                        Some((Arc::clone(clip), *mode));
+                    continue;
+                }
+                StyleValue::Animation(ClipRef::Static(_), _) => unreachable!("unlinked clip"),
                 StyleValue::Transition(property, timing) => {
                     result.motion.get_or_insert_with(Default::default).timings[property.index()] =
                         Some(*timing);
@@ -1164,7 +1277,9 @@ impl Style {
                 }
                 Translate => result.translate = (n, b as f32),
                 TranslateInline => result.translate_inline = n,
-                Transition | TransitionDelay => (),
+                Transition | TransitionDelay | Animation | EnterFrom | ExitTo | TransformOrigin => {
+                    ()
+                }
                 Rotate => result.rotate = n,
                 Scale => result.scale = Some(n / 100.0),
                 Theme => (),
@@ -1223,6 +1338,79 @@ mod tests {
     use super::*;
 
     use StyleLayer::{Dynamic, Static};
+
+    #[test]
+    fn dynamic_clip_checks_limits_and_resolves_motion_values() {
+        use glui_bytecode::abi::{MotionPlaybackTag, MotionValueTag::*, OriginTag, TimingTag};
+        let v = |tag, fields| Value::variant(tag, fields).unwrap();
+        let list = |items| Value::sequence(items).unwrap();
+        let timing = |ms| v(TimingTag::Spring as u16, vec![Value::Int(ms)]);
+        let looped = v(MotionPlaybackTag::DecorativeLoop as u16, vec![]);
+        let stop = |n| v(SetOpacity as u16, vec![Value::Int(n)]);
+        let decode = |steps, initial| {
+            let clip = v(0, vec![list(initial), list(steps)]);
+            let attrs = list(vec![
+                v(Utility::Animate as u16, vec![clip, looped.clone()]),
+                v(
+                    Utility::EnterFrom as u16,
+                    vec![
+                        list(vec![v(SetTranslateInline as u16, vec![Value::Int(8)])]),
+                        timing(70),
+                    ],
+                ),
+                v(
+                    Utility::ExitTo as u16,
+                    vec![
+                        list(vec![v(SetBgToken as u16, vec![Value::string("panel")])]),
+                        timing(90),
+                    ],
+                ),
+                v(
+                    Utility::TransformOrigin as u16,
+                    vec![v(
+                        OriginTag::OriginPx as u16,
+                        vec![Value::Int(1), Value::Int(2)],
+                    )],
+                ),
+            ]);
+            apply_styles([Dynamic(&attrs)], &mut Budget::new(0, 0).unwrap())
+        };
+        let step = |ms| v(0, vec![list(vec![stop(90)]), timing(ms)]);
+        assert!(decode(vec![step(0)], vec![]).is_err());
+        assert!(decode(vec![step(1); 129], vec![]).is_err());
+        assert!(decode(vec![step(1), step(u32::MAX.into())], vec![]).is_err());
+        assert!(decode(vec![step(1)], vec![stop(101)]).is_err());
+        assert!(
+            decode(
+                vec![step(1)],
+                vec![v(SetScale as u16, vec![Value::Int(1001)])]
+            )
+            .is_err()
+        );
+        let style = decode(vec![step(1); 128], vec![stop(3), stop(4)]).unwrap();
+        let parent = Resolved {
+            rtl: true,
+            ..Default::default()
+        };
+        let s = style.resolve(Some(&parent), 0, 100., false);
+        let m = s.motion.as_ref().unwrap();
+        assert_eq!(m.transform_origin, OriginSpec::Px(1, 2));
+        assert_eq!(
+            m.animation.as_ref().unwrap().0.initial,
+            [KeyValueSpec::Opacity(4)]
+        );
+        assert_eq!(
+            m.enter_from[MotionProperty::Translate.index()],
+            Some((ResolvedKeyValue::Inline(-8.), TimingSpec::Spring(70)))
+        );
+        assert_eq!(
+            m.exit_to[MotionProperty::Background.index()],
+            Some((
+                ResolvedKeyValue::Color(s.palette.color("panel").unwrap()),
+                TimingSpec::Spring(90)
+            ))
+        );
+    }
 
     #[test]
     fn motion_layers_match_static_cascade_and_inherited_direction() {

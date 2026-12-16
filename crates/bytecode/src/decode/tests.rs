@@ -71,6 +71,7 @@ fn fixture() -> Package {
             height: 360,
         },
         template: Template {
+            keyframes: vec![],
             subs: vec![SubTemplate {
                 params: 0,
                 sites: vec![
@@ -316,6 +317,7 @@ fn frozen_v8_slot_and_template_layout() {
         ],
     };
     package.template = Template {
+        keyframes: vec![],
         styles: vec![],
         subs: vec![SubTemplate {
             params: 2,
@@ -362,6 +364,7 @@ fn frozen_v8_slot_and_template_layout() {
             0, 1, 6, 1, 0, // fragment
             0, 2, 7, 0, 2, 9, 8, 0, // branch
             1, 1, 3, 10, 11, 0, // keyed
+            0, // keyframes
         ]
     );
     let decoded = Package::decode(&package.encode().unwrap()).unwrap();
@@ -381,11 +384,15 @@ fn scoped_collections_charge_declared_lengths_before_reading_elements() {
     // Empty namespace, permissions, symbols, assets, window and styles.
     let prefix = [0u8; 11];
     for (path, charged) in [
-        (&[][..], 0),                                // subs
-        (&[1, 0][..], 1),                            // sites
-        (&[1, 0, 1, 0, 1, 0, 0][..], 2),             // fragment modifiers
-        (&[1, 0, 1, 0, 2, 0, 0][..], 2),             // branch arms
-        (&[1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0][..], 2), // slot inputs
+        (&[][..], 0),                                   // subs
+        (&[1, 0][..], 1),                               // sites
+        (&[1, 0, 1, 0, 1, 0, 0][..], 2),                // fragment modifiers
+        (&[1, 0, 1, 0, 2, 0, 0][..], 2),                // branch arms
+        (&[0][..], 0),                                  // keyframes
+        (&[0, 1][..], 1),                               // initial values
+        (&[0, 1, 0][..], 1),                            // steps
+        (&[0, 1, 0, 1, 1, 0][..], 2),                   // step values
+        (&[1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0][..], 2), // slot inputs
     ] {
         let bytes = [&prefix[..], path, &[100]].concat();
         let limits = Budget {

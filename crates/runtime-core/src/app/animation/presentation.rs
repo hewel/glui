@@ -34,38 +34,41 @@ impl PresentationOverride {
 pub(crate) struct Presented<'a> {
     pub style: &'a Resolved,
     pub overrides: Option<&'a PresentationOverride>,
+    pub clip: Option<&'a PresentationOverride>,
 }
 
 impl Presented<'_> {
+    fn get<T>(self, read: impl Fn(&PresentationOverride) -> Option<T>) -> Option<T> {
+        self.clip
+            .and_then(&read)
+            .or_else(|| self.overrides.and_then(read))
+    }
+
+    pub fn ink_override(self) -> Option<Color> {
+        self.get(|p| p.ink)
+    }
+
     pub fn opacity(self) -> Option<f32> {
-        self.overrides
-            .and_then(|p| p.opacity)
-            .or(self.style.opacity)
+        self.get(|p| p.opacity).or(self.style.opacity)
     }
     pub fn translate(self) -> (f32, f32) {
-        self.overrides
-            .and_then(|p| p.translate)
-            .unwrap_or(self.style.translate)
+        self.get(|p| p.translate).unwrap_or(self.style.translate)
     }
     pub fn rotate(self) -> f32 {
-        self.overrides
-            .and_then(|p| p.rotate)
-            .unwrap_or(self.style.rotate)
+        self.get(|p| p.rotate).unwrap_or(self.style.rotate)
     }
     pub fn scale(self) -> Option<f32> {
-        self.overrides.and_then(|p| p.scale).or(self.style.scale)
+        self.get(|p| p.scale).or(self.style.scale)
     }
     pub fn bg(self) -> Option<Color> {
-        self.overrides.and_then(|p| p.background).or(self.style.bg)
+        self.get(|p| p.background).or(self.style.bg)
     }
     pub fn border_colors(self) -> [Option<Color>; 4] {
-        self.overrides
-            .and_then(|p| p.border_colors)
+        self.get(|p| p.border_colors)
             .unwrap_or(self.style.border_colors)
     }
     pub fn inner_border_colors(self) -> [Option<Color>; 4] {
-        self.overrides
-            .and_then(|p| p.inner_border_colors)
+        self.get(|p| p.inner_border_colors)
             .unwrap_or_else(|| self.style.inner_border_colors())
     }
 }

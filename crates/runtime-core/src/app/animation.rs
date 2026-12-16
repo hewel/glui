@@ -1,4 +1,6 @@
+mod clips;
 mod clock;
+use clips::ActiveClip;
 mod presentation;
 mod sampling;
 mod tracks;
@@ -27,6 +29,7 @@ pub(crate) struct AnimationRuntime {
     now: Duration,
     reduced: bool,
     tracks: FastMap<TrackKey, ActiveTrack>,
+    clips: FastMap<NodeId, ActiveClip>,
     presentation: FastMap<NodeId, PresentationOverride>,
     pub dirty: FastMap<NodeId, Dirty>,
     #[cfg(test)]
@@ -55,6 +58,7 @@ impl AnimationRuntime {
         Presented {
             style,
             overrides: self.presentation.get(&node),
+            clip: self.clips.get(&node).map(|clip| &clip.sample),
         }
     }
 
@@ -62,17 +66,22 @@ impl AnimationRuntime {
         use super::paint::list::MotionHint::*;
         use glui_bytecode::MotionProperty::{Rotate, Scale, Translate};
 
-        let Some(p) = self.presentation.get(&node) else {
-            return Static;
-        };
+        let p = self.presentation.get(&node);
+        let clip = self.clips.get(&node).map(|c| &c.sample);
         let active = |property| {
             self.tracks
                 .get(&TrackKey { node, property })
                 .is_some_and(|track| self.now >= track.start_at)
         };
-        if (p.rotate.is_some() && active(Rotate)) || (p.scale.is_some() && active(Scale)) {
+        if clip.is_some_and(|p| p.rotate.is_some() || p.scale.is_some())
+            || p.is_some_and(|p| {
+                (p.rotate.is_some() && active(Rotate)) || (p.scale.is_some() && active(Scale))
+            })
+        {
             GeneralTransform
-        } else if p.translate.is_some() && active(Translate) {
+        } else if clip.is_some_and(|p| p.translate.is_some())
+            || (p.is_some_and(|p| p.translate.is_some()) && active(Translate))
+        {
             PureTranslate
         } else {
             Static
@@ -80,11 +89,15 @@ impl AnimationRuntime {
     }
 
     pub fn has_presentation(&self) -> bool {
-        !self.presentation.is_empty()
+        !self.presentation.is_empty() || !self.clips.is_empty()
     }
 
     pub fn is_animating(&self) -> bool {
-        self.tracks.values().any(|track| self.now >= track.start_at)
+        !self.clips.is_empty() || self.tracks.values().any(|track| self.now >= track.start_at)
+    }
+
+    pub fn has_finite_motion(&self) -> bool {
+        !self.tracks.is_empty() || self.clips.values().any(|clip| !clip.looping)
     }
 
     pub fn next_deadline(&self) -> Option<Duration> {
@@ -102,6 +115,10 @@ impl AnimationRuntime {
             for key in self.tracks.keys() {
                 mark(&mut self.dirty, *key);
             }
+            for (node, clip) in self.clips.drain() {
+                clip.invalidate(node, &mut self.dirty);
+                profile.count(|c| c.animation_tracks_cancelled += 1);
+            }
             self.tracks.clear();
             self.presentation.clear();
         }
@@ -116,7 +133,41 @@ impl AnimationRuntime {
             }
             live
         });
+        self.clips.retain(|node, _| {
+            let live = scene.index.contains_key(node);
+            if !live {
+                profile.count(|c| c.animation_tracks_cancelled += 1);
+            }
+            live
+        });
         self.dirty.retain(|node, _| scene.index.contains_key(node));
+    }
+
+    pub fn mount(&mut self, node: NodeId, style: &Resolved, profile: &FrameProfile) {
+        let Some(motion) = &style.motion else { return };
+        if self.reduced {
+            return;
+        }
+        for property in PROPERTIES {
+            let Some((from, timing)) = motion.enter_from[property.index()] else {
+                continue;
+            };
+            if timing.duration_ms() == 0 {
+                continue;
+            }
+            let track = ActiveTrack::enter(property, style, from, timing, self.now);
+            track.present(
+                self.now,
+                property,
+                self.presentation.entry(node).or_default(),
+            );
+            self.tracks.insert(TrackKey { node, property }, track);
+            profile.count(|c| {
+                c.animation_tracks_started += 1;
+                c.animation_tracks_sampled += 1;
+            });
+        }
+        self.attach_clip(node, style, profile);
     }
 
     pub fn reconcile(
@@ -129,12 +180,30 @@ impl AnimationRuntime {
         if self.reduced || (old.motion.is_none() && new.motion.is_none()) {
             return;
         }
+        let before = old.motion.as_ref().and_then(|m| m.animation.as_ref());
+        let after = new.motion.as_ref().and_then(|m| m.animation.as_ref());
+        if before != after {
+            if let Some(clip) = self.clips.remove(&node) {
+                clip.invalidate(node, &mut self.dirty);
+                profile.count(|c| c.animation_tracks_cancelled += 1);
+            }
+            self.attach_clip(node, new, profile);
+        } else if after.is_some()
+            && (old.rtl != new.rtl || old.palette != new.palette)
+            && let Some(clip) = self.clips.get_mut(&node)
+        {
+            clip.invalidate(node, &mut self.dirty);
+            clip.resolve(new, self.now);
+            clip.invalidate(node, &mut self.dirty);
+        }
         for property in PROPERTIES {
             let key = TrackKey { node, property };
             let timing = new
                 .timing(property)
-                .filter(|&t| sampling::duration_ms(t) != 0 || new.delay_ms(property) != 0);
-            if timing.is_some() && !key.changed(old, new) {
+                .filter(|&t| t.duration_ms() != 0 || new.delay_ms(property) != 0);
+            if (timing.is_some() || self.tracks.get(&key).is_some_and(|t| t.entering))
+                && !key.changed(old, new)
+            {
                 continue;
             }
             let previous = self.tracks.remove(&key);
@@ -171,6 +240,15 @@ impl AnimationRuntime {
             return;
         }
         self.now = time.elapsed;
+        self.clips.retain(|&node, clip| {
+            clip.invalidate(node, &mut self.dirty);
+            profile.count(|c| c.animation_tracks_sampled += 1);
+            if !clip.advance(self.now) {
+                profile.count(|c| c.animation_completed += 1);
+                return false;
+            }
+            true
+        });
         self.tracks.retain(|&key, track| {
             if self.now < track.start_at {
                 profile.count(|c| c.animation_pending += 1);
@@ -206,6 +284,10 @@ impl AnimationRuntime {
 impl<B: AppBackend> App<B> {
     pub fn is_animating(&self) -> bool {
         !self.tools.paused() && self.painter.animations.is_animating()
+    }
+
+    pub fn has_finite_motion(&self) -> bool {
+        !self.tools.paused() && !self.clock.paused() && self.painter.animations.has_finite_motion()
     }
 
     pub fn has_pending_animation(&self) -> bool {

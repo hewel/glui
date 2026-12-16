@@ -341,6 +341,83 @@ fn first_frame_edges_alignment_and_rtl() {
 }
 
 #[test]
+fn anchored_enter_keeps_solved_edge_for_popup_and_inset_card() {
+    use glui_bytecode::{EasingSpec, KeyValueSpec, OriginSpec, Style, StyleValue, TimingSpec};
+    for inner in [false, true] {
+        let mut s = scene(60, 120, "bottom,start,4,8,true,true,id:trigger");
+        s.nodes[2].kind = Kind::Column;
+        let mut raw = Style::default();
+        let rule = StyleRule::default();
+        for (key, n) in [("width", 80), ("height", 40), ("padding", 4)] {
+            raw.property(rule, key, [n, 0, 0, 0]).unwrap();
+        }
+        let id = if inner {
+            s.nodes[2].style = raw.into();
+            s.nodes.push(node(3, Kind::Column, Some(2), &[]));
+            raw = Style::default();
+            raw.property(rule, "width", [72, 0, 0, 0]).unwrap();
+            raw.property(rule, "height", [32, 0, 0, 0]).unwrap();
+            3
+        } else {
+            2
+        };
+        raw.push(rule, StyleValue::TransformOrigin(OriginSpec::Anchor));
+        for v in [KeyValueSpec::Scale(50), KeyValueSpec::Translate(0, -8)] {
+            raw.push(
+                rule,
+                StyleValue::EnterFrom(v, TimingSpec::Tween(100, EasingSpec::Linear)),
+            );
+        }
+        s.nodes[id as usize].style = raw.into();
+        s.reindex();
+        let mut p = Painter::default();
+        let inset = if inner { 4. } else { 0. };
+        p.prepare(&s, (200, 220), 1.);
+        let bottom = p.rect(id).unwrap();
+        assert_eq!(bottom.y0, 154. - 8. + inset * 0.5);
+        assert_eq!(bottom.x0, 70. + inset * 0.5);
+        p.prepare(&s, (200, 200), 1.);
+        assert_eq!(p.rect(id).unwrap().y1, 116. - 8. - inset * 0.5);
+        for ms in [25, 50, 75, 100] {
+            p.advance(FrameTime {
+                elapsed: crate::Duration::from_millis(ms),
+                frame_id: ms,
+            });
+            p.prepare(&s, (200, 200), 1.);
+            let t = ms as f64 / 100.;
+            let rect = p.rect(id).unwrap();
+            assert_eq!(rect.y1, 116. - 8. * (1. - t) - inset * (0.5 + t * 0.5));
+            assert_eq!(rect.width(), (80. - 2. * inset) * (0.5 + t * 0.5));
+        }
+    }
+}
+
+#[test]
+fn percent_and_pixel_pivots_use_local_scaled_coordinates() {
+    use glui_bytecode::{OriginSpec, Style, StyleValue};
+    for (origin, x, y) in [
+        (OriginSpec::Percent(0, 0), 0., 0.),
+        (OriginSpec::Px(5, 7), 5., 7.),
+    ] {
+        let mut s = scene(10, 10, "bottom,start,0,0,true,true,id:trigger");
+        let mut raw = Style::default();
+        for (name, n) in [("width", 40), ("height", 30), ("scale", 50)] {
+            raw.property(Default::default(), name, [n, 0, 0, 0])
+                .unwrap();
+        }
+        raw.push(Default::default(), StyleValue::TransformOrigin(origin));
+        s.nodes[1].style = raw.into();
+        let mut p = Painter::default();
+        p.prepare(&s, (400, 400), 2.);
+        let item = &p.nodes[&1];
+        assert_eq!(
+            item.visual_rect.origin().to_vec2() - item.location,
+            Vec2::new(x, y)
+        );
+    }
+}
+
+#[test]
 fn flips_shift_and_scaled_snapping() {
     for (side, x, y, size, expected) in [
         ("bottom", 80, 165, (200, 200), (80., 147.)),

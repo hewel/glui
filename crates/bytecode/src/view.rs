@@ -1,9 +1,11 @@
+mod keyframes;
 pub use crate::abi::MotionPropertyTag as MotionProperty;
 use crate::{
     Utility,
     abi::{EasingTag, TimingTag},
     decode,
 };
+pub use keyframes::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -20,6 +22,8 @@ pub struct Template {
     /// Root first, with forward references to branch arms and keyed rows.
     #[serde(with = "crate::decode::vec")]
     pub subs: Vec<SubTemplate>,
+    #[serde(default, deserialize_with = "decode::vec")]
+    pub keyframes: Vec<KeyframeClip>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -248,6 +252,10 @@ pub enum StyleField {
     Transition,
     TransitionDelay,
     TranslateInline,
+    TransformOrigin,
+    EnterFrom,
+    ExitTo,
+    Animation,
 }
 
 impl MotionProperty {
@@ -341,7 +349,9 @@ pub enum TimingSpec {
 /// The compiler and VM expose the same borrowed constructor representation.
 pub trait MotionValue: Sized {
     fn record(&self) -> Option<(u16, &[Self])>;
-    fn milliseconds(&self) -> Option<i64>;
+    fn integer(&self) -> Option<i64>;
+    fn name(&self) -> Option<&str>;
+    fn items(&self) -> Option<impl ExactSizeIterator<Item = &Self>>;
     fn coordinate(&self) -> Option<f64>;
 }
 
@@ -355,17 +365,39 @@ impl TransitionSetting {
     pub fn decode<V: MotionValue>(kind: Utility, value: &V) -> Result<Self, &'static str> {
         const INVALID: &str = "Invalid transition timing.";
         if kind == Utility::TransitionDelay {
-            return u32::try_from(value.milliseconds().ok_or(INVALID)?)
+            return u32::try_from(value.integer().ok_or(INVALID)?)
                 .map(Self::Delay)
                 .map_err(|_| "Transition delay must be in 0..=4294967295.");
         }
         if kind != Utility::Transitions {
             return Err(INVALID);
         }
+        TimingSpec::decode(value).map(Self::Timing)
+    }
+}
+
+impl TimingSpec {
+    pub fn duration_ms(self) -> u32 {
+        match self {
+            Self::Tween(ms, _) | Self::Spring(ms) => ms,
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        if let Self::Tween(_, EasingSpec::CubicBezier(curve)) = self {
+            let (x1, y1, x2, y2) = curve.as_f64();
+            BezierSpec::new(x1, y1, x2, y2) == Ok(curve)
+        } else {
+            true
+        }
+    }
+
+    fn decode(value: &impl MotionValue) -> Result<Self, &'static str> {
+        const INVALID: &str = "Invalid transition timing.";
         let (tag, args) = value.record().ok_or(INVALID)?;
         let kind = TimingTag::decode(tag, args.len()).ok_or(INVALID)?;
-        let ms = u32::try_from(args[0].milliseconds().ok_or(INVALID)?.max(0)).map_err(|_| RANGE)?;
-        Ok(Self::Timing(match kind {
+        let ms = u32::try_from(args[0].integer().ok_or(INVALID)?.max(0)).map_err(|_| RANGE)?;
+        Ok(match kind {
             TimingTag::Spring => TimingSpec::Spring(ms),
             TimingTag::Tween => {
                 let (tag, fields) = args[1].record().ok_or(INVALID)?;
@@ -386,7 +418,7 @@ impl TransitionSetting {
                 };
                 TimingSpec::Tween(ms, easing)
             }
-        }))
+        })
     }
 }
 
@@ -401,6 +433,10 @@ pub enum StyleValue {
     Layer(StyleField, [i16; 4], u32),
     Transition(MotionProperty, TimingSpec),
     TransitionDelay(MotionProperty, u32),
+    TransformOrigin(OriginSpec),
+    EnterFrom(KeyValueSpec, TimingSpec),
+    ExitTo(KeyValueSpec, TimingSpec),
+    Animation(ClipRef, PlaybackSpec),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -425,6 +461,10 @@ impl StyleValue {
             Self::Corners(_) => Some(StyleField::Radius),
             Self::Transition(..) => Some(StyleField::Transition),
             Self::TransitionDelay(..) => Some(StyleField::TransitionDelay),
+            Self::TransformOrigin(_) => Some(StyleField::TransformOrigin),
+            Self::EnterFrom(..) => Some(StyleField::EnterFrom),
+            Self::ExitTo(..) => Some(StyleField::ExitTo),
+            Self::Animation(..) => Some(StyleField::Animation),
             Self::Number(field, ..)
             | Self::ColorToken(field, ..)
             | Self::Tint(field, ..)
@@ -436,6 +476,9 @@ impl StyleValue {
         use StyleValue::*;
         match (self, other) {
             (Token(a, _) | TokenRgba(a, _), Token(b, _) | TokenRgba(b, _)) => a.cmp(b),
+            (EnterFrom(a, _), EnterFrom(b, _)) | (ExitTo(a, _), ExitTo(b, _)) => {
+                a.property().cmp(&b.property())
+            }
             (Transition(a, _), Transition(b, _))
             | (TransitionDelay(a, _), TransitionDelay(b, _)) => a.cmp(b),
             _ => self.field().cmp(&other.field()),

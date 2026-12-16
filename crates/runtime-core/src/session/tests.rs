@@ -6,6 +6,40 @@ use crate::{
 };
 use glui_bytecode::{AttrSource, Content, Function, Kind, Modifier, Op, Slot, SlotKind};
 
+#[test]
+fn static_clip_zero_is_package_local_and_loops_are_not_finite() -> Result<()> {
+    use glui_bytecode::{
+        ClipRef, KeyValueSpec, KeyframeClip, KeyframeStep, PlaybackSpec, StyleValue, TimingSpec,
+    };
+    let load = |angle, duration| {
+        let mut p = editor_package();
+        p.template.keyframes.push(KeyframeClip {
+            initial: vec![KeyValueSpec::Rotate(angle)],
+            steps: vec![KeyframeStep {
+                timing: TimingSpec::Spring(duration),
+                values: vec![KeyValueSpec::Rotate(360)],
+            }],
+        });
+        p.template.styles[0].push(
+            Default::default(),
+            StyleValue::Animation(ClipRef::Static(0), PlaybackSpec::DecorativeLoop),
+        );
+        Session::new(p, VIEW)
+    };
+    assert!(load(0, 0).is_err());
+    let mut a = load(0, 100)?;
+    let b = load(90, 100)?;
+    assert!(a.app.scene.nodes[0].style != b.app.scene.nodes[0].style);
+    a.prepare_frame()?;
+    a.tick_clock(Duration::from_millis(350))?;
+    assert!(a.app.is_animating() && !a.app.has_finite_motion());
+    a.app.set_system_reduced_motion(true);
+    assert!(!a.app.is_animating());
+    a.app.set_system_reduced_motion(false);
+    assert!(a.app.is_animating() && !a.app.has_finite_motion());
+    Ok(())
+}
+
 const VIEW: Viewport = Viewport {
     size: (320, 160),
     scale: 2.,

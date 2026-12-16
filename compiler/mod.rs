@@ -344,7 +344,7 @@ mod tests {
             "/../../../packages/glui/src/glui.gleam"
         ));
         // Compile the SDK declarations without the helpers that import the standard library.
-        let style = style.split_once("fn ").unwrap().0;
+        let style = style.split_once("pub fn ").unwrap().0;
         let motion = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../packages/glui/src/glui/motion.gleam"

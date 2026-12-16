@@ -1014,7 +1014,9 @@ impl<B: AppBackend> App<B> {
             let initial = vm.call(vm.program().init, &[])?;
             split_transition(&vm, initial)?
         };
-        let template = Rc::new(package.template);
+        let mut template = package.template;
+        style::link_keyframes(&mut template);
+        let template = Rc::new(template);
         let mut app = Self {
             vm_incarnation: 1,
             scene_revision: 0,

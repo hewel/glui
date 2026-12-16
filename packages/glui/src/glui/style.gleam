@@ -1,5 +1,11 @@
 import glui/motion as m
 
+pub type Origin {
+  OriginPercent(x: Int, y: Int)
+  OriginPx(x: Int, y: Int)
+  AnchorOrigin
+}
+
 pub type Style {
   Padding(Int)
   Gap(Int)
@@ -22,6 +28,29 @@ pub type Style {
   InsetShadow(Int, Int, Int, Int, Int)
   Transitions(List(m.Property), m.Timing)
   TransitionDelay(List(m.Property), Int)
+  TransformOrigin(Origin)
+  EnterFrom(List(m.Value), m.Timing)
+  ExitTo(List(m.Value), m.Timing)
+  Animate(m.Clip, m.Playback)
+}
+
+pub fn transform_origin(origin: Origin) -> Style {
+  TransformOrigin(origin)
+}
+
+pub fn enter_from(values: List(m.Value), over timing: m.Timing) -> Style {
+  EnterFrom(values, timing)
+}
+
+/// Declare exit targets. Removing a node does not delay its unmount.
+pub fn exit_to(values: List(m.Value), over timing: m.Timing) -> Style {
+  ExitTo(values, timing)
+}
+
+/// Change the run number to replay a finite clip. Decorative loops require
+/// positive total duration and respect the system reduced-motion preference.
+pub fn animate(clip: m.Clip, playback mode: m.Playback) -> Style {
+  Animate(clip, mode)
 }
 
 fn value(property: String, n: Int) -> Style {

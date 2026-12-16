@@ -34,6 +34,7 @@ struct Overlay {
     backdrop: bool,
     parent: Option<usize>,
     hidden: bool,
+    anchor_origin: Option<Vec2>,
 }
 
 #[derive(Default)]
@@ -128,6 +129,7 @@ impl Painter {
                 backdrop: node.attrs.anchor_backdrop,
                 parent,
                 hidden: true,
+                anchor_origin: None,
             });
         }
 
@@ -327,6 +329,27 @@ impl Painter {
         }
     }
 
+    // Project the solved edge through the intervening containers, but not
+    // through the requesting card's own presentation transform.
+    pub(super) fn anchor_origin(&self, item: &super::PaintedNode, scale: f64) -> Option<Vec2> {
+        let owner = (*self.anchors.owner.get(item.index)?)?;
+        let overlay = &self.anchors.overlays[owner];
+        if self.order[item.index] == overlay.id {
+            return overlay.anchor_origin;
+        }
+        let parent = &self.nodes[&item.parent?];
+        let pivot = self.anchor_origin(parent, scale)?;
+        let point = if parent.anchor_attr.is_some() {
+            pivot
+        } else {
+            let transform =
+                Self::compose_transform(parent, self.presented(parent), scale, Some(pivot));
+            let inverse = super::try_inverse(transform)?;
+            (inverse * (pivot + parent.location).to_point()).to_vec2()
+        };
+        Some(point + parent.scroll - item.location)
+    }
+
     pub(super) fn position_overlays(&mut self, scene: Option<&Scene>, scale: f64) {
         for index in 0..self.anchors.order.len() {
             let i = self.anchors.order[index];
@@ -349,11 +372,12 @@ impl Painter {
             let item = &self.nodes[&id];
             let rtl = item.style.rtl || anchor.style.rtl;
             let trigger = anchor.visual_rect;
-            let mut bounds = self
-                .local_transform(item, scale)
-                .transform_rect_bbox(item.rect);
-            let origin = if backdrop {
-                Vec2::ZERO
+            // The presentation transform must not feed back into flip, shift,
+            // height constraints, or the offset that places the popup.
+            let mut bounds =
+                Self::authored_transform(item, scale, None).transform_rect_bbox(item.rect);
+            let (side, origin) = if backdrop {
+                (placement.side, Vec2::ZERO)
             } else if item.anchor_attr.as_ref().unwrap().max_available_height {
                 // Never feed the previous scroll position's cap back into flip selection.
                 let natural = f64::from(
@@ -367,7 +391,7 @@ impl Painter {
                     y1: natural,
                     ..item.rect
                 };
-                let popup = self.local_transform(item, scale).transform_rect_bbox(full);
+                let popup = Self::authored_transform(item, scale, None).transform_rect_bbox(full);
                 let (side, pos) = placement.solve(trigger, popup, self.bounds, scale, rtl);
                 let view = placement.viewport(self.bounds, scale);
                 let gap = f64::from(placement.gap) * scale;
@@ -381,11 +405,9 @@ impl Painter {
                 let height = natural.min(available);
                 self.apply_overlay_height(scene, id, height as f32, scale);
                 let item = &self.nodes[&id];
-                bounds = self
-                    .local_transform(item, scale)
-                    .transform_rect_bbox(item.rect);
+                bounds = Self::authored_transform(item, scale, None).transform_rect_bbox(item.rect);
                 if bounds.size() == popup.size() {
-                    pos
+                    (side, pos)
                 } else {
                     Placement {
                         side,
@@ -393,14 +415,37 @@ impl Painter {
                         ..placement
                     }
                     .solve(trigger, bounds, self.bounds, scale, rtl)
-                    .1
                 }
             } else {
-                placement.solve(trigger, bounds, self.bounds, scale, rtl).1
+                placement.solve(trigger, bounds, self.bounds, scale, rtl)
             };
             let item = &self.nodes[&id];
-            let base = Affine::translate(origin - bounds.origin().to_vec2());
+            let anchor_origin = (!backdrop).then(|| {
+                let center = trigger.center().to_vec2() - origin;
+                let w = item.rect.width();
+                let h = item.rect.height();
+                match side {
+                    Side::Bottom => Vec2::new(center.x.clamp(0., w), 0.),
+                    Side::Top => Vec2::new(center.x.clamp(0., w), h),
+                    Side::Right => Vec2::new(0., center.y.clamp(0., h)),
+                    Side::Left => Vec2::new(w, center.y.clamp(0., h)),
+                }
+            });
             let range = item.index..item.subtree_end;
+            if self.anchors.overlays[i].anchor_origin != anchor_origin {
+                self.anchors.overlays[i].anchor_origin = anchor_origin;
+                // Culling uses cached parent-space bounds before world projection.
+                for index in range.clone().rev() {
+                    if self.anchors.owner[index] == Some(i) {
+                        self.refresh_bounds(&self.nodes[self.order_slots[index]]);
+                    }
+                }
+            }
+            if item.style.origin() == glui_bytecode::OriginSpec::Anchor {
+                bounds = Self::authored_transform(item, scale, anchor_origin)
+                    .transform_rect_bbox(item.rect);
+            }
+            let base = Affine::translate(origin - bounds.origin().to_vec2());
             // A named target may itself live in a tooltip. Resolve in dependency
             // order, but defer the complete tooltip runs until after all overlays.
             if tooltip {

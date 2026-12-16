@@ -19,6 +19,7 @@ pub fn editor_package() -> Package {
             height: 480,
         },
         template: Template {
+            keyframes: vec![],
             subs: vec![glui_bytecode::SubTemplate {
                 params: 0,
                 sites: vec![Site {

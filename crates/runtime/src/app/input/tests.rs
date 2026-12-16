@@ -911,6 +911,7 @@ fn scroll_app(storage: &std::path::Path, stop: bool) -> Result<App> {
             height: 100,
         },
         template: Template {
+            keyframes: vec![],
             subs: vec![glui_bytecode::SubTemplate {
                 params: 0,
                 sites: vec![site(None, 0), site(Some(0), 1)],

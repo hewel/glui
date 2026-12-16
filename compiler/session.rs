@@ -550,6 +550,67 @@ mod tests {
     }
 
     #[test]
+    fn folds_motion_helpers_and_interns_clips_independently_of_playback() {
+        use glui_bytecode::{
+            ClipRef, KeyValueSpec as V, OriginSpec, PlaybackSpec, StyleValue::*, TimingSpec,
+        };
+        with_session(|session| {
+            let project = ProjectSnapshot {
+                entry: "main".into(),
+                files: BTreeMap::from([(
+                    "src/main.gleam".into(),
+                    r#"import glui
+import glui/motion as m
+import glui/style as s
+pub fn init() { 0 }
+pub fn update(model: Int, _msg: Int) { model }
+fn spin() -> m.Clip {
+  m.clip(from: [m.rotate(5), m.rotate(0)], steps: [
+    m.step(to: [m.rotate(360)], over: m.Tween(400, m.Linear)),
+  ])
+}
+pub fn view(_model: Int) {
+  glui.column([
+    glui.column([]) |> glui.style([s.animate(spin(), playback: m.Once(2))]),
+  ]) |> glui.style([
+    s.transform_origin(s.AnchorOrigin),
+    s.enter_from([m.opacity(0), m.scale(80)], over: m.Spring(90)),
+    s.exit_to([m.bg_token("panel")], over: m.Spring(70)),
+    s.animate(spin(), playback: m.DecorativeLoop),
+  ])
+}"#
+                    .into(),
+                )]),
+            };
+            let bytes = success(session, &project, &mut Assets::new());
+            let template = Package::decode(&bytes).unwrap().template;
+            assert_eq!(template.keyframes.len(), 1);
+            let clip = &template.keyframes[0];
+            assert_eq!(clip.initial, [V::Rotate(0)]);
+            assert_eq!(clip.steps[0].values, [V::Rotate(360)]);
+            let values: Vec<_> = template
+                .styles
+                .iter()
+                .flat_map(|s| &s.declarations)
+                .map(|d| &d.value)
+                .collect();
+            for expected in [
+                TransformOrigin(OriginSpec::Anchor),
+                EnterFrom(V::Opacity(0), TimingSpec::Spring(90)),
+                EnterFrom(V::Scale(80), TimingSpec::Spring(90)),
+                ExitTo(V::BgToken("panel".into()), TimingSpec::Spring(70)),
+                Animation(ClipRef::Static(0), PlaybackSpec::Once(2)),
+                Animation(ClipRef::Static(0), PlaybackSpec::DecorativeLoop),
+            ] {
+                assert!(
+                    values.contains(&&expected),
+                    "{expected:?} missing in {values:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn folds_transition_constants_around_dynamic_style_runs() {
         use glui_bytecode::{
             BezierSpec, Content, EasingSpec, Modifier, MotionProperty::*, Style, StyleSource,

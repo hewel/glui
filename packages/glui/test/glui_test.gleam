@@ -368,6 +368,20 @@ pub fn main() {
   assert m.ease(m.CubicBezier(-1.0, 0.0, 2.0, 1.0), 0.5) == 0.5
   let timing = m.Tween(120, curve)
   let properties = [m.Opacity, m.Scale]
+  let initial = [
+    m.opacity(0),
+    m.scale(90),
+    m.translate(0, 8),
+    m.bg_token("panel"),
+  ]
+  let step = m.step(to: [m.opacity(100)], over: timing)
+  let clip = m.clip(from: initial, steps: [step])
+  assert step == m.Step([m.opacity(100)], timing)
+  assert clip == m.Clip(initial, [step])
+  assert s.transform_origin(s.AnchorOrigin) == s.TransformOrigin(s.AnchorOrigin)
+  assert s.enter_from(initial, over: timing) == s.EnterFrom(initial, timing)
+  assert s.exit_to(initial, over: timing) == s.ExitTo(initial, timing)
+  assert s.animate(clip, playback: m.Once(2)) == s.Animate(clip, m.Once(2))
   assert s.transition(m.Opacity, over: timing)
     == s.Transitions([m.Opacity], timing)
   assert s.transitions(properties, over: timing)

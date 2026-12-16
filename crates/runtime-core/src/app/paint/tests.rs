@@ -47,6 +47,130 @@ mod transitions {
     }
 
     #[test]
+    fn keyframes_seek_hold_release_and_replay_only_on_new_run() {
+        use glui_bytecode::{
+            ClipRef, KeyValueSpec as V, KeyframeClip, KeyframeStep, PlaybackSpec::*,
+        };
+        let timing = TimingSpec::Tween(100, EasingSpec::Linear);
+        let clip = Arc::new(KeyframeClip {
+            initial: vec![V::Rotate(0)],
+            steps: vec![
+                KeyframeStep {
+                    timing: TimingSpec::Tween(400, EasingSpec::Linear),
+                    values: vec![V::Rotate(360)],
+                },
+                KeyframeStep {
+                    timing,
+                    values: vec![V::Opacity(0)],
+                },
+                KeyframeStep {
+                    timing,
+                    values: vec![V::Rotate(0)],
+                },
+            ],
+        });
+        let style = |mode, opacity| {
+            let mut s = Style::default();
+            let rule = StyleRule::default();
+            s.push(
+                rule,
+                StyleValue::Animation(ClipRef::Shared(clip.clone()), mode),
+            );
+            s.property(rule, "opacity", [opacity, 0, 0, 0]).unwrap();
+            s.push(rule, StyleValue::Transition(Opacity, timing));
+            s.push(rule, StyleValue::Transition(Translate, timing));
+            s.property(rule, "translate", [opacity, 0, 0, 0]).unwrap();
+            s.into()
+        };
+        let mut scene = button(&[]);
+        scene.nodes[1].style = style(Once(1), 100);
+        let mut p = Painter::default();
+        let profile = FrameProfile::enabled();
+        p.set_profile(profile.clone());
+        p.prepare(&scene, SIZE, 1.);
+        profile.take();
+        let sample = |p: &mut Painter, scene: &Scene, time| {
+            p.advance(at(time));
+            p.prepare(scene, SIZE, 1.);
+            let v = p.presented(&p.nodes[&2]);
+            (v.rotate(), v.opacity(), v.translate().0)
+        };
+        assert_eq!(sample(&mut p, &scene, 100).0, 90.);
+        let c = profile.take();
+        assert_eq!(
+            (
+                c.taffy_solves,
+                c.styles_written,
+                c.text_measured,
+                c.text_shaped
+            ),
+            (0, 0, 0, 0)
+        );
+        scene.nodes[1].style = style(Once(1), 50);
+        p.invalidate(2);
+        p.prepare(&scene, SIZE, 1.);
+        assert_eq!(sample(&mut p, &scene, 150), (135., Some(1.), 75.));
+        assert_eq!(sample(&mut p, &scene, 200).0, 180.);
+        assert_eq!(sample(&mut p, &scene, 550), (180., Some(0.), 50.));
+        assert_eq!(sample(&mut p, &scene, 600), (0., Some(0.5), 50.));
+        scene.nodes[1].style = style(Once(1), 70);
+        p.invalidate(2);
+        p.prepare(&scene, SIZE, 1.);
+        assert_eq!(sample(&mut p, &scene, 700).0, 0.);
+        assert!(!p.animations.is_animating());
+        scene.nodes[1].style = style(Once(2), 70);
+        p.invalidate(2);
+        p.prepare(&scene, SIZE, 1.);
+        assert_eq!(sample(&mut p, &scene, 800).0, 90.);
+        scene.nodes[1].style = style(DecorativeLoop, 70);
+        p.invalidate(2);
+        p.prepare(&scene, SIZE, 1.);
+        profile.take();
+        assert_eq!(sample(&mut p, &scene, 2100).0, 90.);
+        assert_eq!(profile.take().animation_completed, 0);
+        p.set_reduced_motion(true);
+        assert_eq!(sample(&mut p, &scene, 2200).0, 0.);
+    }
+
+    #[test]
+    fn enter_uses_local_direction_and_yields_to_reduced_motion() {
+        use glui_bytecode::KeyValueSpec as V;
+        let mut scene = button(&[]);
+        let mut raw = Style::default();
+        let timing = TimingSpec::Tween(100, EasingSpec::Linear);
+        for value in [V::Opacity(0), V::TranslateInline(20)] {
+            raw.push(Default::default(), StyleValue::EnterFrom(value, timing));
+        }
+        raw.push(
+            Default::default(),
+            StyleValue::ExitTo(V::TranslateInline(8), timing),
+        );
+        scene.nodes[1].style = raw.into();
+        scene.nodes[1].attrs.extra_mut().direction = "rtl".into();
+        let mut p = Painter::default();
+        p.prepare(&scene, SIZE, 1.);
+        let v = p.presented(&p.nodes[&2]);
+        assert_eq!((v.translate().0, v.opacity()), (-20., Some(0.)));
+        assert_eq!(
+            v.style.motion.as_ref().unwrap().exit_to[Translate.index()]
+                .unwrap()
+                .0,
+            crate::app::style::ResolvedKeyValue::Inline(-8.)
+        );
+        p.advance(at(50));
+        p.prepare(&scene, SIZE, 1.);
+        let v = p.presented(&p.nodes[&2]);
+        assert_eq!((v.translate().0, v.opacity()), (-10., Some(0.5)));
+        p.set_reduced_motion(true);
+        assert_eq!(p.presented(&p.nodes[&2]).translate(), (0., 0.));
+        assert!(!p.animations.is_animating());
+        let mut reduced = Painter::default();
+        reduced.set_reduced_motion(true);
+        reduced.prepare(&scene, SIZE, 1.);
+        assert!(!reduced.animations.is_animating());
+    }
+
+    #[test]
     fn hover_samples_paint_and_hit_geometry_without_relayout_or_restarting() {
         let scene = button(&[
             (Background, "background", 0xff0000, 0x0000ff),
@@ -299,6 +423,7 @@ fn opaque_border_balances_outer_coverage_and_inner_seams() {
                     Presented {
                         style,
                         overrides: None,
+                        clip: None,
                     },
                     Affine::IDENTITY,
                     scale,
@@ -358,6 +483,7 @@ fn partial_borders_preserve_translucent_corners_and_unbordered_shoulders() {
             Presented {
                 style,
                 overrides: None,
+                clip: None,
             },
             Affine::IDENTITY,
             1.,
@@ -427,6 +553,7 @@ fn inset_shadows_and_press_follow_the_fill_but_outsets_keep_the_receiver() {
         Presented {
             style: &style,
             overrides: None,
+            clip: None,
         },
         Affine::IDENTITY,
         1.,

@@ -14,6 +14,7 @@ fn fixture() -> Package {
             height: 200,
         },
         template: Template {
+            keyframes: vec![],
             subs: vec![Default::default()],
             styles: vec![],
         },

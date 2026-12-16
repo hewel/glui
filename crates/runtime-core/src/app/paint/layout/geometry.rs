@@ -331,13 +331,52 @@ impl PaintedNode {
 impl Painter {
     pub(in crate::app::paint) fn local_transform(&self, item: &PaintedNode, scale: f64) -> Affine {
         let presented = self.presented(item);
+        let anchor = if item.style.origin() == glui_bytecode::OriginSpec::Anchor {
+            self.anchor_origin(item, scale)
+        } else {
+            None
+        };
+        Self::compose_transform(item, presented, scale, anchor)
+    }
+
+    pub(super) fn authored_transform(
+        item: &PaintedNode,
+        scale: f64,
+        anchor: Option<Vec2>,
+    ) -> Affine {
+        Self::compose_transform(
+            item,
+            crate::app::animation::Presented {
+                style: &item.style,
+                overrides: None,
+                clip: None,
+            },
+            scale,
+            anchor,
+        )
+    }
+
+    pub(super) fn compose_transform(
+        item: &PaintedNode,
+        presented: crate::app::animation::Presented<'_>,
+        scale: f64,
+        anchor: Option<Vec2>,
+    ) -> Affine {
+        use glui_bytecode::OriginSpec;
         let (x, y) = presented.translate();
         let translation = Vec2::new(f64::from(x) * scale, f64::from(y) * scale);
         let mut transform = Affine::translate(item.location + translation);
         let rotate = presented.rotate();
         let zoom = presented.scale().unwrap_or(1.);
         if rotate != 0.0 || zoom != 1. {
-            let center = item.rect.center().to_vec2();
+            let center = match item.style.origin() {
+                OriginSpec::Percent(x, y) => Vec2::new(
+                    item.rect.width() * f64::from(x) / 100.,
+                    item.rect.height() * f64::from(y) / 100.,
+                ),
+                OriginSpec::Px(x, y) => Vec2::new(f64::from(x) * scale, f64::from(y) * scale),
+                OriginSpec::Anchor => anchor.unwrap_or_else(|| item.rect.center().to_vec2()),
+            };
             transform = transform
                 * Affine::translate(center)
                 * Affine::rotate(f64::from(rotate).to_radians())

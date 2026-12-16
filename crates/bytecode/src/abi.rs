@@ -85,6 +85,7 @@ const FLOAT: Type = Named("gleam", "Float", &[]);
 const EASING: Type = Named("glui/motion", "Easing", &[]);
 const TIMING: Type = Named("glui/motion", "Timing", &[]);
 const MOTION_PROPERTY: Type = Named("glui/motion", "Property", &[]);
+const VALUE: Type = Named("glui/motion", "Value", &[]);
 const BOOL: Type = Named("gleam", "Bool", &[]);
 const NODE: Type = Named("glui", "Node", &[MSG]);
 const STYLE: Type = Named("glui/style", "Style", &[]);
@@ -128,7 +129,27 @@ schema! {
         Rule(STR, INT, list!(STYLE)), Tint(STR, STR, INT, INT, INT), TokenRgba(STR, INT),
         Outset(INT, INT, INT, INT, INT), Contact(INT, INT, INT, INT, INT),
         InsetShadow(INT, INT, INT, INT, INT),
-        Transitions(list!(MOTION_PROPERTY), TIMING), TransitionDelay(list!(MOTION_PROPERTY), INT)
+        Transitions(list!(MOTION_PROPERTY), TIMING), TransitionDelay(list!(MOTION_PROPERTY), INT),
+        TransformOrigin(Named("glui/style", "Origin", &[])),
+        EnterFrom(list!(VALUE), TIMING), ExitTo(list!(VALUE), TIMING),
+        Animate(Named("glui/motion", "Clip", &[]), Named("glui/motion", "Playback", &[]))
+    }
+    OriginTag: "glui/style", "Origin", 0 {
+        OriginPercent(@"x" INT, @"y" INT), OriginPx(@"x" INT, @"y" INT), AnchorOrigin()
+    }
+    MotionValueTag: "glui/motion", "Value", 0 {
+        SetOpacity(INT), SetTranslate(INT, INT), SetTranslateInline(INT), SetRotate(INT),
+        SetScale(INT), SetBgRgba(INT), SetBgToken(STR), SetTextRgba(INT), SetTextToken(STR),
+        SetBorderRgba(INT), SetBorderToken(STR), SetInnerBorderRgba(INT), SetInnerBorderToken(STR)
+    }
+    MotionStepTag: "glui/motion", "Step", 0 {
+        Step(@"to" list!(VALUE), @"over" TIMING)
+    }
+    MotionClipTag: "glui/motion", "Clip", 0 {
+        Clip(@"from" list!(VALUE), @"steps" list!(Named("glui/motion", "Step", &[])))
+    }
+    MotionPlaybackTag: "glui/motion", "Playback", 0 {
+        Once(@"run" INT), DecorativeLoop()
     }
     EasingTag: "glui/motion", "Easing", 0 {
         Linear(), EaseIn(), EaseOut(), EaseInOut(),
@@ -258,6 +279,6 @@ mod tests {
 
     #[test]
     fn stable_schema() {
-        assert_eq!(fingerprint(), 3_696_239_791);
+        assert_eq!(fingerprint(), 4_251_325_542);
     }
 }

@@ -2497,7 +2497,17 @@ impl<'m, 'a> View<'m, 'a> {
             report.bind(&self.tasks);
         }
         let mut styles = HashMap::new();
-        let mut intern = |style| {
+        let mut clips = HashMap::new();
+        let mut intern = |mut style: Style| {
+            use glui_bytecode::{ClipRef, StyleValue};
+            for declaration in &mut style.declarations {
+                if let StyleValue::Animation(reference, _) = &mut declaration.value
+                    && let ClipRef::Shared(clip) = reference
+                {
+                    let next = clips.len() as u32;
+                    *reference = ClipRef::Static(*clips.entry(clip.clone()).or_insert(next));
+                }
+            }
             let next = styles.len();
             *styles.entry(style).or_insert(next)
         };
@@ -2508,8 +2518,12 @@ impl<'m, 'a> View<'m, 'a> {
             .collect();
         let mut template = Template {
             styles: vec![Style::default(); styles.len()],
+            keyframes: vec![Default::default(); clips.len()],
             subs,
         };
+        for (clip, id) in clips {
+            template.keyframes[id as usize] = std::sync::Arc::unwrap_or_clone(clip);
+        }
         for (style, id) in styles {
             template.styles[id] = style;
         }
@@ -2970,6 +2984,10 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     if !matches!(module.as_str(), "glui/style" | "glui/theme")
                         && !(module == "gleam/int" && name == "max")
                         && !value_or_list(expr, "glui/style", "Style")
+                        && !value_or_list(expr, "glui/style", "Origin")
+                        && !["Value", "Step", "Clip", "Playback", "Timing", "Easing"]
+                            .iter()
+                            .any(|ty| value_or_list(expr, "glui/motion", ty))
                     {
                         return None;
                     }
@@ -3067,7 +3085,21 @@ impl glui_bytecode::MotionValue for Static {
         }
     }
 
-    fn milliseconds(&self) -> Option<i64> {
+    fn items(&self) -> Option<impl ExactSizeIterator<Item = &Self>> {
+        match self {
+            Self::List(items) => Some(items.iter()),
+            _ => None,
+        }
+    }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Text(name) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    fn integer(&self) -> Option<i64> {
         self.int()
     }
 
@@ -3089,7 +3121,11 @@ impl Static {
             ("glui/style", "Style") => {
                 Some(Self::Style(Utility::decode(tag, fields.len())?, fields))
             }
-            ("glui/motion", "Easing" | "Timing" | "Property") => Some(Self::Motion(tag, fields)),
+            ("glui/style", "Origin")
+            | (
+                "glui/motion",
+                "Easing" | "Timing" | "Property" | "Value" | "Step" | "Clip" | "Playback",
+            ) => Some(Self::Motion(tag, fields)),
             _ => None,
         }
     }
@@ -3288,6 +3324,20 @@ fn apply_items(
                 for property in properties.iter() {
                     style.push_transition(rule, property, setting)?;
                 }
+            }
+            (
+                kind @ (Utility::TransformOrigin
+                | Utility::EnterFrom
+                | Utility::ExitTo
+                | Utility::Animate),
+                fields,
+            ) => {
+                style.push_motion(rule, kind, fields, |work, _| {
+                    *remaining = remaining
+                        .checked_sub(work)
+                        .ok_or("Motion style work limit exceeded.")?;
+                    Ok(())
+                })?;
             }
             (Utility::Start, []) => style.legacy(Utility::Start, 0, rule)?,
             (utility, [Int(n)]) => style.legacy(utility, *n, rule)?,

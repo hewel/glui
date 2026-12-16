@@ -50,7 +50,7 @@ fn step_frame(app: &mut App, input: &mut Input) -> Result<()> {
 
 fn await_motion(app: &mut App, input: &mut Input) -> Result<()> {
     let mut remaining = Duration::from_secs(10);
-    while motion_pending(app) {
+    while app.has_finite_motion() {
         ensure!(!remaining.is_zero(), "motion did not settle within 10s");
         let delta = FRAME_STEP.min(remaining);
         tick(app, input, delta)?;

@@ -114,7 +114,7 @@ impl Painter {
         if self.animations.has_presentation() {
             let mut cursor = item;
             loop {
-                if let Some(ink) = self.presented(cursor).overrides.and_then(|p| p.ink) {
+                if let Some(ink) = self.presented(cursor).ink_override() {
                     return ink;
                 }
                 if cursor.style.local_ink {

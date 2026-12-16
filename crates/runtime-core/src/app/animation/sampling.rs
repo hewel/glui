@@ -1,12 +1,6 @@
 use glui_bytecode::{EasingSpec, TimingSpec};
 use peniko::Color;
 
-pub(super) fn duration_ms(timing: TimingSpec) -> u32 {
-    match timing {
-        TimingSpec::Tween(ms, _) | TimingSpec::Spring(ms) => ms,
-    }
-}
-
 fn ease(easing: EasingSpec, t: f64) -> f64 {
     match easing {
         EasingSpec::Linear => t,
@@ -27,7 +21,7 @@ pub(super) enum Sample {
 
 impl Sample {
     pub(super) fn at(timing: TimingSpec, t: f64) -> Self {
-        let ms = f64::from(duration_ms(timing));
+        let ms = f64::from(timing.duration_ms());
         if t >= ms {
             return Self::End;
         }

@@ -635,10 +635,25 @@ impl Painter {
     }
 
     pub(super) fn set_reduced_motion(&mut self, reduced: bool) {
-        self.animations.set_reduced(reduced, &self.shaper.profile);
-        if reduced {
-            self.apply_presentation();
+        if self.animations.reduced() == reduced {
+            return;
         }
+        self.animations.set_reduced(reduced, &self.shaper.profile);
+        if !reduced {
+            for (&id, item) in self.nodes.iter() {
+                if matches!(
+                    item.style
+                        .motion
+                        .as_ref()
+                        .and_then(|m| m.animation.as_ref()),
+                    Some((_, glui_bytecode::PlaybackSpec::DecorativeLoop))
+                ) {
+                    self.animations
+                        .attach_clip(id, &item.style, &self.shaper.profile);
+                }
+            }
+        }
+        self.apply_presentation();
     }
 
     fn presented<'a>(&'a self, item: &'a PaintedNode) -> Presented<'a> {

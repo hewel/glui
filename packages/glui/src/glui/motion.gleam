@@ -32,6 +32,35 @@ pub type Timing {
   Spring(milliseconds: Int)
 }
 
+pub opaque type Value {
+  SetOpacity(Int)
+  SetTranslate(Int, Int)
+  SetTranslateInline(Int)
+  SetRotate(Int)
+  SetScale(Int)
+  SetBgRgba(Int)
+  SetBgToken(String)
+  SetTextRgba(Int)
+  SetTextToken(String)
+  SetBorderRgba(Int)
+  SetBorderToken(String)
+  SetInnerBorderRgba(Int)
+  SetInnerBorderToken(String)
+}
+
+pub type Step {
+  Step(to: List(Value), over: Timing)
+}
+
+pub type Clip {
+  Clip(from: List(Value), steps: List(Step))
+}
+
+pub type Playback {
+  Once(run: Int)
+  DecorativeLoop
+}
+
 /// Animate from the preceding value to this one using a relative duration.
 /// Nonpositive durations are instant changes.
 pub type Frame {
@@ -54,6 +83,67 @@ pub type Rect {
 /// Opacity and y offset are presentation values, not layout or hit bounds.
 pub type Presence {
   Presence(mounted: Bool, opacity: Float, offset_y: Float)
+}
+
+pub fn opacity(percent: Int) -> Value {
+  SetOpacity(percent)
+}
+
+pub fn translate(x: Int, y: Int) -> Value {
+  SetTranslate(x, y)
+}
+
+pub fn translate_inline(px: Int) -> Value {
+  SetTranslateInline(px)
+}
+
+pub fn rotate(degrees: Int) -> Value {
+  SetRotate(degrees)
+}
+
+pub fn scale(percent: Int) -> Value {
+  SetScale(percent)
+}
+
+pub fn bg_rgba(color: Int) -> Value {
+  SetBgRgba(color)
+}
+
+pub fn bg_token(name: String) -> Value {
+  SetBgToken(name)
+}
+
+pub fn text_rgba(color: Int) -> Value {
+  SetTextRgba(color)
+}
+
+pub fn text_token(name: String) -> Value {
+  SetTextToken(name)
+}
+
+pub fn border_rgba(color: Int) -> Value {
+  SetBorderRgba(color)
+}
+
+pub fn border_token(name: String) -> Value {
+  SetBorderToken(name)
+}
+
+pub fn inner_border_rgba(color: Int) -> Value {
+  SetInnerBorderRgba(color)
+}
+
+pub fn inner_border_token(name: String) -> Value {
+  SetInnerBorderToken(name)
+}
+
+/// Omitted properties hold their preceding values for the entire step.
+pub fn step(to values: List(Value), over timing: Timing) -> Step {
+  Step(values, timing)
+}
+
+pub fn clip(from initial: List(Value), steps steps: List(Step)) -> Clip {
+  Clip(initial, steps)
 }
 
 /// Subscribe to the native host's motion preference (`GLUI_REDUCED_MOTION=1`

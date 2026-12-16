@@ -36,7 +36,15 @@ impl glui_bytecode::MotionValue for Value {
         }
     }
 
-    fn milliseconds(&self) -> Option<i64> {
+    fn name(&self) -> Option<&str> {
+        self.text().ok()
+    }
+
+    fn items(&self) -> Option<impl ExactSizeIterator<Item = &Self>> {
+        self.list_iter().ok()
+    }
+
+    fn integer(&self) -> Option<i64> {
         self.int().ok()
     }
 
