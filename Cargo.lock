@@ -1449,6 +1449,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "glui-runtime-web"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "anyrender",
+ "anyrender_vello_cpu",
+ "glui-bytecode",
+ "glui-runtime-core",
+ "peniko",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "glui-vm"
 version = "0.2.0"
 dependencies = [

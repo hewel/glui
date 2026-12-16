@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/bytecode", "crates/vm", "crates/runtime-core", "crates/runtime"]
+members = ["crates/bytecode", "crates/vm", "crates/runtime-core", "crates/runtime", "crates/runtime-web"]
 default-members = ["crates/runtime"]
 resolver = "3"
 
