@@ -4,12 +4,21 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
-import glui/components as c
 import glui/data
 import glui/effect.{type Effect}
 import glui/native
 import glui/style as s
 import glui/subscription
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/card
+import glui_shadcn/input
+import glui_shadcn/layout
+import glui_shadcn/table
+import glui_shadcn/textarea
+import glui_shadcn/tokens as t
+import glui_shadcn/typography
+
 import lui_theme
 
 /// Native window title and initial size in logical pixels.
@@ -318,9 +327,9 @@ fn move_page(
 
 /// Render connection state, a native SQL editor, and bounded rows and columns.
 pub fn view(model: Model) -> glui.Node(Msg) {
-  c.column([
-    c.column([
-      c.heading("SQLite 工作台", 1),
+  layout.column([
+    layout.column([
+      typography.heading(1, "SQLite 工作台") |> glui.style([s.text_px(24)]),
       muted("在应用沙箱中打开数据库，查询数据或执行单条 SQL 语句。"),
     ])
       |> glui.style([s.gap(1)]),
@@ -347,28 +356,34 @@ pub fn view(model: Model) -> glui.Node(Msg) {
 fn connection_bar(model: Model) -> glui.Node(Msg) {
   case model.connection {
     Closed ->
-      c.row([
-        c.input(
-          "db-name",
-          "数据库名称",
-          model.name,
-          placeholder: "例如 workspace.db",
-          disabled: busy(model),
-          invalid: False,
-          change: Name,
-          submit: Connect,
+      row([
+        input.input_with(
+          input.Config(
+            ..input.config("db-name", "数据库名称", model.name, Name),
+            placeholder: "例如 workspace.db",
+            disabled: busy(model),
+            on_submit: Some(Connect),
+          ),
+          input.styles(),
         )
           |> glui.style([s.w(82), s.shrink(), s.min_w(32)]),
-        c.button("db-open", "打开数据库", c.Primary, busy(model), Connect),
+        action_button("db-open", "打开数据库", button.Default, busy(model), Connect),
         muted("新数据库会在首次成功写入时保存"),
       ])
       |> glui.style([s.wrap(), s.gap(2)])
     Open(database) ->
-      c.row([
-        c.badge("已连接", c.Success),
-        c.label(database) |> glui.style([s.truncate(), s.shrink(), s.min_w(0)]),
-        c.spacer(),
-        c.button("db-close", "断开连接", c.Secondary, busy(model), Disconnect),
+      row([
+        badge.badge_with(badge.Success, "已连接", badge.styles()),
+        typography.small(database)
+          |> glui.style([s.truncate(), s.shrink(), s.min_w(0)]),
+        layout.spacer(),
+        action_button(
+          "db-close",
+          "断开连接",
+          button.Secondary,
+          busy(model),
+          Disconnect,
+        ),
       ])
   }
 }
@@ -376,27 +391,44 @@ fn connection_bar(model: Model) -> glui.Node(Msg) {
 fn query_editor(model: Model) -> glui.Node(Msg) {
   let unavailable = model.connection == Closed || busy(model)
   let runnable = can_run(model)
-  c.card([
-    c.button_group("SQL 示例", [
-      c.heading("SQL 编辑器", 3),
-      c.spacer(),
-      c.button("db-schema", "表与视图", c.Quiet, unavailable, Example(tables_sql)),
-      c.button("db-large", "十万行示例", c.Quiet, unavailable, Example(large_sql)),
+  card.card([
+    group("SQL 示例", [
+      typography.heading(3, "SQL 编辑器") |> glui.style([s.text_px(15)]),
+      layout.spacer(),
+      action_button(
+        "db-schema",
+        "表与视图",
+        button.Ghost,
+        unavailable,
+        Example(tables_sql),
+      ),
+      action_button(
+        "db-large",
+        "十万行示例",
+        button.Ghost,
+        unavailable,
+        Example(large_sql),
+      ),
     ]),
-    c.textarea(
-      "sql-editor",
-      "SQL 语句",
-      model.sql,
-      placeholder: "输入一条 SQL 语句…",
-      disabled: unavailable,
-      invalid: False,
-      change: Edit,
-      submit: RunQuery,
+    textarea.textarea_with(
+      textarea.Config(
+        ..textarea.config("sql-editor", "SQL 语句", model.sql, Edit),
+        placeholder: "输入一条 SQL 语句…",
+        disabled: unavailable,
+        on_submit: Some(RunQuery),
+      ),
+      textarea.styles(),
     )
       |> glui.style([s.h(20)]),
-    c.button_group("执行 SQL", [
-      c.button("db-query", "查询", c.Primary, !runnable, RunQuery),
-      c.button("db-execute", "执行语句", c.Secondary, !runnable, RunStatement),
+    group("执行 SQL", [
+      action_button("db-query", "查询", button.Default, !runnable, RunQuery),
+      action_button(
+        "db-execute",
+        "执行语句",
+        button.Secondary,
+        !runnable,
+        RunStatement,
+      ),
       muted("查询只读；建表与修改请用「执行语句」。分页查询请使用 ORDER BY。"),
     ]),
   ])
@@ -406,8 +438,8 @@ fn query_editor(model: Model) -> glui.Node(Msg) {
 fn results_pane(model: Model) -> glui.Node(Msg) {
   let content = case model.results {
     None ->
-      c.column([
-        c.heading("查询结果", 3),
+      layout.column([
+        typography.heading(3, "查询结果") |> glui.style([s.text_px(15)]),
         muted(case model.connection {
           Closed -> "打开数据库后可以执行查询。"
           Open(_) -> "运行查询后，结果会显示在这里。"
@@ -415,31 +447,31 @@ fn results_pane(model: Model) -> glui.Node(Msg) {
       ])
       |> glui.style([s.gap(2)])
     Some(results) ->
-      c.column([
-        c.button_group("结果翻页", [
-          c.heading("查询结果", 3),
+      layout.column([
+        group("结果翻页", [
+          typography.heading(3, "查询结果") |> glui.style([s.text_px(15)]),
           muted(row_range(results)),
           case results.page.has_more && !next_offset(results) {
             True -> muted("已达到可浏览行数上限，请缩小查询范围。")
             False -> glui.column([])
           },
-          c.spacer(),
-          c.button(
+          layout.spacer(),
+          action_button(
             "db-prev",
             "上一页",
-            c.Quiet,
+            button.Ghost,
             busy(model) || results.offset == 0,
             MovePage(-1),
           ),
-          c.button(
+          action_button(
             "db-next",
             "下一页",
-            c.Quiet,
+            button.Ghost,
             busy(model) || !next_offset(results),
             MovePage(1),
           ),
         ]),
-        c.column([
+        layout.column([
           column_controls(model, results),
           result_table(model, results),
         ])
@@ -451,7 +483,7 @@ fn results_pane(model: Model) -> glui.Node(Msg) {
       ])
       |> glui.style([s.gap(1)])
   }
-  c.card([content]) |> glui.style([s.p(3), s.gap(2), s.grow(), s.min_h(20)])
+  card.card([content]) |> glui.style([s.p(3), s.gap(2), s.grow(), s.min_h(20)])
 }
 
 fn row_range(results: Results) -> String {
@@ -473,18 +505,18 @@ fn column_controls(model: Model, results: Results) -> glui.Node(Msg) {
   case count > span {
     False -> glui.column([])
     True ->
-      c.button_group("浏览结果列", [
-        c.button(
+      group("浏览结果列", [
+        action_button(
           "db-columns-prev",
           "上一组列",
-          c.Quiet,
+          button.Ghost,
           busy(model) || model.column == 0,
           MoveColumns(-1),
         ),
-        c.button(
+        action_button(
           "db-columns-next",
           "下一组列",
-          c.Quiet,
+          button.Ghost,
           busy(model) || model.column + span >= count,
           MoveColumns(1),
         ),
@@ -525,7 +557,7 @@ fn result_table(model: Model, results: Results) -> glui.Node(Msg) {
     list.index_map(results.page.rows, fn(row, position) {
       data.Row(int.to_string(results.offset + position), row)
     })
-  data.table("db-results", "没有记录", columns, rows)
+  table.table("db-results", "没有记录", columns, rows)
   |> glui.label("SQLite 查询结果表")
   |> glui.style([s.h_px(int.max(124, model.height - 464))])
 }
@@ -546,16 +578,17 @@ fn cell(value: effect.SqlValue) -> glui.Node(Msg) {
       [s.text_token("muted")],
     )
   }
-  c.text(text) |> glui.style([s.truncate(), s.text_px(14), ..styles])
+  typography.text(text) |> glui.style([s.truncate(), s.text_px(14), ..styles])
 }
 
 fn status_view(model: Model) -> glui.Node(Msg) {
   case model.status {
     Ready(text) | Busy(text) -> muted(text) |> glui.role("status")
     Failed(text) ->
-      c.row([
-        c.label("操作失败") |> glui.style([s.text_token("danger")]),
-        c.text(text) |> glui.style([s.min_w(0), s.grow(), s.text_wrap()]),
+      row([
+        typography.small("操作失败") |> glui.style([s.text_token("danger")]),
+        typography.text(text)
+          |> glui.style([s.min_w(0), s.grow(), s.text_wrap()]),
       ])
       |> glui.role("alert")
       |> glui.style([s.items_start()])
@@ -563,5 +596,26 @@ fn status_view(model: Model) -> glui.Node(Msg) {
 }
 
 fn muted(text: String) -> glui.Node(msg) {
-  c.text(text) |> glui.style([s.text_px(13), s.text_token("muted")])
+  typography.muted(text) |> glui.style([s.text_px(13)])
+}
+
+fn row(children) {
+  layout.row(children)
+  |> glui.style([t.gap(t.Space3), s.items_center(), s.start()])
+}
+
+fn group(label, children) {
+  row(children)
+  |> glui.role("group")
+  |> glui.label(label)
+  |> glui.style([t.gap(t.Space2), s.wrap()])
+}
+
+fn action_button(id, text, variant, disabled, msg) {
+  button.button_with(
+    button.Config(id, variant, button.DefaultSize(t.Md), disabled, msg, [
+      glui.text(text),
+    ]),
+    button.styles(),
+  )
 }

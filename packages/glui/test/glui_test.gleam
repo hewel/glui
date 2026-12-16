@@ -10,7 +10,6 @@ import glui/date
 import glui/effect
 import glui/forms
 import glui/gestures
-import glui/i18n
 import glui/internal/sub
 import glui/json
 import glui/legacy/disclosure
@@ -522,6 +521,7 @@ pub fn main() {
   native_assets()
   headless_test.run()
   i18n_test.run()
+  data_state()
   menu_bar()
   markdown()
   desktop_commands()
@@ -583,6 +583,25 @@ pub fn main() {
     == ["b"]
 }
 
+fn data_state() {
+  let ascending = data.next_sort(None, "name")
+  assert data.next_sort(Some(ascending), "name")
+    == data.Sort("name", data.Descending)
+  assert data.next_sort(Some(ascending), "date")
+    == data.Sort("date", data.Ascending)
+  let last = data.page(23, 90, 10)
+  assert last.index == 2
+  assert data.page_items(last, fn(i) { i }) == [20, 21, 22]
+  assert data.page(0, -1, 0) == data.Page(0, 0, 0, 0, 0)
+  let roots = [data.TreeItem("a", "A", [data.TreeItem("b", "B", [])])]
+  let assert [closed] = data.tree_nodes(roots, fn(_) { False })
+  assert !closed.open
+  let visible = data.tree_nodes(roots, fn(_) { True })
+  let assert [parent, child] = visible
+  assert parent.open && !child.open && child.depth == 1
+  assert data.tree_key("ArrowLeft", child, visible, 1) == data.ChooseNode("a")
+}
+
 fn localization() {
   let state = c.select_state(0)
   let picker = copy(c.select("s", "Color", "Choose", [], state, False, ignore))
@@ -628,70 +647,6 @@ fn localization() {
   expect_copy(handle, "a11y_value", ["150"])
   expect_copy(handle, "a11y_min", ["20"])
   expect_copy(handle, "a11y_max", ["200"])
-
-  let grid =
-    data.Grid(
-      "g",
-      "Empty grid",
-      data.viewport(0, 0, 40, 20),
-      [data.Column("name", "Name", 160, glui.text)],
-      ["name"],
-      Some(data.Sort("name", data.Ascending)),
-      0,
-      False,
-      fn(_) { data.GridRow(data.Row("a", "A"), False) },
-      ignore,
-    )
-  let attrs = copy(data.data_grid(grid))
-  expect_copy(attrs, "role", ["rowgroup", "columnheader", "separator"])
-  expect_copy(attrs, "label", ["Name"])
-  expect_copy(attrs, "a11y_value", ["160"])
-  expect_copy(attrs, "a11y_min", ["1"])
-  expect_copy(attrs, "a11y_max", ["32767"])
-  expect_copy(attrs, "a11y_sort", ["ascending"])
-  let descending =
-    data.Grid(..grid, sort: Some(data.Sort("name", data.Descending)))
-  expect_copy(copy(data.data_grid(descending)), "a11y_sort", ["descending"])
-  expect_copy(copy(data.data_grid(data.Grid(..grid, sort: None))), "a11y_sort", [
-    "none",
-  ])
-  expect_copy(attrs, "text", ["Empty grid"])
-  expect_copy(copy(data.table("t", "Empty table", [], [])), "text", [
-    "Empty table",
-  ])
-  let tree = fn(empty) {
-    data.tree_view("tree", empty, [], fn(_) { False }, None, ignore)
-  }
-  expect_copy(copy(tree("Empty tree")), "text", ["Empty tree"])
-  let blank =
-    copy(
-      glui.column([
-        data.table("t", "", [], []),
-        tree(""),
-        data.data_grid(data.Grid(..grid, empty: "", columns: [])),
-      ]),
-    )
-  assert !list.any(blank, fn(pair) { pair.0 == "text" })
-
-  let assert Ok(locale) = i18n.parse("en-u-nu-arab")
-  let labels = data.PaginationLabels("分页", "首页", "上一页", "下一页", "末页")
-  let pages =
-    copy(data.pagination("p", locale, labels, data.page(25, 1, 10), ignore))
-  expect_copy(pages, "role", ["navigation"])
-  expect_copy(pages, "label", ["分页"])
-  expect_copy(pages, "text", ["٢ / ٣"])
-  expect_copy(pages, "button", ["首页", "上一页", "下一页", "末页"])
-  let symbols =
-    copy(data.pagination(
-      "p",
-      i18n.en(),
-      data.pagination_symbols(),
-      data.page(0, 0, 10),
-      ignore,
-    ))
-  expect_copy(symbols, "text", ["0 / 0"])
-  expect_copy(symbols, "button", ["«", "‹", "›", "»"])
-  assert !list.contains(symbols, #("label", ""))
 
   let options =
     list.map(["A", "B", "C", "D", "E"], fn(id) { c.Choice(id, id, id, False) })

@@ -1,6 +1,7 @@
 import base_test
 import boolean_controls_test
 import combobox_command_test
+import data_test
 import gleam/list
 import gleam/option.{Some}
 import glui/style as s
@@ -21,6 +22,7 @@ pub fn main() {
   palettes()
   cascade()
   base_test.run()
+  data_test.run()
   presentation_test.run()
   markdown_test.run()
   boolean_controls_test.run()

@@ -8,8 +8,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glui
-import glui/components as c
-import glui/i18n
 import glui/style as s
 
 /// A fixed-height viewport over a zero-based index space.
@@ -185,6 +183,32 @@ pub fn keyed_virtual_list(
       render: fn(i) { fixed_row(render(i), window.row_height) },
     )
   fixed_window(id, window, first, rows, on_wheel) |> glui.role("list")
+}
+
+/// Load each intersecting record once, sharing it between identity and rendering.
+/// The empty view is used only for an empty source, not a zero-height viewport.
+pub fn virtual_rows(
+  id: String,
+  window: Viewport,
+  load: fn(Int) -> item,
+  key: fn(item) -> String,
+  render: fn(Int, item) -> glui.Node(msg),
+  empty: fn() -> List(glui.Node(msg)),
+  on_wheel: fn(Int) -> msg,
+) -> glui.Node(msg) {
+  let #(first, last) = visible(window)
+  let rows = case window.total {
+    0 -> glui.column(empty())
+    _ ->
+      glui.keyed_list_by(
+        items: generate(first, last, fn(i) { #(i, load(i)) }),
+        key: fn(pair) { key(pair.1) },
+        render: fn(pair) {
+          fixed_row(render(pair.0, pair.1), window.row_height)
+        },
+      )
+  }
+  fixed_window(id, window, first, rows, on_wheel)
 }
 
 /// A reusable prefix index. Rebuild only when keys or heights change.
@@ -459,7 +483,7 @@ fn clipped_window(
       ]
     }
   }
-  c.stack([
+  glui.column([
     rows
       |> glui.style([
         s.w_percent(100),
@@ -471,6 +495,7 @@ fn clipped_window(
   ])
   |> glui.id(id)
   |> glui.style([
+    s.stack(),
     s.h_px(view_height),
     s.w_percent(100),
     s.start(),
@@ -497,51 +522,6 @@ pub type Row(row) {
 /// and cell renderer. Narrow layouts share shrinkage among columns.
 pub type Column(row, msg) {
   Column(id: String, title: String, width: Int, cell: fn(row) -> glui.Node(msg))
-}
-
-/// Render a read-only table from a small, already loaded list of rows.
-/// Columns keep their minimum widths in narrow windows; scroll horizontally
-/// to see remaining columns. For large sources, pass one `page` or a grid.
-pub fn table(
-  id: String,
-  empty: String,
-  columns: List(Column(row, msg)),
-  rows: List(Row(row)),
-) -> glui.Node(msg) {
-  let header =
-    header_line(
-      list.map(columns, fn(column) {
-        cell_box(column.width, header_text(column.title))
-        |> glui.role("columnheader")
-      }),
-    )
-  let body = case rows {
-    [] -> empty_rows(empty)
-    _ ->
-      list.map(rows, fn(row) {
-        glui.row(row_cells(columns, row.value, "cell"))
-        |> glui.role("row")
-        |> glui.id(id <> "-row-" <> row.id)
-        |> decorate_row(False)
-        |> fixed_row(40)
-      })
-  }
-  let width =
-    list.fold(columns, 0, fn(total, column) { total + int.max(1, column.width) })
-  glui.column([
-    glui.column([header, ..body])
-    |> glui.style([s.w_px(width), s.min_w_percent(100), s.stretch(), s.start()]),
-  ])
-  |> glui.id(id)
-  |> glui.role("table")
-  |> glui.tab_index(0)
-  |> glui.style([
-    s.w_percent(100),
-    s.min_w(0),
-    s.items_start(),
-    s.start(),
-    s.scroll(),
-  ])
 }
 
 /// Direction for a column sort. Sorting itself is owned by the data provider.
@@ -602,279 +582,6 @@ pub type Grid(row, msg) {
   )
 }
 
-/// Render an interactive table with sticky headers, sortable controls,
-/// keyboard and pointer resize handles, and independently selected rows.
-pub fn data_grid(grid: Grid(row, msg)) -> glui.Node(msg) {
-  let send = grid.on_action
-  let header =
-    header_line([
-      selection_gutter(),
-      ..list.map(grid.columns, grid_header(grid, _))
-    ])
-  let #(first, last) = visible(grid.window)
-  let rows = case grid.window.total {
-    0 -> glui.column(empty_rows(grid.empty))
-    _ ->
-      glui.keyed_list_by(
-        items: generate(first, last, fn(i) { #(i, grid.load(i)) }),
-        key: fn(item) { item.1.row.id },
-        render: fn(item) { grid_row(grid, item.0, item.1) },
-      )
-  }
-  let body =
-    fixed_window(grid.id <> "-rows", grid.window, first, rows, fn(delta) {
-      send(Scroll(delta))
-    })
-    |> glui.role("rowgroup")
-    |> glui.focus(grid.focus)
-    |> glui.on("blur", fn(_) { send(BodyBlur) })
-    |> on_browse(fn(action) { send(Browse(action)) })
-  glui.column([header, body])
-  |> glui.id(grid.id)
-  |> glui.role("grid")
-  |> table_layout()
-}
-
-fn grid_header(
-  grid: Grid(row, msg),
-  column: Column(row, msg),
-) -> glui.Node(msg) {
-  let send = grid.on_action
-  let key = column.id
-  let #(sort_attr, indicator) = case grid.sort {
-    Some(Sort(id, direction)) if id == column.id -> {
-      let #(sort_attr, glyph) = case direction {
-        Ascending -> #("ascending", "chevron_up")
-        Descending -> #("descending", "chevron_down")
-      }
-      #(sort_attr, [
-        c.icon(glyph, "")
-        |> glui.style([s.w(4), s.h(4), s.text_token("accent")]),
-      ])
-    }
-    _ -> #("none", [])
-  }
-  let title = case list.contains(grid.sortable, column.id) {
-    True ->
-      glui.row([header_text(column.title), ..indicator])
-      |> glui.id(grid.id <> "-sort-" <> column.id)
-      |> glui.label(column.title)
-      |> glui.a11y_sort(sort_attr)
-      |> glui.role("button")
-      |> glui.tab_index(0)
-      |> glui.on("click", fn(_) { send(SortBy(key)) })
-      |> glui.style([
-        s.items_center(),
-        s.start(),
-        s.gap(1),
-        s.h(10),
-        s.hover([s.bg_token("hover")]),
-        s.active([s.bg_token("control_pressed")]),
-        s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
-        s.clip(),
-      ])
-    False -> header_text(column.title)
-  }
-  glui.row([
-    title |> glui.style([s.grow(), s.shrink(), s.min_w(0)]),
-    resize_handle(grid.id <> "-resize-" <> key, column, send),
-  ])
-  |> glui.role("columnheader")
-  |> glui.style([
-    s.w_px(int.max(1, column.width)),
-    s.min_w(0),
-    s.grow(),
-    s.shrink(),
-    s.items_center(),
-    s.clip(),
-  ])
-}
-
-fn resize_handle(
-  id: String,
-  field: Column(row, msg),
-  send: fn(GridAction) -> msg,
-) -> glui.Node(msg) {
-  let column = field.id
-  glui.row([
-    glui.column([]) |> glui.style([s.w_px(1), s.h(5), s.bg_token("border")]),
-  ])
-  |> glui.id(id)
-  |> glui.attr("cursor", "col-resize")
-  |> glui.role("separator")
-  |> glui.label(field.title)
-  |> glui.attr("a11y_value", int.to_string(int.max(1, field.width)))
-  // Columns occupy at least one pixel; native pixel widths end at 32767.
-  |> glui.attr("a11y_min", "1")
-  |> glui.attr("a11y_max", "32767")
-  |> glui.tab_index(0)
-  |> glui.on("pointer_down", fn(_) { send(BeginResize(column)) })
-  |> glui.on("pointer_up", fn(_) { send(EndResize) })
-  |> glui.on("pointer_cancel", fn(_) { send(EndResize) })
-  |> glui.listen("drag", False, fn(raw) {
-    let action = case string.split(raw, ",") {
-      [_, _, dx, _, _, _] ->
-        case int.parse(dx) {
-          Ok(delta) -> DragResize(column, delta)
-          Error(_) -> IgnoreGridAction
-        }
-      _ -> IgnoreGridAction
-    }
-    #(send(action), action != IgnoreGridAction)
-  })
-  |> glui.listen("key_down", False, fn(key) {
-    let action = case key {
-      "ArrowLeft" -> StepResize(column, -16)
-      "ArrowRight" -> StepResize(column, 16)
-      _ -> IgnoreGridAction
-    }
-    #(send(action), action != IgnoreGridAction)
-  })
-  |> glui.style([
-    s.w(10),
-    s.h(10),
-    s.center(),
-    s.items_center(),
-    s.rounded_px(6),
-    s.hover([s.bg_token("hover")]),
-    s.active([s.bg_token("control_pressed")]),
-    s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
-  ])
-}
-
-fn grid_row(
-  grid: Grid(row, msg),
-  index: Int,
-  item: GridRow(row),
-) -> glui.Node(msg) {
-  let GridRow(row, selected) = item
-  let send = grid.on_action
-  let toggle =
-    glui.row(case selected {
-      True -> [c.icon("check", "") |> glui.style([s.w(4), s.h(4)])]
-      False -> []
-    })
-    |> glui.style([
-      s.w_px(18),
-      s.h_px(18),
-      s.rounded_px(5),
-      s.center(),
-      s.items_center(),
-      s.border_px_token(1, "border_strong"),
-      s.checked([s.bg_token("accent"), s.text_token("on_accent")]),
-    ])
-    |> glui.checked(selected)
-  let cursor = grid.cursor == index
-  let gutter =
-    glui.row([toggle])
-    |> glui.role("gridcell")
-    |> gutter_style()
-    |> glui.style(case cursor {
-      True -> [s.border_left_token(3, "accent"), s.padding(0, 3, 0, 0)]
-      False -> []
-    })
-  glui.row([gutter, ..row_cells(grid.columns, row.value, "gridcell")])
-  |> glui.id(grid.id <> "-row-" <> row.id)
-  |> glui.role("row")
-  |> glui.selected(selected)
-  |> glui.tab_index(-1)
-  |> glui.on("click", fn(_) { send(ToggleAt(index)) })
-  |> decorate_row(cursor)
-  |> fixed_row(grid.window.row_height)
-}
-
-fn gutter_style(node: glui.Node(msg)) -> glui.Node(msg) {
-  node |> glui.style([s.w(12), s.h_percent(100), s.center(), s.items_center()])
-}
-
-fn selection_gutter() -> glui.Node(msg) {
-  glui.row([])
-  |> glui.role("columnheader")
-  |> gutter_style()
-}
-
-fn table_layout(node: glui.Node(msg)) -> glui.Node(msg) {
-  node
-  |> glui.style([
-    s.w_percent(100),
-    s.stretch(),
-    s.start(),
-    s.min_w(0),
-    s.clip(),
-  ])
-}
-
-fn header_line(cells: List(glui.Node(msg))) -> glui.Node(msg) {
-  glui.row(cells)
-  |> glui.role("row")
-  |> fixed_row(44)
-  |> glui.style([
-    s.start(),
-    s.items_center(),
-    s.bg_token("subtle"),
-    s.border_bottom_token(-1, "border_subtle"),
-    s.clip(),
-  ])
-}
-
-fn header_text(label: String) -> glui.Node(msg) {
-  c.label(label)
-  |> glui.style([
-    s.px(3),
-    s.text_px(12),
-    s.text_token("muted"),
-    s.truncate(),
-    s.shrink(),
-  ])
-}
-
-fn cell_box(width: Int, node: glui.Node(msg)) -> glui.Node(msg) {
-  glui.row([node |> glui.style([s.min_w(0), s.shrink(), s.truncate()])])
-  |> glui.style([
-    s.w_px(int.max(1, width)),
-    s.min_w(0),
-    s.grow(),
-    s.shrink(),
-    s.h_percent(100),
-    s.start(),
-    s.items_center(),
-    s.clip(),
-  ])
-}
-
-fn row_cells(
-  columns: List(Column(row, msg)),
-  row: row,
-  role: String,
-) -> List(glui.Node(msg)) {
-  list.map(columns, fn(column) {
-    cell_box(column.width, column.cell(row)) |> glui.role(role)
-  })
-}
-
-fn decorate_row(node: glui.Node(msg), cursor: Bool) -> glui.Node(msg) {
-  let surface = case cursor {
-    True -> "subtle"
-    False -> "panel"
-  }
-  node
-  |> glui.style([
-    s.start(),
-    s.items_center(),
-    s.bg_token(surface),
-    s.border_bottom_token(-1, "border_subtle"),
-    s.hover([s.bg_token("hover")]),
-    s.selected([s.bg_token("selected_surface")]),
-  ])
-}
-
-fn empty_rows(message: String) -> List(glui.Node(msg)) {
-  case message {
-    "" -> []
-    _ -> [c.text(message) |> glui.style([s.p(4), s.text_token("muted")])]
-  }
-}
-
 /// A clamped, zero-based page and its half-open interval in the source. An
 /// empty source has count 0 and index, start and end 0.
 pub type Page {
@@ -897,75 +604,6 @@ pub fn page_items(page: Page, load: fn(Int) -> item) -> List(item) {
   generate(page.start, page.end, load)
 }
 
-pub type PaginationLabels {
-  PaginationLabels(
-    label: String,
-    first: String,
-    previous: String,
-    next: String,
-    last: String,
-  )
-}
-
-/// Language-neutral pagination symbols (`«`, `‹`, `›`, `»`).
-pub fn pagination_symbols() -> PaginationLabels {
-  PaginationLabels(label: "", first: "«", previous: "‹", next: "›", last: "»")
-}
-
-/// Render one set of page controls; clicks emit zero-based page indexes.
-pub fn pagination(
-  id: String,
-  locale: i18n.Locale,
-  labels: PaginationLabels,
-  page: Page,
-  on_page: fn(Int) -> msg,
-) -> glui.Node(msg) {
-  let first = page.index == 0
-  let last = page.index + 1 >= page.count
-  let current = case page.count {
-    0 -> 0
-    _ -> page.index + 1
-  }
-  let nav =
-    c.row([
-      c.compact_button(id <> "-first", labels.first, c.Quiet, first, on_page(0)),
-      c.compact_button(
-        id <> "-previous",
-        labels.previous,
-        c.Quiet,
-        first,
-        on_page(page.index - 1),
-      ),
-      c.muted(
-        i18n.format_int(locale, current)
-        <> " / "
-        <> i18n.format_int(locale, page.count),
-      )
-        |> glui.style([s.tabular_nums(), s.px(2), s.nowrap()]),
-      c.compact_button(
-        id <> "-next",
-        labels.next,
-        c.Quiet,
-        last,
-        on_page(page.index + 1),
-      ),
-      c.compact_button(
-        id <> "-last",
-        labels.last,
-        c.Quiet,
-        last,
-        on_page(page.count - 1),
-      ),
-    ])
-    |> glui.id(id)
-    |> glui.role("navigation")
-    |> glui.style([s.gap(1), s.wrap()])
-  case labels.label {
-    "" -> nav
-    label -> glui.label(nav, label)
-  }
-}
-
 /// A tree item with a stable, unique identity and its direct children. An
 /// empty child list makes a leaf; branches are visited only while expanded.
 pub type TreeItem {
@@ -980,38 +618,17 @@ pub type TreeAction {
   IgnoreTreeAction
 }
 
-type Branch {
-  Branch(item: TreeItem, depth: Int, parent: Option(String), open: Bool)
+/// A visible item and its position in the expanded tree.
+pub type TreeNode {
+  TreeNode(item: TreeItem, depth: Int, parent: Option(String), open: Bool)
 }
 
-/// Render a collapsible tree with roving focus, arrow keys and Home/End. Tell
-/// the view which branches are expanded and which visible item is active.
-pub fn tree_view(
-  id: String,
-  empty: String,
+/// Flatten visible nodes in display order without visiting collapsed children.
+pub fn tree_nodes(
   roots: List(TreeItem),
   expanded: fn(String) -> Bool,
-  active: Option(String),
-  on_action: fn(TreeAction) -> msg,
-) -> glui.Node(msg) {
-  let branches = collect_branches(roots, expanded, 0, None, []) |> list.reverse
-  let nodes = case branches {
-    [] -> empty_rows(empty)
-    [first, ..] -> {
-      let current = case active {
-        Some(item) ->
-          case list.any(branches, fn(branch) { branch.item.id == item }) {
-            True -> item
-            False -> first.item.id
-          }
-        None -> first.item.id
-      }
-      list.index_map(branches, fn(branch, index) {
-        tree_row(id, branch, branches, index, current, active, on_action)
-      })
-    }
-  }
-  glui.column(nodes) |> glui.id(id) |> glui.role("tree") |> table_layout()
+) -> List(TreeNode) {
+  collect_branches(roots, expanded, 0, None, []) |> list.reverse
 }
 
 fn collect_branches(
@@ -1019,13 +636,13 @@ fn collect_branches(
   expanded: fn(String) -> Bool,
   depth: Int,
   parent: Option(String),
-  acc: List(Branch),
-) -> List(Branch) {
+  acc: List(TreeNode),
+) -> List(TreeNode) {
   case nodes {
     [] -> acc
     [item, ..rest] -> {
       let open = item.children != [] && expanded(item.id)
-      let acc = [Branch(item, depth, parent, open), ..acc]
+      let acc = [TreeNode(item, depth, parent, open), ..acc]
       let acc = case open {
         True ->
           collect_branches(
@@ -1042,66 +659,11 @@ fn collect_branches(
   }
 }
 
-fn tree_row(
-  id: String,
-  branch: Branch,
-  branches: List(Branch),
-  index: Int,
-  current: String,
-  active: Option(String),
-  on_action: fn(TreeAction) -> msg,
-) -> glui.Node(msg) {
-  let TreeItem(key, label, children) = branch.item
-  let #(marker, activate) = case children, branch.open {
-    [], _ -> #(glui.row([]) |> glui.style([s.w(4)]), ChooseNode(key))
-    _, True -> #(c.icon("chevron_down", ""), SetExpanded(key, False))
-    _, False -> #(c.icon("chevron_right", ""), SetExpanded(key, True))
-  }
-  let node =
-    c.row([
-      marker,
-      c.text(label) |> glui.style([s.truncate(), s.min_w(0), s.shrink()]),
-    ])
-  let node = case children {
-    [] -> node
-    _ ->
-      node
-      |> glui.attr("a11y_expanded", case branch.open {
-        True -> "true"
-        False -> "false"
-      })
-      |> glui.on("expand", fn(_) { on_action(SetExpanded(key, True)) })
-      |> glui.on("collapse", fn(_) { on_action(SetExpanded(key, False)) })
-  }
-  node
-  |> glui.id(id <> "-item-" <> key)
-  |> glui.role("treeitem")
-  |> glui.label(label)
-  |> glui.tab_index(case key == current {
-    True -> 0
-    False -> -1
-  })
-  |> glui.focus(active == Some(key))
-  |> glui.selected(active == Some(key))
-  |> glui.on("click", fn(_) { on_action(activate) })
-  |> glui.listen("key_down", False, fn(key) {
-    let action = tree_key(key, branch, branches, index)
-    #(on_action(action), action != IgnoreTreeAction)
-  })
-  |> fixed_row(36)
-  |> decorate_row(False)
-  |> glui.style([
-    s.gap(2),
-    s.padding(0, 12, 0, 16 + branch.depth * 20),
-    s.min_w(0),
-    s.focus_visible([s.ring_inset_token(2, "focus_ring")]),
-  ])
-}
-
-fn tree_key(
+/// Resolve a key at the given visible node and its zero-based display index.
+pub fn tree_key(
   key: String,
-  branch: Branch,
-  branches: List(Branch),
+  branch: TreeNode,
+  branches: List(TreeNode),
   index: Int,
 ) -> TreeAction {
   let item = branch.item
@@ -1122,7 +684,7 @@ fn tree_key(
   }
 }
 
-fn choose_tree_at(branches: List(Branch), index: Int) -> TreeAction {
+fn choose_tree_at(branches: List(TreeNode), index: Int) -> TreeAction {
   case index < 0 {
     True -> IgnoreTreeAction
     False ->

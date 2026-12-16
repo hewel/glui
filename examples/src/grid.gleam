@@ -4,13 +4,24 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import glui
-import glui/components as c
+import glui/assets
 import glui/data
 import glui/i18n
 import glui/style as s
 import glui/subscription
-import lui_theme
+import glui_shadcn/badge
+import glui_shadcn/button
+import glui_shadcn/data_grid
+import glui_shadcn/layout
+import glui_shadcn/pagination
+import glui_shadcn/separator
+import glui_shadcn/table
+import glui_shadcn/tokens as t
+import glui_shadcn/tree
+import glui_shadcn/typography
+
 import grid/catalog.{type Record}
+import lui_theme
 
 pub const window = #("组件库 · 城市档案", 1032, 724)
 
@@ -260,14 +271,14 @@ fn viewport(model: Model) -> data.Viewport {
 /// Present the same indexed archive as a grid, table, list, cards or tree.
 pub fn view(model: Model) -> glui.Node(Msg) {
   let windowed = viewport(model)
-  c.column([
+  layout.column([
     masthead(),
     mode_bar(model.mode),
-    c.column([
+    layout.column([
       toolbar(model),
-      c.divider(),
+      separator.separator(),
       content(model, windowed),
-      c.divider(),
+      separator.separator(),
       footer(model, windowed),
     ])
       |> glui.style([
@@ -299,26 +310,33 @@ pub fn view(model: Model) -> glui.Node(Msg) {
 }
 
 fn masthead() -> glui.Node(Msg) {
-  c.row([
-    c.column([
-      c.heading("城市档案", 1),
+  row([
+    layout.column([
+      typography.heading(1, "城市档案") |> glui.style([s.text_px(24)]),
       muted("浏览档案编号、入库批次与复核状态。"),
     ])
       |> glui.style([s.gap(1)]),
-    c.badge("示例数据 · 100,000 条", c.Neutral) |> glui.style([s.tabular_nums()]),
+    badge.badge_with(badge.Secondary, "示例数据 · 100,000 条", badge.styles())
+      |> glui.style([s.tabular_nums()]),
   ])
   |> glui.style([s.w_percent(100), s.between(), s.wrap(), s.gap(2)])
 }
 
 fn mode_bar(current: Mode) -> glui.Node(Msg) {
-  c.button_group("档案视图", [
+  group("档案视图", [
     mode_button("data-grid", "数据网格", DataGrid, current),
     mode_button("table", "分页表格", Table, current),
     mode_button("list", "连续列表", List, current),
     mode_button("cards", "卡片网格", Cards, current),
     mode_button("tree", "分类目录", Tree, current),
   ])
-  |> c.segmented()
+  |> glui.style([
+    t.gap(t.Space1),
+    t.padding(t.Space1),
+    t.bg(t.Sunken),
+    t.rounded(t.RadiusMd),
+    t.border(t.BorderSubtle),
+  ])
 }
 
 fn mode_button(
@@ -327,9 +345,12 @@ fn mode_button(
   mode: Mode,
   current: Mode,
 ) -> glui.Node(Msg) {
-  c.button("archive-mode-" <> id, title, c.Quiet, False, Switch(mode))
-  |> c.segment(mode == current)
-  |> glui.style([s.grow()])
+  action_button("archive-mode-" <> id, title, button.Ghost, False, Switch(mode))
+  |> glui.selected(mode == current)
+  |> glui.style([
+    s.grow(),
+    s.selected([t.bg(t.Card), t.text(t.Foreground), s.weight(600)]),
+  ])
 }
 
 fn toolbar(model: Model) -> glui.Node(Msg) {
@@ -346,25 +367,23 @@ fn toolbar(model: Model) -> glui.Node(Msg) {
         None -> sort_label(model.sort)
       }
   }
-  c.row([
-    c.row([
-      c.heading(
-        case model.mode {
-          Tree -> "档案分类"
-          _ -> "档案记录"
-        },
-        2,
-      ),
+  row([
+    row([
+      typography.heading(2, case model.mode {
+        Tree -> "档案分类"
+        _ -> "档案记录"
+      })
+        |> glui.style([s.text_px(18)]),
       muted(summary),
     ])
       |> glui.style([s.wrap(), s.gap(3)]),
-    c.row([
-      c.label("已选 " <> int.to_string(count) <> " 条")
+    row([
+      typography.small("已选 " <> int.to_string(count) <> " 条")
         |> glui.style([s.tabular_nums()]),
-      c.compact_button(
+      action_button(
         "archive-clear",
         "清空选择",
-        c.Quiet,
+        button.Ghost,
         count == 0,
         ClearSelection,
       ),
@@ -383,7 +402,7 @@ fn toolbar(model: Model) -> glui.Node(Msg) {
 fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
   case model.mode {
     DataGrid ->
-      data.data_grid(data.Grid(
+      data_grid.data_grid(data.Grid(
         id: "archive-grid",
         empty: "没有记录",
         window: windowed,
@@ -409,7 +428,7 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
           let record = catalog.at(rank, model.sort)
           data.Row(record.code, record)
         })
-      data.table("archive-table", "没有记录", columns(model), rows)
+      table.table("archive-table", "没有记录", columns(model), rows)
       |> glui.label("档案分页表格")
     }
     List ->
@@ -431,7 +450,7 @@ fn content(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       )
       |> browse_view(model, "档案卡片网格")
     Tree ->
-      data.tree_view(
+      tree.tree_view(
         "archive-tree",
         "没有目录",
         tree_roots(),
@@ -509,8 +528,8 @@ fn column_width(model: Model, field: Field) -> Int {
 
 fn field_cell(field: Field, record: Record) -> glui.Node(Msg) {
   let node = case field {
-    Number -> c.label(record.code) |> glui.style([s.tabular_nums()])
-    Title -> c.text(record.title)
+    Number -> typography.small(record.code) |> glui.style([s.tabular_nums()])
+    Title -> typography.text(record.title)
     Batch -> muted(record.batch)
     Review -> review_badge(record.reviewed)
   }
@@ -522,8 +541,8 @@ fn field_cell(field: Field, record: Record) -> glui.Node(Msg) {
 
 fn review_badge(reviewed: Bool) -> glui.Node(msg) {
   case reviewed {
-    True -> c.badge("已复核", c.Success)
-    False -> c.badge("待复核", c.Warning)
+    True -> badge.badge_with(badge.Success, "已复核", badge.styles())
+    False -> badge.badge_with(badge.Warning, "待复核", badge.styles())
   }
 }
 
@@ -535,18 +554,18 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> glui.Node(Msg) {
     False -> "list"
   }
   let detail =
-    c.row([muted(record.batch), review_badge(record.reviewed)])
+    row([muted(record.batch), review_badge(record.reviewed)])
     |> glui.style([s.gap(2), s.items_center()])
   let heading =
-    c.row([
+    row([
       cursor_mark(model.cursor == rank),
       marker(selected),
-      c.label(record.code) |> glui.style([s.tabular_nums()]),
+      typography.small(record.code) |> glui.style([s.tabular_nums()]),
     ])
     |> glui.style([s.gap(2)])
   let node = case card {
     True ->
-      c.column([heading, c.text(record.title), detail])
+      layout.column([heading, typography.text(record.title), detail])
       |> glui.style([
         s.margin(2),
         s.p(3),
@@ -555,9 +574,9 @@ fn virtual_item(model: Model, rank: Int, card: Bool) -> glui.Node(Msg) {
         s.border_px_token(1, "border_subtle"),
       ])
     False ->
-      c.row([
+      row([
         heading |> glui.style([s.w(38)]),
-        c.text(record.title)
+        typography.text(record.title)
           |> glui.style([s.grow(), s.shrink(), s.min_w(0), s.truncate()]),
         detail,
       ])
@@ -592,7 +611,7 @@ fn cursor_mark(current: Bool) -> glui.Node(msg) {
 
 fn marker(selected: Bool) -> glui.Node(msg) {
   glui.row(case selected {
-    True -> [c.icon("check", "") |> glui.style([s.w(4), s.h(4)])]
+    True -> [assets.icon(assets.Check, "") |> glui.style([s.w(4), s.h(4)])]
     False -> []
   })
   |> glui.checked(selected)
@@ -612,10 +631,10 @@ fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
     Table -> {
       let page = data.page(catalog.total, model.table_page, table_size)
       let assert Ok(locale) = i18n.parse("zh-Hans")
-      let labels = data.PaginationLabels("分页", "首页", "上一页", "下一页", "末页")
+      let labels = pagination.PaginationLabels("分页", "首页", "上一页", "下一页", "末页")
       #(
         range_label(page.start, page.end),
-        data.pagination("archive-page", locale, labels, page, OpenPage),
+        pagination.pagination("archive-page", locale, labels, page, OpenPage),
       )
     }
     Tree -> #(
@@ -629,18 +648,18 @@ fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       let #(first, last) = data.visible(windowed)
       let lanes = lanes(model)
       let commands =
-        c.button_group("定位档案", [
-          c.compact_button(
+        group("定位档案", [
+          action_button(
             "archive-first",
             "首条",
-            c.Quiet,
+            button.Ghost,
             model.cursor == 0 && data.offset(windowed) == 0,
             Browse(data.Move(data.First)),
           ),
-          c.compact_button(
+          action_button(
             "archive-last",
             "末条",
-            c.Quiet,
+            button.Ghost,
             model.cursor == catalog.total - 1,
             Browse(data.Move(data.Last)),
           ),
@@ -651,7 +670,7 @@ fn footer(model: Model, windowed: data.Viewport) -> glui.Node(Msg) {
       )
     }
   }
-  c.row([muted(summary), commands])
+  row([muted(summary), commands])
   |> glui.style([
     s.w_percent(100),
     s.wrap(),
@@ -697,7 +716,7 @@ fn hint(mode: Mode) -> glui.Node(msg) {
 }
 
 fn muted(value: String) -> glui.Node(msg) {
-  c.muted(value) |> glui.style([s.tabular_nums()])
+  typography.muted(value) |> glui.style([s.tabular_nums()])
 }
 
 fn tree_roots() -> List(data.TreeItem) {
@@ -715,4 +734,25 @@ fn tree_roots() -> List(data.TreeItem) {
       data.TreeItem("gardens", "园林养护记录", []),
     ]),
   ]
+}
+
+fn row(children) {
+  layout.row(children)
+  |> glui.style([t.gap(t.Space3), s.items_center(), s.start()])
+}
+
+fn group(label, children) {
+  row(children)
+  |> glui.role("group")
+  |> glui.label(label)
+  |> glui.style([t.gap(t.Space2), s.wrap()])
+}
+
+fn action_button(id, text, variant, disabled, msg) {
+  button.button_with(
+    button.Config(id, variant, button.DefaultSize(t.Sm), disabled, msg, [
+      glui.text(text),
+    ]),
+    button.styles(),
+  )
 }
