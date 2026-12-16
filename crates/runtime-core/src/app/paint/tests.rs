@@ -114,6 +114,99 @@ fn continuous_decorations_match_direct_cpu_pixels() {
 }
 
 #[test]
+fn continuous_shoulders_clip_panel_and_full_bleed_child_hits() {
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            node(
+                2,
+                Kind::Column,
+                Some(0),
+                &[
+                    ("width", 100),
+                    ("height", 100),
+                    ("radius", 24),
+                    ("corner_shape", 1),
+                    ("overflow", 1),
+                ],
+            ),
+            node(3, Kind::Column, Some(1), &[("width", 100), ("height", 100)]),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    painter.prepare(&scene, (160, 160), 1.);
+    let panel = painter.rect(2).unwrap();
+    assert_eq!(painter.rect(3), Some(panel));
+    // At the circular tangent the continuous shoulder still cuts into the box.
+    let x = panel.x0 + 24.;
+    let y = panel.y0 + 0.1;
+    assert!(BoxShape::round(panel.to_rounded_rect(24.)).contains(Point::new(x, y)));
+    assert_eq!(painter.hit_node(x, y), Some(1));
+    assert_eq!(painter.hit_node(x, panel.y0 + 0.5), Some(3));
+}
+
+#[test]
+fn continuous_panel_repaints_shoulders_and_matches_direct_cpu_paint() {
+    let mut raw = glui_bytecode::Style::default();
+    let base = StyleRule::default();
+    for (name, args) in [
+        ("width", [100, 0, 0, 0]),
+        ("height", [100, 0, 0, 0]),
+        ("radius", [20, 0, 0, 0]),
+        ("background", [0xffffff, 0, 0, 0]),
+        ("border", [2, 0x111111, 0, 0]),
+        ("ring", [2, 1, 0x225588ff, 0]),
+        ("shadow", [0, 3, 4, 0x333333]),
+        ("overflow", [1, 0, 0, 0]),
+    ] {
+        raw.property(base, name, args).unwrap();
+    }
+    let mut panel = node(2, Kind::Column, Some(0), &[]);
+    panel.style = (&raw).into();
+    let mut scene = Scene {
+        nodes: vec![
+            node(1, Kind::Column, None, &[]),
+            panel,
+            node(
+                3,
+                Kind::Column,
+                Some(1),
+                &[("height", 96), ("background", 0xffcc00)],
+            ),
+        ],
+        ..Default::default()
+    };
+    scene.reindex();
+    let mut painter = Painter::default();
+    let round = pixels(&mut painter, &scene);
+    let runs = painter.layout_runs;
+    raw.property(base, "corner_shape", [1, 0, 0, 0]).unwrap();
+    scene.nodes[1].style = raw.into();
+    painter.mark_changed(2, false);
+    let continuous = pixels(&mut painter, &scene);
+    assert_eq!(painter.layout_runs, runs);
+    let rect = painter.rect(2).unwrap();
+    let shoulder = (rect.y0 as usize * 160 + rect.x0 as usize + 16) * 4;
+    assert_ne!(
+        &round[shoulder..shoulder + 32],
+        &continuous[shoulder..shoulder + 32]
+    );
+
+    let list = parity(&mut painter, &scene, (160, 160), 1., None, None);
+    assert!(list.items.iter().any(|item| matches!(
+        item, PaintItem::RoundedRect(shape, _) if shape.is_continuous()
+    )));
+    assert!(list.items.iter().any(|item| matches!(
+        item, PaintItem::PushClip(ClipShape::RoundedRect(shape)) if shape.is_continuous()
+    )));
+    assert!(list.borders[0].shape.is_continuous());
+    assert!(list.rings[0].shape.is_continuous());
+    assert!(list.shadows[0].shape.is_continuous());
+}
+
+#[test]
 fn typed_decorations_clips_and_overlapping_opacity_match_cached_paint() {
     use glui_bytecode::Utility::*;
     for blurred_inset in [false, true] {

@@ -230,6 +230,7 @@ pub enum StyleField {
     Ring,
     Contact,
     InnerShadow,
+    CornerShape,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -586,6 +587,8 @@ impl Style {
             "gap_x" if px(a) => GapX,
             "gap_y" if px(a) => GapY,
             "radius" if px(a) => Radius,
+            "corner_shape" if within(a, 0, 1) => CornerShape,
+            "corner_shape" => return Err(RANGE),
             "main" if within(a, 1, 5) => Main,
             "cross" if within(a, 1, 5) => Cross,
             "grow" if within(a, 0, 100) => Grow,

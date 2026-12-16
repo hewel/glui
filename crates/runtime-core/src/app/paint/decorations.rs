@@ -401,7 +401,7 @@ impl Painter {
             scale,
             item.transform,
             item.needs_child_clip(scale),
-            BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale))),
+            item.style.box_shape(item.rect, scale),
         );
     }
 

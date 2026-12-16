@@ -77,6 +77,45 @@ fn fixture() -> Package {
 }
 
 #[test]
+fn corner_shape_roundtrips_independently_of_radius() {
+    use crate::{StyleField, StyleValue};
+
+    let mut package = fixture();
+    let mut style = Style::default();
+    let base = StyleRule::default();
+    style.property(base, "radius", [24, 0, 0, 0]).unwrap();
+    for mode in [0, 1] {
+        style
+            .property(base, "corner_shape", [mode, 0, 0, 0])
+            .unwrap();
+        assert_eq!(
+            style.declarations[1].value,
+            StyleValue::Number(StyleField::CornerShape, [mode as i32, 0, 0, 0])
+        );
+    }
+    for mode in [-1, 2] {
+        assert!(
+            style
+                .property(base, "corner_shape", [mode, 0, 0, 0])
+                .is_err()
+        );
+    }
+    style.property(base, "corners", [4, 8, 12, 16]).unwrap();
+    assert_eq!(style.declarations.len(), 2);
+    assert_eq!(
+        style.declarations[0].value,
+        StyleValue::Corners([4, 8, 12, 16])
+    );
+    assert_eq!(
+        style.declarations[1].value.field(),
+        Some(StyleField::CornerShape)
+    );
+    package.template.styles[0] = style;
+    let decoded = Package::decode(&package.encode().unwrap()).unwrap();
+    assert_eq!(decoded.template.styles, package.template.styles);
+}
+
+#[test]
 fn corners_and_independent_shadow_layers_survive_package_roundtrip() {
     use crate::Utility;
     let mut package = fixture();

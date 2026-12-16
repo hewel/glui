@@ -294,6 +294,16 @@ mod tests {
     use kurbo::Rect;
 
     #[test]
+    fn corner_shape_changes_paint_but_not_flex_layout() {
+        let mut round = Resolved::default();
+        round.radius = [20.; 4];
+        let mut continuous = round.clone();
+        continuous.corner_shape = crate::app::paint::CornerShape::Continuous;
+        assert_ne!(round, continuous);
+        assert!(flex_like(&round, &continuous));
+    }
+
+    #[test]
     fn side_widths_affect_layout_but_focus_paint_does_not() {
         let mut raw = glui_bytecode::Style::default();
         let base = StyleRule::default();

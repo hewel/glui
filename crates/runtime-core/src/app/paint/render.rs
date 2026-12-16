@@ -5,8 +5,8 @@ use super::list::{ClipShape, PaintList, Target};
 
 use super::text::{draw_label, draw_selection};
 use super::{
-    Affine, Asset, BoxShape, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode,
-    Painter, Rect, Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
+    Affine, Asset, Color, Kind, Layout, Node, NodeId, PaintFragment, PaintedNode, Painter, Rect,
+    Resolved, Scene, content_rect, contrast, contrast_ink, decorations, positive,
 };
 use crate::app::style::{TextAlign, TextStyle, TextWrap};
 
@@ -129,7 +129,7 @@ impl Painter {
                 // A zero-radius RoundedRect still forces an isolated path layer
                 // in Vello CPU, including for the full-window root clip.
                 // Keep isolation for antialiased edges shared by several draws.
-                let shape = BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale)));
+                let shape = item.style.box_shape(item.rect, scale);
                 if shape.is_rect()
                     && item.visual_rect == item.visual_rect.round()
                     && item.transform.as_coeffs()[1] == 0.
@@ -192,7 +192,7 @@ impl Painter {
         }
         self.paint_layer(node, item, target, scale, transform);
         let clipped = item.clips && item.child_len != 0;
-        let shape = BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale)));
+        let shape = item.style.box_shape(item.rect, scale);
         if clipped {
             target.clip(transform, ClipShape::RoundedRect(shape));
         }
@@ -280,8 +280,7 @@ impl Painter {
         transform: Affine,
     ) {
         let style = &item.style;
-        let rect = item.rect;
-        let shape = BoxShape::round(rect.to_rounded_rect(style.radii(scale)));
+        let shape = style.box_shape(item.rect, scale);
         let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
         decorations::background(target, shape, style, transform, scale);
         if self.interaction.active == Some(node.id)

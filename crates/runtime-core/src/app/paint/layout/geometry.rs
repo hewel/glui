@@ -1,7 +1,7 @@
 use kurbo::{Affine, Point, Rect, Vec2};
 
 use super::{Kind, NodeId, PaintedNode, Painter, Resolved, TextWrap};
-use crate::app::paint::{BoxShape, NodeRef, Shaper, text};
+use crate::app::paint::{NodeRef, Shaper, text};
 
 pub(in crate::app::paint) fn content_rect(item: &PaintedNode, scale: f64) -> Rect {
     content_rect_parts(item.rect, &item.style, scale)
@@ -27,7 +27,7 @@ pub(in crate::app::paint) fn positive(rect: Rect) -> bool {
 pub(in crate::app::paint) fn hit_shape(item: &PaintedNode, point: Point, scale: f64) -> bool {
     let local = item.inverse * point;
     if item.style.radius != [0.0; 4] {
-        BoxShape::round(item.rect.to_rounded_rect(item.style.radii(scale))).contains(local)
+        item.style.box_shape(item.rect, scale).contains(local)
     } else {
         item.rect.contains(local)
     }

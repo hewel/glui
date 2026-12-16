@@ -14,6 +14,7 @@ use peniko::Color;
 use super::{
     FastMap, FrameProfile, IdHasher, Stage,
     budget::{Budget, MAX_BYTES},
+    paint::{BoxShape, CornerShape},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -523,6 +524,7 @@ pub struct Resolved {
     pub gap_x: f32,
     pub gap_y: f32,
     pub radius: [f32; 4],
+    pub corner_shape: CornerShape,
     pub main: u8,
     pub cross: u8,
     pub grow: f32,
@@ -624,6 +626,9 @@ impl Resolved {
         if self.radius != [0.0; 4] {
             let _ = write!(out, "  radius {:?}", self.radius);
         }
+        if self.corner_shape == CornerShape::Continuous {
+            out.push_str("  continuous corners");
+        }
         if self.rtl {
             out.push_str("  RTL");
         }
@@ -656,6 +661,10 @@ impl Resolved {
 
     pub fn border_px(&self, scale: f32) -> [f32; 4] {
         self.border.map(|w| if w < 0.0 { 1.0 } else { w * scale })
+    }
+
+    pub fn box_shape(&self, rect: kurbo::Rect, scale: f64) -> BoxShape {
+        BoxShape::new(rect.to_rounded_rect(self.radii(scale)), self.corner_shape)
     }
 
     pub fn radii(&self, scale: f64) -> kurbo::RoundedRectRadii {
@@ -971,6 +980,12 @@ impl Style {
                 GapX => result.gap_x = n,
                 GapY => result.gap_y = n,
                 Radius => result.radius = [n; 4],
+                CornerShape => {
+                    result.corner_shape = match a {
+                        1 => self::CornerShape::Continuous,
+                        _ => self::CornerShape::Round,
+                    }
+                }
                 Main => result.main = a as u8,
                 Cross => result.cross = a as u8,
                 Grow => result.grow = n,
@@ -1185,6 +1200,30 @@ mod tests {
                 assert_eq!(counters.styles_decoded, 0);
             }
         }
+    }
+
+    #[test]
+    fn hover_changes_corner_shape_without_changing_or_inheriting_radii() {
+        let base = StyleRule::default();
+        let mut raw = glui_bytecode::Style::default();
+        raw.property(base, "radius", [24, 0, 0, 0]).unwrap();
+        raw.property(base, "corner_shape", [0; 4]).unwrap();
+        raw.property(base.and("hover", 0).unwrap(), "corner_shape", [1, 0, 0, 0])
+            .unwrap();
+        let style = Style::from(raw);
+        let plain = style.resolve(None, 0, 400., false);
+        let hovered = style.resolve(None, StyleRule::HOVER, 400., false);
+        assert_eq!(plain.corner_shape, CornerShape::Round);
+        assert!(!plain.describe().contains("continuous corners"));
+        assert_eq!(hovered.corner_shape, CornerShape::Continuous);
+        assert!(hovered.describe().contains("continuous corners"));
+        assert_eq!(plain.radius, [24.; 4]);
+        assert_eq!(hovered.radius, plain.radius);
+
+        let child = Style::from(glui_bytecode::Style::default());
+        let child = child.resolve(Some(&hovered), 0, 400., false);
+        assert_eq!(child.corner_shape, CornerShape::Round);
+        assert_eq!(child.radius, [0.; 4]);
     }
 
     #[test]
