@@ -1457,8 +1457,10 @@ dependencies = [
  "anyrender_vello_cpu",
  "glui-bytecode",
  "glui-runtime-core",
+ "js-sys",
  "peniko",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

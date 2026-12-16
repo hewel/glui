@@ -1,4 +1,5 @@
 use crate::{
+    WebCapabilities, WebEffects,
     canvas::{CpuCanvas, viewport},
     fonts::SiteFonts,
 };
@@ -7,9 +8,11 @@ use glui_runtime_core::{
     Cursor, Duration, EventOutcome, HostAction, InputEvent, Instant, Package, Session, Viewport,
     WakePlan, app::SystemPreferences,
 };
+use std::sync::Arc;
 
 pub struct WebHost {
     session: Session,
+    pub(crate) effects: WebEffects,
     cursor: Cursor,
     pub(crate) text_input: Option<HostAction>,
     active: bool,
@@ -61,14 +64,18 @@ impl WebHost {
         mac: bool,
         preferences: SystemPreferences,
     ) -> Result<Self> {
+        let effects = WebEffects::default();
         Ok(Self {
-            session: Session::stage(
+            session: Session::stage_with_backend(
                 Package::decode(bytes).map_err(Error::msg)?,
                 viewport,
                 true,
                 preferences,
                 mac,
+                effects.clone(),
+                Some(Arc::new(effects.clone())),
             )?,
+            effects,
             cursor: Cursor::Default,
             text_input: None,
             active: true,
@@ -82,16 +89,40 @@ impl WebHost {
     }
 
     pub fn replace_package(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut candidate = Session::stage(
-            Package::decode(bytes).map_err(Error::msg)?,
+        self.replace_package_with_storage(bytes, false)
+    }
+
+    pub fn set_capabilities(&self, capabilities: WebCapabilities) {
+        self.effects.set_capabilities(capabilities);
+    }
+
+    pub fn reset_storage(&self) {
+        self.effects.reset_storage();
+    }
+
+    /// Opt in to retaining data only for trusted reloads of the same project.
+    pub fn replace_package_with_storage(
+        &mut self,
+        bytes: &[u8],
+        preserve_storage: bool,
+    ) -> Result<()> {
+        let package = Package::decode(bytes).map_err(Error::msg)?;
+        let effects = self
+            .effects
+            .replacement(preserve_storage && package.namespace == self.session.namespace());
+        let mut candidate = Session::stage_with_backend(
+            package,
             self.session.viewport(),
             self.active,
             self.session.preferences().clone(),
             self.mac,
+            effects.clone(),
+            Some(Arc::new(effects.clone())),
         )?;
         self.fonts.apply(&mut candidate);
         self.session.cancel_pointer()?;
         self.session = candidate;
+        self.effects = effects;
         self.text_input = Some(HostAction::DisableTextInput);
         self.cursor = Cursor::Default;
         self.epoch += 1;
@@ -233,10 +264,142 @@ fn drain_actions(session: &mut Session, cursor: &mut Cursor, text: &mut Option<H
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glui_bytecode::abi::{self, Effect, Error as ErrorTag};
     use glui_bytecode::{
         AttrSource, Content, Function, Kind, Modifier, Op, Site, Style, abi::Subscription,
     };
     use glui_runtime_core::app::input::editor_package;
+
+    // Run one startup effect. The callback compares text replies in the VM
+    // (inspect redacts strings), and distinguishes denials from missing files.
+    fn effect_package(
+        effect: Effect,
+        key: &str,
+        value: Option<&str>,
+        expected: Option<&str>,
+    ) -> Package {
+        let mut package = editor_package();
+        package.permissions.push("filesystem".into());
+        package.program.subscriptions = None;
+        let functions = &mut package.program.functions;
+        let mut init = vec![Op::Text(0, key.into()), Op::Closure(1, 3, vec![])];
+        let args = if let Some(value) = value {
+            init.push(Op::Text(2, value.into()));
+            vec![0, 2, 1]
+        } else {
+            vec![0, 1]
+        };
+        init.extend([
+            Op::MakeVariant(2, effect as u16, args),
+            Op::MakeVariant(3, 0, vec![0, 2]),
+            Op::Return(3),
+        ]);
+        functions[0].code = init;
+        let mut callback = vec![
+            Op::Field(1, 0, 0),
+            Op::SwitchTag(0, vec![(abi::OK, 9)], Some(2)),
+            Op::SwitchTag(
+                1,
+                vec![
+                    (ErrorTag::PermissionDenied as u16, 3),
+                    (ErrorTag::NotFound as u16, 5),
+                ],
+                Some(7),
+            ),
+            Op::Int(0, -1),
+            Op::Return(0),
+            Op::Int(0, -2),
+            Op::Return(0),
+            Op::Int(0, -3),
+            Op::Return(0),
+        ];
+        if let Some(expected) = expected {
+            callback.extend([Op::Text(2, expected.into()), Op::Eq(0, 1, 2)]);
+        } else {
+            callback.push(Op::Int(0, 1));
+        }
+        callback.push(Op::Return(0));
+        functions[3].code = callback;
+        package
+    }
+
+    fn delivered(host: &mut WebHost, expected: &str) -> Result<()> {
+        host.pump(Instant::now())?;
+        assert_eq!(host.session.inspect()["model"], expected);
+        Ok(())
+    }
+
+    #[test]
+    fn sandbox_reload_reset_and_project_isolation() -> Result<()> {
+        let path = "review/preview.txt";
+        let write = effect_package(Effect::WriteFile, path, Some("preview"), None).encode()?;
+        let mut reader = effect_package(Effect::ReadFile, path, None, Some("preview"));
+        let read = reader.encode()?;
+        let mut host = WebHost::new(&write, 80., 40., 1.)?;
+        delivered(&mut host, "1")?;
+        assert!(host.replace_package(b"invalid").is_err());
+        host.replace_package_with_storage(&read, true)?;
+        delivered(&mut host, "true")?;
+        host.reset_storage();
+        host.replace_package_with_storage(&read, true)?;
+        delivered(&mut host, "-2")?;
+        host.replace_package(&write)?;
+        host.replace_package(&read)?;
+        delivered(&mut host, "-2")?;
+        host.replace_package(&write)?;
+        reader.namespace = "other".into();
+        host.replace_package_with_storage(&reader.encode()?, true)?;
+        delivered(&mut host, "-2")
+    }
+
+    #[test]
+    fn local_effects_do_not_alias_sandbox_files() -> Result<()> {
+        let persist = effect_package(Effect::Persist, "key", Some("local"), None).encode()?;
+        let mut host = WebHost::new(&persist, 80., 40., 1.)?;
+        delivered(&mut host, "1")?;
+        for (effect, value, expected, result) in [
+            (Effect::WriteFile, Some("file"), None, "1"),
+            (Effect::Read, None, Some("local"), "true"),
+            (Effect::Remove, None, None, "1"),
+            (Effect::Read, None, None, "-2"),
+            (Effect::ReadFile, None, Some("file"), "true"),
+        ] {
+            host.replace_package_with_storage(
+                &effect_package(effect, "key", value, expected).encode()?,
+                true,
+            )?;
+            delivered(&mut host, result)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn both_package_and_host_must_grant_filesystem() -> Result<()> {
+        let mut package = effect_package(Effect::WriteFile, "review/preview.txt", Some("x"), None);
+        let declared = package.encode()?;
+        package.permissions.clear();
+        let mut host = WebHost::new(&package.encode()?, 80., 40., 1.)?;
+        delivered(&mut host, "-1")?;
+        host.set_capabilities(WebCapabilities {
+            memory_files: false,
+            clipboard_write: false,
+        });
+        host.replace_package(&declared)?;
+        delivered(&mut host, "-1")
+    }
+
+    #[test]
+    fn markdown_is_pure_and_delivers_the_parsed_document() -> Result<()> {
+        let mut package = effect_package(
+            Effect::Markdown,
+            "# Hi",
+            None,
+            Some(r#"[["heading","1",[["text","Hi",[]]]]]"#),
+        );
+        package.permissions.clear();
+        let mut host = WebHost::new(&package.encode()?, 80., 40., 1.)?;
+        delivered(&mut host, "true")
+    }
 
     const GRID: &[u8] = include_bytes!("../../../examples/priv/assets/glui-grid.ttf");
 

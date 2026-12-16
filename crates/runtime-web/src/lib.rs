@@ -1,5 +1,9 @@
 //! Canvas2D host for portable GLUI packages.
 mod canvas;
+mod effects;
+mod storage;
+pub use effects::{WebCapabilities, WebEffects};
+pub use storage::MemoryStorage;
 mod fonts;
 mod host;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -17,7 +21,7 @@ pub use browser::WebApp;
 mod browser {
     use super::{WebHost, canvas, ime, input, scheduler::Scheduler};
     use glui_runtime_core::{
-        CompositionEvent, ElementState, HostAction, InputEvent, Instant, Modifiers,
+        CompositionEvent, EffectBackend, ElementState, HostAction, InputEvent, Instant, Modifiers,
         app::SystemPreferences,
     };
     use std::{
@@ -150,6 +154,26 @@ mod browser {
     }
 
     impl Browser {
+        fn connect_effects(host: &WebHost, app: WeakApp) {
+            let epoch = host.epoch;
+            let callback = Closure::<dyn Fn()>::own_aborting(move || {
+                dispatch(&app, |b| {
+                    if epoch != b.host.epoch {
+                        return Ok(());
+                    }
+                    b.host.pump(Instant::now()).map_err(error)?;
+                    b.schedule()
+                });
+            });
+            // Wakeup requires Send + Sync; keep the Rc on the browser side.
+            let callback: js_sys::Function = callback.into_js_value().unchecked_into();
+            host.effects.wakeup().install(move || {
+                if let Err(err) = callback.call0(&JsValue::UNDEFINED) {
+                    console::error_1(&err);
+                }
+            });
+        }
+
         fn scheduler(window: &Window, app: WeakApp, epoch: u64) -> Scheduler {
             let timer = app.clone();
             Scheduler::new(
@@ -466,6 +490,7 @@ mod browser {
             let node = proxy.node.clone();
             let added_tabindex = !canvas.has_attribute("tabindex");
             let app = Rc::new_cyclic(|weak| {
+                Browser::connect_effects(&host, weak.clone());
                 RefCell::new(Browser {
                     scheduler: Browser::scheduler(&window, weak.clone(), host.epoch),
                     host,
@@ -677,10 +702,42 @@ mod browser {
             Ok(count)
         }
 
+        pub fn set_capabilities(
+            &self,
+            memory_files: bool,
+            clipboard_write: bool,
+        ) -> Result<(), JsValue> {
+            self.live()?
+                .borrow()
+                .host
+                .set_capabilities(super::WebCapabilities {
+                    memory_files,
+                    clipboard_write,
+                });
+            Ok(())
+        }
+
+        pub fn reset_storage(&self) -> Result<(), JsValue> {
+            self.live()?.borrow().host.reset_storage();
+            Ok(())
+        }
+
         pub fn replace_package(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+            self.replace_package_with_storage(bytes, false)
+        }
+
+        /// Only preserve storage for a trusted same-project reload.
+        pub fn replace_package_with_storage(
+            &mut self,
+            bytes: &[u8],
+            preserve_storage: bool,
+        ) -> Result<(), JsValue> {
             let app = self.live()?;
             let mut b = app.borrow_mut();
-            b.host.replace_package(bytes).map_err(error)?;
+            b.host
+                .replace_package_with_storage(bytes, preserve_storage)
+                .map_err(error)?;
+            Browser::connect_effects(&b.host, Rc::downgrade(app));
             if let Some(pointer) = b.input.capture.take() {
                 b.release(pointer);
             }

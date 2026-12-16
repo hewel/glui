@@ -95,13 +95,50 @@ impl Session {
         preferences: SystemPreferences,
         mac: bool,
     ) -> Result<Self> {
+        Self::mount(
+            package,
+            viewport,
+            active,
+            preferences,
+            mac,
+            Portable::default(),
+        )
+    }
+
+    /// Install host services before startup effects run. Package permissions
+    /// still gate both effect dispatch and access to sandbox image bytes.
+    pub fn stage_with_backend(
+        package: Package,
+        viewport: Viewport,
+        active: bool,
+        preferences: SystemPreferences,
+        mac: bool,
+        backend: impl EffectBackend + 'static,
+        files: Option<Arc<dyn crate::FileReader>>,
+    ) -> Result<Self> {
+        let services = Portable {
+            wakeup: backend.wakeup().clone(),
+            backend: Some(Box::new(backend)),
+            files,
+        };
+        Self::mount(package, viewport, active, preferences, mac, services)
+    }
+
+    fn mount(
+        package: Package,
+        viewport: Viewport,
+        active: bool,
+        preferences: SystemPreferences,
+        mac: bool,
+        services: Portable,
+    ) -> Result<Self> {
         validate(viewport)?;
         let origin = Instant::now();
         let mut app = App::new_in(
             package,
             None,
             1,
-            Effects::with_backend(Portable::default()),
+            Effects::with_backend(services),
             "main",
             None,
             WindowGroup {
@@ -122,6 +159,10 @@ impl Session {
             origin,
             dirty: true,
         })
+    }
+
+    pub fn namespace(&self) -> &str {
+        &self.app.namespace
     }
 
     pub fn preferences(&self) -> &SystemPreferences {
@@ -257,7 +298,11 @@ fn validate(viewport: Viewport) -> Result<()> {
 
 /// Portable sessions run pure computation but grant no ambient OS capabilities.
 #[derive(Default)]
-pub(crate) struct Portable(Wakeup);
+pub(crate) struct Portable {
+    wakeup: Wakeup,
+    backend: Option<Box<dyn EffectBackend>>,
+    files: Option<Arc<dyn crate::FileReader>>,
+}
 struct Computation(Option<Module>);
 impl HostPoll for Computation {
     fn poll(&mut self) -> Option<Outcome<HostReply>> {
@@ -266,40 +311,60 @@ impl HostPoll for Computation {
 }
 impl EffectBackend for Portable {
     fn wakeup(&self) -> &Wakeup {
-        &self.0
+        &self.wakeup
     }
     fn pending_io(&self) -> bool {
-        false
+        self.backend.as_ref().is_some_and(|b| b.pending_io())
     }
     fn network_available(&self) -> bool {
-        false
+        self.backend.as_ref().is_some_and(|b| b.network_available())
     }
-    fn post(&mut self, request: HostRequest, _: Option<&Arc<Cancellation>>) -> Outcome<RequestId> {
+    fn post(
+        &mut self,
+        request: HostRequest,
+        scope: Option<&Arc<Cancellation>>,
+    ) -> Outcome<RequestId> {
+        if let Some(backend) = &mut self.backend {
+            return backend.post(request, scope);
+        }
         match request {
             HostRequest::Compute(module) => Ok(Box::new(Computation(Some(module)))),
             _ => Err(Error::PermissionDenied),
         }
     }
-    fn http(&self, _: Request, _: Instant, _: Option<&Arc<Cancellation>>) -> Outcome<RequestId> {
-        Err(Error::PermissionDenied)
+    fn http(
+        &self,
+        request: Request,
+        deadline: Instant,
+        scope: Option<&Arc<Cancellation>>,
+    ) -> Outcome<RequestId> {
+        self.services()?.http(request, deadline, scope)
     }
     fn receive(
         &self,
-        _: Request,
-        _: StreamFormat,
-        _: Option<Resume>,
-        _: Option<&Arc<Cancellation>>,
+        request: Request,
+        format: StreamFormat,
+        resume: Option<Resume>,
+        scope: Option<&Arc<Cancellation>>,
     ) -> Outcome<StreamRx> {
-        Err(Error::PermissionDenied)
+        self.services()?.receive(request, format, resume, scope)
     }
-    fn transfer(&self, _: Transfer, _: Option<&Arc<Cancellation>>) -> Outcome<StreamRx> {
-        Err(Error::PermissionDenied)
+    fn transfer(&self, transfer: Transfer, scope: Option<&Arc<Cancellation>>) -> Outcome<StreamRx> {
+        self.services()?.transfer(transfer, scope)
     }
-    fn monitor(&self, _: Arc<Mutex<FileChange>>) -> Outcome<Receiver<Outcome<MonitorLease>>> {
-        Err(Error::PermissionDenied)
+    fn monitor(&self, changes: Arc<Mutex<FileChange>>) -> Outcome<Receiver<Outcome<MonitorLease>>> {
+        self.services()?.monitor(changes)
     }
-    fn watch(&mut self, _: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
-        Err(Error::PermissionDenied)
+    fn watch(&mut self, path: Arc<str>) -> Outcome<Receiver<Outcome<Option<Stamp>>>> {
+        self.backend
+            .as_mut()
+            .ok_or(Error::PermissionDenied)?
+            .watch(path)
+    }
+}
+impl Portable {
+    fn services(&self) -> Outcome<&dyn EffectBackend> {
+        self.backend.as_deref().ok_or(Error::PermissionDenied)
     }
 }
 impl AppBackend for Portable {
@@ -307,7 +372,7 @@ impl AppBackend for Portable {
         Ok(Self::default())
     }
     fn files(&self) -> Option<Arc<dyn crate::resources::FileReader>> {
-        None
+        self.files.clone()
     }
     fn preferences() -> SystemPreferences {
         SystemPreferences::default()
