@@ -11,6 +11,136 @@ use super::list::{ClipShape, PaintItem, PaintList, VectorSource};
 use super::fixtures::{node, parity};
 
 #[test]
+fn opaque_border_balances_outer_coverage_and_inner_seams() {
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+
+    let mut renderer = VelloCpuImageRenderer::new(64, 40);
+    let mut render = |shape, style: &Resolved, scale| {
+        let mut pixels = Vec::new();
+        renderer.reset();
+        renderer.render_to_vec(
+            |target| decorations::paint_box(target, shape, style, Affine::IDENTITY, scale, false),
+            &mut pixels,
+        );
+        pixels
+    };
+    for corners in [CornerShape::Round, CornerShape::Continuous] {
+        let radius = if corners == CornerShape::Round {
+            16.
+        } else {
+            11.
+        };
+        let shape = BoxShape::new(Rect::new(4., 4., 60., 36.).to_rounded_rect(radius), corners);
+        let mut style = Resolved::default();
+        style.bg = Some(Color::WHITE);
+        style.border_colors = [Some(Color::WHITE); 4];
+        let reference = render(shape, &style, 1.);
+        for (width, scale, tolerance) in [(-1., 2., 25), (1., 1.75, 8), (2., 1., 5), (8., 1., 5)] {
+            style.border = [width; 4];
+            if corners == CornerShape::Continuous {
+                style.gradient = Some((Color::BLACK, Color::from_rgb8(32, 0, 0), 45));
+            }
+            let pixels = render(shape, &style, scale);
+            for (i, (p, single)) in pixels
+                .chunks_exact(4)
+                .zip(reference.chunks_exact(4))
+                .enumerate()
+            {
+                // A second outer fill adds up to 64 alpha levels; a fill
+                // stopped at the inner contour loses as many at the join.
+                assert!(
+                    p[3].abs_diff(single[3]) <= tolerance,
+                    "{corners:?} {width}@{scale} pixel {i}: {p:?} vs {single:?}"
+                );
+                if single[3] < 245 && width > 0. {
+                    assert!(p[3].saturating_sub(p[1]) <= tolerance, "dark bleed: {p:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn partial_borders_preserve_translucent_corners_and_unbordered_shoulders() {
+    let rect = Rect::new(0., 0., 40., 24.);
+    let mut style = Resolved::default();
+    style.bg = Some(Color::BLACK);
+    let paint = |shape, style: &Resolved| {
+        let mut list = PaintList::default();
+        decorations::paint_box(&mut list, shape, style, Affine::IDENTITY, 1., true);
+        list
+    };
+    for corners in [CornerShape::Round, CornerShape::Continuous] {
+        let shape = BoxShape::new(rect.to_rounded_rect(10.), corners);
+        for opaque in 0..4 {
+            style.border_colors = std::array::from_fn(|i| {
+                Some(Color::WHITE.with_alpha(if i < opaque { 1. } else { 0.5 }))
+            });
+            for other in [2., 0.] {
+                style.border = std::array::from_fn(|i| if i < opaque { 2. } else { other });
+                let list = paint(shape, &style);
+                assert!(matches!(list.items[..],
+                    [PaintItem::RoundedRect(bg, _), PaintItem::RoundedRect(press, _), ..]
+                    if bg == shape && press == shape));
+            }
+        }
+    }
+    style.border_colors = [Some(Color::WHITE); 4];
+    style.border_colors[3] = Some(Color::WHITE.with_alpha(0.5));
+    style.border = [2., 0., 1., 2.];
+    let list = paint(BoxShape::rect(rect), &style);
+    assert!(matches!(list.items[0], PaintItem::Rect(r, _) if r == Rect::new(0., 1., 40., 23.5)));
+    style.high_contrast = true;
+    style.border = [2.; 4];
+    style.gradient = Some((Color::BLACK, Color::WHITE, 90));
+    let tiny = BoxShape::new(
+        Rect::new(0., 0., 2., 2.).to_rounded_rect(1.),
+        CornerShape::Continuous,
+    );
+    let list = paint(tiny, &style);
+    assert!(matches!(list.items[..], [PaintItem::Border(_)]));
+    assert_eq!(list.borders[0].shape, tiny);
+    use anyrender::ImageRenderer;
+    let mut pixels = Vec::new();
+    anyrender_vello_cpu::VelloCpuImageRenderer::new(2, 2)
+        .render_to_vec(|target| list.lower_to(target), &mut pixels);
+    assert!(pixels.chunks_exact(4).all(|p| p[0] == 0 && p[3] > 0));
+}
+
+#[test]
+fn inset_shadows_and_press_follow_the_fill_but_outsets_keep_the_receiver() {
+    use crate::app::style::ShadowLayer;
+    use anyrender::BoxShadowKind;
+    let shape = BoxShape::round(Rect::new(0., 0., 60., 40.).to_rounded_rect(8.));
+    let mut style = Resolved::default();
+    style.gradient = Some((Color::BLACK, Color::WHITE, 90));
+    style.border = [4., 8., 2., 3.];
+    style.border_colors = [Some(Color::BLACK); 4];
+    style.shadows = [false, true]
+        .map(|inset| ShadowLayer {
+            offset: Vec2::new(0., 2.),
+            inset,
+            color: Color::BLACK,
+            spread: 0.,
+            blur: 0.,
+        })
+        .into();
+    let mut list = PaintList::default();
+    decorations::paint_box(&mut list, shape, &style, Affine::IDENTITY, 1., true);
+    let fill = list.gradients[0].0;
+    assert_eq!(fill.rect(), Rect::new(1., 1., 59., 39.));
+    assert_eq!(list.shadows[0].shape, shape);
+    assert_eq!(list.shadows[0].kind, BoxShadowKind::Outset);
+    assert_eq!(list.shadows[1].shape, fill);
+    assert!(
+        list.items
+            .iter()
+            .any(|item| matches!(item, PaintItem::RoundedRect(r, _) if *r == fill))
+    );
+}
+
+#[test]
 fn continuous_decorations_match_direct_cpu_pixels() {
     use super::list::Target;
     use crate::app::style::ShadowLayer;

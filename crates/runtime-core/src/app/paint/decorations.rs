@@ -3,44 +3,101 @@ use anyrender::{BoxShadowGeometry, BoxShadowKind, PaintScene};
 use kurbo::{Affine, BezPath, Join, Rect, RoundedRectRadii, Shape, Stroke, Vec2};
 use peniko::{Color, Fill, Gradient};
 
-use super::list::Target;
+use super::list::{Border, Target};
 use super::{AA, NodeId, PaintedNode, Painter, Resolved, contrast, contrast_ink, positive};
 use crate::app::style::{Overflow, ShadowLayer};
 
-pub(super) fn background(
+impl Border {
+    fn resolve(shape: BoxShape, style: &Resolved, scale: f64) -> Self {
+        let widths = style.border_px(scale as f32).map(f64::from);
+        let colors = style.border_colors.map(|c| {
+            let c = c.unwrap_or(Color::TRANSPARENT);
+            if style.high_contrast && contrast(c, style.surface()) < 3. {
+                contrast_ink(style.surface())
+            } else {
+                c
+            }
+        });
+        Self {
+            shape,
+            widths,
+            colors,
+        }
+    }
+
+    fn fill_shape(&self) -> Option<BoxShape> {
+        // Split AA overlap between the two edges of a hairline. Beyond one
+        // pixel, moving the fill further mostly changes the gradient span.
+        let mut inset = std::array::from_fn(|i| {
+            let w = self.widths[i];
+            if w > 0. && self.colors[i].components[3] == 1. {
+                (w * 0.5).min(1.)
+            } else {
+                0.
+            }
+        });
+        if !self.shape.is_rect() {
+            // Unequal offsets change corner centers and continuous shoulders.
+            // Never pull the fill away from an unbordered or translucent sector.
+            inset = [inset.into_iter().fold(1., f64::min); 4];
+        }
+        if inset == [0.; 4] {
+            return Some(self.shape);
+        }
+        self.shape.border_inner(inset)
+    }
+}
+
+pub(super) fn paint_box(
     target: &mut impl Target,
     shape: BoxShape,
     style: &Resolved,
     transform: Affine,
     scale: f64,
+    pressed: bool,
 ) {
-    let opaque = |color: Color| color.components[3] == 1.0;
-    let covered = style.gradient.map_or_else(
-        || style.bg.is_some_and(opaque),
-        |(a, b, _)| opaque(a) && opaque(b),
-    );
-    for inset in [false, true] {
-        for layer in style.shadows.iter().filter(|s| s.inset == inset) {
-            let kind = if inset {
-                BoxShadowKind::Inset
-            } else if covered && layer.blur == 0. {
-                BoxShadowKind::OutsetUnclipped
+    let border = (style.border != [0.; 4]).then(|| Border::resolve(shape, style, scale));
+    let fill = border.as_ref().map_or(Some(shape), Border::fill_shape);
+    for layer in style.shadows.iter().filter(|s| !s.inset) {
+        // An inset fill and its border are independently antialiased, so
+        // they cannot guarantee full coverage of the shadow at their join.
+        let opaque = |color: Color| color.components[3] == 1.;
+        let covered = layer.blur == 0.
+            && fill == Some(shape)
+            && style.gradient.map_or_else(
+                || style.bg.is_some_and(opaque),
+                |(a, b, _)| opaque(a) && opaque(b),
+            );
+        let kind = if covered {
+            BoxShadowKind::OutsetUnclipped
+        } else {
+            BoxShadowKind::Outset
+        };
+        target.shadow(transform, shape, layer, scale, kind);
+    }
+    if let Some(fill) = fill {
+        if let Some(gradient) = style.gradient {
+            target.gradient(transform, fill, gradient);
+        } else if let Some(bg) = style.bg {
+            if fill.is_rect() {
+                target.rect(transform, fill.rect(), bg);
             } else {
-                BoxShadowKind::Outset
-            };
-            target.shadow(transform, shape, layer, scale, kind);
-        }
-        if !inset {
-            if let Some(gradient) = style.gradient {
-                target.gradient(transform, shape, gradient);
-            } else if let Some(bg) = style.bg {
-                if shape.is_rect() {
-                    target.rect(transform, shape.rect(), bg);
-                } else {
-                    target.rounded(transform, shape, bg);
-                }
+                target.rounded(transform, fill, bg);
             }
         }
+        for layer in style.shadows.iter().filter(|s| s.inset) {
+            target.shadow(transform, fill, layer, scale, BoxShadowKind::Inset);
+        }
+        if pressed {
+            target.rounded(
+                transform,
+                fill,
+                contrast_ink(style.surface()).with_alpha(0.12),
+            );
+        }
+    }
+    if let Some(border) = border {
+        target.border(transform, shape, border.widths, border.colors);
     }
 }
 
@@ -244,25 +301,6 @@ pub(super) fn stroke_inset(
             AA,
         );
     }
-}
-
-pub(super) fn border(
-    target: &mut impl Target,
-    shape: BoxShape,
-    style: &Resolved,
-    transform: Affine,
-    scale: f64,
-) {
-    let widths = style.border_px(scale as f32).map(f64::from);
-    let colors = style.border_colors.map(|c| {
-        let c = c.unwrap_or(Color::TRANSPARENT);
-        if style.high_contrast && contrast(c, style.surface()) < 3. {
-            contrast_ink(style.surface())
-        } else {
-            c
-        }
-    });
-    target.border(transform, shape, widths, colors);
 }
 
 pub(super) fn draw_border(

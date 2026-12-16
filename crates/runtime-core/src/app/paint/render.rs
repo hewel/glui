@@ -282,21 +282,11 @@ impl Painter {
         let style = &item.style;
         let shape = style.box_shape(item.rect, scale);
         let ink = style.ink.unwrap_or_else(|| contrast_ink(style.surface()));
-        decorations::background(target, shape, style, transform, scale);
-        if self.interaction.active == Some(node.id)
+        let pressed = self.interaction.active == Some(node.id)
             && !item.blocked
             && !style.active_rule
-            && node.press_overlay()
-        {
-            target.rounded(
-                transform,
-                shape,
-                contrast_ink(style.surface()).with_alpha(0.12),
-            );
-        }
-        if style.border != [0.0; 4] {
-            decorations::border(target, shape, style, transform, scale);
-        }
+            && node.press_overlay();
+        decorations::paint_box(target, shape, style, transform, scale, pressed);
         let content = content_rect(item, scale);
         if positive(content) {
             if !node.attrs.canvas.is_empty() {

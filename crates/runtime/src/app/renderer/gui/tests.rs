@@ -325,6 +325,60 @@ pub fn view(toggled: Bool) {
 }
 
 #[test]
+fn bordered_fills_match_single_outer_coverage_and_vello_cpu() {
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let size = (SIZE, SIZE);
+    for (mode, radius) in [(0, 16), (1, 11)] {
+        let mut root = node(1, Kind::Column, None, &[]);
+        root.attrs.extra_mut().transparent = true;
+        let mut raw = glui_bytecode::Style::default();
+        for (name, value) in [
+            ("width", 56),
+            ("height", 32),
+            ("radius", radius),
+            ("corner_shape", mode),
+            ("background", 0xffffff),
+        ] {
+            raw.property(Default::default(), name, [value, 0, 0, 0])
+                .unwrap();
+        }
+        let mut scene = Scene {
+            nodes: vec![root, node(2, Kind::Column, Some(0), &[])],
+            ..Default::default()
+        };
+        scene.reindex();
+        let mut draw = |raw: &glui_bytecode::Style, name| {
+            scene.nodes[1].style = raw.into();
+            let mut list = paint(&mut Painter::default(), &scene, size, 1., None);
+            compare(&handle, &mut pipeline, &mut list, size, name)
+        };
+        let single = draw(&raw, "single contour");
+        raw.property(Default::default(), "border", [2, 0xffffff, 0, 0])
+            .unwrap();
+        if mode == 1 {
+            raw.property(
+                Default::default(),
+                "gradient_rgba",
+                [0xff, 0x200000ff, 45, 0],
+            )
+            .unwrap();
+        }
+        let bordered = draw(&raw, "opaque bordered fill");
+        let mut edges = 0;
+        for (a, b) in single.chunks_exact(4).zip(bordered.chunks_exact(4)) {
+            assert!(a[3].abs_diff(b[3]) <= 5, "{a:?} vs {b:?}");
+            if (10..245).contains(&a[3]) {
+                edges += 1;
+                assert!(b[3].abs_diff(b[1]) <= 5, "dark bleed: {b:?}");
+            }
+        }
+        assert!(edges > 0);
+    }
+}
+
+#[test]
 fn continuous_corner_matches_supersampled_area() {
     let Some((handle, mut pipeline)) = setup() else {
         return;
