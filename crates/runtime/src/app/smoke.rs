@@ -225,10 +225,8 @@ fn wait_until(
 fn report_frame(profile: &FrameProfile, step: usize) {
     let frame = profile.take();
     let metric = |get: fn(&StageCounters) -> u64| get(&frame);
-    eprintln!(
-        "{}",
-        serde_json::json!({
-            "type":"smoke_frame", "step":step, "cold":step == 0,
+    super::telemetry::emit(serde_json::json!({
+            "type":"smoke_frame", "window":"main", "step":step, "cold":step == 0,
             "update_us":frame.us(Stage::Update),
             "update_nested":perf::update_nested(metric),
             "layout_us":frame.us(Stage::Layout),
@@ -239,8 +237,7 @@ fn report_frame(profile: &FrameProfile, step: usize) {
             "fragment_commit":perf::fragment_commit(metric),
             "painter_sync":perf::painter_sync(metric),
             "layout_work":perf::layout_work(metric)
-        })
-    );
+    }));
 }
 
 pub(super) fn run(
@@ -329,16 +326,17 @@ pub(super) fn run(
                 values.sort_unstable();
                 values[values.len() / 2]
             };
+            let cpu_present_us = median(|c| c.us(Stage::CpuPresent));
             println!(
                 "{}",
-                serde_json::json!({"application":app.namespace, "nodes":app.scene.nodes.len(),
+                serde_json::json!({"schema_version":1, "application":app.namespace, "nodes":app.scene.nodes.len(),
                 "backend":"Vello CPU RGBA", "operation": if scroll.is_some() { "wheel" } else { "hover" },
                 "size":app.size,"frames":times.len(),"median_us":times[times.len()/2],"max_us":times.last(),
                 "p95_us":times[(times.len()*95).div_ceil(100)-1],
                 "update_us":median(|c| c.us(Stage::Update)),
                 "layout_us":median(|c| c.us(Stage::Layout)),
                 "scene_encode_us":median(|c| c.us(Stage::SceneEncode)),
-                "present_us":median(|c| c.us(Stage::CpuPresent)),
+                "present_us":cpu_present_us, "cpu_present_us":cpu_present_us,
                 "nodes_styled":median(|c| c.nodes_styled),
                 "nodes_style_changed":median(|c| c.nodes_style_changed),
                 "text_shaped":median(|c| c.text_shaped)})

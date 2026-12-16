@@ -2,7 +2,7 @@
 //! not compositor scanout. Keep only the oldest pending input in each frame.
 use crate::time::{Duration, Instant};
 
-use winit::{event::WindowEvent, window::WindowId};
+use winit::event::WindowEvent;
 
 use crate::app::{FrameProfile, Stage::*, profile::StageCounters};
 use serde_json::{Value, json};
@@ -200,6 +200,7 @@ fn timestamp_ns() -> u64 {
 }
 
 fn frame_json(
+    window: &str,
     seq: u64,
     ts_ns: u64,
     backend: &str,
@@ -207,7 +208,7 @@ fn frame_json(
     stages: &StageCounters,
 ) -> Value {
     json!({
-        "type": "frame", "seq": seq, "ts_ns": ts_ns,
+        "type": "frame", "window": window, "seq": seq, "ts_ns": ts_ns,
         "backend": backend,
         "width": width, "height": height, "scale": scale,
         "update_us": stages.us(Update), "layout_us": stages.us(Layout),
@@ -218,7 +219,7 @@ fn frame_json(
 }
 
 pub(in crate::app) struct Metrics {
-    window: WindowId,
+    window: String,
     pub(in crate::app) backend: Option<&'static str>,
     pending: Option<Instant>,
     pub(super) profile: FrameProfile,
@@ -233,7 +234,7 @@ pub(in crate::app) struct Metrics {
 }
 
 impl Metrics {
-    pub(super) fn from_env(window: WindowId) -> Option<Self> {
+    pub(super) fn from_env(window: &str) -> Option<Self> {
         let (summary, frames) = modes(
             std::env::var("GLUI_PERF").ok().as_deref(),
             std::env::var("GLUI_PERF_FRAMES").ok().as_deref(),
@@ -241,10 +242,10 @@ impl Metrics {
         Some(Self::new(window, summary, frames))
     }
 
-    fn new(window: WindowId, summary_mode: Summary, frames: bool) -> Self {
+    fn new(window: &str, summary_mode: Summary, frames: bool) -> Self {
         let collect = summary_mode != Summary::Off;
         Self {
-            window,
+            window: window.into(),
             backend: None,
             pending: None,
             profile: FrameProfile::enabled(),
@@ -303,10 +304,14 @@ impl Metrics {
             use std::sync::atomic::{AtomicU64, Ordering};
             static SEQ: AtomicU64 = AtomicU64::new(1);
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            eprintln!(
-                "{}",
-                frame_json(seq, timestamp_ns(), backend, self.surface, &stages)
-            );
+            crate::app::telemetry::emit(frame_json(
+                &self.window,
+                seq,
+                timestamp_ns(),
+                backend,
+                self.surface,
+                &stages,
+            ));
         }
         self.backend(backend != "cpu");
         let input = self.pending.take();
@@ -351,11 +356,10 @@ impl Metrics {
         );
         let input = stats(&mut values);
         if self.summary_mode == Summary::Json {
-            eprintln!(
-                "{}",
-                json!({"type":"batch", "window":format!("{:?}",self.window),
-                "backend":backend,"frame_us":frame,"input_us":input})
-            );
+            crate::app::telemetry::emit(json!({
+                "type":"batch", "window":self.window,
+                "backend":backend,"frame_us":frame,"input_us":input
+            }));
         } else {
             let ms = |us: u64| us as f64 / 1000.;
             eprint!(
@@ -400,7 +404,7 @@ impl Metrics {
         };
         let r = &self.reliability;
         json!({
-            "type":"steady", "window":format!("{:?}", self.window), "backend":backend,
+            "type":"steady", "window":self.window, "backend":backend,
             "cold_frame_us":self.cold.map(|d| d.as_micros()), "samples":self.steady.len(),
             "frame_us":frame, "input_us":input,
             "skipped_frames":r.skipped_frames, "skipped_duration_us":r.skipped_duration.as_micros(),
@@ -435,7 +439,7 @@ impl Metrics {
         self.report_batch();
         let summary = self.summary(backend);
         if self.summary_mode == Summary::Json {
-            eprintln!("{summary}");
+            crate::app::telemetry::emit(summary);
         } else {
             eprintln!(
                 "Glui perf: {:?} renderer={backend} steady samples={} cold_frame_us={} frame_us={} input_us={} skipped_frames={} skipped_duration_us={} device_losses={} cpu_fallbacks={}",
@@ -475,7 +479,7 @@ mod tests {
 
     #[test]
     fn coalesced_input_counts_once_and_includes_queue_time_but_not_idle_frames() {
-        let mut m = Metrics::new(WindowId::from_raw(1), Summary::Text, false);
+        let mut m = Metrics::new("main", Summary::Text, false);
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         m.queue_input(start);
@@ -497,7 +501,7 @@ mod tests {
     fn skipped_frames_back_off_and_keep_the_oldest_input_until_presented() {
         use super::super::{PresentStatus::*, Presentation};
 
-        let mut metrics = Metrics::new(WindowId::from_raw(1), Summary::Text, false);
+        let mut metrics = Metrics::new("main", Summary::Text, false);
         let mut state = Presentation::default();
         let input = Instant::now();
         metrics.queue_input(input);
@@ -537,7 +541,7 @@ mod tests {
             (1, DeviceLost, false),
             (0, DeviceLost, true),
         ] {
-            let mut metrics = Metrics::new(WindowId::from_raw(1), Summary::Text, false);
+            let mut metrics = Metrics::new("main", Summary::Text, false);
             let mut state = Presentation::default();
             let start = Instant::now();
             let mut now = start;
@@ -596,13 +600,13 @@ mod tests {
     #[test]
     fn frame_records_identify_the_presenting_backend() {
         let stages = StageCounters::default();
-        let record = |name| frame_json(17, 123456789, name, (800, 600, 1.5), &stages);
+        let record = |name| frame_json("editor", 17, 123456789, name, (800, 600, 1.5), &stages);
         assert_eq!(record("cpu")["backend"], "cpu");
         assert_eq!(record("wgpu-gui")["backend"], "wgpu-gui");
         assert_eq!(
             record("vello-gpu"),
             json!({
-                "type": "frame", "seq": 17, "ts_ns": 123456789, "backend": "vello-gpu",
+                "type": "frame", "window":"editor", "seq": 17, "ts_ns": 123456789, "backend": "vello-gpu",
                 "width": 800, "height": 600, "scale": 1.5,
                 "update_us": 0, "layout_us": 0, "acquire_us": 0, "scene_encode_us": 0,
                 "render_submit_us": 0, "present_return_us": 0, "cpu_present_us": 0,
@@ -623,7 +627,7 @@ mod tests {
                 .unwrap();
             assert!(output.status.success());
         } else {
-            assert!(Metrics::from_env(WindowId::from_raw(1)).is_none());
+            assert!(Metrics::from_env("main").is_none());
         }
     }
 
@@ -640,7 +644,7 @@ mod tests {
                 max: 120
             }
         );
-        let mut m = Metrics::new(WindowId::from_raw(1), Summary::Json, false);
+        let mut m = Metrics::new("main", Summary::Json, false);
         let start = Instant::now();
         m.presented("vello-gpu", start, start + Duration::from_secs(1));
         for us in 1..=2050 {

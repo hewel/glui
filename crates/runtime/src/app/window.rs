@@ -508,7 +508,7 @@ impl Driver {
             cfg!(target_os = "macos"),
         );
         window.set_visible(true);
-        let perf = perf::Metrics::from_env(window.id());
+        let perf = perf::Metrics::from_env(&key);
         if let Some(metrics) = &perf {
             app.painter.set_profile(metrics.profile.clone());
         }

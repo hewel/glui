@@ -135,9 +135,7 @@ impl Gui {
             return;
         }
         let report = self.handle.device.generate_allocator_report();
-        eprintln!(
-            "{}",
-            serde_json::json!({
+        crate::app::telemetry::emit(serde_json::json!({
                 "type":"gpu_allocator","backend":"wgpu-gui","checkpoint":checkpoint,
                 "width":self.config.width,"height":self.config.height,
                 "allocated_bytes":report.as_ref().map(|r|r.total_allocated_bytes),
@@ -149,8 +147,7 @@ impl Gui {
                 "full_buffer_bytes":size_of_val(self.batches.instances.as_slice())
                     + size_of_val(self.batches.views.as_slice()) + size_of_val(self.batches.clips.as_slice()),
                 "atlas_uploads":self.pipeline.resources.atlas.uploads,
-            })
-        );
+        }));
     }
 
     pub(super) fn render(

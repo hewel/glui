@@ -30,17 +30,14 @@ fn report_allocator(surface: &SurfaceRenderer<'_>, checkpoint: &str) {
         return;
     }
     let report = surface.device().generate_allocator_report();
-    eprintln!(
-        "{}",
-        serde_json::json!({
+    crate::app::telemetry::emit(serde_json::json!({
             "type": "gpu_allocator", "checkpoint": checkpoint,
             "width": surface.config.width, "height": surface.config.height,
             "allocated_bytes": report.as_ref().map(|r| r.total_allocated_bytes),
             "reserved_bytes": report.as_ref().map(|r| r.total_reserved_bytes),
             "allocations": report.as_ref().map(|r| r.allocations.len()),
             "blocks": report.as_ref().map(|r| r.blocks.len()),
-        })
-    );
+    }));
 }
 
 impl Gpu {

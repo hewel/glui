@@ -9,6 +9,7 @@ pub(crate) mod effects;
 mod inspector;
 mod renderer;
 mod smoke;
+mod telemetry;
 mod trace;
 mod window;
 mod input {

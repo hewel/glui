@@ -254,7 +254,7 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
             println!(
                 "{}",
                 serde_json::json!({
-                    "source":"glui","format":6,"application":package.namespace,
+                    "schema_version":1,"source":"glui","format":6,"application":package.namespace,
                     "view":package.symbols.view,"permissions":package.permissions,
                     "resources":package.assets.keys().collect::<Vec<_>>(),
                     "functions":vm.program().functions.iter().map(|f| serde_json::json!({

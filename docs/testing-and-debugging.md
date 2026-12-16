@@ -132,7 +132,15 @@ GLUI_PERF=json ./glui run --entry grid
 - Every **120** presentations, reports batch `frame` and `input` percentiles (`P50`, `P95`, `P99`, `max`).
 - On backend switch or clean window close, reports `cold_frame_us` (first frame) plus a rolling steady-state summary over the last **2,048** presentations (`P50`/`P95`/`P99`/`max`, per-stage `update`/`layout`/`scene_encode`/`acquire`/`render_submit`/`present_return`/`cpu_present` breakdowns, skip counts, device losses, and CPU fallbacks).
 - **Boundaries**: `frame` spans frame preparation through renderer return; `input` spans the earliest pending redraw-triggering input event through renderer return (including retry delays). Neither measures monitor scanout.
-- Set `GLUI_PERF=json` for JSON lines (microseconds) on `stderr`, or `GLUI_PERF=frames` / `GLUI_PERF_FRAMES=1` for per-frame JSON records.
+- Set `GLUI_PERF=json` for JSON lines (microseconds), or `GLUI_PERF=frames` / `GLUI_PERF_FRAMES=1` for per-frame JSON records.
+
+### Machine-readable streams
+
+Use separate absolute paths for each stream. Files are appended as NDJSON (one JSON object per line); human messages stay on `stderr`.
+
+- `GLUI_PERF_OUTPUT` redirects enabled performance and renderer JSON from `stderr`. Each record has `schema_version: 1` and a `type` (`frame`, `batch`, `steady`, `smoke_frame`, `pipeline`, `renderer`, or `gpu_allocator`). Window timings use the logical `window` key. An invalid destination warns once and disables JSON output.
+- `GLUI_DIAGNOSTICS_OUTPUT` enables native compiler diagnostics and redirects them from `stderr`, including with `GLUI_DIAGNOSTICS=1`. Each record has `schema_version: 1`, `source: "glui"`, `severity`, `phase`, `title`, `message`, `hint`, `path`, `span`, and `related`. Spans use byte offsets and zero-based lines and UTF-16 columns.
+- `GLUI_SLOT_TRACE` accepts an absolute path or `-` for `stderr`. Records include `schema_version: 1`, `type: "slot_trace"`, and a `session` shared by windows on the same trace sink. Group by `session` before comparing `turn` numbers across appended runs.
 
 ### Headless Offscreen Benchmark (`glui bench`)
 
@@ -155,7 +163,9 @@ Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hov
 | `GLUI_RENDERER` | Force desktop renderer: `wgpu-gui`, `vello` / `vello-gpu`, or `cpu` |
 | `GLUI_GPU` | Set `0` when building from source to disable the `gpu` Cargo feature |
 | `GLUI_CPU_GLYPH_CACHE` | Enabled by default; set `0` / `false` / `off` to disable CPU glyph caching |
-| `GLUI_GPU_ALLOC_REPORT` | Set `1` to print GPU renderer activation and allocator reports to `stderr` |
+| `GLUI_GPU_ALLOC_REPORT` | Set `1` to emit renderer activation and allocator JSON |
+| `GLUI_PERF_OUTPUT` | Absolute file path for enabled performance and renderer JSON (default: `stderr`) |
+| `GLUI_DIAGNOSTICS_OUTPUT` | Absolute file path for native compiler diagnostic JSON |
 | `GLUI_PERF` | `1` (readable summary), `json` (JSON lines in µs), or `frames` (per-frame JSON) |
 | `GLUI_PERF_FRAMES` | Set `1` to emit per-frame JSON records independently of `GLUI_PERF` |
 | `GLUI_INSPECT` | Set any value to enable inspector hotkeys in normal `run` windows |

@@ -34,31 +34,37 @@ pub struct LowerOutput {
     pub report: Option<String>,
 }
 
-fn emit_diagnostic(error: &Error, roots: &[Module], dependencies: &[Module]) {
-    if let Error::NativeView(diagnostic) = error
-        && std::env::var_os("GLUI_DIAGNOSTICS").is_some()
-        && let Some(location) = &diagnostic.location
-        && let Some(module) = roots
-            .iter()
-            .chain(dependencies)
-            .find(|m| m.input_path == location.path)
-    {
-        let span = location.label.span;
-        let prefix = module.code.get(..span.start as usize).unwrap_or("");
-        let line = prefix.bytes().filter(|&b| b == b'\n').count();
-        let column = prefix
-            .rsplit('\n')
-            .next()
-            .unwrap_or("")
-            .encode_utf16()
-            .count();
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "source": "glui", "severity": 1, "file": format!("src/{}.gleam", module.name),
-                "line": line, "character": column, "message": diagnostic.text
-            })
-        );
+fn emit_diagnostic(error: &Error, phase: &'static str) {
+    use std::{fs::OpenOptions, io::Write, path::PathBuf};
+
+    let Error::NativeView(diagnostic) = error else {
+        return;
+    };
+    let output = std::env::var_os("GLUI_DIAGNOSTICS_OUTPUT").map(PathBuf::from);
+    if output.is_none() && std::env::var_os("GLUI_DIAGNOSTICS").is_none() {
+        return;
+    }
+    let record = session::SessionDiagnostic::from_diagnostic(*diagnostic.clone(), phase);
+    let mut line = serde_json::to_string(&record).expect("serializing compiler diagnostic");
+    if let Some(path) = output {
+        if !path.is_absolute() {
+            eprintln!(
+                "GLUI_DIAGNOSTICS_OUTPUT: expected an absolute path, got {}",
+                path.display()
+            );
+            return;
+        }
+        line.push('\n');
+        if let Err(error) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(line.as_bytes()))
+        {
+            eprintln!("GLUI_DIAGNOSTICS_OUTPUT: {}: {error}", path.display());
+        }
+    } else {
+        eprintln!("{line}");
     }
 }
 
@@ -89,16 +95,23 @@ fn lower(
         force_fragment: std::env::var_os("GLUI_FORCE_FRAGMENT").is_some_and(|v| v == "1"),
         reactivity_report: destination.is_some(),
     };
+    let mut phase = "lower";
     let compile = || {
         let mut assets = match bundle::assets(out) {
             Ok(assets) => assets,
             Err(reason) => {
                 // Source errors take precedence over priv/ errors.
                 let (entry, ..) = lower_package(name, roots, dependencies, &options)?;
+                phase = "bundle";
                 return Err(diagnostic(entry, (SrcSpan::new(0, 0), reason)));
             }
         };
-        let output = lower_bytes(name, roots, dependencies, &mut assets, &options)?;
+        let output = lower_bytes(name, roots, dependencies, &mut assets, &options).map_err(
+            |(stage, error)| {
+                phase = stage;
+                error
+            },
+        )?;
         if let (Some(destination), Some(json)) = (destination, output.report) {
             let path = Utf8Path::new(&destination);
             if destination == "-" || destination == "1" {
@@ -121,7 +134,7 @@ fn lower(
         }
         io.write_bytes(&out.join("application.glui"), &output.bytes)
     };
-    compile().inspect_err(|error| emit_diagnostic(error, roots, dependencies))
+    compile().inspect_err(|error| emit_diagnostic(error, phase))
 }
 
 const ENCODE_ERROR: &str = "Cannot encode native package.";
@@ -132,14 +145,15 @@ pub(crate) fn lower_bytes(
     dependencies: &[Module],
     assets: &mut BTreeMap<String, Vec<u8>>,
     options: &LowerOptions,
-) -> crate::Result<LowerOutput> {
-    let (entry, location, mut package, report) = lower_package(name, roots, dependencies, options)?;
+) -> Result<LowerOutput, (&'static str, Error)> {
+    let (entry, location, mut package, report) =
+        lower_package(name, roots, dependencies, options).map_err(|error| ("lower", error))?;
     bundle::validate_assets(assets)
-        .map_err(|reason| diagnostic(entry, (SrcSpan::new(0, 0), reason)))?;
+        .map_err(|reason| ("bundle", diagnostic(entry, (SrcSpan::new(0, 0), reason))))?;
     package.assets = std::mem::take(assets);
     let encoded = package.encode();
     *assets = package.assets;
-    let bytes = encoded.map_err(|_| diagnostic(entry, (location, ENCODE_ERROR)))?;
+    let bytes = encoded.map_err(|_| ("bundle", diagnostic(entry, (location, ENCODE_ERROR))))?;
     let report = report.map(|report| {
         report
             .json(entry, &package.template, &package.program.slots)
@@ -248,6 +262,57 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_output_is_versioned_ndjson() {
+        use std::{env, fs, process::Command};
+        const CHILD: &str = "GLUI_TEST_DIAGNOSTIC_CHILD";
+        if env::var_os(CHILD).is_some() {
+            let source = "// test\npub fn main() { 1 }";
+            let root = module("main", source, vec![]);
+            let error = diagnostic(&root, (SrcSpan::new(8, 11), "bad\nvalue"));
+            emit_diagnostic(&error, "lower");
+            return;
+        }
+        let run = |path: Option<&std::path::Path>, enabled: bool| {
+            let mut cmd = Command::new(env::current_exe().unwrap());
+            let _ = cmd
+                .args(["diagnostic_output_is_versioned_ndjson", "--nocapture"])
+                .env(CHILD, "1")
+                .env_remove("GLUI_DIAGNOSTICS")
+                .env_remove("GLUI_DIAGNOSTICS_OUTPUT");
+            if enabled {
+                let _ = cmd.env("GLUI_DIAGNOSTICS", "1");
+            }
+            if let Some(path) = path {
+                let _ = cmd.env("GLUI_DIAGNOSTICS_OUTPUT", path);
+            }
+            let result = cmd.output().unwrap();
+            assert!(result.status.success());
+            String::from_utf8(result.stderr).unwrap()
+        };
+        let path = env::temp_dir().join(format!("glui-{}.ndjson", rand::random::<u128>()));
+        assert!(run(Some(&path), false).is_empty());
+        assert!(run(Some(&path), true).is_empty());
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let stderr = run(None, true);
+        assert_eq!(text, stderr.repeat(2));
+        let record: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(
+            record,
+            serde_json::json!({
+                "schema_version":1, "source":"glui", "severity":"error", "phase":"lower",
+                "title":"Cannot compile native application", "message":"bad\nvalue", "hint":null,
+                "path":"src/main.gleam", "related":[],
+                "span":{"start_byte":8,"end_byte":11,"start_line":1,"end_line":1,
+                        "start_column_utf16":0,"end_column_utf16":3}
+            })
+        );
+        for invalid in [std::path::PathBuf::from("relative"), env::temp_dir()] {
+            assert!(run(Some(&invalid), true).contains("GLUI_DIAGNOSTICS_OUTPUT:"));
+        }
+    }
+
+    #[test]
     fn lowering_preserves_assets_through_encoding_and_errors() {
         let style = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -297,7 +362,7 @@ pub fn view(_model: Int) { glui.Column([glui.Text("ready")]) }"#,
         let _ = assets.insert("../bad".into(), vec![]);
         assert!(matches!(
             lower(&mut assets, &options),
-            Err(Error::NativeView(_))
+            Err(("bundle", Error::NativeView(_)))
         ));
         assert_eq!(assets["img/icon.bin"].as_ptr(), original);
         let _ = assets.remove("../bad");
@@ -306,7 +371,7 @@ pub fn view(_model: Int) { glui.Column([glui.Text("ready")]) }"#,
         let _ = assets.insert("x".repeat(glui_bytecode::PACKAGE_BYTES_LIMIT), vec![]);
         assert!(matches!(
             lower(&mut assets, &options),
-            Err(Error::NativeView(d)) if d.text == ENCODE_ERROR
+            Err(("bundle", Error::NativeView(d))) if d.text == ENCODE_ERROR
         ));
         assert_eq!(assets.len(), 2);
         assert_eq!(assets["img/icon.bin"].as_ptr(), original);

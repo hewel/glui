@@ -47,14 +47,11 @@ pub(super) fn renderer(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Optio
     }
     if let Some(start) = start {
         if perf.as_deref() == Some("json") {
-            eprintln!(
-                "{}",
-                serde_json::json!({
-                    "type": "pipeline", "pipeline_cache": path.is_some(),
-                    "loaded_bytes": data.as_ref().map_or(0, Vec::len),
-                    "pipeline_us": start.elapsed().as_micros()
-                })
-            );
+            crate::app::telemetry::emit(serde_json::json!({
+                "type": "pipeline", "pipeline_cache": path.is_some(),
+                "loaded_bytes": data.as_ref().map_or(0, Vec::len),
+                "pipeline_us": start.elapsed().as_micros()
+            }));
         } else {
             eprintln!(
                 "Glui perf: pipeline_cache={} loaded_bytes={} pipeline_ms={:.2}",

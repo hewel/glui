@@ -46,7 +46,7 @@ pub struct CompileOutcome {
     pub diagnostics: Vec<SessionDiagnostic>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct SessionDiagnostic {
     pub severity: &'static str,
     pub phase: &'static str,
@@ -56,6 +56,25 @@ pub struct SessionDiagnostic {
     pub path: Option<String>,
     pub span: Option<DiagnosticSpan>,
     pub related: Vec<RelatedLocation>,
+}
+
+// Keep wire constants out of the Rust constructor used by the WASM adapter.
+impl Serialize for SessionDiagnostic {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut record = serializer.serialize_struct("SessionDiagnostic", 10)?;
+        record.serialize_field("schema_version", &1)?;
+        record.serialize_field("source", "glui")?;
+        record.serialize_field("severity", self.severity)?;
+        record.serialize_field("phase", self.phase)?;
+        record.serialize_field("title", &self.title)?;
+        record.serialize_field("message", &self.message)?;
+        record.serialize_field("hint", &self.hint)?;
+        record.serialize_field("path", &self.path)?;
+        record.serialize_field("span", &self.span)?;
+        record.serialize_field("related", &self.related)?;
+        record.end()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -164,18 +183,7 @@ impl CompileSession {
                     options,
                 ) {
                     Ok(output) => Some(output),
-                    Err(error) => {
-                        // The CLI reports both lowering and packaging through NativeView.
-                        let phase = match &error {
-                            Error::NativeView(d)
-                                if d.text == super::ENCODE_ERROR
-                                    || super::bundle::validate_assets(assets)
-                                        .is_err_and(|reason| reason == d.text) =>
-                            {
-                                "bundle"
-                            }
-                            _ => "lower",
-                        };
+                    Err((phase, error)) => {
                         diagnostics.error(error, phase);
                         None
                     }
@@ -339,6 +347,11 @@ impl Diagnostics {
     }
 
     fn push(&mut self, diagnostic: Diagnostic, phase: &'static str) {
+        let item = self.convert(diagnostic, phase);
+        self.items.push(item);
+    }
+
+    fn convert(&mut self, diagnostic: Diagnostic, phase: &'static str) -> SessionDiagnostic {
         let mut item = SessionDiagnostic {
             severity: match diagnostic.level {
                 Level::Error => "error",
@@ -375,7 +388,13 @@ impl Diagnostics {
                 });
             }
         }
-        self.items.push(item);
+        item
+    }
+}
+
+impl SessionDiagnostic {
+    pub(super) fn from_diagnostic(diagnostic: Diagnostic, phase: &'static str) -> Self {
+        Diagnostics::default().convert(diagnostic, phase)
     }
 }
 

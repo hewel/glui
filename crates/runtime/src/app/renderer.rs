@@ -190,10 +190,9 @@ impl Renderer {
     fn activate(&mut self, backend: Backend) {
         self.backend = Some(backend);
         if std::env::var("GLUI_GPU_ALLOC_REPORT").as_deref() == Ok("1") {
-            eprintln!(
-                "{}",
-                serde_json::json!({"type": "renderer", "backend": self.backend_name()})
-            );
+            super::telemetry::emit(serde_json::json!({
+                "type": "renderer", "backend": self.backend_name()
+            }));
         }
     }
 
