@@ -307,6 +307,7 @@ fn shared_subtrees_do_not_exhaust_the_budget_on_copy() {
     assert_eq!(vm.call(0, &[]).unwrap().int().unwrap(), 1);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn full_depth_values_compare_clone_and_drop_on_a_small_stack() {
     std::thread::Builder::new()

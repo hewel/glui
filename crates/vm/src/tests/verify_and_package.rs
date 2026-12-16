@@ -116,6 +116,67 @@ fn package_round_trip_preserves_subscription_and_source_metadata() {
     );
 }
 
+#[test]
+fn decoded_counter_updates_and_renders_beyond_u32() {
+    let mut program = program(function(
+        "init",
+        0,
+        1,
+        vec![Op::Int(0, i64::from(u32::MAX)), Op::Return(0)],
+    ));
+    program.model_schema = "Int".into();
+    program.functions[1].code = vec![Op::Add(0, 0, 1), Op::Return(0)];
+    program.functions.push(function(
+        "count_label",
+        1,
+        1,
+        vec![Op::IntToString(0, 0), Op::Return(0)],
+    ));
+    program.slots.push(Slot {
+        function: 2,
+        kind: SlotKind::Binding,
+        reads: None,
+        owner: 0,
+        inputs: vec![],
+    });
+    let package = Package {
+        namespace: "demo/counter".into(),
+        window: Window {
+            title: "Counter".into(),
+            width: 320,
+            height: 240,
+        },
+        template: Template {
+            styles: vec![Style::default()],
+            subs: vec![SubTemplate {
+                params: 0,
+                sites: vec![root(Content::Element {
+                    kind: Kind::Text,
+                    style: 0,
+                    text: String::new(),
+                    placeholder: String::new(),
+                    binding: Some(0),
+                    click: None,
+                    input: None,
+                })],
+            }],
+        },
+        program,
+        assets: Default::default(),
+        permissions: vec![],
+        symbols: Default::default(),
+    };
+    let decoded = Package::decode(&package.encode().unwrap()).unwrap();
+    let mut vm = Vm::new(decoded.program).unwrap();
+    vm.verify_template(&decoded.template).unwrap();
+    let model = vm.call(vm.program().init, &[]).unwrap();
+    let updated = vm
+        .call(vm.program().update, &[&model, &Value::Int(1)])
+        .unwrap();
+    let label = vm.call_slot(0, &updated, |_| unreachable!()).unwrap();
+    assert_eq!(label.text().unwrap(), "4294967296");
+}
+
 fn slot_program(count: usize) -> Program {
     let mut p = program(function("init", 0, 1, vec![Op::Int(0, 0), Op::Return(0)]));
     p.functions

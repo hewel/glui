@@ -159,6 +159,32 @@ fn representative_package_round_trips_with_strict_v6_framing() {
 }
 
 #[test]
+fn oversized_subscription_index_cannot_wrap_to_function_zero() {
+    let package = fixture();
+    let mut encoded = package.encode().unwrap();
+    let start = HEADER.len() + 4;
+    assert_eq!(
+        Package::decode(&encoded[..start - 1]).err().unwrap(),
+        "truncated GLUI package"
+    );
+
+    // Replace the final two Program fields, keeping the schema and CRC valid
+    // so the decoder must reject the index itself, not a damaged envelope.
+    let schema = &package.program.model_schema;
+    let suffix = options().serialize(&(Some(0u16), schema)).unwrap();
+    assert!(encoded.ends_with(&suffix));
+    encoded.truncate(encoded.len() - suffix.len());
+    let index = u64::from(u32::MAX) + 1;
+    options()
+        .serialize_into(&mut encoded, &(Some(index), schema))
+        .unwrap();
+    let checksum = crc32fast::hash(&encoded[start..]).to_le_bytes();
+    encoded[HEADER.len()..start].copy_from_slice(&checksum);
+    let error = Package::decode(&encoded).err().unwrap();
+    assert!(error.contains(&index.to_string()), "{error}");
+}
+
+#[test]
 fn frozen_v6_slot_and_template_layout() {
     let mut package = fixture();
     package.program.slots[0].kind = SlotKind::Derived;
