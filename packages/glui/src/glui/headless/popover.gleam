@@ -132,6 +132,18 @@ pub fn connect(
   Parts(config, is_open(state), inert(state), send)
 }
 
+pub fn parts_is_open(parts: Parts(msg)) -> Bool {
+  parts.open
+}
+
+pub fn parts_mounted(parts: Parts(msg)) -> Bool {
+  parts.open || parts.inert
+}
+
+pub fn parts_inert(parts: Parts(msg)) -> Bool {
+  parts.inert
+}
+
 pub fn trigger(parts: Parts(msg)) -> part.Decorator(msg) {
   layer.dialog_trigger(parts.config.id, parts.open, fn() { parts.send(Toggle) })
 }

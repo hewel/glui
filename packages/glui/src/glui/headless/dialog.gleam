@@ -133,6 +133,18 @@ pub fn connect_controlled(
   Parts(config, open, False, on_open_change)
 }
 
+pub fn parts_is_open(parts: Parts(msg)) -> Bool {
+  parts.open
+}
+
+pub fn parts_mounted(parts: Parts(msg)) -> Bool {
+  parts.open || parts.inert
+}
+
+pub fn parts_inert(parts: Parts(msg)) -> Bool {
+  parts.inert
+}
+
 pub fn trigger(parts: Parts(msg)) -> part.Decorator(msg) {
   layer.dialog_trigger(parts.config.id, parts.open, fn() {
     parts.change(True, disclosure.Trigger)

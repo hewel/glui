@@ -277,6 +277,18 @@ pub fn connect_group(
   Parts(config, group_is_open(group, key), False, fn(e) { send(keyed(key, e)) })
 }
 
+pub fn parts_is_open(parts: Parts(msg)) -> Bool {
+  parts.open
+}
+
+pub fn parts_mounted(parts: Parts(msg)) -> Bool {
+  parts.open || parts.inert
+}
+
+pub fn parts_inert(parts: Parts(msg)) -> Bool {
+  parts.inert
+}
+
 fn hover(node: glui.Node(msg), parts: Parts(msg)) {
   node
   |> glui.on("pointer_enter", fn(_) { parts.send(PointerEnter) })
