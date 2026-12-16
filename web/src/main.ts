@@ -1,4 +1,5 @@
 import './style.css'
+import type { Editor } from './editor/editor'
 import type { Manifest, Preferences } from './types'
 import { fetchFile } from './runtime/loader'
 import { createPreview, failure } from './shell/preview'
@@ -46,6 +47,37 @@ async function start() {
   }
 
   let current = manifest.examples[0]
+  const edit = document.querySelector<HTMLButtonElement>('#edit')!
+  const pane = document.querySelector<HTMLElement>('#playground')!
+  const source = document.querySelector<HTMLElement>('#source')!
+  const message = document.querySelector<HTMLElement>('#compile-status')!
+  edit.hidden = !manifest.compiler || import.meta.env.VITE_GLUI_WEB_COMPILER === '0'
+  let editor: Editor | undefined
+  let generation = 0
+  let mounted: Promise<void>
+
+  async function updateEditor() {
+    const id = ++generation
+    editor?.close()
+    edit.setAttribute('aria-expanded', String(!pane.hidden))
+    if (import.meta.env.VITE_GLUI_WEB_COMPILER === '0' || pane.hidden || !manifest.compiler) return
+    message.textContent = 'Loading compiler…'
+    try {
+      const [module] = await Promise.all([import('./editor/editor'), mounted])
+      if (id !== generation) return
+      editor ??= module.createEditor(manifest.compiler, preview.replacePackage)
+      await editor.open(current)
+    } catch (error) {
+      if (id === generation) message.textContent = `Could not open editor: ${error}`
+    }
+  }
+
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) {
+      generation++
+      editor?.dispose()
+    }
+  })
   function navigate() {
     links.get(current.id)?.removeAttribute('aria-current')
     current = manifest.examples.find(item => item.id === location.hash.slice(1)) ?? manifest.examples[0]
@@ -57,16 +89,26 @@ async function start() {
     document.querySelector('#description')!.textContent = current.description
     document.querySelector<HTMLElement>('#badge')!.hidden = reset.hidden = !current.capabilities.memoryFiles
     void showSource(current)
-    void preview.show(current)
+    mounted = preview.show(current)
+    void updateEditor()
   }
 
   picker.onchange = () => { location.hash = picker.value }
   for (const control of [theme, locale, motion]) {
     control.onchange = () => preview.setPreferences(preferences())
   }
-  reset.onclick = () => preview.show(current, true)
-  document.querySelector<HTMLButtonElement>('#restart')!.onclick = () => preview.show(current)
-  document.querySelector<HTMLButtonElement>('#toggle-source')!.onclick = () => toggleSource(current)
+  reset.onclick = () => preview.restart(current, true)
+  document.querySelector<HTMLButtonElement>('#restart')!.onclick = () => preview.restart(current)
+  document.querySelector<HTMLButtonElement>('#toggle-source')!.onclick = () => {
+    if (!pane.hidden) edit.click()
+    toggleSource(current)
+  }
+  edit.onclick = () => {
+    if (!source.hidden) toggleSource(current)
+    pane.hidden = !pane.hidden
+    if (pane.hidden) mounted = preview.show(current)
+    void updateEditor()
+  }
   window.addEventListener('hashchange', navigate)
   navigate()
 }

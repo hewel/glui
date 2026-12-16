@@ -49,10 +49,29 @@ button svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; s
 #preview { position: relative; flex: 1; display: flex; overflow: auto; padding: 20px; background: var(--stage); }
 canvas { margin: auto; flex: none; max-width: 100%; min-width: min(372px, 100%); visibility: hidden; touch-action: none; border-radius: 6px; box-shadow: 0 2px 5px #09172216, 0 12px 32px #09172214; }
 #error { position: absolute; z-index: 1; inset: 12px 12px auto; padding: 12px; color: light-dark(#962316, #ffafa3); background: var(--paper); overflow-wrap: anywhere; }
-#source { flex: 0 0 42%; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); border-left: 1px solid var(--line); }
-#tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
-#tabs button { border: none; border-radius: 0; padding: 0 14px; }
-pre, #tabs, #size { font: 13px/1.65 ui-monospace, monospace; }
+#source, #playground { flex: 0 0 42%; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); border-left: 1px solid var(--line); }
+#tabs, #files { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#tabs button, #files button { border: none; border-radius: 0; padding: 0 14px; }
+pre, #tabs, #files, #size, #editor .cm-scroller { font: 13px/1.65 ui-monospace, monospace; }
+#playground { flex-basis: 48%; grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
+#tools { grid-row: 1; padding: 6px 10px; background: var(--rail); border-bottom: 1px solid var(--line); }
+#tools button:disabled { color: var(--muted); background: transparent; border-color: transparent; cursor: default; }
+#run { background: var(--accent); color: var(--paper); border-color: transparent; font-weight: 600; }
+#run:hover { filter: brightness(.9); }
+#files { grid-row: 2; }
+#editor { grid-row: 3; overflow: hidden; }
+#editor .cm-editor { height: 100%; }
+#editor .cm-focused { outline: 2px solid var(--accent); outline-offset: -2px; }
+#editor .cm-content { caret-color: var(--ink); padding-block: 10px; }
+#editor .cm-gutters, #editor .cm-tooltip { background: var(--rail); border-color: var(--line); }
+#editor .cm-gutters { color: var(--muted); }
+#editor .cm-line { padding-inline: 10px; }
+#diagnostics { grid-row: 4; max-height: min(22vh, 180px); overflow: auto; }
+#diagnostics > * { display: block; padding: 8px 12px; width: 100%; border: none; border-top: 1px solid var(--line); border-radius: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+#diagnostics .error { color: light-dark(#962316, #ffafa3); }
+#diagnostics .warning { color: light-dark(#804900, #ffd18a); }
+#diagnostics :disabled { cursor: default; }
+#compile-status { grid-row: 5; padding: 7px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 pre { overflow: auto; margin: 0; padding: 16px; tab-size: 2; }
 footer { border-top: 1px solid var(--line); gap: 18px; padding: 7px 20px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #size { font-size: inherit; margin-right: auto; }
@@ -65,7 +84,10 @@ footer { border-top: 1px solid var(--line); gap: 18px; padding: 7px 20px; font-s
   #picker { display: block; max-width: 48%; }
   header { padding: 10px 14px; }
   .workspace { flex-direction: column; }
-  #source { border: none; border-top: 1px solid var(--line); }
+  #source, #playground { border: none; border-top: 1px solid var(--line); }
+  .workspace:has(#playground:not([hidden])) { overflow-y: auto; }
+  #playground { flex-basis: 58%; min-height: 380px; }
+  #preview:has(~ #playground:not([hidden])) { min-height: 220px; }
   #preview { padding: 12px; }
 }
 @media (max-width: 640px) {

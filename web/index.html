@@ -29,6 +29,7 @@
           <button id="reset" hidden>Reset Storage</button>
           <button id="restart"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7 7 0 1 1 .5 5"/></svg>Restart</button>
           <button id="toggle-source" aria-controls="source" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 5-5 5 5 5m8-10 5 5-5 5M12 2 8 18"/></svg>Source</button>
+          <button id="edit" aria-controls="playground" aria-expanded="false" hidden>Edit</button>
         </div>
         <p id="description"></p>
       </header>
@@ -40,6 +41,19 @@
         <section id="source" aria-label="Gleam source" hidden>
           <div id="tabs"></div>
           <pre tabindex="0" aria-label="Source code"></pre>
+        </section>
+        <section id="playground" aria-label="Gleam Playground" hidden>
+          <div id="compile-status" role="status"></div>
+          <div id="tools" class="controls" hidden>
+            <button id="run" title="Run (Ctrl or Cmd + Enter / S)">Run</button>
+            <label><input id="auto" type="checkbox" checked>Auto-run</label>
+            <button id="restore">Reset</button>
+            <button id="add">Add file</button>
+            <button id="delete">Delete</button>
+          </div>
+          <div id="files" aria-label="Project files"></div>
+          <div id="editor"></div>
+          <div id="diagnostics" aria-label="Diagnostics"></div>
         </section>
       </div>
       <footer><span role="status" id="status">Loading catalog…</span><span id="size"></span><span>GLUI v6 · WebAssembly</span></footer>

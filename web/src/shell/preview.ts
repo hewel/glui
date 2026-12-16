@@ -17,6 +17,21 @@ export function createPreview(manifest: Manifest, preferences: Preferences) {
   const controller = new AbortController()
   const { signal } = controller
   let active = 0
+  let lastPackage: Uint8Array | undefined
+  let memoryFiles = false
+
+  function replacePackage(bytes: Uint8Array, reset = false) {
+    // Keep the loader responsible for mounting, fonts and disposal. Only the
+    // already-mounted WebApp supports a non-destructive package swap.
+    const app = runtime['app']
+    if (!app) throw new Error('Restart the preview before running')
+    if (reset) app.reset_storage()
+    if (memoryFiles && !reset) app.replace_package_with_storage(bytes, true)
+    else app.replace_package(bytes)
+    lastPackage = bytes
+    banner.hidden = true
+    status.textContent = 'Running'
+  }
 
   function syncSize() {
     const { width, height } = canvas.getBoundingClientRect()
@@ -43,8 +58,15 @@ export function createPreview(manifest: Manifest, preferences: Preferences) {
 
   return {
     setPreferences: (value: Preferences) => runtime.setPreferences(value),
+    replacePackage,
+    restart(example: Example, reset = false) {
+      if (!lastPackage) return this.show(example, reset)
+      try { replacePackage(lastPackage, reset) } catch (error) { failure(error) }
+    },
     async show(example: Example, reset = false) {
       const request = ++active
+      lastPackage = undefined
+      memoryFiles = example.capabilities.memoryFiles
       const [width, height] = example.viewport ?? [680, 480]
       canvas.style.width = `${width}px`
       canvas.style.height = `${height}px`

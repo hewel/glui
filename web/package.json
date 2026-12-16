@@ -4,10 +4,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && VITE_GLUI_WEB_COMPILER=$GLUI_WEB_COMPILER vite build"
   },
   "devDependencies": {
     "typescript": "7.0.2",
     "vite": "8.4.4"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5"
   }
 }
