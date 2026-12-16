@@ -9,6 +9,7 @@ import glui_shadcn/theme
 import glui_shadcn/tokens as t
 import groups_test
 import presentation_test
+import surfaces_test
 
 pub fn main() {
   scales()
@@ -19,6 +20,7 @@ pub fn main() {
   presentation_test.run()
   boolean_controls_test.run()
   groups_test.run()
+  surfaces_test.run()
 }
 
 fn scales() {

@@ -1,0 +1,236 @@
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
+import glui.{
+  type Node, Attribute, Column, Decorated, Handle, OnClick, Row, Styled,
+}
+import glui/headless/dialog as h_dialog
+import glui/headless/disclosure
+import glui/headless/popover as h_popover
+import glui/headless/toast as h_toast
+import glui/headless/tooltip as h_tooltip
+import glui/style as s
+import glui_shadcn/alert_dialog
+import glui_shadcn/dialog
+import glui_shadcn/hover_card
+import glui_shadcn/popover
+import glui_shadcn/sheet
+import glui_shadcn/toast
+import glui_shadcn/tooltip
+
+pub fn run() {
+  tooltips()
+  popovers()
+  dialogs()
+  sheets()
+  toasts()
+}
+
+fn identity(value: a) -> a {
+  value
+}
+
+fn attr(node: Node(msg), name: String) -> String {
+  case node {
+    Decorated(_, Attribute(key, value)) if key == name -> value
+    Decorated(child, _)
+    | Handle(child, _, _, _)
+    | Styled(child, _)
+    | OnClick(child, _) -> attr(child, name)
+    _ -> panic as { "Missing attribute: " <> name }
+  }
+}
+
+fn children(node: Node(msg)) -> List(Node(msg)) {
+  case node {
+    Decorated(child, _) | Handle(child, _, _, _) | Styled(child, _) ->
+      children(child)
+    Column(nodes) | Row(nodes) -> nodes
+    _ -> panic as "Expected a container"
+  }
+}
+
+fn has_style(node: Node(msg), style: s.Style) -> Bool {
+  case node {
+    Decorated(child, _) | Handle(child, _, _, _) -> has_style(child, style)
+    Styled(child, styles) ->
+      list.contains(styles, style) || has_style(child, style)
+    _ -> False
+  }
+}
+
+fn tooltips() {
+  let config = h_tooltip.config("hint")
+  let initial = h_tooltip.init()
+  let #(open, _) =
+    h_tooltip.update(initial, h_tooltip.Focus, h_tooltip.timing(), False)
+  let #(exit, _) =
+    h_tooltip.update(open, h_tooltip.Escape, h_tooltip.timing(), False)
+  let trigger = glui.button("Help") |> glui.described_by(["existing"])
+  let renderers = [
+    fn(parts) { tooltip.text(parts, trigger, "Help text") },
+    fn(parts) { hover_card.attach(parts, trigger, [glui.text("Details")]) },
+  ]
+  list.each(renderers, fn(render) {
+    let assert [closed] =
+      children(render(h_tooltip.connect(initial, config, identity)))
+    assert attr(closed, "a11y_described_by") == "existing"
+    let assert [button, bubble] =
+      children(render(h_tooltip.connect(open, config, identity)))
+    assert attr(bubble, "role") == "tooltip"
+    assert attr(button, "a11y_described_by") == attr(bubble, "id")
+    let assert [_, exiting] =
+      children(render(h_tooltip.connect(exit, config, identity)))
+    assert attr(exiting, "inert") == "true"
+  })
+}
+
+fn popovers() {
+  let config = h_popover.Config(..h_popover.config("options"), exit_ms: 150)
+  let render = fn(state) {
+    popover.popover(
+      h_popover.connect(state, config, identity),
+      glui.button("Options"),
+      [glui.text("Sort")],
+    )
+  }
+  let assert [_] = children(render(h_popover.init(False)))
+  let open = h_popover.init(True)
+  let assert [button, panel] = children(render(open))
+  assert attr(panel, "role") == "dialog"
+  assert attr(panel, "layer") == "non_modal"
+  assert string.ends_with(attr(panel, "anchor"), "id:" <> attr(button, "id"))
+  let #(exit, _, _) = h_popover.update(open, h_popover.Toggle, config)
+  let assert [_, exiting] = children(render(exit))
+  assert attr(exiting, "inert") == "true"
+  let #(closed, _, _) = h_popover.update(exit, h_popover.ExitFinished, config)
+  let assert [_] = children(render(closed))
+  Nil
+}
+
+fn modal(root: Node(msg), role: String) -> Node(msg) {
+  let assert [panel] = children(root)
+  assert attr(panel, "role") == role
+  assert attr(panel, "layer") == "modal"
+  let assert [header, ..] = children(panel)
+  let assert [title, description] = children(header)
+  assert attr(panel, "a11y_labelled_by") == attr(title, "id")
+  assert attr(panel, "a11y_described_by") == attr(description, "id")
+  assert attr(title, "id") != attr(description, "id")
+  panel
+}
+
+fn dialogs() {
+  let change = fn(open, reason) { #(open, reason) }
+  let parts =
+    h_dialog.connect_controlled(True, h_dialog.config("editor"), change)
+  let root =
+    dialog.content(parts, [
+      dialog.header([
+        dialog.title(parts, "Edit"),
+        dialog.description(parts, "Edit profile"),
+      ]),
+    ])
+  let panel = modal(root, "dialog")
+  let assert [_, Handle(_, "click", _, close)] = children(panel)
+  assert close("") == #(#(False, disclosure.Trigger), True)
+  let alert =
+    h_dialog.connect_controlled(True, h_dialog.alert_config("confirm"), change)
+  let alert_root =
+    alert_dialog.content(alert, [
+      alert_dialog.header([
+        alert_dialog.title(alert, "Delete?"),
+        alert_dialog.description(alert, "This cannot be undone."),
+      ]),
+      alert_dialog.footer([
+        alert_dialog.cancel(alert, "Cancel"),
+        alert_dialog.action("Delete", #(False, disclosure.Trigger)),
+      ]),
+    ])
+  let alert_panel = modal(alert_root, "alertdialog")
+  assert attr(alert_panel, "outside_pointer") == "ignore"
+  let assert [_, footer] = children(alert_panel)
+  let assert [Handle(_, "click", _, cancel), _] = children(footer)
+  assert cancel("") == #(#(False, disclosure.Trigger), True)
+  let config = h_dialog.Config(..h_dialog.config("exit"), exit_ms: 100)
+  let #(exit, _, _) =
+    h_dialog.update(h_dialog.init(True), h_dialog.Toggle, config)
+  let assert [exiting] =
+    children(dialog.content(h_dialog.connect(exit, config, identity), []))
+  assert attr(exiting, "inert") == "true"
+  let closed = h_dialog.connect_controlled(False, config, change)
+  let assert Column([]) = dialog.content(closed, [])
+  Nil
+}
+
+fn sheets() {
+  let parts =
+    h_dialog.connect(h_dialog.init(True), h_dialog.config("drawer"), identity)
+  let header =
+    sheet.header([
+      sheet.title(parts, "Filters"),
+      sheet.description(parts, "Select filters"),
+    ])
+  list.each(
+    [
+      #(sheet.Left, s.items_start(), s.h_percent(100)),
+      #(sheet.Right, s.items_end(), s.h_percent(100)),
+      #(sheet.Top, s.start(), s.w_percent(100)),
+      #(sheet.Bottom, s.end(), s.w_percent(100)),
+    ],
+    fn(sample) {
+      let #(side, alignment, extent) = sample
+      let root = sheet.content(parts, side, [header])
+      let panel = modal(root, "dialog")
+      assert has_style(root, alignment)
+      assert has_style(panel, extent)
+    },
+  )
+}
+
+fn toasts() {
+  let saved = toast.ToastData("Saved", None, toast.Success)
+  let error = toast.ToastData("Failed", Some("Try again"), toast.Destructive)
+  let #(one, _) =
+    h_toast.update(
+      h_toast.init(2),
+      h_toast.Push("saved", saved, h_toast.Polite, None),
+    )
+  let #(two, _) =
+    h_toast.update(one, h_toast.Push("failed", error, h_toast.Assertive, None))
+  let #(state, _) =
+    h_toast.update(two, h_toast.Push("queued", saved, h_toast.Polite, None))
+  let render = fn(queue) {
+    toast.toaster("notifications", "Notifications", queue, identity)
+  }
+  let region = render(state)
+  assert attr(region, "role") == "region"
+  assert attr(region, "a11y_live") == "polite"
+  let assert [status, alert] = children(region)
+  assert attr(status, "role") == "status"
+  assert attr(alert, "role") == "alert"
+  let assert [_, OnClick(_, dismiss)] = children(status)
+  assert dismiss == h_toast.Dismiss("saved")
+  let #(remaining, _) = h_toast.update(state, dismiss)
+  let assert [first, promoted] = children(render(remaining))
+  assert attr(first, "id") == "failed"
+  assert attr(promoted, "id") == "queued"
+  let #(custom, _) =
+    h_toast.update(
+      h_toast.init(1),
+      h_toast.Push("custom", "Uploaded", h_toast.Polite, None),
+    )
+  let custom_region =
+    toast.toaster_with(
+      "uploads",
+      "Uploads",
+      custom,
+      identity,
+      fn(entry) { toast.ToastData(entry.data, None, toast.Info) },
+      toast.styles(),
+    )
+  let assert [item] = children(custom_region)
+  let assert [copy, _] = children(item)
+  let assert [Styled(glui.Text("Uploaded"), _)] = children(copy)
+  Nil
+}
