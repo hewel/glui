@@ -1,5 +1,6 @@
 //// Connect with glui/headless/dialog.alert_config for alert semantics and explicit dismissal only.
 
+import gleam/list
 import gleam/option.{None}
 import glui.{type Node}
 import glui/headless/dialog as h_dialog
@@ -113,7 +114,8 @@ pub fn cancel(parts: h_dialog.Parts(msg), label: String) -> Node(msg) {
         s.hover([t.bg(t.Accent)]),
         s.active([t.bg(t.ControlPressed)]),
         ..control.interactions()
-      ],
+      ]
+        |> list.append(control.press()),
       [],
     )
   dialog.close(parts, glui.style(glui.button(label), appearance))

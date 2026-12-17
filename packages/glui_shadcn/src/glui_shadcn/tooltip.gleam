@@ -1,6 +1,7 @@
 import gleam/list
 import glui.{type Node}
 import glui/headless/tooltip as h_tooltip
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -52,6 +53,9 @@ pub fn attach_with(
         t.padding_y(t.Space1),
         t.rounded(t.RadiusSm),
         t.corners(),
+        s.transform_origin(s.AnchorOrigin),
+        s.enter_from([m.opacity(0), m.scale(95)], over: t.feedback),
+        s.exit_to([m.opacity(0), m.scale(95)], over: t.feedback),
         ..t.elevation(t.ElevationSm)
       ]
       let surface =

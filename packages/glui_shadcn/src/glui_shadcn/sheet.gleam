@@ -3,6 +3,7 @@
 import gleam/option.{type Option, Some}
 import glui.{type Node}
 import glui/headless/dialog as h_dialog
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/dialog
 import glui_shadcn/tokens as t
@@ -65,12 +66,24 @@ pub fn content_with(
   styles: Styles,
 ) -> Node(msg) {
   let border = t.color_token(t.Border)
-  let #(alignment, edge) = case side {
-    Left -> #(s.items_start(), s.border_right_token(1, border))
-    Right -> #(s.items_end(), s.border_left_token(1, border))
-    Top -> #(s.start(), s.border_bottom_token(1, border))
-    Bottom -> #(s.end(), s.border_top_token(1, border))
+  let #(alignment, edge, offset) = case side {
+    Left -> #(
+      s.items_start(),
+      s.border_right_token(1, border),
+      m.translate(-32, 0),
+    )
+    Right -> #(
+      s.items_end(),
+      s.border_left_token(1, border),
+      m.translate(32, 0),
+    )
+    Top -> #(s.start(), s.border_bottom_token(1, border), m.translate(0, -32))
+    Bottom -> #(s.end(), s.border_top_token(1, border), m.translate(0, 32))
   }
+  let motion = [
+    s.enter_from([offset], over: t.enter),
+    s.exit_to([offset], over: t.exit),
+  ]
   let shape = case side {
     Left | Right -> [
       edge,
@@ -78,8 +91,9 @@ pub fn content_with(
       s.min_w(72),
       s.max_w(112),
       s.at_max_width(448, [s.min_w_percent(75), s.max_w_percent(100)]),
+      ..motion
     ]
-    Top | Bottom -> [edge, s.w_percent(100), s.max_h_percent(100)]
+    Top | Bottom -> [edge, s.w_percent(100), s.max_h_percent(100), ..motion]
   }
   dialog.panel(parts, children, modal(styles), [alignment], shape)
 }

@@ -88,6 +88,7 @@ pub fn trigger_with(
       s.focus(highlight),
       s.active(highlight),
       t.focus_visible(),
+      control.feedback(),
       control.disabled(),
       ..styles.trigger
     ])

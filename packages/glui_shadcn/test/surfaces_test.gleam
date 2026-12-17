@@ -53,6 +53,7 @@ fn children(node: Node(msg)) -> List(Node(msg)) {
     | Handle(child, _, _, _)
     | Styled(child, _) -> children(child)
     Column(nodes) | Row(nodes) -> nodes
+    glui.Keyed(entries) -> list.map(entries, fn(entry) { entry.1() })
     _ -> panic as "Expected a container"
   }
 }
@@ -89,6 +90,7 @@ fn tooltips() {
       children(render(h_tooltip.connect(open, config, identity)))
     assert attr(bubble, "role") == "tooltip"
     assert attr(button, "a11y_described_by") == attr(bubble, "id")
+    assert has_style(bubble, s.transform_origin(s.AnchorOrigin))
     let assert [_, exiting] =
       children(render(h_tooltip.connect(exit, config, identity)))
     assert attr(exiting, "inert") == "true"
@@ -121,10 +123,13 @@ fn popovers() {
   let assert glui.WithLifecycle(_, glui.Leaving(1, _, complete)) = animated
   assert complete(1) == h_popover.ExitFinished(1)
   assert attr(animated, "anchor") == attr(panel, "anchor")
-  let assert [card] = children(animated)
-  assert has_style(card, s.transform_origin(s.AnchorOrigin))
-  assert has_style(card, s.exit_to([m.opacity(0), m.scale(98)], over: t.exit))
-  assert !has_style(panel, s.transform_origin(s.AnchorOrigin))
+  assert has_style(animated, s.transform_origin(s.AnchorOrigin))
+  assert has_style(
+    animated,
+    s.exit_to([m.opacity(0), m.scale(98)], over: t.exit),
+  )
+  assert has_style(panel, s.transform_origin(s.AnchorOrigin))
+  assert has_style(panel, s.exit_to([m.opacity(0), m.scale(98)], over: t.exit))
   let #(closed, _, _) =
     h_popover.update(exit, h_popover.ExitFinished(1), config)
   let assert [_] = children(render(closed))
@@ -200,7 +205,11 @@ fn dialogs() {
   let assert [body] = children(animated)
   assert has_style(body, s.transform_origin(s.OriginPercent(50, 50)))
   assert has_style(body, s.enter_from([m.scale(96)], over: t.enter))
-  assert !has_style(root, s.exit_to([m.opacity(0)], over: t.exit))
+  assert has_style(root, s.exit_to([m.opacity(0)], over: t.exit))
+  assert has_style(panel, s.transform_origin(s.OriginPercent(50, 50)))
+  assert has_style(panel, s.enter_from([m.scale(96)], over: t.enter))
+  assert has_style(alert_root, s.exit_to([m.opacity(0)], over: t.exit))
+  assert has_style(alert_panel, s.enter_from([m.scale(96)], over: t.enter))
   let closed = h_dialog.connect_controlled(False, config, change)
   let assert Column([]) = dialog.content(closed, [])
   Nil
@@ -216,17 +225,20 @@ fn sheets() {
     ])
   list.each(
     [
-      #(sheet.Left, s.items_start(), s.h_percent(100)),
-      #(sheet.Right, s.items_end(), s.h_percent(100)),
-      #(sheet.Top, s.start(), s.w_percent(100)),
-      #(sheet.Bottom, s.end(), s.w_percent(100)),
+      #(sheet.Left, s.items_start(), s.h_percent(100), m.translate(-32, 0)),
+      #(sheet.Right, s.items_end(), s.h_percent(100), m.translate(32, 0)),
+      #(sheet.Top, s.start(), s.w_percent(100), m.translate(0, -32)),
+      #(sheet.Bottom, s.end(), s.w_percent(100), m.translate(0, 32)),
     ],
     fn(sample) {
-      let #(side, alignment, extent) = sample
+      let #(side, alignment, extent, offset) = sample
       let root = sheet.content(parts, side, [header])
       let panel = modal(root, "dialog")
       assert has_style(root, alignment)
+      assert has_style(root, s.enter_from([m.opacity(0)], over: t.enter))
       assert has_style(panel, extent)
+      assert has_style(panel, s.enter_from([offset], over: t.enter))
+      assert has_style(panel, s.exit_to([offset], over: t.exit))
     },
   )
 }
@@ -249,7 +261,12 @@ fn toasts() {
   let region = render(state)
   assert attr(region, "role") == "region"
   assert attr(region, "a11y_live") == "polite"
+  assert has_style(region, s.flip(over: t.toggle))
   let assert [status, alert] = children(region)
+  assert has_style(
+    status,
+    s.enter_from([m.opacity(0), m.translate(0, 12), m.scale(98)], over: t.enter),
+  )
   assert attr(status, "role") == "status"
   assert attr(alert, "role") == "alert"
   let assert [summary, OnClick(close, dismiss)] = children(status)

@@ -7,6 +7,7 @@ import glui/headless/dialog as h_dialog
 import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/card
+import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
 
 /// Set close_button to None to supply your own close control.
@@ -59,6 +60,9 @@ pub fn content_with(
       t.rounded(t.RadiusLg),
       t.corners(),
       t.border(t.Border),
+      s.transform_origin(s.OriginPercent(50, 50)),
+      s.enter_from([m.scale(96)], over: t.enter),
+      s.exit_to([m.scale(98)], over: t.exit),
     ],
   )
 }
@@ -68,7 +72,7 @@ pub fn animated_content(
   parts: h_dialog.Parts(msg),
   children: List(Node(msg)),
 ) -> Node(msg) {
-  animated_content_with(parts, children, styles())
+  content(parts, children)
 }
 
 pub fn animated_content_with(
@@ -76,24 +80,7 @@ pub fn animated_content_with(
   children: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  content_with(
-    parts,
-    children,
-    Styles(
-      ..styles,
-      backdrop: [
-        s.enter_from([m.opacity(0)], over: t.enter),
-        s.exit_to([m.opacity(0)], over: t.exit),
-        ..styles.backdrop
-      ],
-      content: [
-        s.transform_origin(s.OriginPercent(50, 50)),
-        s.enter_from([m.scale(96)], over: t.enter),
-        s.exit_to([m.scale(98)], over: t.exit),
-        ..styles.content
-      ],
-    ),
-  )
+  content_with(parts, children, styles)
 }
 
 @internal
@@ -137,6 +124,8 @@ pub fn panel(
     s.absolute(),
     s.inset(0, 0, 0, 0),
     s.bg_token("scrim"),
+    s.enter_from([m.opacity(0)], over: t.enter),
+    s.exit_to([m.opacity(0)], over: t.exit),
     ..list.append(alignment, styles.backdrop)
   ])
 }
@@ -160,6 +149,7 @@ pub fn close_icon(label: String, overrides: List(Style)) -> Node(msg) {
     t.rounded(t.RadiusSm),
     t.corners(),
     t.text(t.MutedForeground),
+    control.feedback(),
     s.hover([t.bg(t.Accent), t.text(t.Foreground)]),
     t.focus_visible(),
     ..overrides

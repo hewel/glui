@@ -3,6 +3,7 @@ import gleam/option.{type Option, None, Some}
 import glui.{type Node}
 import glui/headless/collection
 import glui/headless/menu as h_menu
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/separator as divider
 import glui_shadcn/tokens as t
@@ -44,6 +45,9 @@ pub fn panel(children: List(Node(msg)), overrides: List(Style)) -> Node(msg) {
     t.border(t.Border),
     t.rounded(t.RadiusMd),
     t.corners(),
+    s.transform_origin(s.AnchorOrigin),
+    s.enter_from([m.opacity(0), m.scale(96), m.translate(0, -4)], over: t.enter),
+    s.exit_to([m.opacity(0), m.scale(98)], over: t.exit),
     ..list.append(t.elevation(t.ElevationMd), overrides)
   ])
 }
@@ -265,6 +269,7 @@ pub fn item_surface(
     t.corners(),
     s.text_px(t.text_px(t.TextSm)),
     t.text(ink),
+    s.transitions([m.Background, m.TextColor], over: t.feedback),
     s.disabled([t.text(t.DisabledInk), s.opacity(50)]),
     ..list.append(overrides, highlight)
   ])

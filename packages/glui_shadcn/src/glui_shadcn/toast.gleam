@@ -5,6 +5,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import glui.{type Node}
 import glui/headless/toast as h_toast
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/dialog
 import glui_shadcn/tokens as t
@@ -53,13 +54,13 @@ pub fn toaster_with(
   display: fn(h_toast.Entry(data)) -> ToastData,
   styles: Styles,
 ) -> Node(msg) {
-  let items =
-    list.map(h_toast.visible(state), fn(entry) {
-      item(entry, display(entry), on_event, styles)
-    })
   let inset = t.space_px(t.Space4)
   let region =
-    glui.column(items)
+    glui.keyed_list_by(
+      h_toast.visible(state),
+      fn(entry) { entry.id },
+      fn(entry) { item(entry, display(entry), on_event, styles) },
+    )
     |> glui.style([
       s.absolute(),
       s.right(inset),
@@ -67,6 +68,7 @@ pub fn toaster_with(
       s.max_w_percent(90),
       s.items_end(),
       t.gap(t.Space3),
+      s.flip(over: t.toggle),
       ..styles.region
     ])
   h_toast.region(id, label)(region)
@@ -140,6 +142,7 @@ fn item(
     t.corners(),
     t.bg(surface),
     t.border(t.Border),
+    s.enter_from([m.opacity(0), m.translate(0, 12), m.scale(98)], over: t.enter),
     ..t.elevation(t.ElevationMd)
   ]
   let row =

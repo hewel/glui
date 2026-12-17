@@ -44,7 +44,7 @@ pub fn animated_content(
   parts: h_popover.Parts(msg),
   children: List(Node(msg)),
 ) -> Node(msg) {
-  animated_content_with(parts, children, styles())
+  content(parts, children)
 }
 
 pub fn animated_content_with(
@@ -52,24 +52,7 @@ pub fn animated_content_with(
   children: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  case h_popover.parts_mounted(parts) {
-    False -> glui.column([])
-    True -> {
-      let panel =
-        card(children, [
-          s.transform_origin(s.AnchorOrigin),
-          s.enter_from(
-            [m.opacity(0), m.scale(96), m.translate(0, -4)],
-            over: t.enter,
-          ),
-          s.exit_to([m.opacity(0), m.scale(98)], over: t.exit),
-          ..styles.content
-        ])
-      glui.column([panel])
-      |> glui.style([s.start(), s.stretch()])
-      |> h_popover.content(parts)()
-    }
-  }
+  content_with(parts, children, styles)
 }
 
 pub fn popover(
@@ -99,6 +82,9 @@ pub fn card(children: List(Node(msg)), overrides: List(Style)) -> Node(msg) {
     t.border(t.Border),
     t.rounded(t.RadiusMd),
     t.corners(),
+    s.transform_origin(s.AnchorOrigin),
+    s.enter_from([m.opacity(0), m.scale(96), m.translate(0, -4)], over: t.enter),
+    s.exit_to([m.opacity(0), m.scale(98)], over: t.exit),
     ..t.elevation(t.ElevationMd)
   ]
   glui.style(glui.column(children), list.append(base, overrides))

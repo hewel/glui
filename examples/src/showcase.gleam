@@ -135,6 +135,14 @@ fn dismissible(node: glui.Node(Msg)) -> glui.Node(Msg) {
       glui.Handle(dismissible(child), name, capture, handler)
     glui.Column(children) -> glui.column(list.map(children, dismissible))
     glui.Row(children) -> glui.row(list.map(children, dismissible))
+    glui.Keyed(entries) ->
+      glui.Keyed(
+        list.map(entries, fn(entry) {
+          #(entry.0, fn() { dismissible(entry.1()) })
+        }),
+      )
+    glui.WithLifecycle(child, lifecycle) ->
+      glui.WithLifecycle(dismissible(child), lifecycle)
     _ -> node
   }
 }
