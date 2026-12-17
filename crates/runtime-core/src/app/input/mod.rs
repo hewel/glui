@@ -312,8 +312,9 @@ impl Input {
             }
         }
         self.sync_drag(app);
-        self.sync_cursor(app, host);
+        // A surface can change both cursor and text state during prepare without input.
         app.prepare_surfaces(crate::Instant::now());
+        self.sync_cursor(app, host);
         self.sync_ime(app, host);
         Ok(())
     }

@@ -38,6 +38,11 @@ pub trait HostedSurface {
     fn input(&mut self, _event: SurfaceInput<'_>) -> InputDisposition {
         InputDisposition::Unhandled
     }
+    /// Override the node cursor at a content-local pixel position. During capture
+    /// the position may be outside the surface. Invalidate to refresh without motion.
+    fn cursor(&self, _local_px: Point) -> Option<Cursor> {
+        None
+    }
     fn text_client(&mut self) -> Option<&mut dyn TextClient> {
         None
     }

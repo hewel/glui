@@ -56,6 +56,10 @@ pub struct Observations {
     pub invalidate_during_prepare: bool,
     pub draw: bool,
     pub interactive: bool,
+    pub next_caret: Option<Rect>,
+    pub caret: Option<Rect>,
+    pub next_cursor: Option<Cursor>,
+    pub cursor: Option<Cursor>,
     pub version: Option<u64>,
     pub restored: Vec<Option<String>>,
     pub focus: Vec<bool>,
@@ -104,6 +108,13 @@ impl HostedSurface for Probe {
     }
     fn focusable(&self) -> bool {
         self.0.lock().unwrap().interactive
+    }
+    fn cursor(&self, local: Point) -> Option<Cursor> {
+        if local.x < 16. {
+            self.0.lock().unwrap().cursor
+        } else {
+            None
+        }
     }
     fn text_client(&mut self) -> Option<&mut dyn TextClient> {
         if self.focusable() { Some(self) } else { None }
@@ -155,6 +166,8 @@ impl HostedSurface for Probe {
             return Err(crate::HostError::NotFound);
         }
         let revision = state.prepares;
+        state.caret = state.next_caret;
+        state.cursor = state.next_cursor;
         if std::mem::take(&mut state.invalidate_during_prepare) {
             state.ports.last().unwrap().invalidate()
         }
@@ -195,7 +208,11 @@ impl TextClient for Probe {
         }
     }
     fn caret_rect(&self) -> Rect {
-        Rect::new(3., 4., 4., 15.)
+        self.0
+            .lock()
+            .unwrap()
+            .caret
+            .unwrap_or(Rect::new(3., 4., 4., 15.))
     }
     fn preedit(&mut self, _: Preedit<'_>) {}
     fn commit(&mut self, text: &str) {

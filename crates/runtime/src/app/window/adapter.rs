@@ -304,7 +304,7 @@ pub(super) fn event(
             let button = match button.mouse_button() {
                 Some(event::MouseButton::Left) => MouseButton::Left,
                 Some(event::MouseButton::Right) => MouseButton::Right,
-                Some(event::MouseButton::Middle) => MouseButton::Other(1),
+                Some(event::MouseButton::Middle) => MouseButton::Middle,
                 Some(event::MouseButton::Back) => MouseButton::Other(3),
                 Some(event::MouseButton::Forward) => MouseButton::Other(4),
                 Some(other) => MouseButton::Other(other as u8),

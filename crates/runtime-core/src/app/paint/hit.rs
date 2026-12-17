@@ -13,6 +13,16 @@ pub struct ScrollbarHit {
     pub grab_offset: f64,
 }
 
+impl crate::SurfaceGeometry {
+    pub(in crate::app) fn pointer_position(&self, point: Point) -> Option<(Point, bool)> {
+        let local = try_inverse(self.local_to_window)? * point;
+        let (w, h) = self.content_size_px;
+        let inside = self.visible_clip.contains(point)
+            && Rect::new(0., 0., w.into(), h.into()).contains(local);
+        Some((local, inside))
+    }
+}
+
 impl Painter {
     pub fn scroll_at(&mut self, x: f64, y: f64, dy: f64) -> bool {
         self.scroll_at_point(x, y, Vec2::new(0.0, dy))
@@ -194,17 +204,10 @@ impl Painter {
     }
 
     pub(in crate::app) fn surface_hit(&self, id: NodeId, point: Point) -> bool {
-        self.surface_geometry(id, false).is_some_and(|g| {
-            if !g.visible || !g.visible_clip.contains(point) {
-                return false;
-            }
-            let Some(inverse) = try_inverse(g.local_to_window) else {
-                return false;
-            };
-            let local = inverse * point;
-            let (w, h) = g.content_size_px;
-            Rect::new(0., 0., w.into(), h.into()).contains(local)
-        })
+        self.surface_geometry(id, false)
+            .filter(|g| g.visible)
+            .and_then(|g| g.pointer_position(point))
+            .is_some_and(|(_, inside)| inside)
     }
 
     pub fn local_position(&self, id: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {

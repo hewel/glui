@@ -393,6 +393,147 @@ fn capture_replacing_the_target_never_delivers_to_either_generation() -> Result<
     }
     Ok(())
 }
+fn mouse_button(position: Point, button: MouseButton, state: ElementState) -> InputEvent<'static> {
+    InputEvent::PointerButton {
+        position,
+        button,
+        state,
+        kind: PointerKind::Mouse,
+    }
+}
+
+#[test]
+fn only_surface_presses_capture_until_the_last_release() -> Result<()> {
+    use ElementState::{Pressed, Released};
+    use MouseButton::{Left, Right};
+    use PointerAction::{Down, Move, Up};
+
+    let (mut s, probe) = start(surface_package())?;
+    let transform = probe.0.lock().unwrap().geometry[0].local_to_window;
+    let inside = transform * Point::new(8., 7.);
+    let outside = transform * Point::new(170., 7.);
+    let drag = || InputEvent::PointerMoved {
+        position: outside,
+        kind: PointerKind::Mouse,
+    };
+    s.handle(mouse_button(outside, Left, Pressed))?;
+    s.handle(mouse_button(inside, Left, Released))?;
+    s.handle(mouse_button(inside, Left, Pressed))?;
+    s.handle(mouse_button(inside, Right, Pressed))?;
+    s.handle(drag())?;
+    s.handle(mouse_button(outside, Left, Released))?;
+    s.handle(drag())?;
+    s.handle(mouse_button(outside, Right, Released))?;
+    assert!(!s.handle(drag())?.consumed);
+    let log = probe.0.lock().unwrap();
+    let events: Vec<_> = log
+        .pointers
+        .iter()
+        .filter(|p| matches!(p.action, Down | Move | Up))
+        .map(|p| (p.action, p.buttons))
+        .collect();
+    assert_eq!(
+        events,
+        [(Down, 1), (Down, 3), (Move, 3), (Up, 2), (Move, 2), (Up, 0)]
+    );
+    Ok(())
+}
+
+#[test]
+fn middle_and_extra_buttons_have_distinct_masks() -> Result<()> {
+    use MouseButton::{Middle, Other};
+
+    let (mut s, probe) = start(surface_package())?;
+    let position = probe.0.lock().unwrap().geometry[0].local_to_window * Point::new(8., 7.);
+    for button in [Middle, Other(3), Other(4), Other(0), Other(1), Other(2)] {
+        s.handle(mouse_button(position, button, ElementState::Pressed))?;
+        s.handle(mouse_button(position, button, ElementState::Released))?;
+    }
+    let log = probe.0.lock().unwrap();
+    let masks: Vec<_> = log
+        .pointers
+        .iter()
+        .filter(|p| p.action == PointerAction::Down)
+        .map(|p| p.buttons)
+        .collect();
+    assert_eq!(&masks[..3], &[4, 8, 16]);
+    let mut used = 31;
+    for &mask in &masks[3..] {
+        assert!(mask.is_power_of_two() && mask & used == 0);
+        used |= mask;
+    }
+    assert_eq!(used.count_ones(), 8);
+    Ok(())
+}
+
+#[test]
+fn prepared_caret_reaches_the_host_once_on_the_same_frame() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    s.drain_actions();
+    let caret = Rect::new(17., 5., 18., 16.);
+    let transform = {
+        let mut state = probe.0.lock().unwrap();
+        state.next_caret = Some(caret);
+        state.ports[0].invalidate();
+        state.geometry[0].local_to_window
+    };
+    s.advance_frame(Instant::now())?;
+    let actions = s.drain_actions();
+    let [HostAction::SyncTextInput(update)] = actions.as_slice() else {
+        panic!("expected one caret update");
+    };
+    assert_eq!(update.area, Some(transform.transform_rect_bbox(caret)));
+    assert!(update.enable.is_none() && update.surrounding.is_none());
+    s.prepare_frame()?;
+    assert!(s.drain_actions().is_empty());
+    Ok(())
+}
+
+#[test]
+fn surface_cursor_tracks_local_pixels_and_stationary_invalidations() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    s.drain_actions();
+    s.app.scene.nodes[1].attrs.extra_mut().cursor = Some(Cursor::Text);
+    let transform = probe.0.lock().unwrap().geometry[0].local_to_window;
+    let moved = |x| InputEvent::PointerMoved {
+        position: transform * Point::new(x, 7.),
+        kind: PointerKind::Mouse,
+    };
+    s.handle(moved(8.))?;
+    assert!(matches!(
+        s.drain_actions().as_slice(),
+        [HostAction::SetCursor(Cursor::Text)]
+    ));
+    {
+        let mut state = probe.0.lock().unwrap();
+        state.next_cursor = Some(Cursor::Pointer);
+        state.ports[0].invalidate();
+    }
+    s.prepare_frame()?;
+    assert!(matches!(
+        s.drain_actions().as_slice(),
+        [HostAction::SetCursor(Cursor::Pointer)]
+    ));
+    s.prepare_frame()?;
+    assert!(s.drain_actions().is_empty());
+    s.handle(moved(24.))?;
+    assert!(matches!(
+        s.drain_actions().as_slice(),
+        [HostAction::SetCursor(Cursor::Text)]
+    ));
+    s.handle(mouse_button(
+        transform * Point::new(24., 7.),
+        MouseButton::Left,
+        ElementState::Pressed,
+    ))?;
+    s.handle(moved(-5.))?;
+    assert!(matches!(
+        s.drain_actions().as_slice(),
+        [HostAction::SetCursor(Cursor::Pointer)]
+    ));
+    Ok(())
+}
+
 #[test]
 fn captured_pointer_uses_content_pixels_until_cancel() -> Result<()> {
     for reason in ["blur", "unmount", "modal", "occluded", "blocked", "hidden"] {

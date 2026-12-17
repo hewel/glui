@@ -142,12 +142,16 @@ impl Pointer {
         let Some(id) = capture.map(|press| press.drag_target).or(self.hit) else {
             return Cursor::Default;
         };
+        Self::node_cursor(scene, id, capture.is_some())
+    }
+
+    pub(super) fn node_cursor(scene: &Scene, id: NodeId, grabbing: bool) -> Cursor {
         if scene.blocked(id) {
             return Cursor::Default;
         }
         for node in focus::ancestors(scene, id) {
             if let Some(icon) = node.attrs.cursor {
-                return if icon == Cursor::Grab && capture.is_some() {
+                return if icon == Cursor::Grab && grabbing {
                     Cursor::Grabbing
                 } else {
                     icon

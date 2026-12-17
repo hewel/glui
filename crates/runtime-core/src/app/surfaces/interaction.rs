@@ -141,6 +141,27 @@ impl<B: AppBackend> App<B> {
             .input(SurfaceInput::Wheel(event))
             == InputDisposition::Consumed
     }
+    pub(in crate::app) fn surface_cursor(
+        &self,
+        hit: Option<NodeId>,
+        capture: Option<MountToken>,
+        position: Point,
+    ) -> Option<(NodeId, Option<Cursor>)> {
+        let r = &self.effects.surfaces;
+        let m = match capture {
+            Some(token) => r
+                .mounts
+                .values()
+                .find(|m| m.token == token && m.interaction.capture.is_some())?,
+            None => r.at(&self.scene, hit?)?,
+        };
+        let g = m.eligible(&self.scene, &self.painter, r.occluded)?;
+        let (local, inside) = g.pointer_position(position)?;
+        if !inside && capture.is_none() {
+            return None;
+        }
+        Some((m.node, m.instance.as_ref()?.borrow().cursor(local)))
+    }
     pub(in crate::app) fn captured(&self, token: MountToken) -> bool {
         self.effects
             .surfaces
@@ -167,10 +188,12 @@ impl<B: AppBackend> App<B> {
                 m.cancel_pointer();
                 continue;
             };
-            let inside = hit == Some(m.node)
-                && capture.is_none_or(|token| token == m.token)
-                && self.painter.surface_hit(m.node, p.position);
-            let local = g.local_to_window.inverse() * p.position;
+            let Some((local, inside)) = g.pointer_position(p.position) else {
+                m.cancel_pointer();
+                continue;
+            };
+            let inside =
+                inside && hit == Some(m.node) && capture.is_none_or(|token| token == m.token);
             if !inside && m.interaction.hover.take().is_some() {
                 m.send(SurfaceInput::Pointer(SurfacePointer {
                     position: local,

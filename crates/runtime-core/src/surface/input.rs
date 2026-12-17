@@ -1,7 +1,7 @@
 use super::Point;
 pub use crate::app::input::protocol::{
-    ElementState, Key, KeyCode, KeyLocation, ModifierDetails, ModifierSides, Modifiers, MouseButton,
-    PointerId, PointerKind, WheelPhase,
+    Cursor, ElementState, Key, KeyCode, KeyLocation, ModifierDetails, ModifierSides, Modifiers,
+    MouseButton, PointerId, PointerKind, WheelPhase,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub struct SurfacePointer {
     pub position: Point,
     pub button: Option<MouseButton>,
     /// DOM buttons mask: primary, secondary, auxiliary, back, forward.
+    /// Other(3..=31) uses its index; non-DOM Other(0..=2) shares bits 29..=31.
     pub buttons: u32,
     pub modifiers: Modifiers,
     pub action: PointerAction,

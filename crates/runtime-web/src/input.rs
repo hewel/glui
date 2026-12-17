@@ -183,6 +183,7 @@ pub(crate) fn wheel(
 fn button(value: i16) -> MouseButton {
     match value {
         0 => MouseButton::Left,
+        1 => MouseButton::Middle,
         2 => MouseButton::Right,
         n => MouseButton::Other(n as u8),
     }
@@ -633,7 +634,10 @@ mod tests {
         let mut input = Input::default();
         let mouse = Pointer::new(1, false, 0);
         assert!(mouse.button == MouseButton::Left);
-        assert!(button(2) == MouseButton::Right && button(1) == MouseButton::Other(1));
+        assert!(button(1) == MouseButton::Middle);
+        assert!(button(2) == MouseButton::Right);
+        assert!(button(3) == MouseButton::Other(3));
+        assert!(button(4) == MouseButton::Other(4));
         let at = Some(Point::new(20., 20.));
         for (name, cursor) in [
             ("pointerenter", Some("grab")),

@@ -17,8 +17,9 @@ fn button_bit(button: MouseButton) -> u32 {
     match button {
         MouseButton::Left => 1,
         MouseButton::Right => 2,
-        MouseButton::Other(1) => 4,
-        MouseButton::Other(n) => 1u32.checked_shl(n.max(3).into()).unwrap_or(0),
+        MouseButton::Middle => 4,
+        MouseButton::Other(n @ 0..=2) => 1 << (29 + u32::from(n)),
+        MouseButton::Other(n) => 1u32.checked_shl(n.into()).unwrap_or(0),
     }
 }
 
@@ -52,40 +53,43 @@ impl Input {
         } else {
             Self::raw_target(app, position)
         };
+        // Report the post-event mask, but only commit a press accepted by a surface.
+        let mut buttons = self.held_buttons;
         if let Some(b) = button {
             let bit = button_bit(b);
+            if bit == 0 {
+                return false;
+            }
             if action == PointerAction::Down {
-                self.held_buttons |= bit;
+                buttons |= bit;
             } else {
-                if self.held_buttons & bit == 0 {
+                if buttons & bit == 0 {
                     return false;
                 }
-                self.held_buttons &= !bit;
+                buttons &= !bit;
             }
         }
         let event = SurfacePointer {
             pointer: finger.map_or(PointerKind::Mouse, PointerKind::Touch),
             position,
             button,
-            buttons: self.held_buttons,
+            buttons,
             modifiers: self.modifiers,
             action,
         };
-        let result = app.surface_pointer(hit, self.surface_capture, event);
-        if self.held_buttons == 0 {
-            self.surface_capture = None;
-        }
-        if let Some((token, id)) = result {
-            if action == PointerAction::Down {
-                self.surface_capture = Some(token);
-                self.pointer.reset_click();
-                if focus::can_focus(&app.scene, &app.painter, id) {
-                    self.request_focus(app, Some(id));
-                }
+        let Some((token, id)) = app.surface_pointer(hit, self.surface_capture, event) else {
+            self.sync_surface_capture(app);
+            return false;
+        };
+        self.held_buttons = buttons;
+        self.surface_capture = (buttons != 0).then_some(token);
+        if action == PointerAction::Down {
+            self.pointer.reset_click();
+            if focus::can_focus(&app.scene, &app.painter, id) {
+                self.request_focus(app, Some(id));
             }
-            return true;
         }
-        false
+        true
     }
 
     pub fn pointer_event(
@@ -241,8 +245,16 @@ impl Input {
     }
 
     pub fn sync_cursor(&mut self, app: &App<impl AppBackend>, host: &dyn Host) {
-        let icon = if self.scrollbar_hover.is_some() || self.scrollbar_drag.is_some() {
+        let icon = if self.scrollbar_drag.is_some()
+            || (self.scrollbar_hover.is_some() && self.surface_capture.is_none())
+        {
             Cursor::Default
+        } else if self.pointer.pressed.is_empty()
+            && let Some(position) = self.pointer.position
+            && let Some((id, cursor)) =
+                app.surface_cursor(self.pointer.hit, self.surface_capture, position)
+        {
+            cursor.unwrap_or_else(|| super::state::Pointer::node_cursor(&app.scene, id, false))
         } else {
             self.pointer.cursor(&app.scene)
         };
