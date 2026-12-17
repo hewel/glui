@@ -20,7 +20,7 @@ Choose the installation path that fits your platform:
 ### Option A: Precompiled SDK (Linux `x86_64`)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh
+curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
 export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
 glui --version
 ```

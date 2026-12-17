@@ -20,9 +20,9 @@ import lustre/event
 
 const repo_url = "https://github.com/hewel/glui"
 
-const install_sdk_cmd = "curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh"
+const install_sdk_cmd = "curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1"
 
-const install_sdk_block = "curl -fsSL \\\n  https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh"
+const install_sdk_block = "curl -fsSL \\\n  https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh \\\n  | sh -s -- --version v0.3.0-rc.1"
 
 const install_source_cmd = "git clone https://github.com/hewel/glui.git\ncd glui\n./glui run --entry showcase"
 

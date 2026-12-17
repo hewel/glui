@@ -7,7 +7,7 @@ Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + 
 ### One-line installer (Linux x86_64)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh
+curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
 export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
 glui new counter-app
 glui test --project counter-app

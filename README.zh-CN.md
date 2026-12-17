@@ -24,7 +24,7 @@
 预编译 SDK 发布在 [GitHub Releases](https://github.com/hewel/glui/releases)（目前先提供 Linux `x86_64`，macOS 与 Windows 可通过下方源码方式构建）。安装和使用预编译 SDK 不需要 Rust、Cargo、Erlang 或 Node.js：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hewel/glui/main/scripts/install.sh | sh
+curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
 export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
 glui new counter-app
 cd counter-app
