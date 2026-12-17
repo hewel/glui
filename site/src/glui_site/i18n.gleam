@@ -229,7 +229,7 @@ fn english() -> Copy {
     footer_guides_heading: "Documentation",
     footer_all_guides: "All Guides Overview",
     footer_project_heading: "Project",
-    footer_license_note: "Glui v0.3.0 · Apache-2.0 · Static site built with Lustre & Gleam.",
+    footer_license_note: "Glui v0.3.0 · Apache-2.0 · Built with Lustre & Gleam.",
     footer_guides: [
       #("Architecture", "architecture"),
       #("Compile-Time Reactivity", "reactivity"),
@@ -349,7 +349,7 @@ fn chinese() -> Copy {
     footer_guides_heading: "站内技术文档",
     footer_all_guides: "全部文档总览",
     footer_project_heading: "项目链接",
-    footer_license_note: "Glui v0.3.0 · Apache-2.0 · 由 Lustre 与 Gleam 静态生成。",
+    footer_license_note: "Glui v0.3.0 · Apache-2.0 · 由 Lustre 与 Gleam 构建。",
     footer_guides: [
       #("架构概览", "architecture"),
       #("编译期响应式", "reactivity"),

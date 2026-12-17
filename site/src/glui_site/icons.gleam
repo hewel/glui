@@ -263,3 +263,19 @@ pub fn app_window(classes: String) -> Element(msg) {
     "M3.5 9L20.5 9",
   ])
 }
+
+pub fn search(classes: String) -> Element(msg) {
+  kubai_line(classes, [
+    "M3.75 10A6.25 6.25 0 1 1 16.25 10A6.25 6.25 0 1 1 3.75 10Z",
+    "M14.419 14.419L20.25 20.25",
+  ])
+}
+
+pub fn hash_mark(classes: String) -> Element(msg) {
+  kubai_line(classes, [
+    "M4.5 9.25L19.5 9.25",
+    "M4.5 14.75L19.5 14.75",
+    "M10 3.75L8 20.25",
+    "M16 3.75L14 20.25",
+  ])
+}

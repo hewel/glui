@@ -46,13 +46,14 @@ jobs:
           restore-keys: |
             glui-site-${{ runner.os }}-
 
-      - name: Typecheck site
+      - name: Sync docs and typecheck site
         run: |
           cd site
+          gleam run --target erlang -m gen_docs
           gleam check
           gleam check --target erlang
 
-      - name: Build static site
+      - name: Build SPA site
         run: ./site/build.sh
 
       - name: Upload site dist artifact

@@ -1,13 +1,17 @@
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
+import glui_site/docs_view
 import glui_site/i18n.{type Copy, En, Zh}
 import glui_site/icons
 import glui_site/model.{
   type Model, type Msg, BranchScenario, CloseMobileMenu, CopyCommand,
   CounterScenario, FromSource, HeroDecrement, HeroIncrement, HeroReset,
-  KeyedScenario, LinuxSdk, SelectInstallTab, SelectScenario, SetLocale,
-  ToggleMobileMenu, TriggerScenario,
+  KeyedScenario, LinuxSdk, OpenSearch, SelectInstallTab, SelectScenario,
+  SetLocale, ToggleMobileMenu, TriggerScenario,
+}
+import glui_site/route.{
+  DocsArticleRoute, DocsIndexRoute, HomeRoute, NotFoundRoute,
 }
 import lustre/attribute.{alt, attribute, class, href, id, rel, src, target}
 import lustre/element.{type Element}
@@ -24,36 +28,68 @@ const install_source_cmd = "git clone https://github.com/hewel/glui.git\ncd glui
 
 pub fn page(model: Model) -> Element(Msg) {
   let c = i18n.get(model.locale)
-  let docs_base = i18n.docs_prefix(model.locale)
+  let docs_base = route.docs_prefix(model.locale)
+
+  let main_content = case model.route {
+    HomeRoute ->
+      html.main([class("flex-1")], [
+        hero_section(model, c, docs_base),
+        capabilities_section(c, docs_base),
+        pipeline_section(model, c, docs_base),
+        sdk_section(c, docs_base),
+        install_section(model, c, docs_base),
+      ])
+    DocsIndexRoute ->
+      html.main([class("flex-1 flex flex-col")], [docs_view.index_view(model)])
+    DocsArticleRoute(slug) ->
+      case route.find_guide(slug), model.current_doc {
+        Some(guide), Some(#(loaded_slug, ast)) if loaded_slug == slug ->
+          html.main([class("flex-1 flex flex-col")], [
+            docs_view.article_view(model, guide, ast, copy_swap_icon),
+          ])
+        _, _ ->
+          html.main([class("flex-1")], [
+            docs_view.not_found_view(model, docs_base <> "/" <> slug <> "/"),
+          ])
+      }
+    NotFoundRoute(missing) ->
+      html.main([class("flex-1")], [docs_view.not_found_view(model, missing)])
+  }
 
   html.div([class("prism-backdrop min-h-screen flex flex-col text-[#1A1719]")], [
     top_header(model, c, docs_base),
-    html.main([class("flex-1")], [
-      hero_section(model, c, docs_base),
-      capabilities_section(c, docs_base),
-      pipeline_section(model, c, docs_base),
-      sdk_section(c, docs_base),
-      install_section(model, c, docs_base),
-    ]),
+    main_content,
     footer_section(model, c, docs_base),
+    docs_view.search_modal(model),
   ])
 }
 
 // ---------------------------------------------------------------------------
-// 1. Sticky Translucent Fluent Acrylic Header (Backdrop Blur)
+// 1. Sticky Translucent Fluent Acrylic Header (Unified SPA Shell)
 // ---------------------------------------------------------------------------
 
 fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
-  let home_url = case model.locale {
-    En -> "/"
-    Zh -> "/zh/"
+  let home_url = route.home_path(model.locale)
+  let is_docs = case model.route {
+    DocsIndexRoute | DocsArticleRoute(_) -> True
+    _ -> False
+  }
+  let container_max = case is_docs {
+    True -> "max-w-[1360px]"
+    False -> "max-w-[1200px]"
+  }
+  let search_label = case model.locale {
+    En -> "Search"
+    Zh -> "搜索"
   }
 
   html.header([class("sticky top-0 z-30 fluent-topbar")], [
     html.div(
       [
         class(
-          "mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4",
+          "mx-auto "
+          <> container_max
+          <> " px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4",
         ),
       ],
       [
@@ -90,14 +126,36 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             class("hidden md:flex items-center gap-1"),
           ],
           [
-            nav_link(docs_base <> "/", c.nav_docs),
-            nav_link("#reactivity", c.nav_reactivity),
-            nav_link("#sdk", c.nav_sdk),
-            nav_link("#install", c.nav_install),
+            nav_link(docs_base <> "/", c.nav_docs, is_docs),
+            nav_link(home_url <> "#reactivity", c.nav_reactivity, False),
+            nav_link(home_url <> "#sdk", c.nav_sdk, False),
+            nav_link(home_url <> "#install", c.nav_install, False),
           ],
         ),
-        // Right controls: EN / 中文 segmented switch + GitHub + Mobile menu
-        html.div([class("flex items-center gap-2.5")], [
+        // Right controls: Search trigger + EN / 中文 segmented switch + GitHub + Mobile menu
+        html.div([class("flex items-center gap-2")], [
+          html.button(
+            [
+              attribute("type", "button"),
+              attribute("aria-label", search_label),
+              event.on_click(OpenSearch),
+              class(
+                "inline-flex items-center gap-2 h-9 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium text-[#544D51] bg-white/80 border border-[#1A1719]/[0.1] hover:bg-white hover:border-[#A83B54]/35 hover:text-[#1A1719] transition-colors cursor-pointer",
+              ),
+            ],
+            [
+              icons.search("w-3.5 h-3.5 shrink-0"),
+              html.span([class("hidden sm:inline")], [html.text(search_label)]),
+              html.kbd(
+                [
+                  class(
+                    "hidden lg:inline-block font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[#F3EFF0] text-[#544D51]",
+                  ),
+                ],
+                [html.text("⌘K")],
+              ),
+            ],
+          ),
           locale_switcher(model),
           html.a(
             [
@@ -139,7 +197,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
         ]),
       ],
     ),
-    // Mobile drawer (always present in DOM to preserve Lustre SSR hydration shape)
+    // Mobile drawer
     case model.mobile_menu_open {
       True ->
         html.div(
@@ -150,9 +208,9 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
           ],
           [
             mobile_nav_link(docs_base <> "/", c.nav_docs),
-            mobile_nav_link("#reactivity", c.nav_reactivity),
-            mobile_nav_link("#sdk", c.nav_sdk),
-            mobile_nav_link("#install", c.nav_install),
+            mobile_nav_link(home_url <> "#reactivity", c.nav_reactivity),
+            mobile_nav_link(home_url <> "#sdk", c.nav_sdk),
+            mobile_nav_link(home_url <> "#install", c.nav_install),
             html.a(
               [
                 href(repo_url),
@@ -172,16 +230,14 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
   ])
 }
 
-fn nav_link(url: String, label: String) -> Element(Msg) {
-  html.a(
-    [
-      href(url),
-      class(
-        "px-3 py-1.5 rounded-lg text-[14px] font-medium text-[#544D51] hover:text-[#1A1719] hover:bg-[#1A1719]/[0.045] transition-colors",
-      ),
-    ],
-    [html.text(label)],
-  )
+fn nav_link(url: String, label: String, active: Bool) -> Element(Msg) {
+  let cls = case active {
+    True ->
+      "px-3 py-1.5 rounded-lg text-[14px] font-semibold text-[#872B41] bg-[#F8EFF1] transition-colors"
+    False ->
+      "px-3 py-1.5 rounded-lg text-[14px] font-medium text-[#544D51] hover:text-[#1A1719] hover:bg-[#1A1719]/[0.045] transition-colors"
+  }
+  html.a([href(url), class(cls)], [html.text(label)])
 }
 
 fn mobile_nav_link(url: String, label: String) -> Element(Msg) {

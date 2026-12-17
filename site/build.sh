@@ -2,8 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# 1. Compile Tailwind CSS v4 + minified Lustre client bundle into priv/static/assets/
+# 1. Embed ../docs/*.md into src/glui_site/docs_data.gleam for instant SPA docs & search
+gleam run --target erlang -m gen_docs
+
+# 2. Compile Tailwind CSS v4 + minified Lustre SPA bundle into priv/static/assets/
 gleam run --target erlang -m lustre/dev build --minify=true --no-html=true --outdir=priv/static/assets glui_site
 
-# 2. Generate static HTML routes (/ and /zh/) + copy static assets into dist/
-gleam run --target erlang -m build_ssg
+# 3. Assemble SPA dist/ (index.html, _redirects, _headers, fonts, icons, assets)
+gleam run --target erlang -m build_spa
