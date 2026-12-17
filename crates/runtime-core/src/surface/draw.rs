@@ -1,6 +1,6 @@
 use super::{
     Color, FrameLimit, Line, MAX_BYTES, MAX_CLIP_DEPTH, MAX_COMMANDS, MAX_GLYPHS, PixelFrame,
-    Point, PrepareError, Rect, invalid,
+    Point, PrepareError, Rect, SurfaceImageMeta, invalid,
 };
 use crate::PaintList;
 pub use crate::app::paint::surface::{
@@ -21,6 +21,8 @@ pub(crate) enum Command {
 /// A retained display list in local content pixels.
 pub struct SurfaceDraw {
     pub(crate) commands: Vec<Command>,
+    // Only a standalone pixel frame owns a persistent slot, never embedded images.
+    pub(crate) pixel_meta: Option<SurfaceImageMeta>,
     pub(super) revision: u64,
     pub(super) bytes: usize,
 }
@@ -29,6 +31,7 @@ impl SurfaceDraw {
         SurfaceDrawBuilder {
             draw: Self {
                 commands: vec![],
+                pixel_meta: None,
                 revision,
                 bytes: 0,
             },
@@ -37,11 +40,17 @@ impl SurfaceDraw {
             fragments: HashSet::new(),
         }
     }
-    pub(super) fn pixels(revision: u64, image: ImageBrush, bytes: usize) -> Self {
+    pub(super) fn pixels(
+        revision: u64,
+        image: ImageBrush,
+        bytes: usize,
+        pixel_meta: Option<SurfaceImageMeta>,
+    ) -> Self {
         let r = Rect::new(0., 0., image.image.width.into(), image.image.height.into());
         Self {
             revision,
             commands: vec![Command::Image(r, image)],
+            pixel_meta,
             bytes,
         }
     }
@@ -149,7 +158,7 @@ impl SurfaceDrawBuilder {
         let payload = self
             .remaining_bytes()
             .saturating_sub(std::mem::size_of::<Command>());
-        let (image, bytes) = pixels.pack(payload, FrameLimit::FrameBytes)?;
+        let (image, bytes, _) = pixels.pack(payload, FrameLimit::FrameBytes)?;
         self.push(Command::Image(r, image), bytes)
     }
     /// Place a retained row at a physical pixel origin. Shared storage counts once

@@ -1,5 +1,6 @@
 use super::wgpu::*;
 use crate::app::FastMap;
+use glui_runtime_core::surface::SurfaceImageMeta;
 use peniko::{ImageAlphaType, ImageData};
 
 pub(super) struct Gpu<'a> {
@@ -154,10 +155,52 @@ impl Surface {
 
 const BUDGET: u64 = 64 << 20;
 const TILE: u32 = 1024;
-type ImageKey = (u64, u32, u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Identity {
+    Blob(u64),
+    Surface(u64, u64),
+}
+type ImageKey = (Identity, u32, u32);
+
+struct ImageEntry {
+    surface: Surface,
+    stamp: u64,
+    revision: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UploadPlan {
+    None,
+    Partial([u32; 4]),
+    Full,
+}
+
+fn upload_plan(cached: Option<u64>, meta: SurfaceImageMeta, (w, h): (u32, u32)) -> UploadPlan {
+    if cached == Some(meta.revision) {
+        return UploadPlan::None;
+    }
+    let Some(damage) = meta.damage.filter(|d| cached == Some(d.base_revision)) else {
+        return UploadPlan::Full;
+    };
+    let r = damage.rect;
+    if r.width() <= 0. || r.height() <= 0. {
+        return UploadPlan::None;
+    }
+    // Round outward to include every touched texel. Float-to-u32 saturates at zero.
+    let x = r.x0 as u32;
+    let y = r.y0 as u32;
+    let right = (r.x1.ceil() as u32).min(w);
+    let bottom = (r.y1.ceil() as u32).min(h);
+    if x >= right || y >= bottom {
+        UploadPlan::None
+    } else {
+        UploadPlan::Partial([x, y, right - x, bottom - y])
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Images {
-    entries: FastMap<ImageKey, (Surface, u64)>,
+    entries: FastMap<ImageKey, ImageEntry>,
     bytes: u64,
     scratch: Vec<u8>,
     spill: Option<Surface>,
@@ -165,8 +208,8 @@ pub(super) struct Images {
 
 impl Images {
     pub fn begin(&mut self, frame: u64) {
-        self.entries.retain(|&(_, w, h), (_, stamp)| {
-            if frame - *stamp <= 120 {
+        self.entries.retain(|&(_, w, h), entry| {
+            if frame - entry.stamp <= 120 {
                 return true;
             }
             self.bytes -= u64::from(w) * u64::from(h) * 4;
@@ -179,9 +222,34 @@ impl Images {
         image: &ImageData,
         copies: &mut Vec<CopyRect>,
     ) -> Option<&BindGroup> {
+        self.cached(gpu, image, None, copies)
+    }
+
+    pub fn get_surface(
+        &mut self,
+        gpu: &Gpu,
+        image: &ImageData,
+        meta: SurfaceImageMeta,
+        copies: &mut Vec<CopyRect>,
+    ) -> Option<&BindGroup> {
+        self.cached(gpu, image, Some(meta), copies)
+    }
+
+    fn cached(
+        &mut self,
+        gpu: &Gpu,
+        image: &ImageData,
+        meta: Option<SurfaceImageMeta>,
+        copies: &mut Vec<CopyRect>,
+    ) -> Option<&BindGroup> {
         let (w, h) = (image.width, image.height);
-        let key = (image.data.id(), w, h);
-        if !self.entries.contains_key(&key) {
+        let id = match meta {
+            Some(m) => Identity::Surface(m.generation, m.epoch),
+            None => Identity::Blob(image.data.id()),
+        };
+        let key = (id, w, h);
+        let cached = self.entries.contains_key(&key);
+        if !cached {
             let size = u64::from(w) * u64::from(h) * 4;
             let limit = gpu.device.limits().max_texture_dimension_2d;
             if w.max(h) > limit || size > BUDGET {
@@ -191,27 +259,47 @@ impl Images {
                 let (&old, _) = self
                     .entries
                     .iter()
-                    .filter(|(_, (_, stamp))| *stamp != gpu.frame)
-                    .min_by_key(|(_, (_, stamp))| *stamp)?;
+                    .filter(|(_, entry)| entry.stamp != gpu.frame)
+                    .min_by_key(|(_, entry)| entry.stamp)?;
                 self.entries.remove(&old);
                 self.bytes -= u64::from(old.1) * u64::from(old.2) * 4;
             }
-            let surface = gpu.surface(w, h, TextureFormat::Rgba8Unorm, TextureUsages::COPY_DST);
+            self.bytes += size;
+            self.entries.insert(
+                key,
+                ImageEntry {
+                    surface: gpu.surface(w, h, TextureFormat::Rgba8Unorm, TextureUsages::COPY_DST),
+                    stamp: gpu.frame,
+                    revision: None,
+                },
+            );
+        }
+        let entry = self.entries.get_mut(&key).unwrap();
+        let plan = match meta {
+            Some(m) => upload_plan(entry.revision, m, (w, h)),
+            None if cached => UploadPlan::None,
+            None => UploadPlan::Full,
+        };
+        let rect = match plan {
+            UploadPlan::None => None,
+            UploadPlan::Partial(rect) => Some(rect),
+            UploadPlan::Full => Some([0, 0, w, h]),
+        };
+        if let Some(rect) = rect {
             upload_image(
                 gpu,
-                &surface,
+                &entry.surface,
                 image,
-                [0, 0, w, h],
+                rect,
+                [rect[0], rect[1]],
                 &mut self.scratch,
-                false,
+                cached && entry.stamp == gpu.frame,
                 copies,
             );
-            self.entries.insert(key, (surface, gpu.frame));
-            self.bytes += size;
         }
-        let (surface, stamp) = self.entries.get_mut(&key).unwrap();
-        *stamp = gpu.frame;
-        Some(&surface.binding)
+        entry.stamp = gpu.frame;
+        entry.revision = meta.map(|m| m.revision);
+        Some(&entry.surface.binding)
     }
     // Oversized or over-budget frames stream through one reusable page. Include
     // a neighbor at internal edges so bilinear interpolation crosses tile seams.
@@ -243,7 +331,16 @@ impl Images {
                     (x + w + 1).min(image.width) - a,
                     (y + h + 1).min(image.height) - b,
                 ];
-                upload_image(gpu, surface, image, rect, &mut self.scratch, true, copies);
+                upload_image(
+                    gpu,
+                    surface,
+                    image,
+                    rect,
+                    [0, 0],
+                    &mut self.scratch,
+                    true,
+                    copies,
+                );
                 draw(&surface.binding, [x, y, w, h], [a, b], copies);
             }
         }
@@ -254,18 +351,39 @@ fn upload_image(
     gpu: &Gpu,
     surface: &Surface,
     image: &ImageData,
-    [x, y, w, h]: [u32; 4],
+    source: [u32; 4],
+    destination: [u32; 2],
     scratch: &mut Vec<u8>,
     ordered: bool,
     copies: &mut Vec<CopyRect>,
 ) {
+    image_rows(
+        image,
+        source,
+        destination,
+        scratch,
+        |rect, bytes, stride| {
+            surface.upload(gpu, rect, bytes, stride, ordered, copies);
+        },
+    );
+}
+
+fn image_rows(
+    image: &ImageData,
+    [x, y, w, h]: [u32; 4],
+    [dx, dy]: [u32; 2],
+    scratch: &mut Vec<u8>,
+    mut upload: impl FnMut([u32; 4], &[u8], u32),
+) {
     let stride = image.width * 4;
-    let bytes = &image.data.data()[((y * image.width + x) * 4) as usize..];
+    let row = (w * 4) as usize;
+    let offset = y as usize * stride as usize + x as usize * 4;
+    let end = offset + (h - 1) as usize * stride as usize + row;
+    let bytes = &image.data.data()[offset..end];
     if image.alpha_type == ImageAlphaType::AlphaPremultiplied {
-        surface.upload(gpu, [0, 0, w, h], bytes, stride, ordered, copies);
+        upload([dx, dy, w, h], bytes, stride);
         return;
     }
-    let row = (w * 4) as usize;
     let rows = (262144 / row).max(1);
     for start in (0..h as usize).step_by(rows) {
         let count = rows.min(h as usize - start);
@@ -281,13 +399,86 @@ fn upload_image(
                 out[3] = p[3];
             }
         }
-        surface.upload(
-            gpu,
-            [0, start as u32, w, count as u32],
-            scratch,
-            w * 4,
-            ordered,
-            copies,
+        upload([dx, dy + start as u32, w, count as u32], scratch, w * 4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glui_runtime_core::surface::{PixelDamage, Rect};
+    use peniko::{Blob, ImageFormat};
+    use std::sync::Arc;
+
+    #[test]
+    fn damage_requires_the_exact_cached_base() {
+        let size = (8, 6);
+        let mut meta = SurfaceImageMeta {
+            generation: 1,
+            epoch: 2,
+            revision: 12,
+            damage: Some(PixelDamage {
+                base_revision: 11,
+                rect: Rect::new(2.5, 1.25, 5.1, 7.),
+            }),
+        };
+        assert_eq!(upload_plan(Some(12), meta, size), UploadPlan::None);
+        assert_eq!(
+            upload_plan(Some(11), meta, size),
+            UploadPlan::Partial([2, 1, 4, 5])
+        );
+        assert_eq!(upload_plan(Some(10), meta, size), UploadPlan::Full);
+        assert_eq!(upload_plan(None, meta, size), UploadPlan::Full);
+        for rect in [
+            Rect::new(2.5, 1., 2.5, 4.),
+            Rect::new(0., 1., 2., 1.),
+            Rect::new(8., 0., 9., 2.),
+        ] {
+            meta.damage.as_mut().unwrap().rect = rect;
+            assert_eq!(upload_plan(Some(11), meta, size), UploadPlan::None);
+            assert_eq!(upload_plan(None, meta, size), UploadPlan::Full);
+        }
+        meta.damage = None;
+        assert_eq!(upload_plan(Some(11), meta, size), UploadPlan::Full);
+    }
+
+    #[test]
+    fn subrect_rows_preserve_source_stride_and_destination_origin() {
+        let mut data = vec![77; 4 * 4 * 3];
+        data[20..28].copy_from_slice(&[100, 51, 255, 128, 4, 5, 6, 255]);
+        data[36..44].copy_from_slice(&[10, 20, 30, 0, 255, 128, 64, 64]);
+        let mut image = ImageData {
+            data: Blob::new(Arc::new(data)),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width: 4,
+            height: 3,
+        };
+        let rect = [1, 1, 2, 2];
+        let mut scratch = Vec::new();
+        let mut rows = Vec::new();
+        image_rows(&image, rect, [1, 1], &mut scratch, |dst, bytes, stride| {
+            assert_eq!((dst, stride), (rect, 8));
+            rows.extend_from_slice(bytes);
+        });
+        assert_eq!(
+            rows,
+            [50, 26, 128, 128, 4, 5, 6, 255, 0, 0, 0, 0, 64, 32, 16, 64]
+        );
+
+        image.alpha_type = ImageAlphaType::AlphaPremultiplied;
+        rows.clear();
+        image_rows(&image, rect, [0, 0], &mut scratch, |dst, bytes, stride| {
+            assert_eq!((dst, stride), ([0, 0, 2, 2], 16));
+            for row in bytes.chunks(stride as usize) {
+                rows.extend_from_slice(&row[..8]);
+            }
+        });
+        assert_eq!(
+            rows,
+            [
+                100, 51, 255, 128, 4, 5, 6, 255, 10, 20, 30, 0, 255, 128, 64, 64
+            ]
         );
     }
 }

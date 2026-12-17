@@ -13,13 +13,30 @@ pub enum AlphaMode {
     Straight,
     Premultiplied,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PixelDamage {
+    /// Previously accepted revision that `rect` patches against.
+    pub base_revision: u64,
+    /// Damaged sub-rectangle in local physical pixels within `(0, 0)..(width, height)`.
+    pub rect: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceImageMeta {
+    pub generation: u64,
+    pub epoch: u64,
+    pub revision: u64,
+    pub damage: Option<PixelDamage>,
+}
+
 pub struct PixelFrame {
     pub size: (u32, u32),
     pub stride: usize,
     pub rgba: Arc<[u8]>,
     pub alpha: AlphaMode,
     pub revision: u64,
-    pub damage: Option<Rect>,
+    /// Optional upload hint. `rgba` must always contain the complete frame.
+    pub damage: Option<PixelDamage>,
 }
 fn check_bytes(bytes: usize, available: usize, limit: FrameLimit) -> Result<(), PrepareError> {
     if bytes > MAX_BYTES {
@@ -35,7 +52,7 @@ impl PixelFrame {
         self,
         available: usize,
         limit: FrameLimit,
-    ) -> Result<(ImageBrush, usize), PrepareError> {
+    ) -> Result<(ImageBrush, usize, Option<PixelDamage>), PrepareError> {
         let (width, height) = self.size;
         let err = || invalid("invalid surface pixel buffer");
         let row = (width as usize).checked_mul(4).ok_or_else(err)?;
@@ -46,8 +63,10 @@ impl PixelFrame {
             || height > 16384
             || self.stride < row
             || len != self.rgba.len()
-            || self.damage.is_some_and(|r| {
-                !r.is_finite()
+            || self.damage.is_some_and(|damage| {
+                let r = damage.rect;
+                damage.base_revision >= self.revision
+                    || !r.is_finite()
                     || r.x0 < 0.
                     || r.y0 < 0.
                     || r.width() < 0.
@@ -82,6 +101,7 @@ impl PixelFrame {
                 height,
             }),
             bytes,
+            self.damage,
         ))
     }
 }
@@ -113,8 +133,14 @@ impl SurfaceFrame {
                 if p.size != size {
                     return Err(invalid("surface pixel size mismatch").into());
                 }
-                let (image, bytes) = p.pack(available_bytes, FrameLimit::AggregateBytes)?;
-                SurfaceDraw::pixels(revision, image, bytes)
+                let (image, bytes, damage) = p.pack(available_bytes, FrameLimit::AggregateBytes)?;
+                let meta = SurfaceImageMeta {
+                    generation,
+                    epoch,
+                    revision,
+                    damage: damage.filter(|d| previous == Some(d.base_revision)),
+                };
+                SurfaceDraw::pixels(revision, image, bytes, Some(meta))
             }
             Self::Draw(draw) => {
                 check_bytes(draw.bytes, available_bytes, FrameLimit::AggregateBytes)?;

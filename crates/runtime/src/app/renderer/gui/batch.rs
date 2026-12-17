@@ -129,8 +129,7 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    // Payloads are private to paint. Project just the textured commands through
-    // its public lowering API, including assets::draw_image's fit transform.
+    // Project just the textured commands, including assets::draw_image's fit transform.
     fn project(&mut self, list: &mut PaintList) {
         self.scene.commands.clear();
         swap(&mut self.items, &mut list.items);
@@ -329,7 +328,15 @@ impl Batches {
                                         .transform_rect_bbox(r)
                                         .intersect(state.scissor),
                                 ) {
-                                    if let Some(texture) = res.images.get(gpu, image, &mut copies) {
+                                    // The projection preserves item order, but not surface metadata.
+                                    let Item::Image(i) = item else { unreachable!() };
+                                    let texture = match list.images[i].2 {
+                                        Some(meta) => {
+                                            res.images.get_surface(gpu, image, meta, &mut copies)
+                                        }
+                                        None => res.images.get(gpu, image, &mut copies),
+                                    };
+                                    if let Some(texture) = texture {
                                         self.quad(
                                             state,
                                             fill.transform,

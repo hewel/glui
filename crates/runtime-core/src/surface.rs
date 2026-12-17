@@ -13,7 +13,7 @@ pub use draw::{
     TextFragment, TextService,
 };
 pub(crate) use frame::Accepted;
-pub use frame::{AlphaMode, PixelFrame, SurfaceFrame};
+pub use frame::{AlphaMode, PixelDamage, PixelFrame, SurfaceFrame, SurfaceImageMeta};
 pub use input::*;
 pub use kurbo::{Affine, Line, Point, Rect};
 pub use peniko::Color;

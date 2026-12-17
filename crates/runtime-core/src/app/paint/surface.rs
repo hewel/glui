@@ -141,6 +141,64 @@ fn replay_keeps_the_blob_until_pixels_change() -> anyhow::Result<()> {
 }
 
 #[test]
+fn pixel_damage_is_a_hint_only_for_the_matching_surface_revision() {
+    use anyrender::{Paint, Scene, recording::RenderCommand};
+
+    let damage = PixelDamage {
+        base_revision: 5,
+        rect: Rect::new(1., 0., 2., 1.),
+    };
+    let rgba = [12, 34, 56, 255, 78, 90, 12, 255];
+    let pixels = || PixelFrame {
+        size: (2, 1),
+        stride: 8,
+        rgba: rgba.into(),
+        alpha: AlphaMode::Straight,
+        revision: 7,
+        damage: Some(damage),
+    };
+    for previous in [Some(5), Some(6), None] {
+        let accepted = SurfaceFrame::Pixels(pixels())
+            .accept(42, 3, (2, 1), previous, MAX_BYTES)
+            .unwrap();
+        let mut list = PaintList::default();
+        accepted.draw.replay(&mut list, Affine::IDENTITY);
+        assert_eq!(
+            list.images[0].2,
+            Some(SurfaceImageMeta {
+                generation: 42,
+                epoch: 3,
+                revision: 7,
+                damage: (previous == Some(5)).then_some(damage),
+            })
+        );
+        let mut direct = Scene::default();
+        accepted.draw.replay(&mut direct, Affine::IDENTITY);
+        let mut lowered = Scene::default();
+        list.lower_to(&mut lowered);
+        for scene in [direct, lowered] {
+            let [RenderCommand::Fill(fill)] = scene.commands.as_slice() else {
+                panic!("expected one image");
+            };
+            let Paint::Image(brush) = &fill.brush else {
+                panic!("expected an image brush");
+            };
+            assert_eq!(brush.image.data.data(), rgba);
+            assert_eq!(brush.image.data.id(), list.images[0].1.image.data.id());
+        }
+    }
+
+    let mut builder = SurfaceDraw::builder(8);
+    builder.image(damage.rect, pixels()).unwrap();
+    let mut list = PaintList::default();
+    builder
+        .finish()
+        .unwrap()
+        .replay(&mut list, Affine::IDENTITY);
+    assert_eq!(list.images[0].2, None);
+}
+
+#[test]
 fn retained_text_replays_decorations_with_the_batch_transform() {
     let mut label = Box::<PaintList>::default();
     let local = Affine::translate((3., 4.));
@@ -169,7 +227,10 @@ impl SurfaceDraw {
                 Command::Line(line, width, c) => target.line(t, *line, *width, *c),
                 Command::Push(r) => target.clip(t, ClipShape::Rect(*r)),
                 Command::Pop => target.pop_clip(),
-                Command::Image(r, image) => target.image(t, *r, image),
+                Command::Image(r, image) => match self.pixel_meta {
+                    Some(meta) => target.surface_image(t, *r, image, meta),
+                    None => target.image(t, *r, image),
+                },
                 Command::Fragment(origin, fragment) => {
                     fragment.replay(target, t * Affine::translate(origin.to_vec2()));
                 }

@@ -13,7 +13,7 @@ fn pixels() -> PixelFrame {
 #[test]
 fn padded_rows_alpha_and_texture_identity() {
     let mut a = pixels();
-    let (straight, bytes) = pixels()
+    let (straight, bytes, _) = pixels()
         .pack(MAX_BYTES, FrameLimit::AggregateBytes)
         .unwrap();
     assert_eq!(bytes, 8);
@@ -39,6 +39,34 @@ fn padded_rows_alpha_and_texture_identity() {
     );
 }
 #[test]
+fn malformed_damage_is_fatal() {
+    let valid = Rect::new(0., 0., 1., 2.);
+    for (base_revision, rect) in [
+        (1, valid),
+        (2, valid),
+        (0, Rect::new(-1., 0., 1., 1.)),
+        (0, Rect::new(0., -1., 1., 1.)),
+        (0, Rect::new(1., 0., 0., 1.)),
+        (0, Rect::new(0., 1., 1., 0.)),
+        (0, Rect::new(0., 0., 2., 1.)),
+        (0, Rect::new(0., 0., 1., 3.)),
+        (0, Rect::new(f64::NAN, 0., 1., 1.)),
+    ] {
+        let mut frame = pixels();
+        frame.damage = Some(PixelDamage {
+            base_revision,
+            rect,
+        });
+        assert_eq!(
+            frame
+                .pack(MAX_BYTES, FrameLimit::AggregateBytes)
+                .unwrap_err(),
+            PrepareError::Fatal(invalid("invalid surface pixel buffer"))
+        );
+    }
+}
+
+#[test]
 fn malformed_frames_and_commands_are_rejected() {
     for p in [
         PixelFrame {
@@ -55,14 +83,6 @@ fn malformed_frames_and_commands_are_rejected() {
         },
         PixelFrame {
             rgba: vec![1; 9].into(),
-            ..pixels()
-        },
-        PixelFrame {
-            damage: Some(Rect::new(0., 0., 2., 1.)),
-            ..pixels()
-        },
-        PixelFrame {
-            damage: Some(Rect::new(f64::NAN, 0., 1., 1.)),
             ..pixels()
         },
     ] {

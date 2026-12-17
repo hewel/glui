@@ -6,6 +6,7 @@ use super::{
     text,
 };
 use crate::app::{canvas, style::ShadowLayer};
+use crate::surface::SurfaceImageMeta;
 use anyrender::{BoxShadowKind, Glyph, GlyphPixelSnap, PaintScene};
 use kurbo::{Affine, BezPath, Line, Rect, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrush};
@@ -119,7 +120,7 @@ pub struct PaintList {
     pub(super) runs: Vec<GlyphRun>,
     pub(super) glyphs: Vec<Glyph>,
     pub(super) coords: Vec<i16>,
-    pub(super) images: Vec<(Rect, ImageBrush)>,
+    pub images: Vec<(Rect, ImageBrush, Option<SurfaceImageMeta>)>,
     pub vectors: Vec<Vector>,
     pub sources: String,
     node: Option<NodeId>,
@@ -226,7 +227,7 @@ impl PaintList {
                 }
                 Line(l, w, c) => target.line(t, l, w, c),
                 Image(i) => {
-                    let (rect, image) = &self.images[i];
+                    let (rect, image, _) = &self.images[i];
                     assets::draw_image(target, image, *rect, t)
                 }
                 Vector(i) => {
@@ -282,6 +283,9 @@ pub(in crate::app) trait Target {
     );
     fn line(&mut self, t: Affine, l: Line, width: f64, color: Color);
     fn image(&mut self, t: Affine, rect: Rect, image: &ImageBrush);
+    fn surface_image(&mut self, t: Affine, r: Rect, image: &ImageBrush, _meta: SurfaceImageMeta) {
+        self.image(t, r, image);
+    }
     fn asset(&mut self, asset: &Asset, rect: Rect, t: Affine, ink: Color, scale: f64);
     fn canvas(&mut self, source: &str, rect: Rect, t: Affine, scale: f64);
     fn clip(&mut self, t: Affine, shape: ClipShape);
@@ -564,7 +568,11 @@ impl Target for PaintList {
     }
     fn image(&mut self, t: Affine, rect: Rect, image: &ImageBrush) {
         self.push(t, PaintItem::Image(self.images.len()));
-        self.images.push((rect, image.clone()));
+        self.images.push((rect, image.clone(), None));
+    }
+    fn surface_image(&mut self, t: Affine, r: Rect, image: &ImageBrush, meta: SurfaceImageMeta) {
+        self.push(t, PaintItem::Image(self.images.len()));
+        self.images.push((r, image.clone(), Some(meta)));
     }
     fn canvas(&mut self, source: &str, bounds: Rect, t: Affine, scale: f64) {
         let mut key = DefaultHasher::new();

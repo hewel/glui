@@ -138,6 +138,75 @@ fn offscreen(
 }
 
 #[test]
+fn surface_updates_preserve_earlier_draws_and_recover_from_missing_bases() {
+    use crate::{PixelDamage, SurfaceImageMeta};
+    use peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
+
+    let Some((handle, mut pipeline)) = setup() else {
+        return;
+    };
+    let bounds = Rect::new(0., 0., 4., 4.);
+    let patch = |base_revision| {
+        Some(PixelDamage {
+            base_revision,
+            rect: Rect::new(2., 1., 3., 3.),
+        })
+    };
+    let push = |list: &mut PaintList, epoch, revision, damage, pixels: &[u8]| {
+        let index = list.images.len();
+        list.push(
+            Affine::translate((index as f64 * 4., 0.)),
+            Item::Image(index),
+        );
+        let brush = ImageBrush::new(ImageData {
+            data: Blob::new(Arc::new(pixels.to_vec())),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::AlphaPremultiplied,
+            width: 4,
+            height: 4,
+        });
+        list.images.push((
+            bounds,
+            brush,
+            Some(SurfaceImageMeta {
+                generation: 9,
+                epoch,
+                revision,
+                damage,
+            }),
+        ));
+    };
+    let red = [255, 0, 0, 255].repeat(16);
+    let mut patched = red.clone();
+    patched[24..28].copy_from_slice(&[0, 255, 0, 255]);
+    patched[40..44].copy_from_slice(&[0, 255, 0, 255]);
+    let blue = [0, 0, 255, 255].repeat(16);
+    let mut list = PaintList::default();
+    push(&mut list, 1, 1, None, &red);
+    push(&mut list, 1, 2, patch(1), &patched);
+    push(&mut list, 1, 4, patch(3), &blue);
+    let pixels = offscreen(&handle, &mut pipeline, &mut list, (12, 4));
+    for (i, row) in pixels.chunks_exact(48).enumerate() {
+        for (actual, expected) in row.chunks_exact(16).zip([&red, &patched, &blue]) {
+            assert_eq!(actual, &expected[i * 16..][..16]);
+        }
+    }
+
+    list.clear();
+    push(&mut list, 2, 5, patch(4), &red);
+    assert_eq!(offscreen(&handle, &mut pipeline, &mut list, (4, 4)), red);
+    pipeline.resources.images.begin(123);
+    list.clear();
+    push(&mut list, 2, 6, patch(5), &patched);
+    assert_eq!(
+        offscreen(&handle, &mut pipeline, &mut list, (4, 4)),
+        patched
+    );
+    let mut fresh = Pipeline::new(&handle.device, Format::Rgba8Unorm);
+    assert_eq!(offscreen(&handle, &mut fresh, &mut list, (4, 4)), patched);
+}
+
+#[test]
 fn retained_geometry_matches_full_uploads() {
     let Some((handle, mut pipeline)) = setup() else {
         return;
