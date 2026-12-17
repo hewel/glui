@@ -1,11 +1,14 @@
 use super::*;
 use crate::{
-    Session, Viewport,
+    PaintList, Session, Viewport,
     app::{
         input::surface_fixture::{Probe, surface_package},
-        paint::Painter,
+        paint::{Painter, list::PaintItem},
     },
     resources::ProjectResources,
+    surface::{
+        Affine, Color, FrameLimit, MAX_GLYPHS, Point, PrepareError, SurfaceDraw, draw::Command,
+    },
 };
 use std::sync::Mutex;
 
@@ -115,6 +118,174 @@ fn surface_cache_observes_registration_and_viewport_scale() -> anyhow::Result<()
     assert_eq!(registered, scaled);
     assert_eq!((single.width_px, double.width_px), (16., 32.));
     Ok(())
+}
+
+fn cluster(column: u32, text: &str) -> GridCluster<'_> {
+    GridCluster {
+        column,
+        cells: 1.try_into().unwrap(),
+        text,
+        style: GridStyle::new(Color::WHITE),
+    }
+}
+
+fn fixture(painter: &mut Painter) -> (TextService<'_>, GridFont) {
+    painter.register_fonts([peniko::Blob::new(Arc::new(GRID))]);
+    let mut text = painter.surface_text(1.);
+    let font = text
+        .resolve_grid(GridFontSpec {
+            families: &["Glui Grid"],
+            ..Default::default()
+        })
+        .unwrap();
+    (text, font)
+}
+
+fn replay(row: &TextFragment) -> PaintList {
+    let mut draw = SurfaceDraw::builder(1);
+    draw.fragment(Point::ZERO, row).unwrap();
+    let mut list = PaintList::default();
+    draw.finish().unwrap().replay(&mut list, Affine::IDENTITY);
+    list
+}
+
+#[test]
+fn grid_positions_are_independent_of_advance_direction_and_face() {
+    let mut painter = Painter::default();
+    let (mut text, font) = fixture(&mut painter);
+    let m = font.metrics();
+    let mut cells = [
+        cluster(0, "A"),
+        cluster(1, "界"),
+        cluster(3, "B"),
+        cluster(4, "א"),
+        cluster(5, "e\u{301}"),
+    ];
+    cells[1].cells = 2.try_into().unwrap();
+    cells[0].style.weight = 700;
+    cells[2].style.italic = true;
+    let row = text.grid_line(&font, &cells).unwrap();
+    let list = replay(&row);
+    for (glyph, col) in list.glyphs[..4].iter().zip([0., 1., 3., 4.]) {
+        assert_eq!((glyph.x, glyph.y), (col * m.width_px, m.baseline_px));
+    }
+    let isolated = replay(&text.grid_line(&font, &[cluster(0, "e\u{301}")]).unwrap());
+    assert!(!isolated.glyphs.is_empty());
+    assert_eq!(list.glyphs.len(), 4 + isolated.glyphs.len());
+    for (g, local) in list.glyphs[4..].iter().zip(&isolated.glyphs) {
+        assert_eq!(
+            (g.id, g.x, g.y),
+            (local.id, 5. * m.width_px + local.x, local.y)
+        );
+    }
+}
+
+#[test]
+fn grid_coalesces_runs_and_square_ended_bars_across_blank_cells() {
+    let mut painter = Painter::default();
+    let (mut text, font) = fixture(&mut painter);
+    let m = font.metrics();
+    let mut cells = [
+        cluster(0, "f"),
+        cluster(1, "i"),
+        cluster(2, " "),
+        cluster(3, ""),
+    ];
+    for cell in &mut cells {
+        cell.style.underline = true;
+        cell.style.strikethrough = true;
+    }
+    cells[3].cells = 2.try_into().unwrap();
+    let row = text.grid_line(&font, &cells).unwrap();
+    let list = replay(&row);
+    assert_eq!(list.glyphs.len(), 2);
+    assert_eq!(list.glyphs[1].x, m.width_px);
+    assert_eq!(list.runs.len(), 1);
+    assert_eq!(list.items.len(), 3);
+    for (item, (center, width)) in list.items[1..].iter().zip([
+        (m.underline_y_px, m.underline_width_px),
+        (m.strike_y_px, m.strike_width_px),
+    ]) {
+        let PaintItem::Rect(rect, _) = item else {
+            panic!("expected decoration bar")
+        };
+        assert_eq!((rect.x0, rect.x1), (0., 5. * f64::from(m.width_px)));
+        assert_eq!(rect.y0, f64::from(center - width * 0.5));
+        assert_eq!(rect.height(), f64::from(width));
+    }
+}
+
+#[test]
+fn shared_row_charges_storage_once_but_glyphs_per_placement() {
+    let mut painter = Painter::default();
+    let (mut text, font) = fixture(&mut painter);
+    let value = "0".repeat(512);
+    let row = text.grid_line(&font, &[cluster(0, &value)]).unwrap();
+    assert_eq!(row.glyph_count(), 512);
+    let mut draw = SurfaceDraw::builder(1);
+    assert!(matches!(
+        draw.fragment(Point::new(f64::NAN, 0.), &row),
+        Err(PrepareError::Fatal(HostError::InvalidRequest(_)))
+    ));
+    let origins = [Point::new(2., 3.), Point::new(4., 27.)];
+    for origin in origins {
+        draw.fragment(origin, &row.clone()).unwrap();
+    }
+    assert_eq!(draw.bytes_used(), row.bytes() + 2 * size_of::<Command>());
+    assert_eq!(draw.glyphs_used(), 1024);
+    let mut list = PaintList::default();
+    draw.finish().unwrap().replay(&mut list, Affine::scale(2.));
+    assert_eq!(list.batches.len(), 2);
+    for (batch, origin) in list.batches.iter().zip(origins) {
+        assert_eq!(batch.transform * Point::ZERO, Affine::scale(2.) * origin);
+    }
+
+    let mut draw = SurfaceDraw::builder(2);
+    for _ in 0..MAX_GLYPHS / row.glyph_count() {
+        draw.fragment(Point::ZERO, &row).unwrap();
+    }
+    assert_eq!(draw.remaining_glyphs(), 0);
+    assert_eq!(
+        draw.fragment(Point::ZERO, &row),
+        Err(FrameLimit::Glyphs.into())
+    );
+}
+
+#[test]
+fn grid_rejects_invalid_input_and_stale_fonts() {
+    let mut painter = Painter::default();
+    let (mut text, font) = fixture(&mut painter);
+    let row = text.grid_line(&font, &[]).unwrap();
+    assert!(row.is_current(&text));
+    let mut invalid = [
+        cluster(0, "\n"),
+        cluster(0, "\r"),
+        cluster(0, " "),
+        cluster(0, ""),
+        cluster(0, "a"),
+    ];
+    invalid[2].style.weight = 0;
+    invalid[3].style.weight = 1001;
+    invalid[4].style.foreground.components[0] = f32::NAN;
+    for cell in invalid {
+        assert!(matches!(
+            text.grid_line(&font, &[cell]),
+            Err(PrepareError::Fatal(HostError::InvalidRequest(_)))
+        ));
+    }
+    let spaces = " ".repeat(MAX_GLYPHS);
+    assert!(matches!(
+        text.grid_line(&font, &[cluster(0, &spaces), cluster(1, "é")]),
+        Err(PrepareError::Limit(FrameLimit::Glyphs))
+    ));
+    let stale = |mut service: TextService<'_>| {
+        assert!(!row.is_current(&service));
+        assert!(matches!(service.grid_line(&font, &[]),
+            Err(PrepareError::Fatal(HostError::InvalidRequest(reason))) if reason == "stale grid font"));
+    };
+    stale(painter.surface_text(2.));
+    painter.register_fonts([peniko::Blob::new(Arc::new(GRID))]);
+    stale(painter.surface_text(1.));
 }
 
 #[test]

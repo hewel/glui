@@ -26,6 +26,56 @@ fn images(revision: u64, count: usize) -> Result<SurfaceDrawBuilder, PrepareErro
 }
 
 #[test]
+fn decorated_grid_matches_immediate_and_recorded_pixels() -> Result<()> {
+    let probe = Probe::default();
+    probe.0.lock().unwrap().candidate = Some(|ctx, revision| {
+        let font = ctx.text.resolve_grid(GridFontSpec {
+            families: &["Glui Grid"],
+            ..Default::default()
+        })?;
+        let mut style = GridStyle::new(Color::WHITE);
+        style.weight = 700;
+        style.italic = true;
+        style.underline = true;
+        style.strikethrough = true;
+        let row = ctx.text.grid_line(
+            &font,
+            &[GridCluster {
+                column: 0,
+                cells: 2.try_into().unwrap(),
+                text: "00",
+                style,
+            }],
+        )?;
+        let mut draw = SurfaceDraw::builder(revision);
+        draw.fragment(Point::new(2., 2.), &row)?;
+        draw.fragment(Point::new(2., 22.), &row)?;
+        Ok(Some(SurfaceFrame::Draw(draw.finish()?)))
+    });
+    let mut session = Session::stage_with_surfaces(surface_package(), VIEW, probe.catalog())?;
+    let font = include_bytes!("../../../../../../examples/priv/assets/glui-grid.ttf");
+    session.register_fonts([peniko::Blob::new(Arc::new(font.as_slice()))]);
+    session.activate()?;
+    let frame = session.prepare_frame()?;
+    let mut list = PaintList::default();
+    frame.record_into(&mut list);
+    assert!(
+        list.items
+            .iter()
+            .filter(|item| matches!(item, crate::app::paint::list::PaintItem::GlyphRun(_)))
+            .count()
+            >= 2
+    );
+    let mut renderer = VelloCpuImageRenderer::new(frame.size.0, frame.size.1);
+    let (mut direct, mut recorded) = (Vec::new(), Vec::new());
+    renderer.render_to_vec(|scene| frame.paint_into(scene), &mut direct);
+    renderer.reset();
+    renderer.render_to_vec(|scene| list.lower_to(scene), &mut recorded);
+    assert!(direct == recorded);
+    Ok(())
+}
+
+#[test]
 fn rejected_draw_preserves_pixels_capture_focus_and_explicit_retry() -> Result<()> {
     let cases: [(FrameLimit, Candidate); 4] = [
         (FrameLimit::Commands, |ctx, revision| {
@@ -43,7 +93,10 @@ fn rejected_draw_preserves_pixels_capture_focus_and_explicit_retry() -> Result<(
         (FrameLimit::Glyphs, |ctx, revision| {
             let mut draw = SurfaceDraw::builder(revision);
             let text = "a".repeat(ctx.limits.max_glyphs + 1);
-            assert_eq!((draw.glyphs_used(), draw.remaining_glyphs()), (0, 65536));
+            assert_eq!(
+                (draw.glyphs_used(), draw.remaining_glyphs()),
+                (0, MAX_GLYPHS)
+            );
             draw.monospace_run(&mut ctx.text, Point::ZERO, &text, 12., Color::WHITE)?;
             Ok(None)
         }),

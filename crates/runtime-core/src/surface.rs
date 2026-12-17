@@ -8,7 +8,10 @@ mod text;
 pub use crate::app::surfaces::SurfaceStatus;
 pub use crate::backend::Outcome;
 use crate::{HostError, HostSender, Instant, Wakeup};
-pub use draw::{CellMetrics, GridFont, GridFontSpec, SurfaceDraw, SurfaceDrawBuilder, TextService};
+pub use draw::{
+    CellMetrics, GridCluster, GridFont, GridFontSpec, GridStyle, SurfaceDraw, SurfaceDrawBuilder,
+    TextFragment, TextService,
+};
 pub(crate) use frame::Accepted;
 pub use frame::{AlphaMode, PixelFrame, SurfaceFrame};
 pub use input::*;
@@ -90,7 +93,7 @@ pub struct MountContext<'a> {
     pub authority: &'a str,
 }
 pub const MAX_COMMANDS: usize = 16384;
-pub const MAX_GLYPHS: usize = 65536;
+pub const MAX_GLYPHS: usize = 262_144;
 pub const MAX_CLIP_DEPTH: usize = 64;
 pub const MAX_BYTES: usize = 64 << 20;
 pub const AGGREGATE_BYTES: usize = 128 << 20;

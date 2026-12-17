@@ -3,8 +3,11 @@ use super::{
     Point, PrepareError, Rect, invalid,
 };
 use crate::PaintList;
-pub use crate::app::paint::surface::{CellMetrics, GridFont, GridFontSpec, TextService};
+pub use crate::app::paint::surface::{
+    CellMetrics, GridCluster, GridFont, GridFontSpec, GridStyle, TextFragment, TextService,
+};
 use peniko::ImageBrush;
+use std::collections::HashSet;
 
 pub(crate) enum Command {
     Rect(Rect, f64, Color),
@@ -13,6 +16,7 @@ pub(crate) enum Command {
     Pop,
     Image(Rect, ImageBrush),
     Text(Box<PaintList>),
+    Fragment(Point, TextFragment),
 }
 /// A retained display list in local content pixels.
 pub struct SurfaceDraw {
@@ -30,6 +34,7 @@ impl SurfaceDraw {
             },
             depth: 0,
             glyphs: 0,
+            fragments: HashSet::new(),
         }
     }
     pub(super) fn pixels(revision: u64, image: ImageBrush, bytes: usize) -> Self {
@@ -45,6 +50,7 @@ pub struct SurfaceDrawBuilder {
     draw: SurfaceDraw,
     depth: usize,
     glyphs: usize,
+    fragments: HashSet<usize>,
 }
 fn rect(r: Rect) -> Result<(), PrepareError> {
     if !r.is_finite()
@@ -145,6 +151,30 @@ impl SurfaceDrawBuilder {
             .saturating_sub(std::mem::size_of::<Command>());
         let (image, bytes) = pixels.pack(payload, FrameLimit::FrameBytes)?;
         self.push(Command::Image(r, image), bytes)
+    }
+    /// Place a retained row at a physical pixel origin. Shared storage counts once
+    /// per draw, but each placement consumes the full glyph budget for the row.
+    pub fn fragment(
+        &mut self,
+        origin_px: Point,
+        fragment: &TextFragment,
+    ) -> Result<(), PrepareError> {
+        if !origin_px.is_finite() {
+            return Err(invalid("invalid fragment origin").into());
+        }
+        if fragment.glyph_count() > self.remaining_glyphs() {
+            return Err(FrameLimit::Glyphs.into());
+        }
+        // Accepted commands keep their allocations alive for the builder's lifetime.
+        let id = fragment.identity();
+        let shared = self.fragments.contains(&id);
+        let bytes = if shared { 0 } else { fragment.bytes() };
+        self.push(Command::Fragment(origin_px, fragment.clone()), bytes)?;
+        if !shared {
+            self.fragments.insert(id);
+        }
+        self.glyphs += fragment.glyph_count();
+        Ok(())
     }
     /// Draw start-aligned text with a font size in physical pixels.
     pub fn text(

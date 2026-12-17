@@ -12,7 +12,7 @@ use crate::{
 };
 
 mod grid;
-pub use grid::{CellMetrics, GridFont, GridFontSpec};
+pub use grid::{CellMetrics, GridCluster, GridFont, GridFontSpec, GridStyle, TextFragment};
 
 pub struct TextService<'a> {
     shaper: &'a mut Shaper,
@@ -140,6 +140,24 @@ fn replay_keeps_the_blob_until_pixels_change() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn retained_text_replays_decorations_with_the_batch_transform() {
+    let mut label = Box::<PaintList>::default();
+    let local = Affine::translate((3., 4.));
+    let line = Line::new((0., 8.), (9., 8.));
+    let rect = Rect::new(0., 5., 9., 6.);
+    label.line(local, line, 1., Color::WHITE);
+    label.rect(local, rect, Color::BLACK);
+    let mut draw = SurfaceDraw::builder(1).finish().unwrap();
+    draw.commands.push(Command::Text(label));
+    let mut output = PaintList::default();
+    draw.replay(&mut output, Affine::scale(2.));
+    assert_eq!(output.batches[0].transform, Affine::scale(2.) * local);
+    assert!(matches!(output.items.as_slice(),
+        [PaintItem::Line(l, 1., c), PaintItem::Rect(r, ink)]
+        if *l == line && *r == rect && *c == Color::WHITE && *ink == Color::BLACK));
+}
+
 impl SurfaceDraw {
     pub(super) fn replay(&self, target: &mut impl Target, t: Affine) {
         for command in &self.commands {
@@ -152,11 +170,24 @@ impl SurfaceDraw {
                 Command::Push(r) => target.clip(t, ClipShape::Rect(*r)),
                 Command::Pop => target.pop_clip(),
                 Command::Image(r, image) => target.image(t, *r, image),
+                Command::Fragment(origin, fragment) => {
+                    fragment.replay(target, t * Affine::translate(origin.to_vec2()));
+                }
                 Command::Text(list) => {
                     for batch in &list.batches {
+                        let transform = t * batch.transform;
                         for item in &list.items[batch.items.clone()] {
-                            let PaintItem::GlyphRun(i) = *item else {
-                                unreachable!("plain text contains no decorations")
+                            let i = match *item {
+                                PaintItem::GlyphRun(i) => i,
+                                PaintItem::Line(line, width, color) => {
+                                    target.line(transform, line, width, color);
+                                    continue;
+                                }
+                                PaintItem::Rect(rect, color) => {
+                                    target.rect(transform, rect, color);
+                                    continue;
+                                }
+                                _ => continue,
                             };
                             let run = &list.runs[i];
                             target.glyph_run(
@@ -165,7 +196,7 @@ impl SurfaceDraw {
                                 &list.coords[run.coords.clone()],
                                 run.embolden,
                                 run.color,
-                                t * batch.transform,
+                                transform,
                                 run.glyph_transform,
                                 list.glyphs[run.glyphs.clone()].iter().copied(),
                             );

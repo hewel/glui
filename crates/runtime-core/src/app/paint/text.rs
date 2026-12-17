@@ -1415,7 +1415,7 @@ pub(super) fn draw_selection(
 // run pixels) paired with synthetic bold. Stronger on dark-on-light text to
 // counter bright-background irradiation and gamma-1.8 compositing; tapers to 0
 // on large display headings and quantizes luminance into 5 bins for atlas reuse.
-fn glyph_embolden(font_size: f32, ink: Color, synthetic_bold: bool) -> Vec2 {
+pub(super) fn glyph_embolden(font_size: f32, ink: Color, synthetic_bold: bool) -> Vec2 {
     let size = f64::from(font_size);
     let [r, g, b, _] = ink.components.map(f64::from);
     let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);

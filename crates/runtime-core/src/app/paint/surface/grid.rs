@@ -3,6 +3,9 @@ use crate::{HostError, Outcome};
 use parley::{FontFamilyName, Layout, layout::FontMetrics};
 use std::sync::Arc;
 
+mod fragment;
+pub use fragment::{GridCluster, GridStyle, TextFragment};
+
 /// Logical inputs for a fixed-cell surface font.
 #[derive(Clone, Copy, Debug)]
 pub struct GridFontSpec<'a> {
