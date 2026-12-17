@@ -2,7 +2,19 @@ name: native-desktop
 
 on:
   pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/deploy-site.yml'
+      - '.github/workflows/deploy-web.yml'
   push:
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/deploy-site.yml'
+      - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
 
 permissions:
