@@ -30,10 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Erlang and Gleam
+      - name: Setup Erlang, Rebar3, and Gleam
         uses: erlef/setup-beam@v1
         with:
           otp-version: '27'
+          rebar3-version: 'latest'
           gleam-version: '1.19.2'
 
       - name: Cache Gleam and Lustre build artifacts
