@@ -102,7 +102,7 @@ Because browser tabs cannot provide arbitrary native desktop services, [`crates/
 | `write_clipboard` | Allowed via `navigator.clipboard.writeText` in secure contexts when `clipboard_write` is enabled; otherwise `Error::PermissionDenied`. |
 | `read_clipboard`, `network` (HTTP/SSE/transfers), `subscription.file` | Rejected with `Error::PermissionDenied` |
 | `database`, `notifications`, `file_picker`, `open_links`, `sidecar` | Rejected with `Error::Platform("<capability> unavailable on the web")` |
-| `host` (`effect.host`, `effect.host_bytes`, `subscription.host`, `glui.surface`) | Returns `Error::PermissionDenied` if `"host"` (or matching `"host:<namespace>"`) is not granted. Authorized host commands and streams return `Error::Platform("host unavailable on the web")`. Custom Rust/WASM embedders can pass a [`SurfaceCatalog`](../crates/runtime-core/src/surface.rs) via `WebHost::configured(bytes, viewport, mac, preferences, catalog)` to mount portable `HostedSurface`s on `<canvas>`. |
+| `host` (`effect.host`, `effect.host_bytes`, `subscription.host`, `glui.surface`) | Requires `"host"` and, when namespaced grants are used, a matching `"host:<namespace>"`. Unauthorized commands and streams return `Error::PermissionDenied`. Authorized host commands and streams return `Error::Platform("host unavailable on the web")`. Custom Rust/WASM embedders can pass a [`SurfaceCatalog`](../crates/runtime-core/src/surface.rs) via `WebHost::configured(bytes, viewport, mac, preferences, catalog)` to mount portable `HostedSurface`s on `<canvas>`. |
 
 ## Font Subsetting & Notices
 

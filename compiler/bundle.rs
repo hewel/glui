@@ -40,32 +40,37 @@ pub(super) fn permissions(entry: &Module) -> Result<Vec<String>> {
         return Err(bad);
     }
     let mut grants = Vec::new();
+    let mut first_namespaced_host = None;
     for value in elements {
         let Constant::String { value, location } = value else {
             return Err(bad);
         };
         let name = convert_string_escape_chars(value).to_string();
-        if !matches!(
-            name.as_str(),
-            "filesystem"
-                | "database"
-                | "network"
-                | "clipboard"
-                | "notifications"
-                | "file_picker"
-                | "open_links"
-                | "menu"
-                | "tray"
-                | "global-shortcut"
-                | "file_drop"
-                | "host"
-                | "sidecar"
-        ) && !name.strip_prefix("host:").is_some_and(|namespace| {
+        let valid = if let Some(namespace) = name.strip_prefix("host:") {
+            let _ = first_namespaced_host.get_or_insert(*location);
             (1..=64).contains(&namespace.len())
                 && namespace
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        }) {
+        } else {
+            matches!(
+                name.as_str(),
+                "filesystem"
+                    | "database"
+                    | "network"
+                    | "clipboard"
+                    | "notifications"
+                    | "file_picker"
+                    | "open_links"
+                    | "menu"
+                    | "tray"
+                    | "global-shortcut"
+                    | "file_drop"
+                    | "host"
+                    | "sidecar"
+            )
+        };
+        if !valid {
             return Err((
                 *location,
                 "Unknown Glui permission. Check the native capabilities list.",
@@ -75,6 +80,14 @@ pub(super) fn permissions(entry: &Module) -> Result<Vec<String>> {
             return Err((*location, "Duplicate Glui permission."));
         }
         grants.push(name);
+    }
+    if let Some(location) = first_namespaced_host
+        && !grants.iter().any(|grant| grant == "host")
+    {
+        return Err((
+            location,
+            "Namespaced host permissions (\"host:<name>\") also require \"host\".",
+        ));
     }
     Ok(grants)
 }

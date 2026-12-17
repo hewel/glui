@@ -268,8 +268,21 @@ mod tests {
             bundle::permissions(&module("main", &source, vec![]))
         };
         assert_eq!(
-            parse("\"host\", \"host:my_service-1\"").unwrap(),
-            ["host", "host:my_service-1"]
+            parse("\"host\", \"host:panel\"").unwrap(),
+            ["host", "host:panel"]
+        );
+        assert_eq!(
+            parse("\"host:my_service-1\", \"host\"").unwrap(),
+            ["host:my_service-1", "host"]
+        );
+        let (location, message) = parse("\"host:panel\"").unwrap_err();
+        assert_eq!(
+            message,
+            "Namespaced host permissions (\"host:<name>\") also require \"host\"."
+        );
+        assert_eq!(
+            parse("\"host:panel\", \"host:other\"").unwrap_err(),
+            (location, message)
         );
         for names in [
             "\"host:\"",
@@ -277,8 +290,9 @@ mod tests {
             "\"host:a/b\"",
             "\"host:a\", \"host:a\"",
             "\"host:a b\"",
+            "\"host:terminal.viewport\"",
         ] {
-            assert!(parse(names).is_err());
+            assert!(parse(&format!("\"host\", {names}")).is_err());
         }
     }
 
