@@ -5,6 +5,7 @@ import glui.{type Node}
 import glui/color.{type Color}
 import glui/style.{type Style} as s
 import glui_shadcn/input
+import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
 
 pub type Styles {
@@ -135,8 +136,9 @@ pub fn color_picker_text(
               s.bg(color.rgb(choice)),
               s.hover([t.border(t.Foreground)]),
               t.focus_visible(),
+              control.feedback(),
               s.disabled([s.opacity(50)]),
-              ..paint
+              ..list.append(control.press(), paint)
             ])
           case disabled {
             True -> glui.tab_index(node, -1)

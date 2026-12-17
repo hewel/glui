@@ -11,6 +11,7 @@ import glui/markdown.{
 }
 import glui/style as s
 import glui_shadcn/badge
+import glui_shadcn/internal/control
 import glui_shadcn/layout
 import glui_shadcn/separator
 import glui_shadcn/tokens as t
@@ -324,6 +325,7 @@ fn inline(elements, opts, styles) {
             t.rounded(t.RadiusXs),
             t.corners(),
             t.focus_visible(),
+            control.feedback(),
             ..opts.styles.link
           ])
         }

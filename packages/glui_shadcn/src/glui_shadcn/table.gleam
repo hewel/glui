@@ -3,6 +3,7 @@ import gleam/list
 import glui.{type Node}
 import glui/data
 import glui/style.{type Style} as s
+import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
 import glui_shadcn/typography
 
@@ -127,6 +128,7 @@ pub fn data_row(cells: List(Node(msg)), cursor: Bool) -> Node(msg) {
     s.border_bottom_token(-1, t.color_token(t.BorderSubtle)),
     s.hover([t.bg(t.Accent)]),
     s.selected([t.bg(t.SelectedSurface)]),
+    control.feedback(),
   ])
 }
 

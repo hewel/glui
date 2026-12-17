@@ -3,6 +3,7 @@ import gleam/option.{type Option, None, Some}
 import glui.{type Node}
 import glui/headless/collection
 import glui/headless/tabs as headless
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
@@ -145,6 +146,7 @@ pub fn panel_with(
           s.w_percent(100),
           t.focus_visible(),
           t.gap(t.Space2),
+          s.enter_from([m.opacity(0)], over: t.feedback),
           ..styles.panel
         ])
       headless.panel(parts.headless, item_id)(body)

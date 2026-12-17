@@ -6,7 +6,9 @@ import glui/data.{
   type TreeAction, type TreeItem, type TreeNode, ChooseNode, IgnoreTreeAction,
   SetExpanded, TreeItem,
 }
+import glui/motion as m
 import glui/style.{type Style} as s
+import glui_shadcn/internal/control
 import glui_shadcn/table
 import glui_shadcn/tokens as t
 import glui_shadcn/typography
@@ -98,8 +100,17 @@ fn tree_row(
   let TreeItem(key, label, children) = branch.item
   let #(marker, activate) = case children, branch.open {
     [], _ -> #(glui.row([]) |> glui.style([s.w(4)]), ChooseNode(key))
-    _, True -> #(assets.icon(assets.ChevronDown, ""), SetExpanded(key, False))
-    _, False -> #(assets.icon(assets.ChevronRight, ""), SetExpanded(key, True))
+    _, open -> #(
+      assets.icon(assets.ChevronRight, "")
+        |> glui.style([
+          s.rotate(case open {
+            True -> 90
+            False -> 0
+          }),
+          s.transition(m.Rotate, over: t.toggle),
+        ]),
+      SetExpanded(key, !open),
+    )
   }
   let node =
     glui.row([
@@ -142,6 +153,7 @@ fn tree_row(
     s.border_bottom_token(-1, t.color_token(t.BorderSubtle)),
     s.hover([t.bg(t.Accent)]),
     s.selected([t.bg(t.SelectedSurface)]),
+    control.feedback(),
     s.gap(2),
     s.padding(0, 12, 0, 16 + branch.depth * 20),
     s.min_w(0),

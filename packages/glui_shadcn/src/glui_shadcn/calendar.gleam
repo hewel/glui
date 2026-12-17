@@ -7,6 +7,7 @@ import glui.{type Node}
 import glui/date.{type Date}
 import glui/style.{type Style} as s
 import glui_shadcn/button
+import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
 
 pub type Styles {
@@ -179,6 +180,7 @@ pub fn calendar_with(
             t.corners(),
             s.hover([t.bg(t.Accent), t.text(t.AccentForeground)]),
             t.focus_visible(),
+            control.feedback(),
             s.disabled([s.opacity(40)]),
             ..list.append(styles.day, state)
           ]

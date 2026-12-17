@@ -294,6 +294,7 @@ pub(super) fn run(
     if matches!(mode, Headless::Smoke(Some(_))) {
         input.settle_headless(&mut app)?;
     }
+    await_motion(&mut app, &mut input)?;
     let mut renderer = VelloCpuImageRenderer::new(app.size.0, app.size.1);
     renderer.set_glyph_caching(super::renderer::cpu_glyph_cache_enabled());
     let mut pixels = Vec::new();

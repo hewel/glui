@@ -205,6 +205,7 @@ fn cascade() {
       s.px(4),
       t.focus_visible(),
       control.disabled(),
+      control.feedback(),
       s.h_px(48),
       s.disabled([t.bg(t.Muted)]),
     ]

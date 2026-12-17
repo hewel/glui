@@ -78,9 +78,9 @@ fn checkboxes() {
 
 fn switches() {
   list.each(
-    [#(False, "false", t.Input, s.start()), #(True, "true", t.Primary, s.end())],
+    [#(False, "false", t.Input, 0), #(True, "true", t.Primary, 14)],
     fn(item) {
-      let #(checked, value, color, position) = item
+      let #(checked, value, color, offset) = item
       let assert Handle(node, "click", False, flip) =
         sw.switch("sync", "Sync", checked, False, identity)
       assert attr(node, "role") == "switch"
@@ -91,13 +91,17 @@ fn switches() {
         _,
       ) = visual(node)
       assert list.contains(track, t.bg(color))
-      assert list.contains(track, position)
+      assert list.contains(track, s.start())
+      assert !list.contains(track, s.end())
+      assert list.contains(track, s.transition(m.Background, over: t.feedback))
       assert list.contains(track, s.w_px(32))
       assert list.contains(track, s.h_px(18))
       assert list.contains(track, t.rounded(t.RadiusFull))
       assert list.contains(thumb, t.bg(t.Thumb))
       assert list.contains(thumb, s.w_px(14))
       assert list.contains(thumb, s.h_px(14))
+      assert list.contains(thumb, s.translate_inline(offset))
+      assert list.contains(thumb, s.transition(m.Translate, over: t.toggle))
 
       let assert Handle(animated, "click", False, change) =
         sw.switch_animated("sync", checked, False, identity)
@@ -110,10 +114,6 @@ fn switches() {
       assert list.contains(fixed, s.start())
       assert !list.contains(fixed, s.end())
       assert list.contains(fixed, s.transition(m.Background, over: t.feedback))
-      let offset = case checked {
-        True -> 14
-        False -> 0
-      }
       assert list.contains(moving, s.translate_inline(offset))
       assert list.contains(moving, s.transition(m.Translate, over: t.toggle))
     },

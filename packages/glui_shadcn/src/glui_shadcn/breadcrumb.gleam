@@ -1,6 +1,7 @@
 import gleam/list
 import glui.{type Node}
 import glui/style.{type Style} as s
+import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
 
 pub type Item(msg) {
@@ -76,6 +77,7 @@ fn part(item: Item(msg), styles: Styles) -> Node(msg) {
         t.text(t.MutedForeground),
         s.hover([t.text(t.Foreground)]),
         t.focus_visible(),
+        control.feedback(),
         ..styles.link
       ])
     Current(label) ->

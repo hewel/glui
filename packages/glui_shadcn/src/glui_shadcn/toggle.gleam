@@ -77,7 +77,7 @@ pub fn toggle_with(
       [
         s.hover([t.bg(t.Muted)]),
         s.active([t.bg(t.ControlPressed)]),
-        ..control.interactions()
+        ..list.append(control.interactions(), control.press())
       ],
       styles.root,
     )

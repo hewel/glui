@@ -2,6 +2,7 @@ import gleam/option.{Some}
 import glui.{type Node}
 import glui/headless/collection
 import glui/headless/combobox as h_combobox
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/dialog
 import glui_shadcn/dropdown_menu
@@ -53,8 +54,17 @@ pub fn input_with(
       control.disabled(),
       ..styles.input
     ])
+  let chevron_angle = case h_combobox.parts_is_open(parts) {
+    True -> 180
+    False -> 0
+  }
   let toggle =
-    glui.row([dropdown_menu.icon("chevron_down", [])])
+    glui.row([
+      dropdown_menu.icon("chevron_down", [
+        s.rotate(chevron_angle),
+        s.transition(m.Rotate, over: t.toggle),
+      ]),
+    ])
     |> glui.role("button")
     |> glui.label("Toggle options")
     |> glui.style([
@@ -66,6 +76,7 @@ pub fn input_with(
       t.text(t.MutedForeground),
       s.hover([t.bg(t.Accent), t.text(t.Foreground)]),
       control.disabled(),
+      control.feedback(),
       ..styles.trigger
     ])
   let trigger = h_combobox.trigger(parts)(toggle)
@@ -88,6 +99,8 @@ pub fn input_with(
     t.corners(),
     t.border(t.Input),
     t.bg(t.Background),
+    s.hover([t.border(t.BorderStrong)]),
+    control.feedback(),
     ..styles.input_shell
   ])
   |> h_combobox.shell(parts)()

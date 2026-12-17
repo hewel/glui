@@ -42,11 +42,8 @@ pub fn styles() -> Styles {
 pub fn motion_styles() -> Styles {
   Styles(
     root: [
-      s.transitions(
-        [m.Background, m.TextColor, m.InnerBorderColor, m.Opacity],
-        over: t.feedback,
-      ),
-      s.transition(m.Scale, over: m.Spring(180)),
+      control.feedback(),
+      s.transition(m.Scale, over: t.press),
       s.active([s.scale(96)]),
     ],
     label: [],
@@ -91,7 +88,11 @@ fn appearance(
     ],
     colors,
     dimensions,
-    [s.hover([hover]), s.active([active]), ..control.interactions()],
+    [
+      s.hover([hover]),
+      s.active([active]),
+      ..list.append(control.interactions(), control.press())
+    ],
     overrides,
   )
 }

@@ -56,30 +56,6 @@ pub fn switch_content(
   content: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  let position = case checked {
-    True -> s.end()
-    False -> s.start()
-  }
-  render(id, checked, disabled, on_change, content, styles, position)
-}
-
-pub fn switch_animated(
-  id: String,
-  checked: Bool,
-  disabled: Bool,
-  on_change: fn(Bool) -> msg,
-) -> Node(msg) {
-  switch_animated_content(id, checked, disabled, on_change, [], styles())
-}
-
-pub fn switch_animated_content(
-  id: String,
-  checked: Bool,
-  disabled: Bool,
-  on_change: fn(Bool) -> msg,
-  content: List(Node(msg)),
-  styles: Styles,
-) -> Node(msg) {
   let offset = case checked {
     True -> 14
     False -> 0
@@ -95,6 +71,26 @@ pub fn switch_animated_content(
       ],
     )
   render(id, checked, disabled, on_change, content, animated, s.start())
+}
+
+pub fn switch_animated(
+  id: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+) -> Node(msg) {
+  switch_content(id, checked, disabled, on_change, [], styles())
+}
+
+pub fn switch_animated_content(
+  id: String,
+  checked: Bool,
+  disabled: Bool,
+  on_change: fn(Bool) -> msg,
+  content: List(Node(msg)),
+  styles: Styles,
+) -> Node(msg) {
+  switch_content(id, checked, disabled, on_change, content, styles)
 }
 
 fn render(

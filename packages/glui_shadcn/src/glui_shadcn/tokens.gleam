@@ -237,6 +237,8 @@ pub const exit = m.Tween(normal_ms, m.EaseOut)
 
 pub const toggle = m.Spring(moderate_ms)
 
+pub const press = m.Spring(180)
+
 pub fn duration_ms(duration: Duration, reduced_motion: Bool) -> Int {
   case reduced_motion, duration {
     True, _ -> 0

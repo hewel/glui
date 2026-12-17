@@ -2,6 +2,7 @@ import gleam/float
 import gleam/int
 import glui.{type Node}
 import glui/headless/slider as headless
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -95,6 +96,10 @@ pub fn slider_with(
       t.border(t.Primary),
       t.bg(t.Thumb),
       s.shadow_xs(),
+      s.transition(m.Scale, over: t.press),
+      s.transition(m.Background, over: t.feedback),
+      s.hover([s.scale(110)]),
+      s.active([s.scale(95)]),
       ..styles.thumb
     ])
   let node =

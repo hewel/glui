@@ -159,6 +159,7 @@ pub fn editor(
       s.hover([t.border(t.BorderStrong)]),
       t.focus_visible(),
       control.disabled(),
+      control.feedback(),
       s.invalid([t.border(t.Destructive)]),
     ],
     overrides,

@@ -1,5 +1,6 @@
 import glui.{type CheckState, type Node}
 import glui/headless/checkbox as headless
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
@@ -108,6 +109,7 @@ fn view(
         t.text(t.PrimaryForeground),
         s.w_px(14),
         s.h_px(14),
+        s.enter_from([m.scale(50), m.opacity(0)], over: t.toggle),
         ..styles.icon
       ]),
     ]
@@ -116,6 +118,7 @@ fn view(
         t.bg(t.PrimaryForeground),
         s.w_px(10),
         s.h_px(2),
+        s.enter_from([m.scale(50), m.opacity(0)], over: t.toggle),
         ..styles.icon
       ]),
     ]
@@ -130,7 +133,7 @@ fn view(
       [s.items_center(), s.center(), t.rounded(t.RadiusXs), t.corners()],
       colors,
       [s.w_px(16), s.h_px(16)],
-      [],
+      [s.transitions([m.Background, m.BorderColor], over: t.feedback)],
       styles.indicator,
     ))
   glui.row([indicator, ..content])

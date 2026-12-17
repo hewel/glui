@@ -2,6 +2,7 @@ import gleam/option.{None, Some}
 import glui.{type Node}
 import glui/headless/collection
 import glui/headless/select as h_select
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/dropdown_menu
 import glui_shadcn/internal/control
@@ -58,7 +59,16 @@ pub fn trigger_content(
       t.gap(t.Space2),
       s.grow(),
     ])
-  let arrow = dropdown_menu.icon("chevron_down", [t.text(t.MutedForeground)])
+  let chevron_angle = case h_select.is_open(parts) {
+    True -> 180
+    False -> 0
+  }
+  let arrow =
+    dropdown_menu.icon("chevron_down", [
+      t.text(t.MutedForeground),
+      s.rotate(chevron_angle),
+      s.transition(m.Rotate, over: t.toggle),
+    ])
   let node =
     glui.row([value, arrow])
     |> glui.style([
@@ -76,8 +86,10 @@ pub fn trigger_content(
       t.bg(t.Background),
       t.text(t.Foreground),
       s.text_px(t.text_px(t.TextSm)),
+      s.hover([t.border(t.BorderStrong)]),
       t.focus_visible(),
       control.disabled(),
+      control.feedback(),
       ..styles.trigger
     ])
   h_select.trigger(parts)(node)

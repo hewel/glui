@@ -1,4 +1,5 @@
 import gleam/list
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -39,6 +40,17 @@ pub fn disabled() -> Style {
   s.disabled([t.bg(t.Disabled), t.text(t.DisabledInk)])
 }
 
+pub fn feedback() -> Style {
+  s.transitions(
+    [m.Background, m.TextColor, m.BorderColor, m.InnerBorderColor, m.Opacity],
+    over: t.feedback,
+  )
+}
+
+pub fn press() -> List(Style) {
+  [s.transition(m.Scale, over: t.press), s.active([s.scale(97)])]
+}
+
 pub fn interactions() -> List(Style) {
-  [t.focus_visible(), disabled()]
+  [t.focus_visible(), disabled(), feedback()]
 }

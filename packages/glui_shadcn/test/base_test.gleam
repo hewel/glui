@@ -50,15 +50,14 @@ fn buttons() {
   assert t.enter == m.Tween(200, m.CubicBezier(0.16, 1.0, 0.3, 1.0))
   assert t.exit == m.Tween(150, m.EaseOut)
   assert t.toggle == m.Spring(200)
+  assert t.press == m.Spring(180)
+  let assert Styled(_, default_btn) = b.button_with(config, b.styles())
+  assert list.contains(default_btn, control.feedback())
+  assert list.contains(default_btn, s.transition(m.Scale, over: t.press))
+  assert list.contains(default_btn, s.active([s.scale(97)]))
   let assert Styled(_, animated) = b.button_with(config, b.motion_styles())
-  assert list.contains(
-    animated,
-    s.transitions(
-      [m.Background, m.TextColor, m.InnerBorderColor, m.Opacity],
-      over: t.feedback,
-    ),
-  )
-  assert list.contains(animated, s.transition(m.Scale, over: m.Spring(180)))
+  assert list.contains(animated, control.feedback())
+  assert list.contains(animated, s.transition(m.Scale, over: t.press))
   assert list.contains(animated, s.active([s.scale(96)]))
   let variants = [
     #(b.Default, t.bg(t.Primary)),

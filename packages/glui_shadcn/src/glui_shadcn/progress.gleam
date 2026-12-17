@@ -1,5 +1,6 @@
 import gleam/int
 import glui.{type Node}
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -28,6 +29,7 @@ pub fn progress_with(
     glui.row([])
     |> glui.style([
       t.bg(t.Primary),
+      s.transition(m.Background, over: t.feedback),
       t.rounded(t.RadiusFull),
       s.h_percent(100),
       s.w_percent(value * 100 / max),

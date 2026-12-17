@@ -3,6 +3,7 @@ import gleam/option.{type Option, None, Some}
 import glui.{type Node}
 import glui/headless/collection
 import glui/headless/radio_group as headless
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -102,6 +103,7 @@ pub fn item_node(
         s.h_px(8),
         t.rounded(t.RadiusFull),
         t.bg(t.Primary),
+        s.enter_from([m.scale(40), m.opacity(0)], over: t.toggle),
         ..styles.dot
       ]),
     ])
@@ -115,6 +117,7 @@ pub fn item_node(
       s.center(),
       t.rounded(t.RadiusFull),
       t.border(border),
+      s.transition(m.BorderColor, over: t.feedback),
       ..styles.indicator
     ])
   let row =

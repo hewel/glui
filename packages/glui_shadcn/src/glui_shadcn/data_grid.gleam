@@ -10,6 +10,7 @@ import glui/data.{
 }
 import glui/gestures
 import glui/style.{type Style} as s
+import glui_shadcn/internal/control
 import glui_shadcn/table
 import glui_shadcn/tokens as t
 
@@ -108,6 +109,7 @@ fn grid_header(
         s.h(10),
         s.hover([t.bg(t.Accent)]),
         s.active([t.bg(t.ControlPressed)]),
+        control.feedback(),
         s.focus_visible([s.ring_inset_token(2, t.color_token(t.Ring))]),
         s.clip(),
         ..styles.sort_button
