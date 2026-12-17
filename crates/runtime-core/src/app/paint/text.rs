@@ -107,6 +107,8 @@ pub(super) struct Shaper {
     pub(super) profile: crate::app::FrameProfile,
     fonts: FontContext,
     pub(super) site_fonts: Vec<Blob<u8>>,
+    pub(super) font_epoch: u64,
+    font_generation: u64,
     ascii_families: super::FastMap<(u32, bool), Option<Box<str>>>,
     #[cfg(target_os = "linux")]
     latin_fallback_cached: bool,
@@ -210,13 +212,22 @@ impl Default for Shaper {
     }
 }
 
+// A host can retain a grid across replacement painters and windows.
+fn next_font_epoch() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Shaper {
     pub(super) fn new(resources: Arc<ProjectResources>) -> Self {
         Self {
+            font_generation: resources.font_generation(),
             resources,
             profile: Default::default(),
             fonts: FontContext::default(),
             site_fonts: Vec::new(),
+            font_epoch: next_font_epoch(),
             ascii_families: Default::default(),
             #[cfg(target_os = "linux")]
             latin_fallback_cached: false,
@@ -229,7 +240,22 @@ impl Shaper {
         }
     }
 
+    pub(super) fn refresh_resources(&mut self) {
+        let generation = self.resources.font_generation();
+        // Explicit asset references may also point at extensionless font files.
+        if self.font_generation != generation
+            || self.faces.keys().any(|name| {
+                name.strip_prefix("asset:")
+                    .is_some_and(|path| !crate::resources::is_font_path(path))
+            })
+        {
+            self.font_generation = generation;
+            self.refresh_fonts();
+        }
+    }
+
     pub fn refresh_fonts(&mut self) {
+        self.font_epoch = next_font_epoch();
         self.labels = LabelCache::default();
         self.ascii_families.clear();
         self.context = LayoutContext::default();
@@ -306,6 +332,29 @@ impl Shaper {
         });
         self.faces.insert(name.to_owned(), registered);
         registered
+    }
+
+    pub(super) fn grid_families(&mut self, names: &[&str]) -> Vec<FontFamilyName<'static>> {
+        use parley::GenericFamily;
+
+        // Keep entries literal: commas and quotes in names aren't CSS delimiters.
+        let mut stack = Vec::with_capacity(names.len() + 1);
+        for name in names.iter().map(|s| s.trim()) {
+            if name.starts_with("asset:") {
+                if let Some(id) = self.font(name) {
+                    stack.push(FontFamilyName::Named(self.families[id].clone().into()));
+                }
+            } else if let Some(generic) = GenericFamily::parse(name) {
+                stack.push(FontFamilyName::Generic(generic));
+            } else {
+                stack.push(FontFamilyName::Named(name.to_owned().into()));
+            }
+        }
+        let mono = FontFamilyName::Generic(GenericFamily::Monospace);
+        if !stack.contains(&mono) {
+            stack.push(mono);
+        }
+        stack
     }
 
     fn shape_label(
@@ -402,6 +451,19 @@ impl Shaper {
         underline: Option<Range<usize>>,
         spans: &[Span],
     ) {
+        self.shape_with_families(layout, value, style, scale, underline, spans, &[]);
+    }
+
+    pub(super) fn shape_with_families(
+        &mut self,
+        layout: &mut Layout<Option<Color>>,
+        value: &str,
+        style: TextStyle,
+        scale: f32,
+        underline: Option<Range<usize>>,
+        spans: &[Span],
+        families: &[FontFamilyName<'_>],
+    ) {
         #[cfg(target_os = "linux")]
         if style.locale.is_some() && !self.latin_fallback_cached {
             // Fontique 0.14 strips the locale from Latin fallback keys but
@@ -413,7 +475,9 @@ impl Shaper {
                 .fallback_families(parley::fontique::Script::from_bytes(*b"Latn"));
             self.latin_fallback_cached = true;
         }
-        let family = if let Some(id) = style.font {
+        let family = if !families.is_empty() {
+            FontFamily::List(families.into())
+        } else if let Some(id) = style.font {
             FontFamily::from(self.families[id].as_str())
         } else if !spans.iter().any(|s| s.code || s.bold || s.italic)
             && value.bytes().all(|b| (b' '..=b'~').contains(&b))
@@ -505,6 +569,7 @@ impl Shaper {
         self.profile.count(|c| c.text_shaped += 1);
         layout.set_alignment(
             match style.align {
+                TextAlign::Start => Alignment::Start,
                 TextAlign::Left => Alignment::Left,
                 TextAlign::Center => Alignment::Center,
                 TextAlign::Right => Alignment::Right,
@@ -1107,7 +1172,8 @@ pub(super) fn frame(
             0.0
         } else {
             match style.align {
-                TextAlign::Left => 0.0,
+                TextAlign::Start if layout.is_rtl() => extra,
+                TextAlign::Start | TextAlign::Left => 0.0,
                 TextAlign::Center => extra / 2.0,
                 TextAlign::Right => extra,
             }
@@ -1264,8 +1330,7 @@ pub(super) fn draw_selection(
             .checked_sub(1)
             .and_then(|p| paired_neighbor(&lines, i, p))
             .filter(|p| (p.y1 - curr.y0).abs() < 1e-3);
-        let next = paired_neighbor(&lines, i, line + 1)
-            .filter(|n| (curr.y1 - n.y0).abs() < 1e-3);
+        let next = paired_neighbor(&lines, i, line + 1).filter(|n| (curr.y1 - n.y0).abs() < 1e-3);
         let max_r = base_r
             .min((curr.height() / 2.0).floor())
             .min((curr.width() / 2.0).floor());
@@ -2100,6 +2165,32 @@ mod tests {
         }
         shaper.refresh_fonts();
         assert!(shaper.ascii_families.is_empty());
+    }
+
+    #[test]
+    fn surface_runs_keep_physical_size_and_start_each_line_at_the_origin() {
+        use crate::{SurfaceDraw, app::paint::Painter, surface::draw::Command};
+        let mut painter = Painter::default();
+        let bytes = include_bytes!("../../../../../examples/priv/assets/glui-grid.ttf");
+        let collection = &mut painter.shaper.fonts.collection;
+        let faces = collection.register_fonts(Blob::new(Arc::new(bytes.as_slice())), None);
+        collection.set_generic_families(
+            parley::GenericFamily::Monospace,
+            std::iter::once(faces[0].0),
+        );
+        let mut text = painter.surface_text(2.);
+        let mut draw = SurfaceDraw::builder(1);
+        draw.monospace_run(&mut text, Point::ORIGIN, "0000\n0", 25., Color::BLACK)
+            .unwrap();
+        let frame = draw.finish().unwrap();
+        let Command::Text(list) = &frame.commands[0] else {
+            panic!("expected text")
+        };
+        let first = list.glyphs.first().unwrap();
+        let last = list.glyphs.last().unwrap();
+        assert!(last.y > first.y);
+        assert_eq!((first.x, last.x), (0., 0.));
+        assert_eq!(list.runs[0].font_size, 25.);
     }
 
     #[test]

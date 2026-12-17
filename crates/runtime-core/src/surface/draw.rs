@@ -3,7 +3,7 @@ use super::{
     Point, PrepareError, Rect, invalid,
 };
 use crate::PaintList;
-pub use crate::app::paint::surface::TextService;
+pub use crate::app::paint::surface::{CellMetrics, GridFont, GridFontSpec, TextService};
 use peniko::ImageBrush;
 
 pub(crate) enum Command {
@@ -146,6 +146,7 @@ impl SurfaceDrawBuilder {
         let (image, bytes) = pixels.pack(payload, FrameLimit::FrameBytes)?;
         self.push(Command::Image(r, image), bytes)
     }
+    /// Draw start-aligned text with a font size in physical pixels.
     pub fn text(
         &mut self,
         text: &mut TextService<'_>,
@@ -156,6 +157,7 @@ impl SurfaceDrawBuilder {
     ) -> Result<(), PrepareError> {
         self.run(text, at, value, size, c, false)
     }
+    /// Draw start-aligned monospace text with a font size in physical pixels.
     pub fn monospace_run(
         &mut self,
         text: &mut TextService<'_>,

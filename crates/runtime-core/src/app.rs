@@ -1160,6 +1160,12 @@ impl<B: AppBackend> App<B> {
         self.apply_focus();
     }
 
+    /// Register host fonts for this window, its reloads and future secondary windows.
+    /// Returns the number of font families registered.
+    pub fn register_fonts(&mut self, blobs: impl IntoIterator<Item = peniko::Blob<u8>>) -> usize {
+        self.painter.register_fonts(blobs)
+    }
+
     pub fn secondary<T>(
         &self,
         key: &str,
@@ -1194,6 +1200,7 @@ impl<B: AppBackend> App<B> {
                 resources: Arc::clone(&self.resources),
             },
         )?;
+        child.painter.inherit_fonts(&self.painter);
         child.set_dev_bindings(self.dev_bindings());
         let window = create(&child)?;
         child.commit_startup()?;
@@ -1929,6 +1936,7 @@ impl<B: AppBackend> App<B> {
                 resources: Arc::clone(&self.resources),
             },
         )?;
+        next.painter.inherit_fonts(&self.painter);
         next.painter.set_profile(self.painter.profile().clone());
         next.tools.inherit(&self.tools);
         if next.tools.enabled() {

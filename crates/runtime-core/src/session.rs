@@ -417,7 +417,7 @@ impl Session {
     /// Install fallback fonts in priority order and invalidate shaped layouts.
     /// Returns the number of recognized families.
     pub fn register_fonts(&mut self, blobs: impl IntoIterator<Item = peniko::Blob<u8>>) -> usize {
-        let count = self.app.painter.register_fonts(blobs);
+        let count = self.app.register_fonts(blobs);
         self.dirty |= count != 0;
         count
     }

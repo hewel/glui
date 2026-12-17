@@ -12,6 +12,7 @@ pub use glui_runtime_core::{
     HostSender, HostStream, MailboxBudget, MailboxLimits, PayloadKind, StreamLease,
 };
 pub use glui_runtime_core::{surface, surface::*};
+pub use peniko::Blob;
 
 mod app;
 mod dev;
@@ -142,6 +143,8 @@ pub struct InspectorConfig {
 
 #[derive(Default)]
 pub struct RunOptions {
+    /// Host font files registered by family name in every window, including on reload.
+    pub fonts: Vec<Blob<u8>>,
     pub inspector: Option<InspectorConfig>,
     /// DevTools keyboard policy, independent of hot reload.
     pub dev_bindings: DevBindings,
@@ -197,6 +200,7 @@ pub fn smoke(path: &Path, scenario: &Path, hosts: HostRegistry) -> Result<()> {
         Some(path),
         app::Headless::Smoke(Some(scenario)),
         hosts,
+        Vec::new(),
     )
 }
 
@@ -286,5 +290,5 @@ pub fn cli_with_options(hosts: HostRegistry, options: RunOptions) -> Result<()> 
         (Some("--smoke"), scenario) => app::Headless::Smoke(scenario.map(Path::new)),
         _ => bail!(USAGE),
     };
-    app::headless(package, path, action, hosts)
+    app::headless(package, path, action, hosts, options.fonts)
 }

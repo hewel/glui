@@ -151,6 +151,7 @@ pub(super) struct SurfaceRegistry {
     wake: Wakeup,
     budget: MailboxBudget,
     mounts: HashMap<SurfaceIdentity, Mount>,
+    font_epoch: u64,
     sessions: HashMap<SessionIdentity, SurfaceSession>,
     occluded: bool,
 }
@@ -554,6 +555,9 @@ impl<B: AppBackend> App<B> {
         if registry.mounts.is_empty() {
             return;
         }
+        let epoch = self.painter.font_epoch();
+        let fonts_changed = registry.font_epoch != epoch;
+        registry.font_epoch = epoch;
         let mut used: usize = registry
             .mounts
             .values()
@@ -587,7 +591,7 @@ impl<B: AppBackend> App<B> {
                     continue;
                 }
                 let timed = p.deadline.take_if(|d| *d <= now).is_some();
-                if !resize && !resume && !timed && !p.dirty {
+                if !resize && !resume && !timed && !p.dirty && !fonts_changed {
                     continue;
                 }
                 p.dirty = false;
@@ -606,7 +610,7 @@ impl<B: AppBackend> App<B> {
                 geometry: &g,
                 generation,
                 now,
-                text: self.painter.surface_text(),
+                text: self.painter.surface_text(g.scale_factor as f32),
             };
             let result = instance.prepare(&mut ctx).and_then(|f| {
                 f.map(|f| {

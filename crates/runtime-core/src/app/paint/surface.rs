@@ -4,12 +4,32 @@ use super::{
     positive, text,
 };
 use crate::{
-    app::{NodeId, style::TextStyle},
+    app::{
+        NodeId,
+        style::{TextAlign, TextStyle},
+    },
     surface::{draw::Command, *},
 };
 
-pub struct TextService<'a>(&'a mut Shaper);
+mod grid;
+pub use grid::{CellMetrics, GridFont, GridFontSpec};
+
+pub struct TextService<'a> {
+    shaper: &'a mut Shaper,
+    scale_factor: f32,
+}
+
 impl TextService<'_> {
+    /// Physical pixels per logical pixel on this surface.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Generation of the font collection used for shaping.
+    pub fn font_epoch(&self) -> u64 {
+        self.shaper.font_epoch
+    }
+
     pub(crate) fn shape(
         &mut self,
         at: Point,
@@ -19,16 +39,22 @@ impl TextService<'_> {
         mono: bool,
     ) -> (Box<PaintList>, usize, usize) {
         let mut layout = Default::default();
-        let font = if mono { self.0.font("monospace") } else { None };
-        self.0.shape(
+        let font = if mono {
+            self.shaper.font("monospace")
+        } else {
+            None
+        };
+        // The draw API takes physical pixels, but optical size is logical.
+        self.shaper.shape(
             &mut layout,
             value,
             TextStyle {
-                size,
+                size: size / self.scale_factor,
                 font,
+                align: TextAlign::Start,
                 ..Default::default()
             },
-            1.,
+            self.scale_factor,
             None,
             &[],
         );
@@ -46,8 +72,11 @@ impl TextService<'_> {
     }
 }
 impl Painter {
-    pub(in crate::app) fn surface_text(&mut self) -> TextService<'_> {
-        TextService(&mut self.shaper)
+    pub(in crate::app) fn surface_text(&mut self, scale_factor: f32) -> TextService<'_> {
+        TextService {
+            shaper: &mut self.shaper,
+            scale_factor,
+        }
     }
     pub(in crate::app) fn surface_geometry(
         &self,

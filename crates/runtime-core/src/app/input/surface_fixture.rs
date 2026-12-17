@@ -73,6 +73,7 @@ pub struct Observations {
     pub actions: Vec<u64>,
     pub cancellations: usize,
     pub candidate: Option<Candidate>,
+    pub observe_text: Option<Box<dyn FnMut(&mut TextService<'_>) + Send>>,
     pub limits: Vec<FrameLimits>,
     pub rejections: Vec<FrameLimit>,
 }
@@ -173,6 +174,9 @@ impl HostedSurface for Probe {
         state.prepares += 1;
         let revision = state.prepares;
         state.limits.push(ctx.limits);
+        if let Some(observe) = &mut state.observe_text {
+            observe(&mut ctx.text);
+        }
         if let Some(candidate) = state.candidate {
             drop(state);
             return candidate(ctx, revision);

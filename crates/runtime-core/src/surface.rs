@@ -8,7 +8,7 @@ mod text;
 pub use crate::app::surfaces::SurfaceStatus;
 pub use crate::backend::Outcome;
 use crate::{HostError, HostSender, Instant, Wakeup};
-pub use draw::{SurfaceDraw, SurfaceDrawBuilder, TextService};
+pub use draw::{CellMetrics, GridFont, GridFontSpec, SurfaceDraw, SurfaceDrawBuilder, TextService};
 pub(crate) use frame::Accepted;
 pub use frame::{AlphaMode, PixelFrame, SurfaceFrame};
 pub use input::*;

@@ -602,6 +602,14 @@ impl Painter {
         self.assets.deadline()
     }
 
+    pub(super) fn font_epoch(&self) -> u64 {
+        self.shaper.font_epoch
+    }
+
+    pub(super) fn inherit_fonts(&mut self, source: &Self) {
+        self.register_fonts(source.shaper.site_fonts.iter().cloned());
+    }
+
     pub(crate) fn register_fonts(
         &mut self,
         blobs: impl IntoIterator<Item = peniko::Blob<u8>>,
@@ -674,7 +682,7 @@ impl Painter {
         let generation = self.resources.generation();
         if self.resource_generation != Some(generation) {
             self.resource_generation = Some(generation);
-            self.shaper.refresh_fonts();
+            self.shaper.refresh_resources();
             self.invalidate_fonts(true);
         }
         if self.structure_dirty

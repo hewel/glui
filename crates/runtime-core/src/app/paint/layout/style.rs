@@ -78,7 +78,7 @@ pub(super) fn tune_style(
         style.text.align = match style.text.align {
             TextAlign::Left => TextAlign::Right,
             TextAlign::Right => TextAlign::Left,
-            TextAlign::Center => TextAlign::Center,
+            align @ (TextAlign::Start | TextAlign::Center) => align,
         };
     }
     if !node.attrs.font.is_empty() {

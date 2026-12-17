@@ -19,8 +19,14 @@ pub trait FileReader: Send + Sync {
 
 struct Bundle {
     generation: u64,
+    font_generation: u64,
     files: Option<Weak<dyn FileReader>>,
     bytes: BTreeMap<String, Arc<Vec<u8>>>,
+}
+
+pub(crate) fn is_font_path(key: &str) -> bool {
+    key.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
 }
 
 pub struct ProjectResources(RwLock<Bundle>);
@@ -29,18 +35,36 @@ impl ProjectResources {
     pub fn empty() -> Arc<Self> {
         Arc::new(Self(RwLock::new(Bundle {
             generation: next_generation(),
+            font_generation: 0,
             files: None,
             bytes: BTreeMap::new(),
         })))
     }
 
     pub fn replace(&self, assets: BTreeMap<String, Vec<u8>>, files: Option<Arc<dyn FileReader>>) {
-        let bytes = assets.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
-        *self.0.write().unwrap() = Bundle {
-            generation: next_generation(),
+        let bytes: BTreeMap<_, _> = assets.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+        let mut bundle = self.0.write().unwrap();
+        // Compare names as well as bytes: a rename invalidates asset: references.
+        let same_fonts = bundle
+            .bytes
+            .iter()
+            .filter(|(k, _)| is_font_path(k))
+            .eq(bytes.iter().filter(|(k, _)| is_font_path(k)));
+        let generation = next_generation();
+        *bundle = Bundle {
+            generation,
+            font_generation: if same_fonts {
+                bundle.font_generation
+            } else {
+                generation
+            },
             files: files.as_ref().map(Arc::downgrade),
             bytes,
         };
+    }
+
+    pub(crate) fn font_generation(&self) -> u64 {
+        self.0.read().unwrap().font_generation
     }
 
     pub fn generation(&self) -> u64 {
@@ -57,11 +81,8 @@ impl ProjectResources {
             .unwrap()
             .bytes
             .iter()
-            .filter_map(|(key, bytes)| {
-                let (_, ext) = key.rsplit_once('.')?;
-                (ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
-                    .then(|| bytes.clone())
-            })
+            .filter(|(key, _)| is_font_path(key))
+            .map(|(_, bytes)| bytes.clone())
             .collect()
     }
 

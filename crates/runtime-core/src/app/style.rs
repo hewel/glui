@@ -493,6 +493,7 @@ pub enum Dimension {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TextAlign {
+    Start,
     Left,
     #[default]
     Center,

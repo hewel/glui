@@ -39,13 +39,24 @@ fn secondary_painter_tracks_committed_bundle_reloads() -> anyhow::Result<()> {
     let mut package = editor_package();
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>"#;
     package.assets.insert("logo.svg".into(), svg.to_vec());
-    package.assets.insert(
-        "grid.ttf".into(),
-        include_bytes!("../../../../../examples/priv/assets/glui-grid.ttf").to_vec(),
-    );
+    let font = include_bytes!("../../../../../examples/priv/assets/glui-grid.ttf");
+    package.assets.insert("grid.ttf".into(), font.to_vec());
     let effects = Effects::with_backend(crate::session::Portable::default());
     let mut parent = App::new(package, None, 1, effects, "main", None)?;
-    let generation = parent.resources.generation();
+    assert_eq!(
+        parent.register_fonts([peniko::Blob::new(Arc::new(font.as_slice()))]),
+        1
+    );
+    let host_grid = |painter: &mut Painter| {
+        painter
+            .surface_text(1.)
+            .resolve_grid(crate::GridFontSpec {
+                families: &["Glui Grid"],
+                size: 25.,
+                ..Default::default()
+            })
+            .unwrap()
+    };
     let (mut child, ()) = parent.secondary("child", |app| {
         assert_eq!(app.resources.bytes("logo.svg").unwrap().as_slice(), svg);
         Ok(())
@@ -70,6 +81,17 @@ fn secondary_painter_tracks_committed_bundle_reloads() -> anyhow::Result<()> {
     };
     assert!(resolve(&mut child.painter));
     assert!(child.painter.shaper.font("asset:grid.ttf").is_some());
+    let cached = host_grid(&mut child.painter);
+    assert_eq!(cached.metrics().width_px, 16.);
+
+    let mut image_only = editor_package();
+    image_only.assets.insert("grid.ttf".into(), font.to_vec());
+    image_only.assets.insert("logo.svg".into(), svg.to_vec());
+    image_only.assets.insert("other.png".into(), vec![0]);
+    parent.reload(image_only)?;
+    assert!(resolve(&mut child.painter));
+    assert!(cached.is_current(&child.painter.surface_text(1.)));
+    let generation = parent.resources.generation();
 
     let mut invalid = editor_package();
     invalid.window.width = 0;
@@ -88,5 +110,10 @@ fn secondary_painter_tracks_committed_bundle_reloads() -> anyhow::Result<()> {
     assert_ne!(parent.resources.generation(), generation);
     assert!(!resolve(&mut child.painter));
     assert!(child.painter.shaper.font("asset:grid.ttf").is_none());
+    assert!(!cached.is_current(&child.painter.surface_text(1.)));
+    assert_eq!(host_grid(&mut child.painter).metrics(), cached.metrics());
+    assert_eq!(host_grid(&mut parent.painter).metrics(), cached.metrics());
+    let (mut sibling, ()) = parent.secondary("sibling", |_| Ok(()))?;
+    assert_eq!(host_grid(&mut sibling.painter).metrics(), cached.metrics());
     Ok(())
 }

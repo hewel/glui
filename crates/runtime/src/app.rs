@@ -49,10 +49,11 @@ pub(super) fn run(
     package: Package,
     dev: Option<crate::dev::Updates>,
     hosts: crate::HostRegistry,
-    options: crate::RunOptions,
+    mut options: crate::RunOptions,
 ) -> Result<()> {
     let effects = Effects::new(&package.namespace)?.with_hosts(hosts);
     let mut app = App::new(package, None, 1, effects, "main", trace::from_env())?;
+    app.register_fonts(std::mem::take(&mut options.fonts));
     app.set_dev_bindings(options.dev_bindings);
     if dev.is_some() || std::env::var_os("GLUI_INSPECT").is_some_and(|v| inspect_enabled(&v)) {
         app.enable_tools();
@@ -84,17 +85,15 @@ pub(super) fn headless(
     path: Option<&Path>,
     mode: Headless<'_>,
     hosts: crate::HostRegistry,
+    fonts: Vec<crate::Blob<u8>>,
 ) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let storage = std::env::var_os("GLUI_SMOKE_DIR").map(std::path::PathBuf::from);
     let storage = storage.as_deref().unwrap_or(temp.path());
     let effects = Effects::at(&package.namespace, storage)?.with_hosts(hosts);
-    smoke::run(
-        App::new(package, None, 1, effects, "main", trace::from_env())?,
-        path,
-        storage,
-        mode,
-    )
+    let mut app = App::new(package, None, 1, effects, "main", trace::from_env())?;
+    app.register_fonts(fonts);
+    smoke::run(app, path, storage, mode)
 }
 
 fn export_trace(app: &App) -> Result<()> {
