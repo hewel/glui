@@ -23,6 +23,7 @@ mod transitions {
     }
 
     mod layout_motion;
+    mod translate_percent;
 
     fn rows(keyed: bool, timing: TimingSpec) -> Scene {
         let mut list = node(1, Kind::Column, None, &[]);
@@ -1501,7 +1502,7 @@ fn m0_type_sizes() {
         ("Label", size_of::<Label>(), 16),
         ("TextBlock", size_of::<TextBlock>(), 328),
         ("TextLayout", text::TEXT_LAYOUT_BYTES, 16),
-        ("Resolved", size_of::<Resolved>(), 608),
+        ("Resolved", size_of::<Resolved>(), 624),
         ("InheritedKey", size_of::<InheritedKey>(), 112),
         (
             "parley::Layout<Option<Color>>",
@@ -2421,6 +2422,8 @@ fn transform_changes_move_hits_without_layout() {
     for (name, value, dx, width, height) in [
         ("translate", 36, 36., 40., 20.),
         ("translate_inline", 14, 14., 40., 20.),
+        ("translate_percent", 50, 20., 40., 20.),
+        ("translate_inline_percent", -25, -10., 40., 20.),
         ("rotate", 90, 0., 20., 40.),
         ("scale", 150, 0., 60., 30.),
     ] {

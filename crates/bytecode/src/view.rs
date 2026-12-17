@@ -260,6 +260,8 @@ pub enum StyleField {
     Flip,
     Reveal,
     Collapse,
+    TranslatePercent,
+    TranslateInlinePercent,
 }
 
 impl MotionProperty {
@@ -864,6 +866,8 @@ impl Style {
             "gradient" if rgb(a) && rgb(b) => Gradient,
             "translate" if offset(a) && offset(b) => Translate,
             "translate_inline" if offset(a) => TranslateInline,
+            "translate_percent" if offset(a) && offset(b) => TranslatePercent,
+            "translate_inline_percent" if offset(a) => TranslateInlinePercent,
             "rotate" if offset(a) => Rotate,
             "scale" if within(a, 0, 1000) => Scale,
             "theme" if within(a, 0, 2) => Theme,
@@ -871,7 +875,7 @@ impl Style {
         };
         let args = match field {
             Width | Height | MinWidth | MinHeight | MaxWidth | MaxHeight | Basis | Aspect
-            | Gradient | Translate => [a as i32, b as i32, 0, 0],
+            | Gradient | Translate | TranslatePercent => [a as i32, b as i32, 0, 0],
             Shadow | Ring => args.map(|n| n as i32),
             _ => one,
         };

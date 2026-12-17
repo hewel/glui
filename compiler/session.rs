@@ -581,8 +581,8 @@ pub fn view(_model: Int) {
     s.transform_origin(s.AnchorOrigin),
     s.reveal(open: False, axis: s.Vertical, over: m.Spring(100)),
     s.collapse(open: True, over: m.Spring(130)),
-    s.enter_from([m.opacity(0), m.scale(80)], over: m.Spring(90)),
-    s.exit_to([m.bg_token("panel")], over: m.Spring(70)),
+    s.enter_from([m.opacity(0), m.scale(80), m.translate_percent(100, -50)], over: m.Spring(90)),
+    s.exit_to([m.bg_token("panel"), m.translate_inline_percent(-100)], over: m.Spring(70)),
     s.animate(spin(), playback: m.DecorativeLoop),
   ])
 }"#
@@ -605,6 +605,8 @@ pub fn view(_model: Int) {
                 TransformOrigin(OriginSpec::Anchor),
                 EnterFrom(V::Opacity(0), TimingSpec::Spring(90)),
                 EnterFrom(V::Scale(80), TimingSpec::Spring(90)),
+                EnterFrom(V::TranslatePercent(100, -50), TimingSpec::Spring(90)),
+                ExitTo(V::TranslateInlinePercent(-100), TimingSpec::Spring(70)),
                 ExitTo(V::BgToken("panel".into()), TimingSpec::Spring(70)),
                 Animation(ClipRef::Static(0), PlaybackSpec::Once(2)),
                 Animation(ClipRef::Static(0), PlaybackSpec::DecorativeLoop),
@@ -662,6 +664,8 @@ pub fn view(ms: Int) {
     s.transition_delay([m.Scale], milliseconds: 25),
     s.transition(m.Translate, over: m.Tween(100, m.CubicBezier(0.25, -0.5, 0.8, 1.25))),
     s.translate_inline(14),
+    s.translate_percent(-100, 50),
+    s.translate_inline_percent(25),
   ])
 }"#
                         .into(),
@@ -691,6 +695,12 @@ pub fn view(ms: Int) {
             expected.push(Default::default(), Transition(Translate, Tween(100, curve)));
             expected
                 .property(Default::default(), "translate_inline", [14, 0, 0, 0])
+                .unwrap();
+            expected
+                .property(Default::default(), "translate_percent", [-100, 50, 0, 0])
+                .unwrap();
+            expected
+                .property(Default::default(), "translate_inline_percent", [25, 0, 0, 0])
                 .unwrap();
             assert_eq!(template.styles[*last], expected);
         });

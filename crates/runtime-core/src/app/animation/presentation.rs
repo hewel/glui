@@ -8,6 +8,7 @@ pub(crate) struct PresentationOverride {
     pub(super) active: u8,
     pub opacity: Option<f32>,
     pub translate: Option<(f32, f32)>,
+    pub translate_percent: Option<(f32, f32)>,
     pub flip: Option<(f32, f32)>,
     pub reveal: Option<(glui_bytecode::RevealAxisSpec, f32)>,
     pub rotate: Option<f32>,
@@ -47,7 +48,10 @@ impl PresentationOverride {
         self.active &= !(1 << property.index());
         match property {
             Opacity => self.opacity = None,
-            Translate => self.translate = None,
+            Translate => {
+                self.translate = None;
+                self.translate_percent = None;
+            }
             Rotate => self.rotate = None,
             Scale => self.scale = None,
             Background => self.background = None,
@@ -84,6 +88,10 @@ impl Presented<'_> {
     }
     pub fn translate(self) -> (f32, f32) {
         self.get(|p| p.translate).unwrap_or(self.style.translate)
+    }
+    pub fn translate_percent(self) -> (f32, f32) {
+        self.get(|p| p.translate_percent)
+            .unwrap_or(self.style.translate_percent)
     }
     pub fn rotate(self) -> f32 {
         self.get(|p| p.rotate).unwrap_or(self.style.rotate)

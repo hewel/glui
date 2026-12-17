@@ -830,6 +830,7 @@ impl Painter {
             && (item.style.shadows != style.shadows
                 || item.style.ring != style.ring
                 || item.style.translate != style.translate
+                || item.style.translate_percent != style.translate_percent
                 || item.style.rotate != style.rotate
                 || item.style.scale != style.scale
                 || item.style.origin() != style.origin());

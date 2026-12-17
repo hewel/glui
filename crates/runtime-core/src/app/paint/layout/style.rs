@@ -61,11 +61,14 @@ pub(super) fn tune_style(
     // Resolution already added the inherited inline offset. A local direction
     // override reverses only that contribution, not the physical translation.
     if style.rtl != inherited_rtl {
-        style.translate.0 += if style.rtl { -2.0 } else { 2.0 } * style.translate_inline;
+        use crate::app::style::ResolvedKeyValue::{Inline, InlinePercent};
+        let delta = if style.rtl { -2.0 } else { 2.0 };
+        style.translate.0 += delta * style.translate_inline;
+        style.translate_percent.0 += delta * style.translate_inline_percent;
         if let Some(motion) = &mut style.motion {
             let i = glui_bytecode::MotionProperty::Translate.index();
             for stop in [&mut motion.enter_from[i], &mut motion.exit_to[i]] {
-                if let Some((crate::app::style::ResolvedKeyValue::Inline(x), _)) = stop {
+                if let Some((Inline(x) | InlinePercent(x), _)) = stop {
                     *x = -*x;
                 }
             }

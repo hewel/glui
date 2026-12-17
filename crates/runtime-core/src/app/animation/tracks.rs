@@ -42,7 +42,9 @@ impl TrackKey {
     pub fn changed(self, old: &Resolved, new: &Resolved) -> bool {
         match self.property {
             Opacity => old.opacity != new.opacity,
-            Translate => old.translate != new.translate,
+            Translate => {
+                old.translate != new.translate || old.translate_percent != new.translate_percent
+            }
             Rotate => old.rotate != new.rotate,
             Scale => old.scale.unwrap_or(1.) != new.scale.unwrap_or(1.),
             Background => old.bg != new.bg,
@@ -60,6 +62,8 @@ impl ResolvedKeyValue {
         match self {
             Self::Scalar(x) | Self::Inline(x) => [x, 0., 0., 0.],
             Self::Translation(x, y) => [x, y, 0., 0.],
+            Self::TranslationPercent(x, y) => [0., 0., x, y],
+            Self::InlinePercent(x) => [0., 0., x, 0.],
             Self::Color(color) => premultiply(Some(color)),
         }
     }
@@ -76,7 +80,12 @@ impl Segment {
     pub fn target(style: &Resolved, property: MotionProperty, side: usize) -> [f32; 4] {
         match property {
             Opacity => [style.opacity.unwrap_or(1.), 0., 0., 0.],
-            Translate => [style.translate.0, style.translate.1, 0., 0.],
+            Translate => [
+                style.translate.0,
+                style.translate.1,
+                style.translate_percent.0,
+                style.translate_percent.1,
+            ],
             Rotate => [style.rotate, 0., 0., 0.],
             Scale => [style.scale.unwrap_or(1.), 0., 0., 0.],
             Background => premultiply(style.bg),
@@ -207,7 +216,8 @@ impl ActiveTrack {
                 Opacity => ResolvedKeyValue::Scalar(current.opacity().unwrap_or(1.)).channels(),
                 Translate => {
                     let (x, y) = current.translate();
-                    ResolvedKeyValue::Translation(x, y).channels()
+                    let (px, py) = current.translate_percent();
+                    [x, y, px, py]
                 }
                 Rotate => ResolvedKeyValue::Scalar(current.rotate()).channels(),
                 Scale => ResolvedKeyValue::Scalar(current.scale().unwrap_or(1.)).channels(),
@@ -265,7 +275,10 @@ impl Segment {
         out.active |= 1 << property.index();
         match property {
             Opacity => out.opacity = Some(value(0).clamp(0., 1.)),
-            Translate => out.translate = Some((value(0), value(1))),
+            Translate => {
+                out.translate = Some((value(0), value(1)));
+                out.translate_percent = Some((value(2), value(3)));
+            }
             Rotate => out.rotate = Some(value(0)),
             Scale => out.scale = Some(value(0)),
             Background => out.background = Some(self.color(&sample)),

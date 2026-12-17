@@ -152,7 +152,8 @@ schema! {
     MotionValueTag: "glui/motion", "Value", 0 {
         SetOpacity(INT), SetTranslate(INT, INT), SetTranslateInline(INT), SetRotate(INT),
         SetScale(INT), SetBgRgba(INT), SetBgToken(STR), SetTextRgba(INT), SetTextToken(STR),
-        SetBorderRgba(INT), SetBorderToken(STR), SetInnerBorderRgba(INT), SetInnerBorderToken(STR)
+        SetBorderRgba(INT), SetBorderToken(STR), SetInnerBorderRgba(INT), SetInnerBorderToken(STR),
+        SetTranslatePercent(INT, INT), SetTranslateInlinePercent(INT)
     }
     MotionStepTag: "glui/motion", "Step", 0 {
         Step(@"to" list!(VALUE), @"over" TIMING)
@@ -295,6 +296,6 @@ mod tests {
         assert_eq!(Utility::Flip as u16, 25);
         assert_eq!(Utility::Reveal as u16, 26);
         assert_eq!(Utility::Collapse as u16, 27);
-        assert_eq!(fingerprint(), 3_129_555_647);
+        assert_eq!(fingerprint(), 1_945_520_835);
     }
 }

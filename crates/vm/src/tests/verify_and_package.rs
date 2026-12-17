@@ -261,6 +261,19 @@ fn verifies_clip_indices_stops_curves_and_total_duration() {
         values: vec![V::Opacity(100)],
     };
     verify(0, vec![step(1); 128]).unwrap();
+    let mut movement = step(1);
+    movement.values = vec![V::TranslatePercent(-150, 100)];
+    verify(0, vec![movement.clone()]).unwrap();
+    movement.values.push(V::TranslateInlinePercent(50));
+    assert!(verify(0, vec![movement]).is_err());
+    for value in [
+        V::TranslatePercent(0, i16::MIN),
+        V::TranslateInlinePercent(i16::MIN),
+    ] {
+        let mut invalid = step(1);
+        invalid.values = vec![value];
+        assert!(verify(0, vec![invalid]).is_err());
+    }
     assert!(verify(1, vec![step(1)]).is_err());
     assert!(verify(0, vec![step(0)]).is_err());
     assert!(verify(0, vec![step(1); 129]).is_err());

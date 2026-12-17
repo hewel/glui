@@ -595,6 +595,8 @@ pub enum ResolvedKeyValue {
     Scalar(f32),
     Translation(f32, f32),
     Inline(f32),
+    TranslationPercent(f32, f32),
+    InlinePercent(f32),
     Color(Color),
 }
 
@@ -607,6 +609,10 @@ impl ResolvedKeyValue {
             Rotate(v) => Self::Scalar(f32::from(*v)),
             Translate(x, y) => Self::Translation(f32::from(*x), f32::from(*y)),
             TranslateInline(x) => Self::Inline(f32::from(if style.rtl { -*x } else { *x })),
+            TranslatePercent(x, y) => Self::TranslationPercent(f32::from(*x), f32::from(*y)),
+            TranslateInlinePercent(x) => {
+                Self::InlinePercent(f32::from(if style.rtl { -*x } else { *x }))
+            }
             BgRgba(v) | TextRgba(v) | BorderRgba(v) | InnerBorderRgba(v) => Self::Color(rgba(*v)),
             BgToken(name) | TextToken(name) | BorderToken(name) | InnerBorderToken(name) => {
                 Self::Color(style.palette.color(name)?)
@@ -683,6 +689,8 @@ pub struct Resolved {
     pub gradient_end_surface: Option<Color>,
     pub translate: (f32, f32),
     pub translate_inline: f32,
+    pub translate_percent: (f32, f32),
+    pub translate_inline_percent: f32,
     pub motion: Option<Box<ResolvedMotion>>,
     pub rotate: f32,
     pub scale: Option<f32>,
@@ -822,6 +830,16 @@ impl Resolved {
         }
         if let Some(opacity) = self.opacity {
             let _ = write!(out, "  opacity {opacity}");
+        }
+        if self.translate_percent != (0., 0.) {
+            let _ = write!(out, "  translate_percent {:?}", self.translate_percent);
+        }
+        if self.translate_inline_percent != 0. {
+            let _ = write!(
+                out,
+                "  translate_inline_percent {}",
+                self.translate_inline_percent
+            );
         }
         if self.translate != (0.0, 0.0) || self.rotate != 0.0 || self.scale.is_some() {
             let _ = write!(
@@ -1321,6 +1339,8 @@ impl Style {
                 }
                 Translate => result.translate = (n, b as f32),
                 TranslateInline => result.translate_inline = n,
+                TranslatePercent => result.translate_percent = (n, b as f32),
+                TranslateInlinePercent => result.translate_inline_percent = n,
                 Transition | TransitionDelay | Animation | Flip | Reveal | Collapse | EnterFrom
                 | ExitTo | TransformOrigin => (),
                 Rotate => result.rotate = n,
@@ -1328,11 +1348,9 @@ impl Style {
                 Theme => (),
             }
         }
-        result.translate.0 += if result.rtl {
-            -result.translate_inline
-        } else {
-            result.translate_inline
-        };
+        let direction = if result.rtl { -1. } else { 1. };
+        result.translate.0 += direction * result.translate_inline;
+        result.translate_percent.0 += direction * result.translate_inline_percent;
         if theme.is_some() && parent.is_none() {
             result.canvas = result.palette.color("surface");
             result.surface = result.canvas.map(|c| composite(c, Color::WHITE));

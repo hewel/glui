@@ -46,6 +46,8 @@ pub opaque type Value {
   SetBorderToken(String)
   SetInnerBorderRgba(Int)
   SetInnerBorderToken(String)
+  SetTranslatePercent(Int, Int)
+  SetTranslateInlinePercent(Int)
 }
 
 pub type Step {
@@ -95,6 +97,16 @@ pub fn translate(x: Int, y: Int) -> Value {
 
 pub fn translate_inline(px: Int) -> Value {
   SetTranslateInline(px)
+}
+
+/// Translate by percentages of the element's own width and height.
+pub fn translate_percent(x: Int, y: Int) -> Value {
+  SetTranslatePercent(x, y)
+}
+
+/// Translate by a percentage of the element's width, left in RTL and right in LTR.
+pub fn translate_inline_percent(percent: Int) -> Value {
+  SetTranslateInlinePercent(percent)
 }
 
 pub fn rotate(degrees: Int) -> Value {

@@ -609,6 +609,16 @@ pub fn translate(x: Int, y: Int) -> Style {
   Property("translate", x, y, 0, 0)
 }
 
+/// Translate by percentages of the element's own width and height.
+pub fn translate_percent(x: Int, y: Int) -> Style {
+  Property("translate_percent", x, y, 0, 0)
+}
+
+/// Add a percentage of the element's width, left in RTL and right in LTR.
+pub fn translate_inline_percent(percent: Int) -> Style {
+  Property("translate_inline_percent", percent, 0, 0, 0)
+}
+
 pub fn rotate(degrees: Int) -> Style {
   value("rotate", degrees)
 }

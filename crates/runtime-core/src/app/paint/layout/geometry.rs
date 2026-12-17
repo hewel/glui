@@ -435,7 +435,12 @@ impl Painter {
         use glui_bytecode::OriginSpec;
         let (ax, ay) = presented.translate();
         let (fx, fy) = presented.flip();
-        let translation = Vec2::new(f64::from(ax + fx) * scale, f64::from(ay + fy) * scale);
+        let (pct_x, pct_y) = presented.translate_percent();
+        // Layout already scaled the rect; only logical pixel offsets need scaling.
+        let translation = Vec2::new(
+            f64::from(ax + fx) * scale + item.rect.width() * f64::from(pct_x) / 100.,
+            f64::from(ay + fy) * scale + item.rect.height() * f64::from(pct_y) / 100.,
+        );
         let mut transform = Affine::translate(item.location + translation);
         let rotate = presented.rotate();
         let zoom = presented.scale().unwrap_or(1.);

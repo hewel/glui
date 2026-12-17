@@ -36,6 +36,8 @@ pub enum KeyValueSpec {
     BorderToken(String),
     InnerBorderRgba(u32),
     InnerBorderToken(String),
+    TranslatePercent(i16, i16),
+    TranslateInlinePercent(i16),
 }
 
 impl KeyValueSpec {
@@ -43,7 +45,10 @@ impl KeyValueSpec {
         use KeyValueSpec::*;
         match self {
             Opacity(_) => MotionProperty::Opacity,
-            Translate(..) | TranslateInline(_) => MotionProperty::Translate,
+            Translate(..)
+            | TranslateInline(_)
+            | TranslatePercent(..)
+            | TranslateInlinePercent(_) => MotionProperty::Translate,
             Rotate(_) => MotionProperty::Rotate,
             Scale(_) => MotionProperty::Scale,
             BgRgba(_) | BgToken(_) => MotionProperty::Background,
@@ -58,8 +63,8 @@ impl KeyValueSpec {
         match *self {
             Opacity(v) => v <= 100,
             Scale(v) => v <= 1000,
-            Translate(x, y) => x != i16::MIN && y != i16::MIN,
-            Rotate(v) | TranslateInline(v) => v != i16::MIN,
+            Translate(x, y) | TranslatePercent(x, y) => x != i16::MIN && y != i16::MIN,
+            Rotate(v) | TranslateInline(v) | TranslateInlinePercent(v) => v != i16::MIN,
             _ => true,
         }
     }
@@ -167,6 +172,8 @@ fn values(
             SetScale => Scale(number(a)?),
             SetTranslate => Translate(number(a)?, number(&fields[1])?),
             SetTranslateInline => TranslateInline(number(a)?),
+            SetTranslatePercent => TranslatePercent(number(a)?, number(&fields[1])?),
+            SetTranslateInlinePercent => TranslateInlinePercent(number(a)?),
             SetRotate => Rotate(number(a)?),
             SetBgRgba => BgRgba(number(a)?),
             SetBgToken => BgToken(token()?),
