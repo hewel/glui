@@ -58,13 +58,13 @@ pub fn index_view(model: Model) -> Element(Msg) {
               html.h1(
                 [
                   class(
-                    "text-3xl sm:text-[2.35rem] font-bold tracking-[-0.025em] text-[#1A1719] leading-[1.12]",
+                    "text-3xl sm:text-[2.35rem] font-bold tracking-[-0.025em] text-[#1D1922] leading-[1.12]",
                   ),
                 ],
                 [html.text(heading)],
               ),
               html.p(
-                [class("mt-3 text-[16px] leading-[1.65] text-[#544D51]")],
+                [class("mt-3 text-[16px] leading-[1.65] text-[#524C5A]")],
                 [html.text(subtitle)],
               ),
               zh_english_notice(locale),
@@ -102,7 +102,7 @@ pub fn index_view(model: Model) -> Element(Msg) {
                           html.span(
                             [
                               class(
-                                "font-mono text-[11px] font-medium text-[#736A6F]",
+                                "font-mono text-[11px] font-medium text-[#716A7A]",
                               ),
                             ],
                             [html.text(route.guide_section(g, locale))],
@@ -112,7 +112,7 @@ pub fn index_view(model: Model) -> Element(Msg) {
                       html.h2(
                         [
                           class(
-                            "text-[17px] font-semibold tracking-[-0.01em] text-[#1A1719] group-hover:text-[#872B41] transition-colors",
+                            "text-[17px] font-semibold tracking-[-0.01em] text-[#1D1922] group-hover:text-[#8C2D7D] transition-colors",
                           ),
                         ],
                         [html.text(route.guide_title(g, locale))],
@@ -120,7 +120,7 @@ pub fn index_view(model: Model) -> Element(Msg) {
                       html.p(
                         [
                           class(
-                            "mt-2 text-[14px] leading-[1.6] text-[#544D51]",
+                            "mt-2 text-[14px] leading-[1.6] text-[#524C5A]",
                           ),
                         ],
                         [html.text(route.guide_summary(g, locale))],
@@ -129,7 +129,7 @@ pub fn index_view(model: Model) -> Element(Msg) {
                     html.div(
                       [
                         class(
-                          "mt-4 pt-3.5 border-t border-[#1A1719]/[0.06] flex items-center justify-between text-[13px] font-semibold text-[#872B41]",
+                          "mt-4 pt-3.5 border-t border-[#1D1922]/[0.06] flex items-center justify-between text-[13px] font-semibold text-[#8C2D7D]",
                         ),
                       ],
                       [
@@ -222,30 +222,30 @@ pub fn article_view(
                 [
                   attribute("aria-label", "Breadcrumb"),
                   class(
-                    "flex flex-wrap items-center gap-1.5 text-[13px] text-[#736A6F] mb-4",
+                    "flex flex-wrap items-center gap-1.5 text-[13px] text-[#716A7A] mb-4",
                   ),
                 ],
                 [
                   html.a(
                     [
                       href(prefix <> "/"),
-                      class("hover:text-[#1A1719] transition-colors"),
+                      class("hover:text-[#1D1922] transition-colors"),
                     ],
                     [html.text(docs_label)],
                   ),
-                  icons.chevron_right("w-3.5 h-3.5 text-[#B5ADB1]"),
-                  html.span([class("text-[#544D51]")], [
+                  icons.chevron_right("w-3.5 h-3.5 text-[#B3ABC0]"),
+                  html.span([class("text-[#524C5A]")], [
                     html.text(route.guide_section(guide, locale)),
                   ]),
-                  icons.chevron_right("w-3.5 h-3.5 text-[#B5ADB1]"),
-                  html.span([class("text-[#1A1719] font-medium")], [
+                  icons.chevron_right("w-3.5 h-3.5 text-[#B3ABC0]"),
+                  html.span([class("text-[#1D1922] font-medium")], [
                     html.text(route.guide_title(guide, locale)),
                   ]),
                 ],
               ),
               // Title block
               html.div(
-                [class("pb-6 mb-7 border-b border-[#1A1719]/[0.08]")],
+                [class("pb-6 mb-7 border-b border-[#1D1922]/[0.08]")],
                 [
                   html.div([class("flex items-center gap-3.5")], [
                     html.div(
@@ -266,7 +266,7 @@ pub fn article_view(
                     html.h1(
                       [
                         class(
-                          "text-[1.85rem] sm:text-[2.25rem] font-bold tracking-[-0.025em] text-[#1A1719] leading-[1.15]",
+                          "text-[1.85rem] sm:text-[2.25rem] font-bold tracking-[-0.025em] text-[#1D1922] leading-[1.15]",
                         ),
                       ],
                       [html.text(ast.title)],
@@ -275,14 +275,14 @@ pub fn article_view(
                   html.div(
                     [
                       class(
-                        "mt-4 flex flex-wrap items-center gap-3 text-[12.5px] text-[#736A6F]",
+                        "mt-4 flex flex-wrap items-center gap-3 text-[12.5px] text-[#716A7A]",
                       ),
                     ],
                     [
                       html.span(
                         [
                           class(
-                            "font-mono px-2.5 py-0.5 rounded-md bg-[#F8EFF1] text-[#872B41] font-medium",
+                            "font-mono px-2.5 py-0.5 rounded-md bg-[#FDF1FB] text-[#8C2D7D] font-medium",
                           ),
                         ],
                         [html.text("docs/" <> guide.file)],
@@ -293,7 +293,7 @@ pub fn article_view(
                           target("_blank"),
                           rel("noopener noreferrer"),
                           class(
-                            "inline-flex items-center gap-1 text-[#544D51] hover:text-[#872B41] transition-colors sm:ml-auto",
+                            "inline-flex items-center gap-1 text-[#524C5A] hover:text-[#8C2D7D] transition-colors sm:ml-auto",
                           ),
                         ],
                         [
@@ -318,7 +318,7 @@ pub fn article_view(
                 [
                   attribute("aria-label", "Guide pagination"),
                   class(
-                    "mt-12 pt-6 border-t border-[#1A1719]/[0.08] grid grid-cols-1 sm:grid-cols-2 gap-3.5",
+                    "mt-12 pt-6 border-t border-[#1D1922]/[0.08] grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                   ),
                 ],
                 [
@@ -335,7 +335,7 @@ pub fn article_view(
                           html.span(
                             [
                               class(
-                                "inline-flex items-center gap-1 text-[12px] font-medium text-[#736A6F]",
+                                "inline-flex items-center gap-1 text-[12px] font-medium text-[#716A7A]",
                               ),
                             ],
                             [
@@ -346,7 +346,7 @@ pub fn article_view(
                           html.span(
                             [
                               class(
-                                "text-[15px] font-semibold text-[#1A1719] group-hover:text-[#872B41] transition-colors",
+                                "text-[15px] font-semibold text-[#1D1922] group-hover:text-[#8C2D7D] transition-colors",
                               ),
                             ],
                             [html.text(route.guide_title(p, locale))],
@@ -368,7 +368,7 @@ pub fn article_view(
                           html.span(
                             [
                               class(
-                                "inline-flex items-center gap-1 text-[12px] font-medium text-[#736A6F]",
+                                "inline-flex items-center gap-1 text-[12px] font-medium text-[#716A7A]",
                               ),
                             ],
                             [
@@ -379,7 +379,7 @@ pub fn article_view(
                           html.span(
                             [
                               class(
-                                "text-[15px] font-semibold text-[#1A1719] group-hover:text-[#872B41] transition-colors",
+                                "text-[15px] font-semibold text-[#1D1922] group-hover:text-[#8C2D7D] transition-colors",
                               ),
                             ],
                             [html.text(route.guide_title(n, locale))],
@@ -425,7 +425,7 @@ pub fn not_found_view(model: Model, missing_path: String) -> Element(Msg) {
       html.span(
         [
           class(
-            "inline-block font-mono text-[12px] font-semibold px-2.5 py-1 rounded-md bg-[#F8EFF1] text-[#872B41] border border-[#A83B54]/15",
+            "inline-block font-mono text-[12px] font-semibold px-2.5 py-1 rounded-md bg-[#FDF1FB] text-[#8C2D7D] border border-[#B847A6]/15",
           ),
         ],
         [html.text("404 · " <> missing_path)],
@@ -433,12 +433,12 @@ pub fn not_found_view(model: Model, missing_path: String) -> Element(Msg) {
       html.h1(
         [
           class(
-            "mt-4 text-3xl sm:text-4xl font-bold tracking-[-0.025em] text-[#1A1719]",
+            "mt-4 text-3xl sm:text-4xl font-bold tracking-[-0.025em] text-[#1D1922]",
           ),
         ],
         [html.text(title)],
       ),
-      html.p([class("mt-3 text-[15.5px] leading-[1.65] text-[#544D51]")], [
+      html.p([class("mt-3 text-[15.5px] leading-[1.65] text-[#524C5A]")], [
         html.text(body),
       ]),
       html.div([class("mt-7 flex flex-wrap items-center justify-center gap-3")], [
@@ -499,7 +499,7 @@ pub fn search_modal(model: Model) -> Element(Msg) {
             [
               event.on_click(CloseSearch),
               class(
-                "fixed inset-0 bg-[#1A1719]/30 backdrop-blur-[4px] search-backdrop-enter",
+                "fixed inset-0 bg-[#1D1922]/30 backdrop-blur-[4px] search-backdrop-enter",
               ),
             ],
             [],
@@ -508,7 +508,7 @@ pub fn search_modal(model: Model) -> Element(Msg) {
           html.div(
             [
               class(
-                "relative z-10 w-full max-w-[600px] rounded-[16px] bg-white border border-[#1A1719]/[0.12] shadow-[0_24px_64px_rgba(26,23,25,0.18)] overflow-hidden search-dialog-enter",
+                "relative z-10 w-full max-w-[600px] rounded-[16px] bg-white border border-[#1D1922]/[0.12] shadow-[0_24px_64px_rgba(29,25,34,0.18)] overflow-hidden search-dialog-enter",
               ),
             ],
             [
@@ -516,11 +516,11 @@ pub fn search_modal(model: Model) -> Element(Msg) {
               html.div(
                 [
                   class(
-                    "flex items-center gap-3 px-4 h-13 border-b border-[#1A1719]/[0.08]",
+                    "flex items-center gap-3 px-4 h-13 border-b border-[#1D1922]/[0.08]",
                   ),
                 ],
                 [
-                  icons.search("w-4.5 h-4.5 text-[#A83B54] shrink-0"),
+                  icons.search("w-4.5 h-4.5 text-[#B847A6] shrink-0"),
                   html.input([
                     id("glui-search-input"),
                     attribute("type", "text"),
@@ -540,7 +540,7 @@ pub fn search_modal(model: Model) -> Element(Msg) {
                       }
                     }),
                     class(
-                      "w-full bg-transparent text-[15px] text-[#1A1719] placeholder:text-[#8E8489] focus:outline-none",
+                      "w-full bg-transparent text-[15px] text-[#1D1922] placeholder:text-[#8B8396] focus:outline-none",
                     ),
                   ]),
                   html.button(
@@ -548,7 +548,7 @@ pub fn search_modal(model: Model) -> Element(Msg) {
                       attribute("type", "button"),
                       event.on_click(CloseSearch),
                       class(
-                        "shrink-0 p-1.5 rounded-lg text-[#736A6F] hover:text-[#1A1719] hover:bg-[#F3EFF0] cursor-pointer transition-colors",
+                        "shrink-0 p-1.5 rounded-lg text-[#716A7A] hover:text-[#1D1922] hover:bg-[#F4F2F6] cursor-pointer transition-colors",
                       ),
                     ],
                     [icons.close("w-4 h-4")],
@@ -562,7 +562,7 @@ pub fn search_modal(model: Model) -> Element(Msg) {
                     html.p(
                       [
                         class(
-                          "px-4 py-10 text-center text-[14px] text-[#736A6F]",
+                          "px-4 py-10 text-center text-[14px] text-[#716A7A]",
                         ),
                       ],
                       [html.text(empty_txt)],
@@ -584,7 +584,7 @@ pub fn search_modal(model: Model) -> Element(Msg) {
               html.div(
                 [
                   class(
-                    "px-4 py-2.5 bg-[#FAF8F8] border-t border-[#1A1719]/[0.07] flex items-center justify-between text-[12px] font-mono text-[#736A6F]",
+                    "px-4 py-2.5 bg-[#FCFBFD] border-t border-[#1D1922]/[0.07] flex items-center justify-between text-[12px] font-mono text-[#716A7A]",
                   ),
                 ],
                 [
@@ -612,13 +612,13 @@ fn search_result_row(
   }
   let row_cls = case selected {
     True ->
-      "w-full text-left flex items-start gap-3 px-3 py-2.5 rounded-[10px] bg-[#F8EFF1] text-[#1A1719] cursor-pointer transition-colors"
+      "w-full text-left flex items-start gap-3 px-3 py-2.5 rounded-[10px] bg-[#FDF1FB] text-[#1D1922] cursor-pointer transition-colors"
     False ->
-      "w-full text-left flex items-start gap-3 px-3 py-2.5 rounded-[10px] hover:bg-[#F3EFF0]/70 text-[#1A1719] cursor-pointer transition-colors"
+      "w-full text-left flex items-start gap-3 px-3 py-2.5 rounded-[10px] hover:bg-[#F4F2F6]/70 text-[#1D1922] cursor-pointer transition-colors"
   }
   let title_cls = case selected {
-    True -> "text-[14px] font-semibold text-[#872B41] truncate"
-    False -> "text-[14px] font-semibold text-[#1A1719] truncate"
+    True -> "text-[14px] font-semibold text-[#8C2D7D] truncate"
+    False -> "text-[14px] font-semibold text-[#1D1922] truncate"
   }
 
   html.li([attribute("role", "option")], [
@@ -634,8 +634,8 @@ fn search_result_row(
             class(
               "mt-0.5 shrink-0 "
               <> case selected {
-                True -> "text-[#A83B54]"
-                False -> "text-[#736A6F]"
+                True -> "text-[#B847A6]"
+                False -> "text-[#716A7A]"
               },
             ),
           ],
@@ -652,7 +652,7 @@ fn search_result_row(
             html.span(
               [
                 class(
-                  "font-mono text-[11px] text-[#736A6F] shrink-0 ml-auto",
+                  "font-mono text-[11px] text-[#716A7A] shrink-0 ml-auto",
                 ),
               ],
               [
@@ -667,7 +667,7 @@ fn search_result_row(
             True -> element.none()
             False ->
               html.p(
-                [class("mt-0.5 text-[12.5px] text-[#544D51] line-clamp-2")],
+                [class("mt-0.5 text-[12.5px] text-[#524C5A] line-clamp-2")],
                 [html.text(hit.snippet)],
               )
           },
@@ -688,7 +688,7 @@ fn zh_english_notice(locale: Locale) -> Element(Msg) {
       html.div(
         [
           class(
-            "mt-4 px-3.5 py-2.5 rounded-[10px] bg-[#F8EFF1]/85 border border-[#A83B54]/16 text-[13px] leading-[1.55] text-[#872B41]",
+            "mt-4 px-3.5 py-2.5 rounded-[10px] bg-[#FDF1FB]/85 border border-[#B847A6]/16 text-[13px] leading-[1.55] text-[#8C2D7D]",
           ),
         ],
         [
@@ -723,7 +723,7 @@ fn docs_sidebar(locale: Locale, current_slug: Option(String)) -> Element(Msg) {
           attribute("type", "button"),
           event.on_click(OpenSearch),
           class(
-            "w-full mb-3.5 flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-white border border-[#1A1719]/[0.09] hover:border-[#A83B54]/35 text-[13px] text-[#736A6F] hover:text-[#1A1719] shadow-[0_1px_2px_rgba(26,23,25,0.03)] cursor-pointer transition-colors",
+            "w-full mb-3.5 flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-white border border-[#1D1922]/[0.09] hover:border-[#B847A6]/35 text-[13px] text-[#716A7A] hover:text-[#1D1922] shadow-[0_1px_2px_rgba(29,25,34,0.03)] cursor-pointer transition-colors",
           ),
         ],
         [
@@ -734,7 +734,7 @@ fn docs_sidebar(locale: Locale, current_slug: Option(String)) -> Element(Msg) {
           html.kbd(
             [
               class(
-                "font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[#F3EFF0] text-[#544D51] shrink-0",
+                "font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[#F4F2F6] text-[#524C5A] shrink-0",
               ),
             ],
             [html.text("⌘K")],
@@ -752,7 +752,7 @@ fn docs_sidebar(locale: Locale, current_slug: Option(String)) -> Element(Msg) {
             html.span([], [html.text(overview_label)]),
           ],
         ),
-        html.div([class("my-3 border-t border-[#1A1719]/[0.07]")], []),
+        html.div([class("my-3 border-t border-[#1D1922]/[0.07]")], []),
         ..list.map(guides, fn(g) {
           let active = current_slug == Some(g.slug)
           html.a(
@@ -776,9 +776,9 @@ fn docs_sidebar(locale: Locale, current_slug: Option(String)) -> Element(Msg) {
 fn sidebar_link_class(active: Bool) -> String {
   case active {
     True ->
-      "docs-nav-item docs-nav-item-active flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] font-semibold text-[#872B41] bg-[#F8EFF1]"
+      "docs-nav-item docs-nav-item-active flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] font-semibold text-[#8C2D7D] bg-[#FDF1FB]"
     False ->
-      "docs-nav-item flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] font-medium text-[#544D51] hover:text-[#1A1719] hover:bg-[#1A1719]/[0.04] transition-colors"
+      "docs-nav-item flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[14px] font-medium text-[#524C5A] hover:text-[#1D1922] hover:bg-[#1D1922]/[0.04] transition-colors"
   }
 }
 
@@ -794,7 +794,7 @@ fn mobile_docs_nav(model: Model, current_slug: Option(String)) -> Element(Msg) {
   html.div(
     [
       class(
-        "lg:hidden mb-6 rounded-[12px] bg-white border border-[#1A1719]/[0.08] overflow-hidden",
+        "lg:hidden mb-6 rounded-[12px] bg-white border border-[#1D1922]/[0.08] overflow-hidden",
       ),
     ],
     [
@@ -810,16 +810,16 @@ fn mobile_docs_nav(model: Model, current_slug: Option(String)) -> Element(Msg) {
           ),
           event.on_click(ToggleMobileDocs),
           class(
-            "w-full px-4 py-3 text-[14px] font-semibold text-[#1A1719] cursor-pointer flex items-center justify-between",
+            "w-full px-4 py-3 text-[14px] font-semibold text-[#1D1922] cursor-pointer flex items-center justify-between",
           ),
         ],
         [
           html.span([class("inline-flex items-center gap-2")], [
-            icons.book_open("w-4 h-4 text-[#A83B54]"),
+            icons.book_open("w-4 h-4 text-[#B847A6]"),
             html.text(menu_label),
           ]),
           icons.chevron_right(
-            "w-4 h-4 text-[#736A6F] transition-transform "
+            "w-4 h-4 text-[#716A7A] transition-transform "
             <> case model.mobile_docs_open {
               True -> "rotate-90"
               False -> ""
@@ -833,7 +833,7 @@ fn mobile_docs_nav(model: Model, current_slug: Option(String)) -> Element(Msg) {
           html.div(
             [
               class(
-                "px-2 pb-2 pt-1 border-t border-[#1A1719]/[0.06] space-y-0.5",
+                "px-2 pb-2 pt-1 border-t border-[#1D1922]/[0.06] space-y-0.5",
               ),
             ],
             [
@@ -871,7 +871,7 @@ fn mobile_toc(model: Model, items: List(TocItem)) -> Element(Msg) {
       html.div(
         [
           class(
-            "xl:hidden mb-6 rounded-[12px] bg-[#FAF8F8] border border-[#1A1719]/[0.08] overflow-hidden",
+            "xl:hidden mb-6 rounded-[12px] bg-[#FCFBFD] border border-[#1D1922]/[0.08] overflow-hidden",
           ),
         ],
         [
@@ -880,13 +880,13 @@ fn mobile_toc(model: Model, items: List(TocItem)) -> Element(Msg) {
               attribute("type", "button"),
               event.on_click(ToggleMobileToc),
               class(
-                "w-full px-4 py-2.5 text-[13px] font-semibold text-[#1A1719] cursor-pointer flex items-center justify-between",
+                "w-full px-4 py-2.5 text-[13px] font-semibold text-[#1D1922] cursor-pointer flex items-center justify-between",
               ),
             ],
             [
               html.text(heading),
               icons.chevron_right(
-                "w-4 h-4 text-[#736A6F] transition-transform "
+                "w-4 h-4 text-[#716A7A] transition-transform "
                 <> case model.mobile_toc_open {
                   True -> "rotate-90"
                   False -> ""
@@ -900,7 +900,7 @@ fn mobile_toc(model: Model, items: List(TocItem)) -> Element(Msg) {
               html.ul(
                 [
                   class(
-                    "px-4 pb-3 pt-1 border-t border-[#1A1719]/[0.06] space-y-1.5 text-[13px]",
+                    "px-4 pb-3 pt-1 border-t border-[#1D1922]/[0.06] space-y-1.5 text-[13px]",
                   ),
                 ],
                 list.map(items, fn(item) {
@@ -910,8 +910,8 @@ fn mobile_toc(model: Model, items: List(TocItem)) -> Element(Msg) {
                     _ -> ""
                   }
                   let tone = case active {
-                    True -> "font-semibold text-[#872B41]"
-                    False -> "text-[#544D51] hover:text-[#872B41]"
+                    True -> "font-semibold text-[#8C2D7D]"
+                    False -> "text-[#524C5A] hover:text-[#8C2D7D]"
                   }
                   html.li([], [
                     html.a(
@@ -953,11 +953,11 @@ fn desktop_toc(
         ],
         [
           html.p(
-            [class("text-[12px] font-semibold text-[#1A1719] mb-3 pl-3.5")],
+            [class("text-[12px] font-semibold text-[#1D1922] mb-3 pl-3.5")],
             [html.text(heading)],
           ),
           html.ul(
-            [class("space-y-1 text-[13px] border-l border-[#1A1719]/[0.09]")],
+            [class("space-y-1 text-[13px] border-l border-[#1D1922]/[0.09]")],
             list.map(items, fn(item) {
               let active = item.id == active_heading
               let pad = case item.level {
@@ -966,9 +966,9 @@ fn desktop_toc(
               }
               let state_cls = case active {
                 True ->
-                  "docs-toc-active font-semibold text-[#872B41]"
+                  "docs-toc-active font-semibold text-[#8C2D7D]"
                 False ->
-                  "text-[#544D51] hover:text-[#1A1719]"
+                  "text-[#524C5A] hover:text-[#1D1922]"
               }
               html.li([], [
                 html.a(
@@ -994,10 +994,10 @@ fn desktop_toc(
 fn guide_well_tone(icon: String) -> String {
   case icon {
     "zap" | "cpu" | "book-open" | "sparkles" ->
-      "bg-[#F8EFF1] border-[#A83B54]/15"
+      "bg-[#FDF1FB] border-[#B847A6]/15"
     "shield" | "globe" | "terminal" | "package" ->
-      "bg-[#EAF4F3] border-[#257069]/15"
-    _ -> "bg-[#F3EFF0] border-[#4B4347]/14"
+      "bg-[#EBF6F5] border-[#1E756B]/15"
+    _ -> "bg-[#F4F2F6] border-[#4A4552]/14"
   }
 }
 

@@ -56,7 +56,7 @@ fn spa_shell() {
         name("viewport"),
         content("width=device-width, initial-scale=1"),
       ]),
-      html.meta([name("theme-color"), content("#FAF8F8")]),
+      html.meta([name("theme-color"), content("#FCFBFD")]),
       html.title([], title),
       html.meta([name("description"), content(description)]),
       html.meta([attribute("property", "og:type"), content("website")]),
@@ -72,7 +72,7 @@ fn spa_shell() {
       ]),
       // Self-hosted Figtree + Intel One Mono (zero external render-blocking fonts)
       html.link([rel("stylesheet"), href("/fonts/fonts.css")]),
-      // Compiled Tailwind CSS v4 + Fluent Editorial Rose-Wine design tokens
+      // Compiled Tailwind CSS v4 + Fluent Gleam Pink design tokens
       html.link([rel("stylesheet"), href("/assets/glui_site.css")]),
       html.script([type_("module"), src("/assets/glui_site.js")], ""),
     ]),

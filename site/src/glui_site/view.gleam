@@ -56,7 +56,7 @@ pub fn page(model: Model) -> Element(Msg) {
       html.main([class("flex-1")], [docs_view.not_found_view(model, missing)])
   }
 
-  html.div([class("prism-backdrop min-h-screen flex flex-col text-[#1A1719]")], [
+  html.div([class("prism-backdrop min-h-screen flex flex-col text-[#1D1922]")], [
     top_header(model, c, docs_base),
     main_content,
     footer_section(model, c, docs_base),
@@ -100,11 +100,11 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             class("glui-brand inline-flex items-center gap-2.5 shrink-0"),
           ],
           [
-            icons.glui_logo("nav", "w-8 h-8 text-[#1A1719] shrink-0"),
+            icons.glui_logo("nav", "w-8 h-8 text-[#1D1922] shrink-0"),
             html.span(
               [
                 class(
-                  "text-[18px] font-bold tracking-[-0.025em] text-[#1A1719]",
+                  "text-[18px] font-bold tracking-[-0.025em] text-[#1D1922]",
                 ),
               ],
               [html.text("Glui")],
@@ -112,7 +112,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             html.span(
               [
                 class(
-                  "font-mono text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#F8EFF1] text-[#872B41] border border-[#A83B54]/15",
+                  "font-mono text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#FDF1FB] text-[#8C2D7D] border border-[#B847A6]/15",
                 ),
               ],
               [html.text("v0.3.0")],
@@ -140,7 +140,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               attribute("aria-label", search_label),
               event.on_click(OpenSearch),
               class(
-                "inline-flex items-center gap-2 h-9 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium text-[#544D51] bg-white/80 border border-[#1A1719]/[0.1] hover:bg-white hover:border-[#A83B54]/35 hover:text-[#1A1719] transition-colors cursor-pointer",
+                "inline-flex items-center gap-2 h-9 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium text-[#524C5A] bg-white/80 border border-[#1D1922]/[0.1] hover:bg-white hover:border-[#B847A6]/35 hover:text-[#1D1922] transition-colors cursor-pointer",
               ),
             ],
             [
@@ -149,7 +149,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               html.kbd(
                 [
                   class(
-                    "hidden lg:inline-block font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[#F3EFF0] text-[#544D51]",
+                    "hidden lg:inline-block font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[#F4F2F6] text-[#524C5A]",
                   ),
                 ],
                 [html.text("⌘K")],
@@ -163,7 +163,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               target("_blank"),
               rel("noopener noreferrer"),
               class(
-                "hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-[13.5px] font-medium text-[#1A1719] bg-white/80 border border-[#1A1719]/[0.1] hover:bg-white hover:border-[#1A1719]/[0.2] transition-colors",
+                "hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-[13.5px] font-medium text-[#1D1922] bg-white/80 border border-[#1D1922]/[0.1] hover:bg-white hover:border-[#1D1922]/[0.2] transition-colors",
               ),
             ],
             [
@@ -184,7 +184,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               ),
               event.on_click(ToggleMobileMenu),
               class(
-                "md:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg text-[#1A1719] bg-white/85 border border-[#1A1719]/[0.1]",
+                "md:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg text-[#1D1922] bg-white/85 border border-[#1D1922]/[0.1]",
               ),
             ],
             [
@@ -203,7 +203,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
         html.div(
           [
             class(
-              "md:hidden border-t border-[#1A1719]/[0.08] bg-white/95 backdrop-blur-xl px-4 py-3 space-y-1",
+              "md:hidden border-t border-[#1D1922]/[0.08] bg-white/95 backdrop-blur-xl px-4 py-3 space-y-1",
             ),
           ],
           [
@@ -218,7 +218,7 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                 rel("noopener noreferrer"),
                 event.on_click(CloseMobileMenu),
                 class(
-                  "flex items-center gap-2 px-3 py-2.5 rounded-lg text-[15px] font-medium text-[#1A1719] hover:bg-[#1A1719]/[0.04]",
+                  "flex items-center gap-2 px-3 py-2.5 rounded-lg text-[15px] font-medium text-[#1D1922] hover:bg-[#1D1922]/[0.04]",
                 ),
               ],
               [icons.github("w-4 h-4"), html.text(c.nav_github)],
@@ -233,9 +233,9 @@ fn top_header(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
 fn nav_link(url: String, label: String, active: Bool) -> Element(Msg) {
   let cls = case active {
     True ->
-      "px-3 py-1.5 rounded-lg text-[14px] font-semibold text-[#872B41] bg-[#F8EFF1] transition-colors"
+      "px-3 py-1.5 rounded-lg text-[14px] font-semibold text-[#8C2D7D] bg-[#FDF1FB] transition-colors"
     False ->
-      "px-3 py-1.5 rounded-lg text-[14px] font-medium text-[#544D51] hover:text-[#1A1719] hover:bg-[#1A1719]/[0.045] transition-colors"
+      "px-3 py-1.5 rounded-lg text-[14px] font-medium text-[#524C5A] hover:text-[#1D1922] hover:bg-[#1D1922]/[0.045] transition-colors"
   }
   html.a([href(url), class(cls)], [html.text(label)])
 }
@@ -246,7 +246,7 @@ fn mobile_nav_link(url: String, label: String) -> Element(Msg) {
       href(url),
       event.on_click(CloseMobileMenu),
       class(
-        "block px-3 py-2.5 rounded-lg text-[15px] font-medium text-[#1A1719] hover:bg-[#1A1719]/[0.045]",
+        "block px-3 py-2.5 rounded-lg text-[15px] font-medium text-[#1D1922] hover:bg-[#1D1922]/[0.045]",
       ),
     ],
     [html.text(label)],
@@ -260,7 +260,7 @@ fn locale_switcher(model: Model) -> Element(Msg) {
       attribute("role", "group"),
       attribute("aria-label", "Language"),
       class(
-        "inline-flex items-center rounded-lg bg-[#1A1719]/[0.05] p-0.5 text-[12.5px] font-medium",
+        "inline-flex items-center rounded-lg bg-[#1D1922]/[0.05] p-0.5 text-[12.5px] font-medium",
       ),
     ],
     [
@@ -277,9 +277,9 @@ fn locale_switcher(model: Model) -> Element(Msg) {
           event.on_click(SetLocale(En)),
           class(case en_active {
             True ->
-              "px-2.5 py-1 rounded-[6px] bg-white text-[#1A1719] shadow-[0_1px_2px_rgba(26,23,25,0.08)] cursor-pointer transition-colors"
+              "px-2.5 py-1 rounded-[6px] bg-white text-[#1D1922] shadow-[0_1px_2px_rgba(29,25,34,0.08)] cursor-pointer transition-colors"
             False ->
-              "px-2.5 py-1 rounded-[6px] text-[#544D51] hover:text-[#1A1719] cursor-pointer transition-colors"
+              "px-2.5 py-1 rounded-[6px] text-[#524C5A] hover:text-[#1D1922] cursor-pointer transition-colors"
           }),
         ],
         [html.text("EN")],
@@ -297,9 +297,9 @@ fn locale_switcher(model: Model) -> Element(Msg) {
           event.on_click(SetLocale(Zh)),
           class(case !en_active {
             True ->
-              "px-2.5 py-1 rounded-[6px] bg-white text-[#1A1719] shadow-[0_1px_2px_rgba(26,23,25,0.08)] cursor-pointer transition-colors"
+              "px-2.5 py-1 rounded-[6px] bg-white text-[#1D1922] shadow-[0_1px_2px_rgba(29,25,34,0.08)] cursor-pointer transition-colors"
             False ->
-              "px-2.5 py-1 rounded-[6px] text-[#544D51] hover:text-[#1A1719] cursor-pointer transition-colors"
+              "px-2.5 py-1 rounded-[6px] text-[#524C5A] hover:text-[#1D1922] cursor-pointer transition-colors"
           }),
         ],
         [html.text("中文")],
@@ -329,7 +329,7 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             html.h1(
               [
                 class(
-                  "hero-stagger-1 text-[2.6rem] sm:text-[3.35rem] lg:text-[3.75rem] font-bold tracking-[-0.034em] leading-[1.06] text-[#1A1719]",
+                  "hero-stagger-1 text-[2.6rem] sm:text-[3.35rem] lg:text-[3.75rem] font-bold tracking-[-0.034em] leading-[1.06] text-[#1D1922]",
                 ),
               ],
               [
@@ -342,7 +342,7 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             html.p(
               [
                 class(
-                  "hero-stagger-2 mt-5 text-[16.5px] leading-[1.68] text-[#544D51] max-w-[54ch]",
+                  "hero-stagger-2 mt-5 text-[16.5px] leading-[1.68] text-[#524C5A] max-w-[54ch]",
                 ),
               ],
               [html.text(c.hero_body)],
@@ -382,7 +382,7 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             html.div(
               [
                 class(
-                  "hero-stagger-4 mt-6 rounded-[11px] bg-white/85 backdrop-blur-sm border border-[#1A1719]/[0.09] p-1.5 pl-3.5 flex items-center justify-between gap-2 max-w-[590px]",
+                  "hero-stagger-4 mt-6 rounded-[11px] bg-white/85 backdrop-blur-sm border border-[#1D1922]/[0.09] p-1.5 pl-3.5 flex items-center justify-between gap-2 max-w-[590px]",
                 ),
               ],
               [
@@ -396,7 +396,7 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                     html.span(
                       [
                         class(
-                          "font-mono text-[12px] text-[#A83B54] font-semibold select-none shrink-0",
+                          "font-mono text-[12px] text-[#B847A6] font-semibold select-none shrink-0",
                         ),
                       ],
                       [html.text("$")],
@@ -404,7 +404,7 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                     html.code(
                       [
                         class(
-                          "font-mono text-[12px] text-[#1A1719] whitespace-nowrap",
+                          "font-mono text-[12px] text-[#1D1922] whitespace-nowrap",
                         ),
                       ],
                       [html.text(install_sdk_cmd)],
@@ -416,7 +416,7 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                     attribute("type", "button"),
                     event.on_click(CopyCommand("hero-cli", install_sdk_cmd)),
                     class(
-                      "shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12px] font-medium bg-[#F3EFF0] text-[#1A1719] hover:bg-[#F8EFF1] hover:text-[#872B41] transition-colors cursor-pointer",
+                      "shrink-0 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12px] font-medium bg-[#F4F2F6] text-[#1D1922] hover:bg-[#FDF1FB] hover:text-[#8C2D7D] transition-colors cursor-pointer",
                     ),
                   ],
                   [
@@ -464,29 +464,29 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
 
   html.div([class("fluent-window")], [
     // Top half: Seamless warm obsidian-charcoal Gleam source pane
-    html.div([class("bg-[#1A171A] text-[#F0ECEE]")], [
+    html.div([class("bg-[#1B1720] text-[#F2EEF6]")], [
       html.div(
         [
           class(
-            "px-4 py-2.5 bg-[#242024] border-b border-white/[0.07] flex items-center justify-between gap-2",
+            "px-4 py-2.5 bg-[#25202C] border-b border-white/[0.07] flex items-center justify-between gap-2",
           ),
         ],
         [
           html.div([class("flex items-center gap-2")], [
-            icons.code("w-3.5 h-3.5 text-[#F497B0]"),
+            icons.code("w-3.5 h-3.5 text-[#FFAFF3]"),
             html.span(
-              [class("font-mono text-[12px] font-medium text-[#F0ECEE]")],
+              [class("font-mono text-[12px] font-medium text-[#F2EEF6]")],
               [html.text(c.showcase_tab)],
             ),
           ]),
           html.span(
             [
               class(
-                "inline-flex items-center gap-1.5 font-mono text-[11px] px-2 py-0.5 rounded-md bg-[#257069]/28 text-[#82DFC0]",
+                "inline-flex items-center gap-1.5 font-mono text-[11px] px-2 py-0.5 rounded-md bg-[#1E756B]/28 text-[#87E5C5]",
               ),
             ],
             [
-              html.span([class("live-dot w-1.5 h-1.5 rounded-full bg-[#82DFC0]")], []),
+              html.span([class("live-dot w-1.5 h-1.5 rounded-full bg-[#87E5C5]")], []),
               html.text(c.showcase_status),
             ],
           ),
@@ -495,7 +495,7 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
       html.pre(
         [
           class(
-            "m-0 px-5 py-4 overflow-x-auto font-mono text-[12.5px] leading-[1.68] text-[#F0ECEE]",
+            "m-0 px-5 py-4 overflow-x-auto font-mono text-[12.5px] leading-[1.68] text-[#F2EEF6]",
           ),
         ],
         [
@@ -551,17 +551,17 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
         [class("flex flex-wrap items-center justify-between gap-2 mb-3.5")],
         [
           html.div([class("flex items-center gap-2 shrink-0")], [
-            icons.app_window("w-4 h-4 text-[#A83B54] shrink-0"),
+            icons.app_window("w-4 h-4 text-[#B847A6] shrink-0"),
             html.span(
               [
                 class(
-                  "font-mono text-[12px] font-semibold text-[#1A1719] whitespace-nowrap",
+                  "font-mono text-[12px] font-semibold text-[#1D1922] whitespace-nowrap",
                 ),
               ],
               [html.text(c.showcase_preview_title)],
             ),
           ]),
-          html.span([class("text-[12px] text-[#736A6F]")], [
+          html.span([class("text-[12px] text-[#716A7A]")], [
             html.text(c.showcase_hint),
           ]),
         ],
@@ -570,13 +570,13 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
         [class("flex flex-wrap items-center justify-between gap-4")],
         [
           html.div([class("flex items-baseline gap-2.5")], [
-            html.span([class("text-[13.5px] font-medium text-[#736A6F]")], [
+            html.span([class("text-[13.5px] font-medium text-[#716A7A]")], [
               html.text(c.showcase_count_label),
             ]),
             html.span(
               [
                 class(
-                  "font-mono num-tabular text-[30px] font-bold tracking-[-0.03em] text-[#1A1719] "
+                  "font-mono num-tabular text-[30px] font-bold tracking-[-0.03em] text-[#1D1922] "
                   <> pop_cls,
                 ),
               ],
@@ -605,7 +605,7 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
                 attribute("type", "button"),
                 event.on_click(HeroReset),
                 class(
-                  "fluent-btn px-3 text-[13px] font-medium text-[#544D51] hover:text-[#1A1719] hover:bg-[#F3EFF0]",
+                  "fluent-btn px-3 text-[13px] font-medium text-[#524C5A] hover:text-[#1D1922] hover:bg-[#F4F2F6]",
                 ),
               ],
               [html.text(c.showcase_reset)],
@@ -618,14 +618,14 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
     html.div(
       [
         class(
-          "px-5 py-2.5 bg-[#FAF8F8] border-t border-[#1A1719]/[0.07] flex flex-wrap items-center justify-between gap-2 text-[12px]",
+          "px-5 py-2.5 bg-[#FCFBFD] border-t border-[#1D1922]/[0.07] flex flex-wrap items-center justify-between gap-2 text-[12px]",
         ),
       ],
       [
         html.div(
           [
             class(
-              "inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#EAF4F3] text-[#1C5953] font-mono "
+              "inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#EBF6F5] text-[#175C54] font-mono "
               <> pulse_cls,
             ),
           ],
@@ -639,7 +639,7 @@ fn hero_showcase(model: Model, c: Copy) -> Element(Msg) {
             ]),
           ],
         ),
-        html.div([class("inline-flex items-center gap-2 font-mono text-[#736A6F]")], [
+        html.div([class("inline-flex items-center gap-2 font-mono text-[#716A7A]")], [
           html.span([], [html.text(c.showcase_slot_static)]),
           html.span([class("opacity-45")], [html.text("·")]),
           html.span([class("num-tabular")], [html.text(c.showcase_static_zero)]),
@@ -658,7 +658,7 @@ fn capabilities_section(c: Copy, docs_base: String) -> Element(Msg) {
     [
       id("overview"),
       attribute("data-reveal", ""),
-      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1A1719]/[0.07]"),
+      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1D1922]/[0.07]"),
     ],
     [
       html.div([class("mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8")], [
@@ -666,22 +666,22 @@ fn capabilities_section(c: Copy, docs_base: String) -> Element(Msg) {
           html.h2(
             [
               class(
-                "text-[1.75rem] sm:text-[2.15rem] font-bold tracking-[-0.025em] text-[#1A1719] leading-[1.16]",
+                "text-[1.75rem] sm:text-[2.15rem] font-bold tracking-[-0.025em] text-[#1D1922] leading-[1.16]",
               ),
             ],
             [html.text(c.cap_heading)],
           ),
           html.p(
-            [class("mt-3 text-[15.5px] leading-[1.65] text-[#544D51]")],
+            [class("mt-3 text-[15.5px] leading-[1.65] text-[#524C5A]")],
             [html.text(c.cap_sub)],
           ),
         ]),
         html.div([class("grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5")], [
           capability_card(
             "zap",
-            "bg-[#F8EFF1] border-[#A83B54]/15",
+            "bg-[#FDF1FB] border-[#B847A6]/15",
             "duo-icon duo-icon-zap",
-            "text-[#872B41]",
+            "text-[#8C2D7D]",
             c.cap_1_title,
             c.cap_1_tag,
             c.cap_1_desc,
@@ -691,9 +691,9 @@ fn capabilities_section(c: Copy, docs_base: String) -> Element(Msg) {
           ),
           capability_card(
             "app-windows",
-            "bg-[#F3EFF0] border-[#4B4347]/14",
+            "bg-[#F4F2F6] border-[#4A4552]/14",
             "duo-icon duo-icon-lift",
-            "text-[#4B4347]",
+            "text-[#4A4552]",
             c.cap_2_title,
             c.cap_2_tag,
             c.cap_2_desc,
@@ -703,9 +703,9 @@ fn capabilities_section(c: Copy, docs_base: String) -> Element(Msg) {
           ),
           capability_card(
             "shield",
-            "bg-[#EAF4F3] border-[#257069]/15",
+            "bg-[#EBF6F5] border-[#1E756B]/15",
             "duo-icon duo-icon-pop",
-            "text-[#1C5953]",
+            "text-[#175C54]",
             c.cap_3_title,
             c.cap_3_tag,
             c.cap_3_desc,
@@ -715,9 +715,9 @@ fn capabilities_section(c: Copy, docs_base: String) -> Element(Msg) {
           ),
           capability_card(
             "globe",
-            "bg-[#EAF4F3] border-[#257069]/15",
+            "bg-[#EBF6F5] border-[#1E756B]/15",
             "duo-icon duo-icon-spin",
-            "text-[#1C5953]",
+            "text-[#175C54]",
             c.cap_4_title,
             c.cap_4_tag,
             c.cap_4_desc,
@@ -769,7 +769,7 @@ fn capability_card(
           html.span(
             [
               class(
-                "font-mono text-[11.5px] font-medium text-[#736A6F]",
+                "font-mono text-[11.5px] font-medium text-[#716A7A]",
               ),
             ],
             [html.text(tag)],
@@ -778,19 +778,19 @@ fn capability_card(
         html.h3(
           [
             class(
-              "text-[18.5px] font-semibold tracking-[-0.015em] text-[#1A1719] group-hover:text-[#872B41] transition-colors",
+              "text-[18.5px] font-semibold tracking-[-0.015em] text-[#1D1922] group-hover:text-[#8C2D7D] transition-colors",
             ),
           ],
           [html.text(title)],
         ),
-        html.p([class("mt-2.5 text-[14.5px] leading-[1.65] text-[#544D51]")], [
+        html.p([class("mt-2.5 text-[14.5px] leading-[1.65] text-[#524C5A]")], [
           html.text(desc),
         ]),
         html.div(
           [class("mt-4 flex flex-wrap items-center gap-x-3 gap-y-1")],
           list.map(chips, fn(chip) {
             html.span(
-              [class("font-mono text-[11.5px] text-[#736A6F]")],
+              [class("font-mono text-[11.5px] text-[#716A7A]")],
               [html.text("· " <> chip)],
             )
           }),
@@ -799,7 +799,7 @@ fn capability_card(
       html.div(
         [
           class(
-            "pt-4 border-t border-[#1A1719]/[0.06] flex items-center justify-between text-[13.5px] font-semibold "
+            "pt-4 border-t border-[#1D1922]/[0.06] flex items-center justify-between text-[13.5px] font-semibold "
             <> link_tone,
           ),
         ],
@@ -823,7 +823,7 @@ fn pipeline_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
     [
       id("reactivity"),
       attribute("data-reveal", ""),
-      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1A1719]/[0.07]"),
+      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1D1922]/[0.07]"),
     ],
     [
       html.div([class("mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8")], [
@@ -838,13 +838,13 @@ fn pipeline_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               html.h2(
                 [
                   class(
-                    "text-[1.75rem] sm:text-[2.15rem] font-bold tracking-[-0.025em] text-[#1A1719] leading-[1.16]",
+                    "text-[1.75rem] sm:text-[2.15rem] font-bold tracking-[-0.025em] text-[#1D1922] leading-[1.16]",
                   ),
                 ],
                 [html.text(c.pipe_heading)],
               ),
               html.p(
-                [class("mt-3 text-[15.5px] leading-[1.65] text-[#544D51]")],
+                [class("mt-3 text-[15.5px] leading-[1.65] text-[#524C5A]")],
                 [html.text(c.pipe_sub)],
               ),
             ]),
@@ -852,7 +852,7 @@ fn pipeline_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               [
                 href(docs_base <> "/architecture/"),
                 class(
-                  "group inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#872B41] hover:text-[#A83B54] shrink-0",
+                  "group inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#8C2D7D] hover:text-[#B847A6] shrink-0",
                 ),
               ],
               [
@@ -868,34 +868,34 @@ fn pipeline_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
         html.div(
           [
             class(
-              "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 py-5 mb-8 border-y border-[#1A1719]/[0.08]",
+              "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 py-5 mb-8 border-y border-[#1D1922]/[0.08]",
             ),
           ],
           [
             pipeline_stage(
               "01",
-              "bg-[#F8EFF1] text-[#872B41]",
+              "bg-[#FDF1FB] text-[#8C2D7D]",
               c.pipe_stage_1_title,
               c.pipe_stage_1_sub,
               True,
             ),
             pipeline_stage(
               "02",
-              "bg-[#F3EFF0] text-[#4B4347]",
+              "bg-[#F4F2F6] text-[#4A4552]",
               c.pipe_stage_2_title,
               c.pipe_stage_2_sub,
               True,
             ),
             pipeline_stage(
               "03",
-              "bg-[#F3EFF0] text-[#4B4347]",
+              "bg-[#F4F2F6] text-[#4A4552]",
               c.pipe_stage_3_title,
               c.pipe_stage_3_sub,
               True,
             ),
             pipeline_stage(
               "04",
-              "bg-[#EAF4F3] text-[#1C5953]",
+              "bg-[#EBF6F5] text-[#175C54]",
               c.pipe_stage_4_title,
               c.pipe_stage_4_sub,
               False,
@@ -928,17 +928,17 @@ fn pipeline_stage(
         [html.text(step)],
       ),
       html.div([class("min-w-0")], [
-        html.div([class("font-mono text-[14px] font-semibold text-[#1A1719]")], [
+        html.div([class("font-mono text-[14px] font-semibold text-[#1D1922]")], [
           html.text(title),
         ]),
-        html.div([class("text-[12.5px] text-[#736A6F] truncate")], [
+        html.div([class("text-[12.5px] text-[#716A7A] truncate")], [
           html.text(sub),
         ]),
       ]),
     ]),
     case show_arrow {
       True ->
-        icons.arrow_right("hidden lg:block w-4 h-4 text-[#B5ADB1] shrink-0")
+        icons.arrow_right("hidden lg:block w-4 h-4 text-[#B3ABC0] shrink-0")
       False -> html.span([class("hidden")], [])
     },
   ])
@@ -961,7 +961,7 @@ fn workbench_panel(model: Model, c: Copy) -> Element(Msg) {
     html.div(
       [
         class(
-          "px-4 sm:px-5 py-3.5 bg-[#FAF8F8] border-b border-[#1A1719]/[0.08] flex flex-wrap items-center justify-between gap-3",
+          "px-4 sm:px-5 py-3.5 bg-[#FCFBFD] border-b border-[#1D1922]/[0.08] flex flex-wrap items-center justify-between gap-3",
         ),
       ],
       [
@@ -969,7 +969,7 @@ fn workbench_panel(model: Model, c: Copy) -> Element(Msg) {
           [
             attribute("role", "tablist"),
             class(
-              "inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-[#1A1719]/[0.05] p-1",
+              "inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-[#1D1922]/[0.05] p-1",
             ),
           ],
           [
@@ -1002,11 +1002,11 @@ fn workbench_panel(model: Model, c: Copy) -> Element(Msg) {
     ),
     // Seamless 2-column interior (left dark code bay | right flat hairline execution plan)
     html.div([class("grid grid-cols-1 lg:grid-cols-12 items-stretch")], [
-      html.div([class("lg:col-span-6 bg-[#1A171A] text-[#F0ECEE] flex flex-col")], [
+      html.div([class("lg:col-span-6 bg-[#1B1720] text-[#F2EEF6] flex flex-col")], [
         html.div(
           [
             class(
-              "px-5 py-2.5 bg-[#242024] border-b border-white/[0.06] font-mono text-[12px] text-[#B8AFB4]",
+              "px-5 py-2.5 bg-[#25202C] border-b border-white/[0.06] font-mono text-[12px] text-[#B7AFC2]",
             ),
           ],
           [html.text(c.bench_source_label)],
@@ -1014,7 +1014,7 @@ fn workbench_panel(model: Model, c: Copy) -> Element(Msg) {
         html.pre(
           [
             class(
-              "m-0 px-5 py-4 overflow-x-auto font-mono text-[12.5px] leading-[1.7] text-[#F0ECEE] flex-1",
+              "m-0 px-5 py-4 overflow-x-auto font-mono text-[12.5px] leading-[1.7] text-[#F2EEF6] flex-1",
             ),
           ],
           [html.code([], workbench_source_code(model))],
@@ -1023,7 +1023,7 @@ fn workbench_panel(model: Model, c: Copy) -> Element(Msg) {
       html.div(
         [
           class(
-            "lg:col-span-6 bg-white lg:border-l border-t lg:border-t-0 border-[#1A1719]/[0.08] flex flex-col justify-between",
+            "lg:col-span-6 bg-white lg:border-l border-t lg:border-t-0 border-[#1D1922]/[0.08] flex flex-col justify-between",
           ),
         ],
         [
@@ -1031,20 +1031,20 @@ fn workbench_panel(model: Model, c: Copy) -> Element(Msg) {
             html.div(
               [
                 class(
-                  "px-5 py-2.5 bg-[#FAF8F8] border-b border-[#1A1719]/[0.06] font-mono text-[12px] font-semibold text-[#544D51]",
+                  "px-5 py-2.5 bg-[#FCFBFD] border-b border-[#1D1922]/[0.06] font-mono text-[12px] font-semibold text-[#524C5A]",
                 ),
               ],
               [html.text(c.bench_slots_label)],
             ),
             html.div(
-              [class("divide-y divide-[#1A1719]/[0.06]")],
+              [class("divide-y divide-[#1D1922]/[0.06]")],
               workbench_plan_rows(model, c),
             ),
           ]),
           html.p(
             [
               class(
-                "px-5 py-3.5 text-[13.5px] leading-[1.6] text-[#544D51] bg-[#FAF8F8]/70 border-t border-[#1A1719]/[0.06]",
+                "px-5 py-3.5 text-[13.5px] leading-[1.6] text-[#524C5A] bg-[#FCFBFD]/70 border-t border-[#1D1922]/[0.06]",
               ),
             ],
             [html.text(note_text)],
@@ -1074,9 +1074,9 @@ fn scenario_tab(
       event.on_click(SelectScenario(scenario)),
       class(case active {
         True ->
-          "px-3.5 py-2 rounded-[8px] text-[13px] font-semibold bg-white text-[#1A1719] shadow-[0_1px_2px_rgba(26,23,25,0.08)] cursor-pointer transition-colors"
+          "px-3.5 py-2 rounded-[8px] text-[13px] font-semibold bg-white text-[#1D1922] shadow-[0_1px_2px_rgba(29,25,34,0.08)] cursor-pointer transition-colors"
         False ->
-          "px-3.5 py-2 rounded-[8px] text-[13px] font-medium text-[#544D51] hover:text-[#1A1719] cursor-pointer transition-colors"
+          "px-3.5 py-2 rounded-[8px] text-[13px] font-medium text-[#524C5A] hover:text-[#1D1922] cursor-pointer transition-colors"
       }),
     ],
     [html.text(label)],
@@ -1267,11 +1267,11 @@ fn plan_row(
       }
   }
   let badge_cls = case active {
-    True -> "bg-[#EAF4F3] text-[#1C5953] " <> pulse_cls
-    False -> "bg-[#F3EFF0] text-[#544D51]"
+    True -> "bg-[#EBF6F5] text-[#175C54] " <> pulse_cls
+    False -> "bg-[#F4F2F6] text-[#524C5A]"
   }
   let row_bg = case active {
-    True -> "bg-[#EAF4F3]/35"
+    True -> "bg-[#EBF6F5]/35"
     False -> "bg-white"
   }
 
@@ -1284,10 +1284,10 @@ fn plan_row(
     ],
     [
       html.div([class("min-w-0")], [
-        html.div([class("font-mono text-[12.5px] font-semibold text-[#1A1719]")], [
+        html.div([class("font-mono text-[12.5px] font-semibold text-[#1D1922]")], [
           html.text(label),
         ]),
-        html.div([class("font-mono text-[11.5px] text-[#736A6F]")], [
+        html.div([class("font-mono text-[11.5px] text-[#716A7A]")], [
           html.text(meta),
         ]),
       ]),
@@ -1313,7 +1313,7 @@ fn sdk_section(c: Copy, docs_base: String) -> Element(Msg) {
     [
       id("sdk"),
       attribute("data-reveal", ""),
-      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1A1719]/[0.07]"),
+      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1D1922]/[0.07]"),
     ],
     [
       html.div([class("mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8")], [
@@ -1328,13 +1328,13 @@ fn sdk_section(c: Copy, docs_base: String) -> Element(Msg) {
               html.h2(
                 [
                   class(
-                    "text-[1.75rem] sm:text-[2.15rem] font-bold tracking-[-0.025em] text-[#1A1719] leading-[1.16]",
+                    "text-[1.75rem] sm:text-[2.15rem] font-bold tracking-[-0.025em] text-[#1D1922] leading-[1.16]",
                   ),
                 ],
                 [html.text(c.sdk_heading)],
               ),
               html.p(
-                [class("mt-3 text-[15.5px] leading-[1.65] text-[#544D51]")],
+                [class("mt-3 text-[15.5px] leading-[1.65] text-[#524C5A]")],
                 [html.text(c.sdk_sub)],
               ),
             ]),
@@ -1342,7 +1342,7 @@ fn sdk_section(c: Copy, docs_base: String) -> Element(Msg) {
               [
                 href(docs_base <> "/components/"),
                 class(
-                  "group inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#872B41] hover:text-[#A83B54] shrink-0",
+                  "group inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#8C2D7D] hover:text-[#B847A6] shrink-0",
                 ),
               ],
               [
@@ -1357,7 +1357,7 @@ fn sdk_section(c: Copy, docs_base: String) -> Element(Msg) {
         html.div([class("grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5")], [
           sdk_layer_card(
             "layers",
-            "bg-[#F3EFF0] border-[#4B4347]/14",
+            "bg-[#F4F2F6] border-[#4A4552]/14",
             "duo-icon duo-icon-lift",
             c.sdk_layer_1_name,
             c.sdk_layer_1_meta,
@@ -1365,7 +1365,7 @@ fn sdk_section(c: Copy, docs_base: String) -> Element(Msg) {
           ),
           sdk_layer_card(
             "cpu",
-            "bg-[#F8EFF1] border-[#A83B54]/15",
+            "bg-[#FDF1FB] border-[#B847A6]/15",
             "duo-icon duo-icon-pop",
             c.sdk_layer_2_name,
             c.sdk_layer_2_meta,
@@ -1373,7 +1373,7 @@ fn sdk_section(c: Copy, docs_base: String) -> Element(Msg) {
           ),
           sdk_layer_card(
             "package",
-            "bg-[#EAF4F3] border-[#257069]/15",
+            "bg-[#EBF6F5] border-[#1E756B]/15",
             "duo-icon duo-icon-lift",
             c.sdk_layer_3_name,
             c.sdk_layer_3_meta,
@@ -1410,14 +1410,14 @@ fn sdk_layer_card(
           ]),
         ],
       ),
-      html.span([class("font-mono text-[11.5px] font-medium text-[#736A6F]")], [
+      html.span([class("font-mono text-[11.5px] font-medium text-[#716A7A]")], [
         html.text(meta),
       ]),
     ]),
-    html.h3([class("font-mono text-[15px] font-semibold text-[#1A1719]")], [
+    html.h3([class("font-mono text-[15px] font-semibold text-[#1D1922]")], [
       html.text(name),
     ]),
-    html.p([class("text-[14px] leading-[1.6] text-[#544D51]")], [
+    html.p([class("text-[14px] leading-[1.6] text-[#524C5A]")], [
       html.text(desc),
     ]),
   ])
@@ -1447,7 +1447,7 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
     [
       id("install"),
       attribute("data-reveal", ""),
-      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1A1719]/[0.07]"),
+      class("scroll-mt-20 py-14 sm:py-18 border-t border-[#1D1922]/[0.07]"),
     ],
     [
       html.div([class("mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8")], [
@@ -1457,20 +1457,20 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
             html.h2(
               [
                 class(
-                  "text-[1.7rem] sm:text-[2rem] font-bold tracking-[-0.025em] text-[#1A1719] leading-[1.16]",
+                  "text-[1.7rem] sm:text-[2rem] font-bold tracking-[-0.025em] text-[#1D1922] leading-[1.16]",
                 ),
               ],
               [html.text(c.install_heading)],
             ),
             html.p(
-              [class("mt-3 text-[15px] leading-[1.65] text-[#544D51] max-w-[58ch]")],
+              [class("mt-3 text-[15px] leading-[1.65] text-[#524C5A] max-w-[58ch]")],
               [html.text(c.install_sub)],
             ),
             html.div(
               [
                 attribute("role", "tablist"),
                 class(
-                  "mt-5 inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-[#1A1719]/[0.05] p-1",
+                  "mt-5 inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-[#1D1922]/[0.05] p-1",
                 ),
               ],
               [
@@ -1482,11 +1482,11 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               html.div(
                 [
                   class(
-                    "px-4 py-2.5 bg-[#242024] border-b border-white/[0.07] flex items-center justify-between",
+                    "px-4 py-2.5 bg-[#25202C] border-b border-white/[0.07] flex items-center justify-between",
                   ),
                 ],
                 [
-                  html.span([class("font-mono text-[11.5px] text-[#B8AFB4]")], [
+                  html.span([class("font-mono text-[11.5px] text-[#B7AFC2]")], [
                     html.text("sh"),
                   ]),
                   html.button(
@@ -1494,7 +1494,7 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                       attribute("type", "button"),
                       event.on_click(CopyCommand("install-cmd", cmd_copy)),
                       class(
-                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium bg-white/[0.07] text-[#F0ECEE] hover:bg-white/[0.15] transition-colors cursor-pointer",
+                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium bg-white/[0.07] text-[#F2EEF6] hover:bg-white/[0.15] transition-colors cursor-pointer",
                       ),
                     ],
                     [
@@ -1512,20 +1512,20 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               html.pre(
                 [
                   class(
-                    "m-0 p-4 overflow-x-auto font-mono text-[12.5px] leading-[1.7] text-[#F0ECEE]",
+                    "m-0 p-4 overflow-x-auto font-mono text-[12.5px] leading-[1.7] text-[#F2EEF6]",
                   ),
                 ],
                 [html.code([], [html.text(cmd_display)])],
               ),
             ]),
-            html.p([class("mt-4 text-[13.5px] leading-[1.62] text-[#544D51]")], [
+            html.p([class("mt-4 text-[13.5px] leading-[1.62] text-[#524C5A]")], [
               html.text(note),
             ]),
             html.a(
               [
                 href(docs_base <> "/distribution/"),
                 class(
-                  "group mt-4 inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#872B41] hover:text-[#A83B54]",
+                  "group mt-4 inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#8C2D7D] hover:text-[#B847A6]",
                 ),
               ],
               [
@@ -1543,7 +1543,7 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                 html.div(
                   [
                     class(
-                      "duo-well w-10 h-10 rounded-[10px] bg-[#EAF4F3] border border-[#257069]/15 flex items-center justify-center shrink-0",
+                      "duo-well w-10 h-10 rounded-[10px] bg-[#EBF6F5] border border-[#1E756B]/15 flex items-center justify-center shrink-0",
                     ),
                   ],
                   [
@@ -1555,18 +1555,18 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                   ],
                 ),
                 html.h3(
-                  [class("text-[17px] font-semibold text-[#1A1719]")],
+                  [class("text-[17px] font-semibold text-[#1D1922]")],
                   [html.text(c.security_title)],
                 ),
               ]),
-              html.p([class("text-[14.5px] leading-[1.65] text-[#544D51]")], [
+              html.p([class("text-[14.5px] leading-[1.65] text-[#524C5A]")], [
                 html.text(c.security_body),
               ]),
               html.a(
                 [
                   href(docs_base <> "/effects-and-security/"),
                   class(
-                    "group mt-4 inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#1C5953] hover:text-[#257069]",
+                    "group mt-4 inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#175C54] hover:text-[#1E756B]",
                   ),
                 ],
                 [
@@ -1586,7 +1586,7 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                   class("w-5 h-5"),
                 ]),
                 html.h3(
-                  [class("text-[15px] font-semibold text-[#1A1719]")],
+                  [class("text-[15px] font-semibold text-[#1D1922]")],
                   [html.text(c.footer_guides_heading)],
                 ),
               ]),
@@ -1598,7 +1598,7 @@ fn install_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                     [
                       href(docs_base <> "/" <> slug <> "/"),
                       class(
-                        "group flex items-center justify-between gap-2 py-2 border-b border-[#1A1719]/[0.06] text-[13.5px] font-medium text-[#544D51] hover:text-[#872B41] transition-colors",
+                        "group flex items-center justify-between gap-2 py-2 border-b border-[#1D1922]/[0.06] text-[13.5px] font-medium text-[#524C5A] hover:text-[#8C2D7D] transition-colors",
                       ),
                     ],
                     [
@@ -1637,9 +1637,9 @@ fn install_tab_btn(
       event.on_click(SelectInstallTab(tab)),
       class(case active {
         True ->
-          "px-3.5 py-2 rounded-[8px] text-[13px] font-semibold bg-white text-[#1A1719] shadow-[0_1px_2px_rgba(26,23,25,0.08)] cursor-pointer transition-colors"
+          "px-3.5 py-2 rounded-[8px] text-[13px] font-semibold bg-white text-[#1D1922] shadow-[0_1px_2px_rgba(29,25,34,0.08)] cursor-pointer transition-colors"
         False ->
-          "px-3.5 py-2 rounded-[8px] text-[13px] font-medium text-[#544D51] hover:text-[#1A1719] cursor-pointer transition-colors"
+          "px-3.5 py-2 rounded-[8px] text-[13px] font-medium text-[#524C5A] hover:text-[#1D1922] cursor-pointer transition-colors"
       }),
     ],
     [html.text(label)],
@@ -1656,7 +1656,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
     Zh -> "/zh/"
   }
 
-  html.footer([class("mt-8 border-t border-[#1A1719]/[0.08] bg-white/70")], [
+  html.footer([class("mt-8 border-t border-[#1D1922]/[0.08] bg-white/70")], [
     html.div([class("mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 py-12")], [
       html.div([class("grid grid-cols-1 md:grid-cols-12 gap-8")], [
         html.div([class("md:col-span-5")], [
@@ -1666,9 +1666,9 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               class("glui-brand inline-flex items-center gap-2.5"),
             ],
             [
-              icons.glui_logo("footer", "w-7 h-7 text-[#1A1719] shrink-0"),
+              icons.glui_logo("footer", "w-7 h-7 text-[#1D1922] shrink-0"),
               html.span(
-                [class("text-[17px] font-bold tracking-[-0.02em] text-[#1A1719]")],
+                [class("text-[17px] font-bold tracking-[-0.02em] text-[#1D1922]")],
                 [html.text("Glui")],
               ),
             ],
@@ -1676,7 +1676,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
           html.p(
             [
               class(
-                "mt-3 text-[14px] leading-[1.65] text-[#544D51] max-w-[38ch]",
+                "mt-3 text-[14px] leading-[1.65] text-[#524C5A] max-w-[38ch]",
               ),
             ],
             [html.text(c.footer_tagline)],
@@ -1684,7 +1684,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
         ]),
         html.div([class("md:col-span-4")], [
           html.h3(
-            [class("text-[13px] font-semibold text-[#1A1719] mb-3")],
+            [class("text-[13px] font-semibold text-[#1D1922] mb-3")],
             [html.text(c.footer_guides_heading)],
           ),
           html.ul([class("space-y-2 text-[13.5px]")], [
@@ -1692,7 +1692,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               html.a(
                 [
                   href(docs_base <> "/"),
-                  class("text-[#872B41] font-semibold hover:text-[#A83B54]"),
+                  class("text-[#8C2D7D] font-semibold hover:text-[#B847A6]"),
                 ],
                 [html.text(c.footer_all_guides)],
               ),
@@ -1704,7 +1704,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                   [
                     href(docs_base <> "/" <> slug <> "/"),
                     class(
-                      "text-[#544D51] hover:text-[#1A1719] transition-colors",
+                      "text-[#524C5A] hover:text-[#1D1922] transition-colors",
                     ),
                   ],
                   [html.text(label)],
@@ -1715,7 +1715,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
         ]),
         html.div([class("md:col-span-3")], [
           html.h3(
-            [class("text-[13px] font-semibold text-[#1A1719] mb-3")],
+            [class("text-[13px] font-semibold text-[#1D1922] mb-3")],
             [html.text(c.footer_project_heading)],
           ),
           html.ul(
@@ -1729,7 +1729,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
                     target("_blank"),
                     rel("noopener noreferrer"),
                     class(
-                      "text-[#544D51] hover:text-[#1A1719] transition-colors",
+                      "text-[#524C5A] hover:text-[#1D1922] transition-colors",
                     ),
                   ],
                   [html.text(label)],
@@ -1742,7 +1742,7 @@ fn footer_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
       html.div(
         [
           class(
-            "mt-10 pt-6 border-t border-[#1A1719]/[0.07] text-[13px] text-[#736A6F]",
+            "mt-10 pt-6 border-t border-[#1D1922]/[0.07] text-[13px] text-[#716A7A]",
           ),
         ],
         [html.text(c.footer_license_note)],
@@ -1765,8 +1765,8 @@ fn copy_swap_icon(copied: Bool) -> Element(Msg) {
     False -> "icon-swap-layer icon-swap-visible"
   }
   let check_cls = case copied {
-    True -> "icon-swap-layer icon-swap-visible text-[#257069]"
-    False -> "icon-swap-layer icon-swap-hidden text-[#257069]"
+    True -> "icon-swap-layer icon-swap-visible text-[#1E756B]"
+    False -> "icon-swap-layer icon-swap-hidden text-[#1E756B]"
   }
   html.span([class("icon-swap")], [
     html.span([class(copy_cls)], [icons.copy("w-3.5 h-3.5")]),

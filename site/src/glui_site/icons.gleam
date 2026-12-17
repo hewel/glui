@@ -4,8 +4,8 @@ import lustre/attribute.{attribute, class}
 import lustre/element.{type Element}
 import lustre/element/svg
 
-/// Official Glui S01 (`s01-optical`) Fluent squircle-stack logo in Editorial Rose-Wine
-/// (distinctive single brand hue: 0.30 rear squircle + 1.0 foreground bezel + 1.0 active core).
+/// Official Glui S01 (`s01-optical`) Fluent squircle-stack logo in Gleam Pink
+/// (authentic #FFAFF3 translucent rear squircle + legible 309° Gleam Pink bezel & core).
 /// Pass a unique `uid` per instance on the same page so SVG defs/clipPath IDs never collide.
 pub fn glui_logo(uid: String, classes: String) -> Element(msg) {
   let clip_id = "glui-s01-reveal-" <> uid
@@ -45,17 +45,17 @@ pub fn glui_logo(uid: String, classes: String) -> Element(msg) {
             attribute("y2", "35"),
           ],
           [
-            svg.stop([attribute("offset", "0%"), attribute("stop-color", "#B4435D")]),
-            svg.stop([attribute("offset", "100%"), attribute("stop-color", "#8E2C43")]),
+            svg.stop([attribute("offset", "0%"), attribute("stop-color", "#C954B7")]),
+            svg.stop([attribute("offset", "100%"), attribute("stop-color", "#A33A93")]),
           ],
         ),
       ]),
-      // Translucent rear squircle window (watertight clipped around foreground frame)
+      // Translucent Gleam Pink (#FFAFF3) rear squircle window (watertight clipped around foreground frame)
       svg.g([attribute("clip-path", "url(#" <> clip_id <> ")")], [
         svg.path([
           class("glui-logo-rear"),
-          attribute("fill", "url(#" <> ink_grad <> ")"),
-          attribute("fill-opacity", "0.3"),
+          attribute("fill", "#FFAFF3"),
+          attribute("fill-opacity", "0.72"),
           attribute("d", rear_d),
         ]),
       ]),
