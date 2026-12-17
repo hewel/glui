@@ -58,7 +58,7 @@ const ICONS: &[&str] = &[
     "type",
 ];
 
-pub(super) enum Asset {
+pub(in crate::app) enum Asset {
     Raster(ImageBrush, Size<f32>),
     Icon(&'static str),
     Missing,

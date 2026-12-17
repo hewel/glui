@@ -73,19 +73,12 @@ impl PreparedFrame<'_> {
             app.focused.filter(|_| self.active),
             app.pressed,
         );
+        app.overlay(target, self.scale);
     }
     /// Replace the previous contents, retaining the list's allocations.
     pub fn record_into(&self, list: &mut PaintList) {
         let app = &mut **self.app.borrow_mut();
-        app.painter.paint_list(
-            &app.scene,
-            list,
-            self.size,
-            self.scale,
-            app.hovered,
-            app.focused.filter(|_| self.active),
-            app.pressed,
-        );
+        app.paint_list(list, self.size, self.scale, self.active);
     }
 }
 

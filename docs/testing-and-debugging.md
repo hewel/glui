@@ -6,6 +6,8 @@ Glui includes an in-window inspector with time-travel replay, JSON snapshot expo
 
 Developer tools are enabled automatically in `glui dev` (and `glui preview`), or in a normal `glui run` window by setting `GLUI_INSPECT=1`.
 
+Rust hosts can use `glui::cli_with_options` or `glui::run_with_options` with `RunOptions::dev_bindings` set to `DevBindings::Disabled` to leave F6–F12 to the app, or `DevBindings::Modified(modifiers)` to require an exact modifier match. This does not disable hot reload. Bare Escape still dismisses diagnostics and exits replay.
+
 | Shortcut | Action |
 | --- | --- |
 | `F12` | Toggle the inspector overlay panel (closing it resumes live mode) |
@@ -170,7 +172,7 @@ Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hov
 | `GLUI_BUILD_OUTPUT` | Override the compiled `.glui` output directory |
 | `GLUI_PERF` | `1` (readable summary), `json` (JSON lines in µs), or `frames` (per-frame JSON) |
 | `GLUI_PERF_FRAMES` | Set `1` to emit per-frame JSON records independently of `GLUI_PERF` |
-| `GLUI_INSPECT` | Set any value to enable inspector hotkeys in normal `run` windows |
+| `GLUI_INSPECT` | Enable DevTools in normal `run` windows; unset, empty, `0`, or `false` disables them |
 | `GLUI_TRACE_FILE` | Output path for `F11` trace export (filename must be `trace.json`) |
 | `GLUI_REPORT_DIR` | Directory for opt-in rotating runtime error JSON reports |
 | `GLUI_SLOT_TRACE` | `-` (`stderr`) or absolute file path for per-turn JSON slot reactivity traces |

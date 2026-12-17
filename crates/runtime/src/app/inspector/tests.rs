@@ -160,7 +160,15 @@ impl Client {
 #[test]
 fn only_explicit_host_paths_opt_in() {
     assert!(crate::RunOptions::default().inspector.is_none());
-    let parse = |args: &[&str]| crate::inspector_args(args.iter().map(Into::into));
+    let parse = |args: &[&str]| {
+        crate::inspector_args(
+            args.iter().map(Into::into),
+            crate::RunOptions {
+                dev_bindings: crate::DevBindings::Disabled,
+                ..Default::default()
+            },
+        )
+    };
     assert!(parse(&[]).unwrap().inspector.is_none());
     for bad in [
         &["--inspector-socket", "s"][..],
@@ -178,12 +186,9 @@ fn only_explicit_host_paths_opt_in() {
     ] {
         assert!(parse(bad).is_err());
     }
-    assert!(
-        parse(&["--inspector-token-file", "f", "--inspector-socket", "s"])
-            .unwrap()
-            .inspector
-            .is_some()
-    );
+    let options = parse(&["--inspector-token-file", "f", "--inspector-socket", "s"]).unwrap();
+    assert!(options.inspector.is_some());
+    assert_eq!(options.dev_bindings, crate::DevBindings::Disabled);
     let dir = tempdir().unwrap();
     let paths = config(dir.path());
     let target = dir.path().join("victim");

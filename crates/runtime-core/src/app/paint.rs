@@ -61,7 +61,7 @@ struct AnchorState {
     natural_height: Option<f32>,
 }
 
-struct PaintedNode {
+pub(super) struct PaintedNode {
     flex: Rc<taffy::Style>,
     solver: layout::SolverState,
     child_start: u32,

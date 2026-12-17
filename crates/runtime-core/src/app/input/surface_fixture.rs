@@ -117,8 +117,10 @@ impl HostedSurface for Probe {
         match event {
             SurfaceInput::Focus(value) => s.focus.push(value),
             SurfaceInput::Keyboard(key) => {
-                let Key::Character(value) = key.logical_key else {
-                    return InputDisposition::Unhandled;
+                let value = match key.logical_key {
+                    Key::Character(value) => value,
+                    Key::Named(value) if value.starts_with('F') || value == "Escape" => value,
+                    _ => return InputDisposition::Unhandled,
                 };
                 s.keys
                     .push((value.into(), key.state == ElementState::Pressed, key.repeat));

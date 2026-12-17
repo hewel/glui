@@ -251,10 +251,8 @@ impl Input {
                 self.cancel_pointer(app, host.map_or(1.0, Host::scale_factor))?;
                 return Ok(EventOutcome::new(true, true));
             }
-            if matches!(
-                chord.as_str(),
-                "F12" | "F11" | "F10" | "F9" | "F8" | "F7" | "F6" | "Escape"
-            ) && app.debug_key(&chord)?
+            if let Key::Named(key) = event.key_without_modifiers
+                && app.debug_chord(key, modifiers)?
             {
                 return Ok(EventOutcome::new(true, true));
             }

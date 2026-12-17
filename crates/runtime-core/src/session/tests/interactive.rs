@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    CompositionEvent as Ime, WheelDelta,
+    CompositionEvent as Ime, DevBindings, WheelDelta,
     app::input::surface_fixture::{Probe, surface_package},
     surface::*,
 };
@@ -29,6 +29,143 @@ fn key(state: ElementState, repeat: bool) -> InputEvent<'static> {
         state,
     })
 }
+#[test]
+fn disabled_dev_keys_reach_surface_but_escape_exits_replay_and_diagnostics() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    s.app.enable_tools();
+    s.app.set_dev_bindings(DevBindings::Disabled);
+    for key in ["F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
+        s.input.press(&mut s.app, key)?;
+        assert_eq!(
+            std::mem::take(&mut probe.0.lock().unwrap().keys),
+            [(key.into(), true, false), (key.into(), false, false)]
+        );
+    }
+    s.app.compiler_error(anyhow::anyhow!("bad build"));
+    s.input.press(&mut s.app, "Shift+Escape")?;
+    assert!(s.app.debug_key("Escape")?);
+    assert!(!s.app.debug_key("Escape")?);
+
+    s.app.set_dev_bindings(DevBindings::Default);
+    s.app.update(Value::string("live"))?;
+    s.input.press(&mut s.app, "F7")?;
+    s.input.press(&mut s.app, "F10")?;
+    assert!(s.app.tools.paused() && s.app.tools.inspecting_hover() && s.app.show_damage());
+    s.app.set_dev_bindings(DevBindings::Disabled);
+    s.input.press(&mut s.app, "Escape")?;
+    assert!(!s.app.tools.paused() && !s.app.tools.inspecting_hover() && !s.app.show_damage());
+    assert_eq!(s.app.model.text()?, "live");
+    Ok(())
+}
+
+#[test]
+fn dev_chords_require_exact_modifiers() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    s.app.enable_tools();
+    s.app.record("second".into(), Duration::ZERO);
+    s.app.set_dev_bindings(DevBindings::Modified(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    }));
+    for chord in [
+        "F10",
+        "F12",
+        "Ctrl+F12",
+        "Ctrl+Alt+Meta+F10",
+        "Ctrl+Shift+Alt+F12",
+    ] {
+        s.input.press(&mut s.app, chord)?;
+        assert!(!s.app.tools.inspecting_hover() && !s.app.tools.paused());
+    }
+    let keys = std::mem::take(&mut probe.0.lock().unwrap().keys);
+    assert_eq!(
+        keys.iter()
+            .filter(|k| k.1)
+            .map(|k| k.0.as_str())
+            .collect::<Vec<_>>(),
+        ["F10", "F12", "F12", "F10", "F12"]
+    );
+    s.input.press(&mut s.app, "Ctrl+Alt+F12")?;
+    assert!(s.app.tools.inspecting_hover());
+    s.input.press(&mut s.app, "Ctrl+Alt+F10")?;
+    assert!(s.app.tools.paused());
+    assert!(probe.0.lock().unwrap().keys.is_empty());
+    s.input.press(&mut s.app, "Escape")?;
+    s.app
+        .set_dev_bindings(DevBindings::Modified(Modifiers::default()));
+    s.input.press(&mut s.app, "F12")?;
+    assert!(s.app.tools.inspecting_hover());
+    Ok(())
+}
+
+#[test]
+fn reload_and_secondary_windows_keep_dev_policy() -> Result<()> {
+    for enabled in [false, true] {
+        let mut s = Session::new(editor_package(), VIEW)?;
+        if enabled {
+            s.app.enable_tools();
+            s.app.debug_key("F12")?;
+        }
+        s.app.set_dev_bindings(DevBindings::Disabled);
+        s.app.reload(editor_package())?;
+        assert_eq!(s.app.tools.enabled(), enabled);
+        assert_eq!(s.app.tools.inspecting_hover(), enabled);
+        assert_eq!(s.app.dev_bindings(), DevBindings::Disabled);
+        let (child, ()) = s.app.secondary("child", |_| Ok(()))?;
+        assert_eq!(child.tools.enabled(), enabled);
+        assert_eq!(child.dev_bindings(), DevBindings::Disabled);
+    }
+    Ok(())
+}
+
+#[test]
+fn gui_frame_records_damage_and_clipped_dev_panel() -> Result<()> {
+    use crate::app::paint::list::PaintItem;
+    use anyrender::ImageRenderer;
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+
+    let (mut s, _) = start(surface_package())?;
+    let font = include_bytes!("../../../../../examples/priv/assets/glui-grid.ttf");
+    s.register_fonts([peniko::Blob::new(Arc::new(font.to_vec()))]);
+    let mut list = PaintList::default();
+    s.app.enable_tools();
+    s.app.debug_key("F7")?;
+    s.app.update(Value::string("replacement"))?;
+    s.prepare_frame()?.record_into(&mut list);
+    assert!(matches!(list.items.last(), Some(PaintItem::Ring(_))));
+    let damage_rings = list.rings.len();
+    s.app.debug_key("F12")?;
+    let frame = s.prepare_frame()?;
+    frame.record_into(&mut list);
+    assert!(matches!(list.items.last(), Some(PaintItem::PopClip)));
+    assert!(list.items.windows(3).any(|items| matches!(
+        items,
+        [
+            PaintItem::Ring(_),
+            PaintItem::Rect(..),
+            PaintItem::PushClip(_)
+        ]
+    )));
+    assert!(
+        list.items
+            .iter()
+            .any(|item| matches!(item, PaintItem::GlyphRun(_)))
+    );
+    let mut renderer = VelloCpuImageRenderer::new(frame.size.0, frame.size.1);
+    let (mut direct, mut recorded) = (Vec::new(), Vec::new());
+    renderer.render_to_vec(|scene| frame.paint_into(scene), &mut direct);
+    renderer.reset();
+    renderer.render_to_vec(|scene| list.lower_to(scene), &mut recorded);
+    assert!(direct == recorded);
+
+    s.app.debug_key("Escape")?;
+    s.prepare_frame()?.record_into(&mut list);
+    // The focused surface can have its own focus ring.
+    assert_eq!(list.rings.len() + 1, damage_rings);
+    Ok(())
+}
+
 #[test]
 fn owner_gets_repeats_and_release_but_replacement_does_not() -> Result<()> {
     let (mut s, probe) = start(surface_package())?;

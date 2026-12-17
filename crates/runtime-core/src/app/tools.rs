@@ -4,14 +4,16 @@ use crate::time::Duration;
 use std::{collections::VecDeque, fmt::Write as _};
 
 use anyhow::{Context, Result, ensure};
-use anyrender::{AntiAliasing, PaintScene};
+use anyrender::PaintScene;
 use glui_vm::Value;
-use kurbo::{Affine, Rect, Stroke};
-use peniko::{Color, Fill};
+use kurbo::{Affine, Rect};
+use peniko::Color;
 use serde_json::json;
 
 use super::effects::{DeferredEvent, MAX_EVENT_DATA, WindowMessage};
+use super::paint::{BoxShape, list::Target as PaintTarget};
 use super::{App, NodeId, Target, access};
+use crate::{Modifiers, PaintList};
 
 const HISTORY: usize = 64;
 const MAX_HISTORY_BYTES: usize = 16 << 20;
@@ -33,9 +35,22 @@ struct Live {
     pressed: Option<NodeId>,
 }
 
+/// Keyboard shortcuts for enabled DevTools. Bare Escape always dismisses active tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DevBindings {
+    /// Use unmodified F6–F12.
+    #[default]
+    Default,
+    /// Leave F6–F12 to the application.
+    Disabled,
+    /// Require exactly these modifiers with F6–F12.
+    Modified(Modifiers),
+}
+
 #[derive(Default)]
 pub struct Tools {
     enabled: bool,
+    bindings: DevBindings,
     panel: bool,
     regions: bool,
     selected: Option<usize>,
@@ -90,6 +105,8 @@ impl Tools {
         Ok(())
     }
     pub fn inherit(&mut self, old: &Self) {
+        self.enabled = old.enabled;
+        self.bindings = old.bindings;
         self.panel = old.panel;
         self.regions = old.regions;
     }
@@ -173,6 +190,15 @@ impl<B: crate::app::AppBackend> App<B> {
     pub fn enable_tools(&mut self) {
         self.tools.enabled = true;
         self.record("init".into(), Duration::ZERO);
+    }
+
+    /// Configure shortcuts independently of hot reload and history recording.
+    pub fn set_dev_bindings(&mut self, bindings: DevBindings) {
+        self.tools.bindings = bindings;
+    }
+
+    pub fn dev_bindings(&self) -> DevBindings {
+        self.tools.bindings
     }
 
     pub fn show_damage(&self) -> bool {
@@ -317,13 +343,39 @@ impl<B: crate::app::AppBackend> App<B> {
         Ok(())
     }
 
+    /// Process an unmodified key.
     pub fn debug_key(&mut self, key: &str) -> Result<bool> {
-        if key == "Escape" && self.tools.diagnostic {
-            self.painter.set_diagnostic(None);
-            self.tools.diagnostic = false;
-            return Ok(true);
+        self.debug_chord(key, Modifiers::default())
+    }
+
+    pub(super) fn debug_chord(&mut self, key: &str, modifiers: Modifiers) -> Result<bool> {
+        if key == "Escape" {
+            if modifiers != Modifiers::default() {
+                return Ok(false);
+            }
+            let diagnostic = self.tools.diagnostic;
+            if diagnostic {
+                self.painter.set_diagnostic(None);
+                self.tools.diagnostic = false;
+            }
+            if self.tools.enabled && (self.tools.panel || self.tools.paused() || self.tools.regions)
+            {
+                self.resume_live()?;
+                self.tools.panel = false;
+                self.tools.regions = false;
+                return Ok(true);
+            }
+            return Ok(diagnostic);
         }
         if !self.tools.enabled {
+            return Ok(false);
+        }
+        let required = match self.tools.bindings {
+            DevBindings::Default => Modifiers::default(),
+            DevBindings::Disabled => return Ok(false),
+            DevBindings::Modified(required) => required,
+        };
+        if modifiers != required {
             return Ok(false);
         }
         match key {
@@ -357,11 +409,6 @@ impl<B: crate::app::AppBackend> App<B> {
                 let i = self.tools.selected.unwrap_or(0) + 1;
                 self.tools.selected = (i < self.scene.nodes.len()).then_some(i);
                 self.tools.panel = true;
-            }
-            "Escape" if self.tools.panel || self.tools.paused() || self.tools.regions => {
-                self.resume_live()?;
-                self.tools.panel = false;
-                self.tools.regions = false;
             }
             _ => return Ok(false),
         }
@@ -438,6 +485,24 @@ impl<B: crate::app::AppBackend> App<B> {
     }
 
     pub fn overlay(&mut self, target: &mut impl PaintScene, scale: f64) {
+        self.draw_overlay(target, scale);
+    }
+
+    /// Record a complete GUI frame, including any active DevTools overlays.
+    pub fn paint_list(&mut self, list: &mut PaintList, size: (u32, u32), scale: f64, active: bool) {
+        self.painter.paint_list(
+            &self.scene,
+            list,
+            size,
+            scale,
+            self.hovered,
+            self.focused.filter(|_| active),
+            self.pressed,
+        );
+        self.draw_overlay(list, scale);
+    }
+
+    fn draw_overlay(&mut self, target: &mut impl PaintTarget, scale: f64) {
         let t = &self.tools;
         if !t.panel && !t.regions {
             return;
@@ -447,19 +512,19 @@ impl<B: crate::app::AppBackend> App<B> {
         };
         let accent = Color::from_rgb8(22, 160, 120);
         let ink = Color::from_rgb8(236, 246, 241);
-        let aa = AntiAliasing::Enabled;
-        let border = Stroke::new(2.0 * scale);
+        let mut outline = |rect, color| {
+            target.ring(
+                Affine::IDENTITY,
+                BoxShape::rect(rect),
+                2.0 * scale,
+                color,
+                -scale,
+            );
+        };
         if t.regions {
             for &id in &t.damage {
                 if let Some(rect) = self.painter.visible_rect(id) {
-                    target.stroke(
-                        &border,
-                        Affine::IDENTITY,
-                        Color::from_rgb8(240, 151, 47),
-                        None,
-                        &rect,
-                        aa,
-                    );
+                    outline(rect, Color::from_rgb8(240, 151, 47));
                 }
             }
         }
@@ -476,7 +541,7 @@ impl<B: crate::app::AppBackend> App<B> {
             .unwrap_or(0);
         let node = &self.scene.nodes[index];
         let rect = self.painter.bounds_for(node.id).unwrap_or_default();
-        target.stroke(&border, Affine::IDENTITY, accent, None, &rect, aa);
+        outline(rect, accent);
         let height = (root.height() * 0.48).min(236.0 * scale);
         let top = if rect.y0 >= root.y1 - height {
             0.0
@@ -484,14 +549,7 @@ impl<B: crate::app::AppBackend> App<B> {
             root.y1 - height
         };
         let panel = Rect::new(0.0, top, root.x1, top + height);
-        target.fill(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            Color::from_rgba8(17, 37, 34, 250),
-            None,
-            &panel,
-            aa,
-        );
+        target.rect(Affine::IDENTITY, panel, Color::from_rgba8(17, 37, 34, 250));
         let cursor = t.cursor.unwrap_or(t.history.len() - 1);
         let frame = &t.history[cursor];
         let name = if access::is_private(&self.scene, node.id) {

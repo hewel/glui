@@ -63,7 +63,7 @@ impl EventOutcome {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub control: bool,
     pub shift: bool,

@@ -8,8 +8,8 @@ pub use app::effects::{HostCancellation, HostError, HostRegistry};
 pub use glui_bytecode::Package;
 use glui_bytecode::{Content, FragmentShape, SlotKind};
 pub use glui_runtime_core::{
-    DeliveryPolicy, EndpointLimits, EndpointSpec, ExecutionPolicy, HostEvent, HostSender,
-    HostStream, MailboxBudget, MailboxLimits, PayloadKind, StreamLease,
+    DeliveryPolicy, DevBindings, EndpointLimits, EndpointSpec, ExecutionPolicy, HostEvent,
+    HostSender, HostStream, MailboxBudget, MailboxLimits, PayloadKind, StreamLease,
 };
 pub use glui_runtime_core::{surface, surface::*};
 
@@ -143,9 +143,14 @@ pub struct InspectorConfig {
 #[derive(Default)]
 pub struct RunOptions {
     pub inspector: Option<InspectorConfig>,
+    /// DevTools keyboard policy, independent of hot reload.
+    pub dev_bindings: DevBindings,
 }
 
-fn inspector_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<RunOptions> {
+fn inspector_args(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    mut options: RunOptions,
+) -> Result<RunOptions> {
     let (mut socket, mut file) = (None, None);
     while let Some(flag) = args.next() {
         let dest = match flag.to_str() {
@@ -160,16 +165,17 @@ fn inspector_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<
         );
         *dest = Some(PathBuf::from(path));
     }
-    Ok(RunOptions {
-        inspector: match (socket, file) {
-            (None, None) => None,
-            (Some(endpoint), Some(token_file)) => Some(InspectorConfig {
+    match (socket, file) {
+        (None, None) => {}
+        (Some(endpoint), Some(token_file)) => {
+            options.inspector = Some(InspectorConfig {
                 endpoint,
                 token_file,
-            }),
-            _ => bail!(USAGE),
-        },
-    })
+            });
+        }
+        _ => bail!(USAGE),
+    }
+    Ok(options)
 }
 
 /// Run a decoded package on the desktop main thread. Secondary windows share
@@ -196,6 +202,11 @@ pub fn smoke(path: &Path, scenario: &Path, hosts: HostRegistry) -> Result<()> {
 
 /// Run the standard runtime CLI with these operations, including on dev reload.
 pub fn cli(hosts: HostRegistry) -> Result<()> {
+    cli_with_options(hosts, RunOptions::default())
+}
+
+/// Run the standard CLI with host options. Explicit inspector flags override the host paths.
+pub fn cli_with_options(hosts: HostRegistry, options: RunOptions) -> Result<()> {
     diagnostics::install();
     let embedded = distribution::embedded()?;
     if embedded.is_none()
@@ -223,7 +234,7 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
             project.into(),
             entry,
             hosts,
-            inspector_args(args)?,
+            inspector_args(args, options)?,
         );
     }
     let source = args.next_if(|s| embedded.is_none() && !s.as_encoded_bytes().starts_with(b"--"));
@@ -232,7 +243,7 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
         .peek()
         .is_some_and(|s| s.as_encoded_bytes().starts_with(b"--inspector"))
     {
-        let options = inspector_args(args)?;
+        let options = inspector_args(args, options)?;
         let package = match embedded {
             Some(bytes) => Package::decode(&bytes).map_err(anyhow::Error::msg)?,
             None => application(path)?,
@@ -251,7 +262,7 @@ pub fn cli(hosts: HostRegistry) -> Result<()> {
         .map(|m| m.to_str().context(USAGE))
         .transpose()?;
     let action = match (mode, arg.as_deref()) {
-        (None, None) => return run(package, hosts),
+        (None, None) => return run_with_options(package, hosts, options),
         (Some("--dump"), None) => return Ok(dump(&package)),
         (Some("--diagnostics"), None) => {
             let vm = glui_vm::Vm::new(package.program)?;

@@ -7,6 +7,7 @@ pub mod surface;
 pub mod time;
 pub use surface::*;
 
+pub use app::DevBindings;
 pub use app::effects::backend;
 pub use app::effects::{
     DeliveryPolicy, EndpointLimits, EndpointSpec, ExecutionPolicy, HostCancellation, HostError,

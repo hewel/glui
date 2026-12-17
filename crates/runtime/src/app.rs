@@ -53,10 +53,23 @@ pub(super) fn run(
 ) -> Result<()> {
     let effects = Effects::new(&package.namespace)?.with_hosts(hosts);
     let mut app = App::new(package, None, 1, effects, "main", trace::from_env())?;
-    if dev.is_some() || std::env::var_os("GLUI_INSPECT").is_some() {
+    app.set_dev_bindings(options.dev_bindings);
+    if dev.is_some() || std::env::var_os("GLUI_INSPECT").is_some_and(|v| inspect_enabled(&v)) {
         app.enable_tools();
     }
     window::run(app, dev, options)
+}
+
+fn inspect_enabled(value: &std::ffi::OsStr) -> bool {
+    !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+}
+
+#[test]
+fn inspect_opt_out_values() {
+    for value in ["", "0", "false", "FALSE"] {
+        assert!(!inspect_enabled(value.as_ref()));
+    }
+    assert!(inspect_enabled("1".as_ref()));
 }
 
 pub(super) enum Headless<'a> {

@@ -242,17 +242,7 @@ impl Renderer {
                 Hardware::Gui(gui) => gui.render(
                     self.size,
                     &profile,
-                    |list| {
-                        app.painter.paint_list(
-                            &app.scene,
-                            list,
-                            self.size,
-                            scale,
-                            app.hovered,
-                            app.focused.filter(|_| active),
-                            app.pressed,
-                        );
-                    },
+                    |list| app.paint_list(list, self.size, scale, active),
                     &notify,
                 ),
                 Hardware::Vello(gpu) => gpu.render(

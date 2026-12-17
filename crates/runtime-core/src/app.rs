@@ -149,6 +149,7 @@ pub use matcher::Identity;
 pub use profile::{FrameProfile, Stage};
 pub use scope::{CompiledScope, ScopeState, SiteRef};
 pub use style::Style;
+pub use tools::DevBindings;
 use trace::{Observer, TraceSink};
 pub type NodeId = u64;
 
@@ -1193,6 +1194,7 @@ impl<B: AppBackend> App<B> {
                 resources: Arc::clone(&self.resources),
             },
         )?;
+        child.set_dev_bindings(self.dev_bindings());
         let window = create(&child)?;
         child.commit_startup()?;
         if self.tools.enabled() {
@@ -1928,8 +1930,10 @@ impl<B: AppBackend> App<B> {
             },
         )?;
         next.painter.set_profile(self.painter.profile().clone());
-        next.enable_tools();
         next.tools.inherit(&self.tools);
+        if next.tools.enabled() {
+            next.enable_tools();
+        }
         next.remount = Some(if compatible {
             Remount::Preserve
         } else {

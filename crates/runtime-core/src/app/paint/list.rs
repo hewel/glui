@@ -243,7 +243,7 @@ impl PaintList {
 }
 
 /// Static dispatch keeps the immediate path on the original backend and caches.
-pub(super) trait Target {
+pub(in crate::app) trait Target {
     fn node(&mut self, _id: Option<NodeId>, _motion: MotionHint) {}
     fn background(&mut self, viewport: Rect, color: Option<Color>);
     fn cached_node(

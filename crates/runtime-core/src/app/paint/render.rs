@@ -1,5 +1,4 @@
 use anyrender::PaintScene;
-use peniko::Fill;
 
 use super::list::{ClipShape, MotionHint, PaintList, Target};
 
@@ -11,9 +10,9 @@ use super::{
 use crate::app::style::{TextAlign, TextStyle, TextWrap};
 
 impl Painter {
-    pub(crate) fn debug_text(
+    pub(in crate::app) fn debug_text(
         &mut self,
-        target: &mut impl PaintScene,
+        target: &mut impl Target,
         text: &str,
         rect: Rect,
         scale: f64,
@@ -34,7 +33,7 @@ impl Painter {
             &[],
         );
         layout.break_all_lines(Some(rect.width() as f32));
-        target.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+        target.clip(Affine::IDENTITY, ClipShape::Rect(rect));
         draw_label(
             target,
             &layout,
