@@ -25,18 +25,18 @@
 
 ```sh
 curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
-export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
+# 重启终端（或执行安装脚本提示的 source 命令）后运行：
 glui new counter-app
 cd counter-app
 glui test
 glui dev
 ```
 
-手动校验 `SHA256SUMS`、指定版本（`--version`）及离线安装方式见 [Build, Install & Distribute](docs/distribution.md)。
+安装脚本会自动校验 `SHA256SUMS`，并为常见 Shell（`bash`、`zsh`、`fish`、`sh`/`dash`/`ash`、`ksh`、`csh`/`tcsh`、`nu`）自动配置 `PATH`（传入 `--no-modify-path` 可跳过）。手动校验、`--pre` / `--version` / `--force` 及离线安装方式见 [Build, Install & Distribute](docs/distribution.md)。
 
 ### 方式二：从源码运行
 
-从源码构建需要 Rust、Cargo、系统原生编译环境、常见 Shell 工具（`curl`、`tar`、`patch`），以及首次构建时下载已锁定的 Gleam 源码（`compiler/gleam.lock`）与依赖所需的网络。Linux 还需要安装 `pkg-config`、`libxkbcommon-dev`、`libwayland-dev`、`libdbus-1-dev` 和常用系统字体。
+从源码构建需要 Rust、Cargo、系统原生编译环境、常见 Shell 工具（`curl`、`tar`、`patch`），以及首次构建时下载已锁定的 Gleam 源码（`compiler/gleam.lock`）与依赖所需的网络。Linux 还需要安装 `pkg-config`、`libxkbcommon-dev`、`libwayland-dev`、`libdbus-1-dev`、`libfontconfig1-dev` 和常用系统字体。
 
 在仓库根目录执行 `./glui` 会自动编译编译器与运行时，默认指向 `examples/`（默认入口为 `todos`）：
 

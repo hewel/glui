@@ -6,12 +6,12 @@ Install Glui, scaffold a working native desktop application in Gleam, run it wit
 
 Choose the installation path that fits your platform:
 
-- **Precompiled SDK (Linux `x86_64`)**: No Rust, Cargo, Erlang, or Node.js required. You only need `curl`, `tar`, `sha256sum` (or `shasum`), common system fonts, and network access on the first build to fetch `gleam_stdlib`.
+- **Precompiled SDK (Linux `x86_64`)**: No Rust, Cargo, Erlang, or Node.js required. You only need `curl` (or `wget`), `tar`, `sha256sum` (or `shasum`), common system fonts, and network access on the first build to fetch `gleam_stdlib`.
 - **Build from Source (Linux, macOS, Windows)**:
   - Rust and Cargo (Rust 2024 edition) with a native C toolchain
   - POSIX shell utilities (`curl`, `tar`, `patch`, `sha256sum`/`shasum`; on Windows, use Git Bash and `git config core.autocrlf false`)
   - Network access on first run to fetch the pinned upstream Gleam `1.19.2` source tarball and `gleam_stdlib`
-  - **Linux**: `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `libdbus-1-dev`, and common system fonts
+  - **Linux**: `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `libdbus-1-dev`, `libfontconfig1-dev`, and common system fonts
   - **macOS**: Xcode Command Line Tools (`codesign`, `ditto`)
   - **Windows**: MSVC Rust toolchain (and optionally Inno Setup 6.4+ for `.exe` installers)
 
@@ -21,11 +21,11 @@ Choose the installation path that fits your platform:
 
 ```sh
 curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
-export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
+# Restart your shell (or run the printed source command), then verify:
 glui --version
 ```
 
-`glui --version` prints `glui 0.3.0`. Add the `export PATH=...` line to your shell profile (`~/.bashrc`, `~/.zshrc`, etc.) to make it permanent.
+The installer automatically adds Glui's `bin` directory to your shell profile (`bash`, `zsh`, `fish`, `sh`/`dash`/`ash`, `ksh`, `csh`/`tcsh`, `nu`; pass `--no-modify-path` to skip). Once your shell reloads, `glui --version` prints `glui 0.3.0`.
 
 ### Option B: Build from Source (Linux, macOS, Windows)
 

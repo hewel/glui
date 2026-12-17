@@ -25,18 +25,18 @@ Precompiled SDK releases are published on [GitHub Releases](https://github.com/h
 
 ```sh
 curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
-export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
+# Restart your shell (or run the printed source command), then:
 glui new counter-app
 cd counter-app
 glui test
 glui dev
 ```
 
-See [Build, Install & Distribute](docs/distribution.md) for manual SHA-256 verification, version pinning (`--version`), and offline installation.
+The installer verifies `SHA256SUMS` and automatically adds Glui to `PATH` for your shell (`bash`, `zsh`, `fish`, `sh`/`dash`/`ash`, `ksh`, `csh`/`tcsh`, `nu`; pass `--no-modify-path` to skip). See [Build, Install & Distribute](docs/distribution.md) for manual verification, `--pre` / `--version` / `--force`, and offline installation.
 
 ### Option 2: Run from Source
 
-Building from a source checkout requires Rust, Cargo, a native C/system toolchain, standard shell utilities (`curl`, `tar`, `patch`), and network access on the first run to download the pinned Gleam source tarball (`compiler/gleam.lock`) and Gleam stdlib. On Linux, also install `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `libdbus-1-dev`, and common system fonts.
+Building from a source checkout requires Rust, Cargo, a native C/system toolchain, standard shell utilities (`curl`, `tar`, `patch`), and network access on the first run to download the pinned Gleam source tarball (`compiler/gleam.lock`) and Gleam stdlib. On Linux, also install `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `libdbus-1-dev`, `libfontconfig1-dev`, and common system fonts.
 
 From the repository root, `./glui` builds the patched compiler and runtime automatically and defaults to `examples/` (entry `todos`):
 

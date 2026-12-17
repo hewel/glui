@@ -8,13 +8,13 @@ Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + 
 
 ```sh
 curl -fsSL https://github.com/hewel/glui/releases/download/v0.3.0-rc.1/install.sh | sh -s -- --version v0.3.0-rc.1
-export PATH="${GLUI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/glui}/bin:$PATH"
+# Restart your shell (or run the printed source command), then:
 glui new counter-app
 glui test --project counter-app
 glui dev --project counter-app
 ```
 
-[`scripts/install.sh`](https://github.com/hewel/glui/blob/main/scripts/install.sh) resolves the latest GitHub Release (or a specific version via `--version 0.3.0` / `GLUI_VERSION`), verifies the archive against `SHA256SUMS`, installs it with `glui toolchain install`, and activates the installed version (pass `--no-activate` to keep the current version active). For offline installs, pass `--archive <tarball> --checksums <SHA256SUMS>`.
+[`scripts/install.sh`](https://github.com/hewel/glui/blob/main/scripts/install.sh) resolves the latest stable GitHub Release (or latest prerelease via `--pre` / `GLUI_PRERELEASE=1`, or a specific version via `--version 0.3.0` / `GLUI_VERSION`), downloads using `curl` or `wget`, verifies the archive against `SHA256SUMS`, installs it with `glui toolchain install`, activates the installed version (pass `--no-activate` to keep the current version active, or `--force` to reinstall an existing version), and automatically configures `PATH` for detected and existing shells (`bash`, `zsh`, `fish`, `sh`/`dash`/`ash`, `ksh`, `csh`/`tcsh`, `nu`; pass `--no-modify-path` or `GLUI_NO_MODIFY_PATH=1` to skip). For offline installs, pass `--archive <tarball> --checksums <SHA256SUMS>`.
 
 ### Manual archive install
 
