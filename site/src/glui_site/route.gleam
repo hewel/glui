@@ -27,6 +27,17 @@ pub type GuideMeta {
 pub fn all_guides() -> List(GuideMeta) {
   [
     GuideMeta(
+      slug: "getting-started",
+      file: "getting-started.md",
+      icon: "sparkles",
+      section_en: "Start",
+      section_zh: "快速开始",
+      title_en: "Getting Started",
+      title_zh: "快速开始",
+      summary_en: "Install the SDK or build from source, scaffold your first app with glui new, run dev hot reload, smoke tests, and package a binary.",
+      summary_zh: "安装预编译 SDK 或源码构建，使用 glui new 创建第一个桌面应用、体验热重载、运行无头测试并打包独立二进制。",
+    ),
+    GuideMeta(
       slug: "architecture",
       file: "architecture.md",
       icon: "layers",
@@ -56,8 +67,8 @@ pub fn all_guides() -> List(GuideMeta) {
       section_zh: "组件开发",
       title_en: "Components & Headless",
       title_zh: "组件与无样式原语",
-      summary_en: "Layered composition across core glui nodes, 26 headless interaction primitives, and 48 glui_shadcn widgets.",
-      summary_zh: "核心节点、26 个无样式交互原语（glui/headless/*）与 48 个 glui_shadcn 组件的分层组合指南。",
+      summary_en: "Layered composition across core glui nodes, 26 headless interaction primitives, 45 glui_shadcn widgets, and declarative motion.",
+      summary_zh: "核心节点、26 个无样式交互原语（glui/headless/*）、45 个 glui_shadcn 预设组件与声明式动效的组合指南。",
     ),
     GuideMeta(
       slug: "effects-and-security",

@@ -9,6 +9,7 @@ const docs_dir = "../docs"
 const out_file = "src/glui_site/docs_data.gleam"
 
 const guide_files = [
+  #("getting-started", "getting-started.md"),
   #("architecture", "architecture.md"),
   #("reactivity", "reactivity.md"),
   #("components", "components.md"),

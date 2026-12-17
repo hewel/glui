@@ -353,11 +353,11 @@ fn hero_section(model: Model, c: Copy, docs_base: String) -> Element(Msg) {
               [
                 html.a(
                   [
-                    href(docs_base <> "/"),
+                    href(docs_base <> "/getting-started/"),
                     class("group fluent-btn fluent-btn-primary px-5"),
                   ],
                   [
-                    icons.book_open("w-4 h-4"),
+                    icons.sparkles("w-4 h-4"),
                     html.span([], [html.text(c.hero_cta_primary)]),
                     icons.arrow_right(
                       "w-4 h-4 transition-transform group-hover:translate-x-0.5",

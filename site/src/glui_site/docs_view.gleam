@@ -693,7 +693,7 @@ fn zh_english_notice(locale: Locale) -> Element(Msg) {
         ],
         [
           html.text(
-            "提示：仓库内的 8 篇深度技术指南正文目前以英文维护，侧栏目录、搜索与页面导航已提供中文索引。",
+            "提示：仓库内的 9 篇深度技术指南正文目前以英文维护，侧栏目录、搜索与页面导航已提供中文索引。",
           ),
         ],
       )
@@ -993,7 +993,8 @@ fn desktop_toc(
 
 fn guide_well_tone(icon: String) -> String {
   case icon {
-    "zap" | "cpu" | "book-open" -> "bg-[#F8EFF1] border-[#A83B54]/15"
+    "zap" | "cpu" | "book-open" | "sparkles" ->
+      "bg-[#F8EFF1] border-[#A83B54]/15"
     "shield" | "globe" | "terminal" | "package" ->
       "bg-[#EAF4F3] border-[#257069]/15"
     _ -> "bg-[#F3EFF0] border-[#4B4347]/14"
@@ -1002,6 +1003,7 @@ fn guide_well_tone(icon: String) -> String {
 
 fn guide_line_icon(slug: String, classes: String) -> Element(Msg) {
   case slug {
+    "getting-started" -> icons.sparkles(classes)
     "architecture" -> icons.layers(classes)
     "reactivity" -> icons.zap(classes)
     "components" -> icons.app_window(classes)
