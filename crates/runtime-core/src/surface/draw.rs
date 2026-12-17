@@ -1,4 +1,7 @@
-use super::{Color, Line, Outcome, PixelFrame, Point, Rect, frame::MAX_BYTES, invalid};
+use super::{
+    Color, FrameLimit, Line, MAX_BYTES, MAX_CLIP_DEPTH, MAX_COMMANDS, MAX_GLYPHS, PixelFrame,
+    Point, PrepareError, Rect, invalid,
+};
 use crate::PaintList;
 pub use crate::app::paint::surface::TextService;
 use peniko::ImageBrush;
@@ -43,71 +46,104 @@ pub struct SurfaceDrawBuilder {
     depth: usize,
     glyphs: usize,
 }
-fn rect(r: Rect) -> Outcome<()> {
+fn rect(r: Rect) -> Result<(), PrepareError> {
     if !r.is_finite()
         || !(r.width() > 0. && r.height() > 0.)
         || !r.width().is_finite()
         || !r.height().is_finite()
     {
-        return Err(invalid("invalid surface rectangle"));
+        return Err(invalid("invalid surface rectangle").into());
     }
     Ok(())
 }
-fn color(c: Color) -> Outcome<()> {
+fn color(c: Color) -> Result<(), PrepareError> {
     if c.components.iter().all(|x| x.is_finite()) {
         Ok(())
     } else {
-        Err(invalid("invalid surface color"))
+        Err(invalid("invalid surface color").into())
     }
 }
 impl SurfaceDrawBuilder {
-    fn push(&mut self, c: Command, bytes: usize) -> Outcome<()> {
+    pub fn commands_used(&self) -> usize {
+        self.draw.commands.len()
+    }
+    pub fn glyphs_used(&self) -> usize {
+        self.glyphs
+    }
+    pub fn bytes_used(&self) -> usize {
+        self.draw.bytes
+    }
+    pub fn clip_depth(&self) -> usize {
+        self.depth
+    }
+    pub fn remaining_commands(&self) -> usize {
+        MAX_COMMANDS - self.commands_used()
+    }
+    pub fn remaining_glyphs(&self) -> usize {
+        MAX_GLYPHS - self.glyphs_used()
+    }
+    /// Per-frame space; also check `PrepareContext::limits` for aggregate space.
+    pub fn remaining_bytes(&self) -> usize {
+        MAX_BYTES - self.bytes_used()
+    }
+    fn push(&mut self, c: Command, bytes: usize) -> Result<(), PrepareError> {
         let cost = bytes + std::mem::size_of::<Command>();
-        if self.draw.commands.len() >= 16384 || cost > MAX_BYTES - self.draw.bytes {
-            return Err(invalid("surface draw budget exceeded"));
+        if self.remaining_commands() == 0 {
+            return Err(FrameLimit::Commands.into());
+        }
+        if cost > self.remaining_bytes() {
+            return Err(FrameLimit::FrameBytes.into());
         }
         self.draw.commands.push(c);
         self.draw.bytes += cost;
         Ok(())
     }
-    pub fn fill_rect(&mut self, r: Rect, c: Color) -> Outcome<()> {
+    pub fn fill_rect(&mut self, r: Rect, c: Color) -> Result<(), PrepareError> {
         self.fill_rounded_rect(r, 0., c)
     }
-    pub fn fill_rounded_rect(&mut self, r: Rect, radius: f64, c: Color) -> Outcome<()> {
+    pub fn fill_rounded_rect(
+        &mut self,
+        r: Rect,
+        radius: f64,
+        c: Color,
+    ) -> Result<(), PrepareError> {
         rect(r)?;
         color(c)?;
         if !radius.is_finite() || radius < 0. {
-            return Err(invalid("invalid surface radius"));
+            return Err(invalid("invalid surface radius").into());
         }
         self.push(Command::Rect(r, radius, c), 0)
     }
-    pub fn line(&mut self, l: Line, width: f64, c: Color) -> Outcome<()> {
+    pub fn line(&mut self, l: Line, width: f64, c: Color) -> Result<(), PrepareError> {
         color(c)?;
         if !l.p0.is_finite() || !l.p1.is_finite() || !width.is_finite() || width <= 0. {
-            return Err(invalid("invalid surface line"));
+            return Err(invalid("invalid surface line").into());
         }
         self.push(Command::Line(l, width, c), 0)
     }
-    pub fn push_clip(&mut self, r: Rect) -> Outcome<()> {
+    pub fn push_clip(&mut self, r: Rect) -> Result<(), PrepareError> {
         rect(r)?;
-        if self.depth >= 64 {
-            return Err(invalid("surface clip limit"));
+        if self.depth >= MAX_CLIP_DEPTH {
+            return Err(FrameLimit::ClipDepth.into());
         }
         self.push(Command::Push(r), 0)?;
         self.depth += 1;
         Ok(())
     }
-    pub fn pop_clip(&mut self) -> Outcome<()> {
+    pub fn pop_clip(&mut self) -> Result<(), PrepareError> {
         if self.depth == 0 {
-            return Err(invalid("surface clip underflow"));
+            return Err(invalid("surface clip underflow").into());
         }
         self.push(Command::Pop, 0)?;
         self.depth -= 1;
         Ok(())
     }
-    pub fn image(&mut self, r: Rect, pixels: PixelFrame) -> Outcome<()> {
+    pub fn image(&mut self, r: Rect, pixels: PixelFrame) -> Result<(), PrepareError> {
         rect(r)?;
-        let (image, bytes) = pixels.pack(MAX_BYTES - self.draw.bytes)?;
+        let payload = self
+            .remaining_bytes()
+            .saturating_sub(std::mem::size_of::<Command>());
+        let (image, bytes) = pixels.pack(payload, FrameLimit::FrameBytes)?;
         self.push(Command::Image(r, image), bytes)
     }
     pub fn text(
@@ -117,7 +153,7 @@ impl SurfaceDrawBuilder {
         value: &str,
         size: f32,
         c: Color,
-    ) -> Outcome<()> {
+    ) -> Result<(), PrepareError> {
         self.run(text, at, value, size, c, false)
     }
     pub fn monospace_run(
@@ -127,7 +163,7 @@ impl SurfaceDrawBuilder {
         value: &str,
         size: f32,
         c: Color,
-    ) -> Outcome<()> {
+    ) -> Result<(), PrepareError> {
         self.run(text, at, value, size, c, true)
     }
     fn run(
@@ -138,26 +174,27 @@ impl SurfaceDrawBuilder {
         size: f32,
         c: Color,
         mono: bool,
-    ) -> Outcome<()> {
+    ) -> Result<(), PrepareError> {
         color(c)?;
-        if !at.is_finite()
-            || !(0.5..=1024.).contains(&size)
-            || value.len() > 262144
-            || value.chars().count() > 65536 - self.glyphs
+        if !at.is_finite() || !(0.5..=1024.).contains(&size) {
+            return Err(invalid("invalid surface text").into());
+        }
+        if value.len() > 4 * self.remaining_glyphs()
+            || value.chars().count() > self.remaining_glyphs()
         {
-            return Err(invalid("invalid surface text"));
+            return Err(FrameLimit::Glyphs.into());
         }
         let (list, count, bytes) = text.shape(at, value, size, c, mono);
-        if count > 65536 - self.glyphs {
-            return Err(invalid("surface glyph limit"));
+        if count > self.remaining_glyphs() {
+            return Err(FrameLimit::Glyphs.into());
         }
         self.push(Command::Text(list), bytes)?;
         self.glyphs += count;
         Ok(())
     }
-    pub fn finish(self) -> Outcome<SurfaceDraw> {
+    pub fn finish(self) -> Result<SurfaceDraw, PrepareError> {
         if self.depth != 0 {
-            return Err(invalid("unbalanced surface clips"));
+            return Err(invalid("unbalanced surface clips").into());
         }
         Ok(self.draw)
     }

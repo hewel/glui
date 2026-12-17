@@ -46,6 +46,7 @@ pub fn surface_package() -> Package {
     });
     p
 }
+pub type Candidate = fn(&mut PrepareContext<'_>, u64) -> Result<Option<SurfaceFrame>, PrepareError>;
 #[derive(Default)]
 pub struct Observations {
     pub ports: Vec<SurfacePort>,
@@ -71,7 +72,9 @@ pub struct Observations {
     pub commits: Vec<String>,
     pub actions: Vec<u64>,
     pub cancellations: usize,
-    pub fail: bool,
+    pub candidate: Option<Candidate>,
+    pub limits: Vec<FrameLimits>,
+    pub rejections: Vec<FrameLimit>,
 }
 #[derive(Default, Clone)]
 pub struct Probe(pub Arc<Mutex<Observations>>);
@@ -159,13 +162,21 @@ impl HostedSurface for Probe {
     fn unmount(&mut self) {
         self.0.lock().unwrap().unmounts += 1
     }
-    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Outcome<Option<SurfaceFrame>> {
+    fn frame_rejected(&mut self, limit: FrameLimit) {
+        self.0.lock().unwrap().rejections.push(limit);
+    }
+    fn prepare(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+    ) -> Result<Option<SurfaceFrame>, PrepareError> {
         let mut state = self.0.lock().unwrap();
         state.prepares += 1;
-        if state.fail {
-            return Err(crate::HostError::NotFound);
-        }
         let revision = state.prepares;
+        state.limits.push(ctx.limits);
+        if let Some(candidate) = state.candidate {
+            drop(state);
+            return candidate(ctx, revision);
+        }
         state.caret = state.next_caret;
         state.cursor = state.next_cursor;
         if std::mem::take(&mut state.invalidate_during_prepare) {

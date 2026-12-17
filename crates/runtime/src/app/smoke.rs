@@ -30,6 +30,31 @@ impl super::input::Host for SmokeHost {
 // Settling I/O or awaiting idle must not drive a perpetual animation.
 const FRAME_STEP: Duration = Duration::from_millis(16);
 
+fn surface_ready(status: Option<&crate::SurfaceStatus>, minimum: u64) -> Result<bool> {
+    let Some(status) = status else {
+        return Ok(false);
+    };
+    if let Some(error) = &status.failure {
+        bail!("surface retired: {error:?}");
+    }
+    Ok(status.revision.is_some_and(|revision| revision >= minimum))
+}
+
+#[test]
+fn retired_surface_cannot_satisfy_a_wait_with_its_last_revision() {
+    let status = crate::SurfaceStatus {
+        generation: 1,
+        revision: Some(1),
+        visible: true,
+        size_epoch: 1,
+        failure: Some(crate::HostError::NotFound),
+        last_rejection: None,
+    };
+    for minimum in [0, 1, 2] {
+        assert!(surface_ready(Some(&status), minimum).is_err());
+    }
+}
+
 fn motion_pending(app: &App) -> bool {
     app.is_animating() || app.has_pending_animation()
 }
@@ -503,14 +528,13 @@ pub(super) fn run(
                         let now = Instant::now();
                         app.prepare_surfaces(now);
                         let status = app.surface_status(kind, key);
-                        if status
-                            .as_ref()
-                            .is_some_and(|s| s.revision.is_some_and(|r| r >= minimum))
-                        {
+                        if surface_ready(status.as_ref(), minimum).with_context(|| {
+                            format!("waiting for surface {kind}:{key} revision >= {minimum}")
+                        })? {
                             break;
                         }
                         ensure!(
-                            now < limit && status.as_ref().is_none_or(|s| s.failure.is_none()),
+                            now < limit,
                             "waiting for surface {kind}:{key} revision >= {minimum}: {status:?}"
                         );
                         let next = app

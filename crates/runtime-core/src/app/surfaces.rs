@@ -86,6 +86,7 @@ struct Mount {
     geometry: Option<SurfaceGeometry>,
     revision: Option<u64>,
     failure: Option<HostError>,
+    last_rejection: Option<FrameLimit>,
 }
 impl Mount {
     fn cancel_pointer(&mut self) {
@@ -128,6 +129,7 @@ impl Mount {
             return false;
         }
         self.revision = Some(frame.revision);
+        self.last_rejection = None;
         self.descriptor.frame.replace(Some(frame));
         true
     }
@@ -166,6 +168,8 @@ pub struct SurfaceStatus {
     pub visible: bool,
     pub size_epoch: u64,
     pub failure: Option<HostError>,
+    /// Last budget rejection, cleared on acceptance or fatal failure.
+    pub last_rejection: Option<FrameLimit>,
 }
 
 impl SurfaceRegistry {
@@ -276,6 +280,7 @@ fn stale_frames_cannot_replace_current_pixels() -> Result<()> {
         geometry: probe.0.lock().unwrap().geometry.last().copied(),
         revision: None,
         failure: None,
+        last_rejection: None,
     };
     let frame = |generation, epoch| {
         SurfaceFrame::Draw(SurfaceDraw::builder(1).finish().unwrap())
@@ -420,6 +425,7 @@ impl<B: AppBackend> App<B> {
                     geometry: None,
                     revision: None,
                     failure: None,
+                    last_rejection: None,
                 };
                 registry.mounts.insert(id.clone(), mount);
                 plan.create.push(id.clone());
@@ -507,6 +513,7 @@ impl<B: AppBackend> App<B> {
             visible: m.geometry.is_some_and(|g| g.visible),
             size_epoch: m.geometry.map_or(0, |g| g.size_epoch),
             failure: m.failure.clone(),
+            last_rejection: m.last_rejection,
         })
     }
     pub fn surface_due(&self, now: Instant) -> bool {
@@ -587,7 +594,15 @@ impl<B: AppBackend> App<B> {
             }
             let generation = m.token.0;
             let previous = m.descriptor.frame.borrow().as_ref().map_or(0, |f| f.bytes);
+            let available_bytes = AGGREGATE_BYTES.saturating_sub(used.saturating_sub(previous));
             let mut ctx = PrepareContext {
+                limits: FrameLimits {
+                    max_commands: MAX_COMMANDS,
+                    max_glyphs: MAX_GLYPHS,
+                    max_clip_depth: MAX_CLIP_DEPTH,
+                    max_frame_bytes: MAX_BYTES,
+                    available_bytes,
+                },
                 geometry: &g,
                 generation,
                 now,
@@ -600,7 +615,7 @@ impl<B: AppBackend> App<B> {
                         g.size_epoch,
                         g.content_size_px,
                         m.revision,
-                        (128 << 20) - (used - previous),
+                        available_bytes,
                     )
                 })
                 .transpose()
@@ -612,8 +627,13 @@ impl<B: AppBackend> App<B> {
                         used = used - previous + bytes
                     }
                 }
-                Ok(_) => (),
-                Err(e) => {
+                Ok(None) => (),
+                Err(PrepareError::Limit(limit)) => {
+                    m.last_rejection = Some(limit);
+                    instance.frame_rejected(limit);
+                }
+                Err(PrepareError::Fatal(e)) => {
+                    m.last_rejection = None;
                     m.failure = Some(e);
                     m.retire();
                 }

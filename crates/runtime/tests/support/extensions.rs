@@ -67,7 +67,8 @@ pub fn services() -> (HostRegistry, Arc<AtomicUsize>) {
 
 use glui::{
     AlphaMode, Color, HostedSurface, Line, MountContext, Outcome, PixelFrame, Point,
-    PrepareContext, Rect, SurfaceDraw, SurfaceFactory, SurfaceFrame, SurfaceGeometry, SurfacePort,
+    PrepareContext, PrepareError, Rect, SurfaceDraw, SurfaceFactory, SurfaceFrame, SurfaceGeometry,
+    SurfacePort,
 };
 
 use glui::{
@@ -230,7 +231,10 @@ impl HostedSurface for Panel {
     fn unmount(&mut self) {
         assert!(self.port.emit(vec![2]).is_err());
     }
-    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Outcome<Option<SurfaceFrame>> {
+    fn prepare(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+    ) -> Result<Option<SurfaceFrame>, PrepareError> {
         self.revision += 1;
         let revision = self.revision;
         let (w, h) = ctx.geometry.content_size_px;

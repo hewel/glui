@@ -1,4 +1,4 @@
-use super::{Outcome, Rect, SurfaceDraw, invalid};
+use super::{FrameLimit, MAX_BYTES, PrepareError, Rect, SurfaceDraw, invalid};
 use peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 use std::sync::Arc;
 #[cfg(test)]
@@ -21,9 +21,21 @@ pub struct PixelFrame {
     pub revision: u64,
     pub damage: Option<Rect>,
 }
-pub(super) const MAX_BYTES: usize = 64 << 20;
+fn check_bytes(bytes: usize, available: usize, limit: FrameLimit) -> Result<(), PrepareError> {
+    if bytes > MAX_BYTES {
+        return Err(FrameLimit::FrameBytes.into());
+    }
+    if bytes > available {
+        return Err(limit.into());
+    }
+    Ok(())
+}
 impl PixelFrame {
-    pub(super) fn pack(self, limit: usize) -> Outcome<(ImageBrush, usize)> {
+    pub(super) fn pack(
+        self,
+        available: usize,
+        limit: FrameLimit,
+    ) -> Result<(ImageBrush, usize), PrepareError> {
         let (width, height) = self.size;
         let err = || invalid("invalid surface pixel buffer");
         let row = (width as usize).checked_mul(4).ok_or_else(err)?;
@@ -34,7 +46,6 @@ impl PixelFrame {
             || height > 16384
             || self.stride < row
             || len != self.rgba.len()
-            || len > limit
             || self.damage.is_some_and(|r| {
                 !r.is_finite()
                     || r.x0 < 0.
@@ -45,9 +56,10 @@ impl PixelFrame {
                     || r.y1 > height.into()
             })
         {
-            return Err(err());
+            return Err(err().into());
         }
         let bytes = row * height as usize;
+        check_bytes(bytes, available, limit)?;
         let data = if self.stride == row {
             Blob::new(Arc::new(self.rgba))
         } else {
@@ -87,28 +99,28 @@ impl SurfaceFrame {
         epoch: u64,
         size: (u32, u32),
         previous: Option<u64>,
-        limit: usize,
-    ) -> Outcome<Accepted> {
+        available_bytes: usize,
+    ) -> Result<Accepted, PrepareError> {
         let revision = match &self {
             Self::Pixels(p) => p.revision,
             Self::Draw(d) => d.revision,
         };
         if previous.is_some_and(|v| v >= revision) {
-            return Err(invalid("non-increasing surface revision"));
+            return Err(invalid("non-increasing surface revision").into());
         }
         let draw = match self {
             Self::Pixels(p) => {
                 if p.size != size {
-                    return Err(invalid("surface pixel size mismatch"));
+                    return Err(invalid("surface pixel size mismatch").into());
                 }
-                let (image, bytes) = p.pack(limit.min(MAX_BYTES))?;
+                let (image, bytes) = p.pack(available_bytes, FrameLimit::AggregateBytes)?;
                 SurfaceDraw::pixels(revision, image, bytes)
             }
-            Self::Draw(draw) => draw,
+            Self::Draw(draw) => {
+                check_bytes(draw.bytes, available_bytes, FrameLimit::AggregateBytes)?;
+                draw
+            }
         };
-        if draw.bytes > limit {
-            return Err(invalid("surface frame budget exceeded"));
-        }
         Ok(Accepted {
             generation,
             epoch,

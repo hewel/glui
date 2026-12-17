@@ -5,6 +5,7 @@ mod input;
 mod semantics;
 mod session;
 mod text;
+pub use crate::app::surfaces::SurfaceStatus;
 pub use crate::backend::Outcome;
 use crate::{HostError, HostSender, Instant, Wakeup};
 pub use draw::{SurfaceDraw, SurfaceDrawBuilder, TextService};
@@ -55,7 +56,13 @@ pub trait HostedSurface {
     fn set_props(&mut self, props: &[u8]);
     fn geometry_changed(&mut self, geometry: &SurfaceGeometry);
     /// None keeps the previous frame. Revisions increase across resizes.
-    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Outcome<Option<SurfaceFrame>>;
+    fn prepare(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+    ) -> Result<Option<SurfaceFrame>, PrepareError>;
+    /// Called when a candidate frame is rejected for exceeding a resource budget.
+    /// The mount stays alive and retains its previous frame; invalidate to retry.
+    fn frame_rejected(&mut self, _limit: FrameLimit) {}
     fn unmount(&mut self);
 }
 #[derive(Clone, Default)]
@@ -82,11 +89,55 @@ pub struct MountContext<'a> {
     pub window: &'a str,
     pub authority: &'a str,
 }
+pub const MAX_COMMANDS: usize = 16384;
+pub const MAX_GLYPHS: usize = 65536;
+pub const MAX_CLIP_DEPTH: usize = 64;
+pub const MAX_BYTES: usize = 64 << 20;
+pub const AGGREGATE_BYTES: usize = 128 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameLimits {
+    pub max_commands: usize,
+    pub max_glyphs: usize,
+    pub max_clip_depth: usize,
+    pub max_frame_bytes: usize,
+    /// Aggregate space including the current frame's share, before the per-frame cap.
+    pub available_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameLimit {
+    Commands,
+    Glyphs,
+    ClipDepth,
+    FrameBytes,
+    AggregateBytes,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrepareError {
+    /// Reject only this candidate frame.
+    Limit(FrameLimit),
+    /// Retire the mount and close its port.
+    Fatal(HostError),
+}
+impl From<HostError> for PrepareError {
+    fn from(error: HostError) -> Self {
+        Self::Fatal(error)
+    }
+}
+impl From<FrameLimit> for PrepareError {
+    fn from(limit: FrameLimit) -> Self {
+        Self::Limit(limit)
+    }
+}
+
 pub struct PrepareContext<'a> {
     pub geometry: &'a SurfaceGeometry,
     pub generation: u64,
     pub now: Instant,
     pub text: TextService<'a>,
+    pub limits: FrameLimits,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceGeometry {

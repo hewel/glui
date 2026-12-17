@@ -6,6 +6,8 @@ use crate::{
 };
 use glui_vm::Value;
 
+mod budgets;
+
 fn start(mut p: Package) -> Result<(Session, Probe)> {
     let probe = Probe::default();
     probe.0.lock().unwrap().interactive = true;

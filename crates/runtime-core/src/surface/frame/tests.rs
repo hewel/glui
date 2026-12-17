@@ -13,7 +13,9 @@ fn pixels() -> PixelFrame {
 #[test]
 fn padded_rows_alpha_and_texture_identity() {
     let mut a = pixels();
-    let (straight, bytes) = pixels().pack(MAX_BYTES).unwrap();
+    let (straight, bytes) = pixels()
+        .pack(MAX_BYTES, FrameLimit::AggregateBytes)
+        .unwrap();
     assert_eq!(bytes, 8);
     assert_eq!(
         straight.image.data.data(),
@@ -64,9 +66,13 @@ fn malformed_frames_and_commands_are_rejected() {
             ..pixels()
         },
     ] {
-        assert!(p.pack(MAX_BYTES).is_err())
+        assert!(p.pack(MAX_BYTES, FrameLimit::AggregateBytes).is_err())
     }
-    assert!(pixels().pack(7).is_err());
+    assert!(matches!(
+        pixels().pack(7, FrameLimit::AggregateBytes),
+        Err(PrepareError::Limit(FrameLimit::AggregateBytes))
+    ));
+    assert!(pixels().pack(8, FrameLimit::AggregateBytes).is_ok());
     assert!(
         SurfaceFrame::Pixels(pixels())
             .accept(1, 2, (2, 2), None, MAX_BYTES)
