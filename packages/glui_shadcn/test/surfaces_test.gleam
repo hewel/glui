@@ -225,10 +225,20 @@ fn sheets() {
     ])
   list.each(
     [
-      #(sheet.Left, s.items_start(), s.h_percent(100), m.translate(-32, 0)),
-      #(sheet.Right, s.items_end(), s.h_percent(100), m.translate(32, 0)),
-      #(sheet.Top, s.start(), s.w_percent(100), m.translate(0, -32)),
-      #(sheet.Bottom, s.end(), s.w_percent(100), m.translate(0, 32)),
+      #(
+        sheet.Left,
+        s.items_start(),
+        s.h_percent(100),
+        m.translate_inline_percent(-100),
+      ),
+      #(
+        sheet.Right,
+        s.items_end(),
+        s.h_percent(100),
+        m.translate_inline_percent(100),
+      ),
+      #(sheet.Top, s.start(), s.w_percent(100), m.translate_percent(0, -100)),
+      #(sheet.Bottom, s.end(), s.w_percent(100), m.translate_percent(0, 100)),
     ],
     fn(sample) {
       let #(side, alignment, extent, offset) = sample

@@ -164,15 +164,23 @@ fn ranges() {
       #(3, -1, "0", "1", 0),
     ],
     fn(sample) {
-      let #(value, max, expected, limit, width) = sample
+      let #(value, max, expected, limit, percent) = sample
       let bar = progress.progress(value, max, "Upload")
       assert attr(bar, "role") == Some("progressbar")
       assert attr(bar, "label") == Some("Upload")
       assert attr(bar, "a11y_value") == Some(expected)
       assert attr(bar, "a11y_min") == Some("0")
       assert attr(bar, "a11y_max") == Some(limit)
-      let assert Column([Styled(Row([Styled(_, indicator)]), _)]) = base(bar)
-      assert list.contains(indicator, s.w_percent(width))
+      let assert Column([Styled(Row([Styled(_, indicator)]), track)]) =
+        base(bar)
+      assert list.contains(track, s.clip())
+      assert list.contains(indicator, s.w_percent(100))
+      assert list.contains(indicator, s.translate_inline_percent(percent - 100))
+      assert list.contains(indicator, s.transition(m.Translate, over: t.enter))
+      assert list.contains(
+        indicator,
+        s.transition(m.Background, over: t.feedback),
+      )
     },
   )
 }

@@ -70,15 +70,23 @@ pub fn content_with(
     Left -> #(
       s.items_start(),
       s.border_right_token(1, border),
-      m.translate(-32, 0),
+      m.translate_inline_percent(-100),
     )
     Right -> #(
       s.items_end(),
       s.border_left_token(1, border),
-      m.translate(32, 0),
+      m.translate_inline_percent(100),
     )
-    Top -> #(s.start(), s.border_bottom_token(1, border), m.translate(0, -32))
-    Bottom -> #(s.end(), s.border_top_token(1, border), m.translate(0, 32))
+    Top -> #(
+      s.start(),
+      s.border_bottom_token(1, border),
+      m.translate_percent(0, -100),
+    )
+    Bottom -> #(
+      s.end(),
+      s.border_top_token(1, border),
+      m.translate_percent(0, 100),
+    )
   }
   let motion = [
     s.enter_from([offset], over: t.enter),

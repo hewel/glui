@@ -101,6 +101,7 @@ click_id side-item-left
 click_id sheet-trigger
 await_idle
 see This panel opens from the left edge.
+await_motion
 click_id sheet-done
 await_motion
 absent Example sheet

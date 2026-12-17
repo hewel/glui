@@ -25,14 +25,17 @@ pub fn progress_with(
 ) -> Node(msg) {
   let value = int.clamp(value, 0, int.max(0, max))
   let max = int.max(1, max)
+  let percent = value * 100 / max
   let indicator =
     glui.row([])
     |> glui.style([
       t.bg(t.Primary),
       s.transition(m.Background, over: t.feedback),
+      s.transition(m.Translate, over: t.enter),
       t.rounded(t.RadiusFull),
       s.h_percent(100),
-      s.w_percent(value * 100 / max),
+      s.w_percent(100),
+      s.translate_inline_percent(percent - 100),
       ..styles.indicator
     ])
   let track =
