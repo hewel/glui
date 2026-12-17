@@ -97,11 +97,11 @@ To see exactly which bindings re-evaluate when `model.count` changes, read [Comp
 
 ## Examples
 
-Run any of the eight [examples](examples/src/) with `./glui run --entry <name>` or run all [smoke tests](examples/test/) with `./glui test`.
+Run any of the 12 [examples](examples/src/) with `./glui run --entry <name>` or run all [smoke tests](examples/test/) with `./glui test`.
 
 | Entry | What to try |
 | --- | --- |
-| `showcase` | Explore all 48 `glui_shadcn` components in light, dark and high-contrast themes. Press `Ctrl+K` to jump to a section. |
+| `showcase` | Explore `glui_shadcn` components in light, dark and high-contrast themes. Press `Ctrl+K` to jump to a section. |
 | `counter` | Learn Elm’s Model–View–Update (MVU) loop with a minimal counter. |
 | `todos` *(default)* | Manage tasks with local persistence and reactive keyed lists. |
 | `editor` | Edit Markdown notes in a split pane, switch themes and protect unsaved changes with `prevent_close`. |
@@ -109,12 +109,13 @@ Run any of the eight [examples](examples/src/) with `./glui run --entry <name>` 
 | `kanban` | Drag tasks between columns and resize the board’s panes. |
 | `canvas` | Compare spring and tween animations on an interactive vector canvas. |
 | `desktop` | Try native OS menus, the system tray, global shortcuts, clipboard, file picker and notifications. |
+| `motion`, `motion_flip`, `motion_layout`, `motion_overlays` | Inspect declarative transitions, keyed FLIP reordering, collapse/reveal layout motion, and exit-animated overlays. |
 
-The [Web Showcase & Playground](docs/web.md) includes the seven browser-compatible examples plus `starter` in place of the native-only `desktop` example.
+The [Web Showcase & Playground](docs/web.md) includes the seven browser-compatible core examples plus `starter` in place of the native-only `desktop` and standalone `motion*` fixtures.
 
 ## SDK Modules
 
-The SDK has three layers in two packages. [Core](packages/glui/src/) provides nodes and utilities. Its [headless primitives](packages/glui/src/glui/headless/) add keyboard, focus, and accessibility behavior without styling. The optional [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) package builds 48 accessible components on that behavior, with semantic tokens, theme presets, ADT variants, and typed slot styles.
+The SDK has three layers in two packages. [Core](packages/glui/src/) provides nodes and utilities. Its [headless primitives](packages/glui/src/glui/headless/) (26 modules) add keyboard, focus, and accessibility behavior without styling. The optional [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) package builds 45 accessible widget modules (plus `layout`, `markdown`, `theme`, `tokens`, and `typography`) on that behavior, with semantic tokens, theme presets, ADT variants, typed slot styles, and built-in transitions.
 
 | Area | Modules |
 | --- | --- |
@@ -132,6 +133,7 @@ The SDK has three layers in two packages. [Core](packages/glui/src/) provides no
 
 | Guide | Covers |
 | --- | --- |
+| [Getting Started](docs/getting-started.md) | Install the SDK or build from source, scaffold `glui new`, run `dev` hot reload, `.smoke` tests, and package a native binary |
 | [Architecture](docs/architecture.md) | Compilation pipeline (`GLUI v8`), workspace crates, compiler patch, local verification & upstream Gleam upgrades |
 | [Components](docs/components.md) | Package setup, state ownership, custom visuals, keyed rows, and migration |
 | [Compile-Time Reactivity](docs/reactivity.md) | Templates, `SubTemplate`, `Derived` slots, `Branch`/`Keyed`, read summaries, runtime scheduling, and `glui dump` |

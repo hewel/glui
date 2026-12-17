@@ -37,13 +37,13 @@ GLUI_TRACE_FILE="$PWD/trace.json" ./glui dev --entry editor
 
 ## Local Read-Only IPC Inspector
 
-Enable the **Glui Inspector Protocol v1** for a desktop runtime or `dev` session:
+Enable the **Glui Inspector Protocol v1** when launching a compiled `.glui` package directly with the desktop runtime (or via `glui::RunOptions` when embedding):
 
 ```sh
 glui app.glui --inspector-socket /tmp/glui.sock --inspector-token-file /tmp/glui.token
 ```
 
-Supply both flags together, or pass `glui::InspectorConfig` through `glui::RunOptions` to `glui::run_with_options`. The runtime creates a token file containing a random 64-hex-digit bearer token and removes it on shutdown.
+Supply both flags together, or pass `glui::InspectorConfig` through `glui::RunOptions` to `glui::run_with_options` (the SDK `glui dev` subcommand does not accept these flags directly). The runtime creates a token file containing a random 64-hex-digit bearer token and removes it on shutdown.
 
 Send newline-delimited JSON (NDJSON) over the Unix domain socket or Windows named pipe. Each request is `{id, method, params}` with a string or integer `id` and an object `params`. Start within 5 seconds with `{"id":1,"method":"hello","params":{"protocol":1,"token":"<token file contents>"}}`. Replies are `{id, ok: true, result}` or `{id, ok: false, error: {code, message}}`. A failed handshake closes the connection.
 
@@ -66,18 +66,20 @@ Blank lines and `#` comments are ignored. Multi-argument commands separate field
 | `click LABEL` / `click_id ID` | Hit-test and click a button by exact text or any node by `#ID` |
 | `input TEXT` / `submit` | Fill or submit the first input node |
 | `input_at ID \| TEXT` | Focus `#ID` and replace its full text |
+| `ime_commit ID \| TEXT` | Focus `#ID` and send IME `Enabled`, `Preedit`, and `Commit` events |
 | `key ID \| CHORD` | Focus `#ID` and send a key chord (e.g., `Enter`, `Shift+Tab`, `Ctrl+Z`, `ArrowRight`) |
 | `focus ID` / `blur ID` | Focus `#ID`, or assert focus and blur it |
 | `drag FROM \| TO [\| FRAMES]` | Drag from `#FROM` to `#TO` over optional step frames (`drag_cancel` cancels instead of dropping) |
 | `dispatch ID \| EVENT [\| PAYLOAD]` | Dispatch an event directly to `#ID` |
-| `wheel ID \| dx,dy` | Dispatch a wheel event or scroll `#ID` |
+| `wheel ID \| dx,dy` / `wheel_at ID \| dx,dy` | Dispatch a wheel/scroll event to `#ID`, or send `PointerEntered` + `Wheel` at the center of `#ID` |
 | `event NAME \| VALUE` | Dispatch an app-level event (e.g., `event key \| Ctrl+s`) |
 | `platform NAME \| VALUE` | Inject a host preference/platform event (e.g., `platform locale \| en_US.UTF-8`, `platform contrast \| high`, `platform motion \| reduced`) |
 | `repeat N \| ID` | Click `#ID` `N` times (`1..=100,000`) |
+| `tick MS` / `await_motion` | Advance the virtual clock by `MS` ms and paint, or step 16 ms frames until finite motion settles (10 s limit) |
 | `wait TEXT` / `await_idle` | Advance frames until `TEXT` appears (5 s wall limit), or until effects/I/O settle |
 | `await_surface_ready KIND KEY` | Pump deadlines, layout, and surface preparation (5 s limit) until the mounted `(KIND, KEY)` surface accepts any frame (whitespace-separated; fails immediately on surface error) |
 | `await_surface_revision KIND KEY MIN` | Same as `await_surface_ready`, waiting until the mounted `(KIND, KEY)` surface reaches revision `>= MIN` without requiring a Gleam update |
-| `restart` | Close cleanly, wait for pending I/O, reload package with the same storage directory, reopen |
+| `reload` / `restart` | Hot-reload the package in place, or close cleanly, wait for pending I/O, reload against the same storage directory, and reopen |
 | `rewind N` / `resume` / `debug KEY` | Drive time-travel and inspector hotkeys (`debug F12`, `debug F7`, `debug Escape`, etc.) |
 | `recover ID \| REASON` | Click `#ID`, assert a runtime error matching `REASON`, and verify recovery |
 | `snapshot PATH` | Write the current RGBA8 frame to `PATH` |
@@ -127,7 +129,7 @@ GLUI_PERF=json ./glui run --entry data
 ```
 
 - Every **120** presentations, reports batch `frame` and `input` percentiles (`P50`, `P95`, `P99`, `max`).
-- On backend switch or clean window close, reports `cold_frame_us` (first frame) plus a rolling steady-state summary over the last **2,048** presentations (`P50`/`P95`/`P99`/`max`, per-stage `update`/`layout`/`scene_encode`/`acquire`/`render_submit`/`present_return`/`cpu_present` breakdowns, skip counts, device losses, and CPU fallbacks).
+- On backend switch or clean window close, reports `cold_frame_us` (first frame) plus a rolling steady-state summary over the last **2,048** presentations (`P50`/`P95`/`P99`/`max` for `frame_us` and `input_us`, `P50`/`P95` per-stage `update`/`layout`/`scene_encode`/`acquire`/`render_submit`/`present_return`/`cpu_present` breakdowns and work counters, plus skip counts, device losses, and CPU fallbacks).
 - **Boundaries**: `frame` spans frame preparation through renderer return; `input` spans the earliest pending redraw-triggering input event through renderer return (including retry delays). Neither measures monitor scanout.
 - Set `GLUI_PERF=json` for JSON lines (microseconds), or `GLUI_PERF=frames` / `GLUI_PERF_FRAMES=1` for per-frame JSON records.
 
@@ -162,7 +164,10 @@ Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hov
 | `GLUI_CPU_GLYPH_CACHE` | Enabled by default; set `0` / `false` / `off` to disable CPU glyph caching |
 | `GLUI_GPU_ALLOC_REPORT` | Set `1` to emit renderer activation and allocator JSON |
 | `GLUI_PERF_OUTPUT` | Absolute file path for enabled performance and renderer JSON (default: `stderr`) |
+| `GLUI_DIAGNOSTICS` | Set `1` to emit structured native compiler diagnostic JSON on `stderr` (or `GLUI_DIAGNOSTICS_OUTPUT`) |
 | `GLUI_DIAGNOSTICS_OUTPUT` | Absolute file path for native compiler diagnostic JSON |
+| `GLUI_PRIV_DIR` | Override the `priv/` asset root directory during compilation |
+| `GLUI_BUILD_OUTPUT` | Override the compiled `.glui` output directory |
 | `GLUI_PERF` | `1` (readable summary), `json` (JSON lines in µs), or `frames` (per-frame JSON) |
 | `GLUI_PERF_FRAMES` | Set `1` to emit per-frame JSON records independently of `GLUI_PERF` |
 | `GLUI_INSPECT` | Set any value to enable inspector hotkeys in normal `run` windows |
@@ -179,4 +184,6 @@ Warms up the initial frame, runs 15 CPU offscreen frames exercising wheel or hov
 | `GLUI_HIGH_CONTRAST` | Override contrast preference (`1`/`true`/`high` vs. `0`/`false`/`normal`) |
 | `GLUI_ACCENT` | Override system accent color (e.g., `#235f50` or `off`) |
 | `GLUI_HOME` | Override installed SDK toolchain root (`versions/`, `bin/`, `current`) |
+| `GLUI_ISCC` / `GLUI_APPIMAGETOOL` | Override Inno Setup (`ISCC.exe`) or `appimagetool` paths during `glui package` |
+| `GLUI_SIGNTOOL` / `GLUI_TIMESTAMP_URL` | Override Windows SignTool path or RFC 3161 timestamp server when using `glui package --sign` |
 | `GLUI_WEB_COMPILER` | `1` (default) or `0` to include or omit the browser WASM compiler in `web/` builds |

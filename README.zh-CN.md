@@ -94,11 +94,11 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 
 ## 示例一览
 
-用 `./glui run --entry <入口名>` 运行以下八个[示例](examples/src/)中的任意一个，或用 `./glui test` 执行全部[烟雾测试](examples/test/)。
+用 `./glui run --entry <入口名>` 运行以下 12 个[示例](examples/src/)中的任意一个，或用 `./glui test` 执行全部[烟雾测试](examples/test/)。
 
 | 入口 | 演示内容 |
 | --- | --- |
-| `showcase` | 交互体验全部 48 个 `glui_shadcn` 组件，切换浅色、深色和高对比度主题，按 `Ctrl+K` 跳转到指定章节。 |
+| `showcase` | 交互体验 `glui_shadcn` 组件库，切换浅色、深色和高对比度主题，按 `Ctrl+K` 跳转到指定章节。 |
 | `counter` | 通过极简计数器了解 Elm 的模型、视图与更新（MVU）循环。 |
 | `todos` *（默认）* | 管理任务，体验本地持久化和带键列表的响应式更新。 |
 | `editor` | 分栏编辑和预览 Markdown 笔记，切换主题，用 `prevent_close` 防止未保存的修改丢失。 |
@@ -106,12 +106,13 @@ fn action(label: String, msg: Msg) -> glui.Node(Msg) {
 | `kanban` | 在任务看板的各列之间拖放卡片，调整分栏大小。 |
 | `canvas` | 在交互式矢量画布上对比弹簧动画和补间动画。 |
 | `desktop` | 体验原生系统菜单、托盘、全局快捷键、剪贴板、文件选择器和通知。 |
+| `motion`、`motion_flip`、`motion_layout`、`motion_overlays` | 体验声明式过渡、带键列表 FLIP 重排、折叠/展开布局动效与退场浮层动画。 |
 
-[Web Showcase & Playground](docs/web.md) 收录了其中七个兼容浏览器的示例，并用 `starter` 替代仅限桌面端的 `desktop`。
+[Web Showcase & Playground](docs/web.md) 收录了其中七个兼容浏览器的核心示例，并用 `starter` 替代仅限桌面端的 `desktop` 及独立动画测试样例。
 
 ## SDK 模块索引
 
-Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提供节点与工具；同一包中的[无样式原语](packages/glui/src/glui/headless/)负责键盘交互、焦点管理与无障碍语义。可选的独立包 [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) 复用这些交互行为，提供 48 个支持无障碍的预设组件，可通过语义化设计令牌、主题预设、代数数据类型（ADT）定义的变体和类型安全的插槽样式定制外观。
+Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提供节点与工具；同一包中的[无样式原语](packages/glui/src/glui/headless/)（26 个模块）负责键盘交互、焦点管理与无障碍语义。可选的独立包 [glui_shadcn](packages/glui_shadcn/src/glui_shadcn/) 复用这些交互行为，提供 45 个无障碍预设组件（外加 `layout`、`markdown`、`theme`、`tokens`、`typography`），内置语义化设计令牌、主题预设、ADT 变体、插槽样式与声明式过渡动画。
 
 | 分类 | 模块 |
 | --- | --- |
@@ -131,6 +132,7 @@ Gleam SDK 分为三层，由两个包提供。[核心层](packages/glui/src/)提
 
 | 文档 | 内容 |
 | --- | --- |
+| [Getting Started](docs/getting-started.md) | 预编译 SDK 安装或源码构建、`glui new` 脚手架、`dev` 热重载、`.smoke` 测试与单文件打包 |
 | [Architecture](docs/architecture.md) | `GLUI v8` 编译管线、工作区 crate 分工、编译器补丁、本地验证与上游 Gleam 升级 |
 | [Components](docs/components.md) | 依赖配置、组件状态管理、外观定制、带键列表与迁移指南 |
 | [Compile-Time Reactivity](docs/reactivity.md) | 模板、`SubTemplate`、`Derived` 槽位、`Branch`/`Keyed`、字段读取摘要、运行时调度与 `glui dump` |

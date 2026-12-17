@@ -52,11 +52,11 @@ Start with `sub` and `site` lines to find slot indices (`binding`, `click`, `inp
 | Element / tag | Meaning |
 | --- | --- |
 | `sub N: params=K` | A `SubTemplate` (`sub 0` is the root; higher indices are `Branch` arms or `Keyed` row templates taking `K` lexical parameters) |
-| `Element { ... }` | Static primitive node (`Column`, `Row`, `Button`, `Text`, `Input`) with optional `binding`, `click`, `input` slot indices |
+| `Element { ... }` | Static primitive node (`Column`, `Row`, `Button`, `Text`, `Input`; `Surface` compiles via fragment fallback with outer modifier peeling) with optional `binding`, `click`, `input` slot indices |
 | `Branch { selector, shape, arms }` | Conditional `case` returning a `Node` or `Children`; `selector` returns a variant selecting an arm subtemplate and its pattern-bound `params` |
 | `Keyed { list, row }` | Dynamic list from `glui.keyed_list` / `keyed_list_by`; `list` returns `#(items, keys)` and `row` is a 1-param row `SubTemplate` |
 | `Fragment(S)` / `Fragment(children, S)` | Dynamic subtree evaluated by the VM via slot `S` when static splitting does not apply |
-| `modifiers: [...]` | Ordered innermost-to-outermost `Attr` (`Static`/`Fixed`/`Dynamic`), `Handler` (`Fixed`/`Dynamic`), and `Style` (`Static`/`Dynamic`) modifiers |
+| `modifiers: [...]` | Ordered innermost-to-outermost `Attr` (`Static`/`Fixed`/`Dynamic`), `Handler` (`Fixed`/`Dynamic`), `Lifecycle` (`glui.lifecycle`), and `Style` (`Static`/`Dynamic`) modifiers |
 | `derived` | `SlotKind::Derived`: a shared lexical computation (e.g., a `let` binding or lifted helper argument) cached with equality cutoff |
 | `(constant)` | `reads == Some([])` and `inputs` is empty: evaluated only on initial mount/activation |
 | `(fields [0, ...])` | `reads == Some(fields)`: re-evaluated when any listed top-level model field cannot be proven equal (`fields []` appears when a slot reads no model fields directly and depends only on `inputs`) |
@@ -79,7 +79,7 @@ A `Fragment` can still depend on a single field (`fields [12, 13]`), and a singl
 
 [`compiler/view.rs`](../compiler/view.rs) analyzes the type-checked `view` expression:
 
-- **Primitive nodes & modifiers**: Recognizes `glui.column`, `row`, `text`, `button`, `input`, static/dynamic attributes (`id`, `role`, `label`, `disabled`, `selected`, `attr`, etc.), event handlers (`on_click`, `listen`), and style lists. Mixed style lists (`[static1, dynamic, static2]`) are split into `Static` and `Dynamic` style modifiers while preserving cascade order.
+- **Primitive nodes, modifiers & declarative motion**: Recognizes `glui.column`, `row`, `text`, `button`, `input`, static/dynamic attributes (`id`, `role`, `label`, `disabled`, `selected`, `attr`, etc.), event handlers (`on_click`, `on`, `listen`), lifecycle exit-completion scopes (`glui.lifecycle`), and style lists (including declarative motion styles `transitions`, `transition_delay`, `transform_origin`, `enter_from`, `exit_to`, `animate` / `Template::keyframes`, `flip`, `reveal`, and `collapse`). Mixed style lists (`[static1, dynamic, static2]`) are split into `Static` and `Dynamic` style modifiers while preserving cascade order, and declarative animations run in `glui-runtime-core` without re-invoking Gleam `update`.
 - **Component/helper expansion**: Non-recursive user functions returning `glui.Node` (such as `button.button` and custom view helpers) are inlined into templates up to expansion bounds (wrapper depth 8, 64 subtemplate scopes, expansion fuel 8192). Strict scalar arguments that are reused or may trap are lifted into `Derived` slots when deterministic to preserve Gleam's left-to-right evaluation semantics.
 - **Local `let` bindings (`Derived` slots)**: Multi-statement `view` functions and blocks starting with irrefutable `let` bindings no longer force the root into a `Fragment`. Single-use `Node` locals alias structurally, constant locals fold, and shared or non-total deterministic locals become `SlotKind::Derived` slots that feed downstream slots via `SlotInput::Derived`.
 - **Conditionals (`Branch`)**: `case` expressions producing a `Node` or `List(Node)` compile into `Content::Branch`. Each arm becomes its own `SubTemplate`, and live pattern-bound variables become `Param` inputs—so inactive arms never evaluate.
@@ -114,6 +114,7 @@ Unlike runtime signals, static analysis is sound over all control-flow paths: al
 | [`counter`](../examples/src/counter.gleam) | Compare the count’s `fields [0]` binding with the `constant` click messages. |
 | [`todos`](../examples/src/todos.gleam) | Follow `tasks.visible(...)` through the empty-state `Branch` and the `Keyed` list. Each row uses the task ID as its key. |
 | [`data`](../examples/src/data.gleam) | Trace `let windowed = viewport(model)` back to the fields the helper reads: `mode`, `index`, `scroll` and `height`. Compare those dependencies with the search input’s `query` binding. |
+| [`motion`](../examples/src/motion.gleam) | Inspect `Lifecycle` modifiers, `Template::keyframes`, and declarative motion `Style` bindings running in the runtime without per-frame model updates. |
 
 ## Runtime Planning, Cutoffs, and Publishing
 

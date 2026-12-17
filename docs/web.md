@@ -1,6 +1,6 @@
 # Web Showcase & Playground
 
-Glui's portable `glui-runtime-core` and `glui-vm` crates also compile to WebAssembly so the same Gleam applications can run in a browser—both as a precompiled static **Web Showcase** and as an interactive multi-file **Playground** that compiles Gleam to `GLUI v8` bytecode inside a Web Worker.
+Glui's portable `glui-runtime-core` and `glui-vm` crates also compile to WebAssembly so the same Gleam applications can run in a browser—both as a precompiled static **Web Showcase** and as an interactive multi-file **Playground** that compiles Gleam to `GLUI v8` bytecode inside a Web Worker. *(Note: this `web/` target is separate from `site/`, which hosts Glui's Lustre documentation website.)*
 
 ## Architecture
 
@@ -60,7 +60,7 @@ This verifies compilation of catalog examples (`counter`, `showcase`, `data`), m
 
 Because building `web/dist/` compiles two Rust WASM crates (`glui-runtime-web` and `glui-compiler-wasm`), compiles Gleam showcase packages, and subsets system CJK/Arabic fonts with `fontTools`, build `web/dist/` on Linux CI (or locally) and upload the static output to Cloudflare Pages rather than running the build inside Cloudflare's default Pages container.
 
-[`web/_headers`](../web/_headers) is copied into `web/dist/_headers` automatically by `web/showcase.py` so content-hashed bundles (`assets/`, `artifacts/`, `sources/`, `fonts/`, `compiler/`, `priv/`) are cached immutably while `manifest.json` revalidates on each deploy.
+[`web/_headers`](../web/_headers) is copied into `web/generated/_headers` by `web/showcase.py` (and emitted into `web/dist/_headers` by Vite) so content-hashed bundles (`assets/`, `artifacts/`, `sources/`, `fonts/`, `compiler/`, `priv/`) are cached immutably while `manifest.json` revalidates on each deploy.
 
 ### Option A: Automated deploy via GitHub Actions (Recommended)
 
@@ -89,7 +89,7 @@ npx wrangler pages deploy web/dist --project-name <your-pages-project> --branch 
 - **Temporary Storage**: `todos`, `editor`
 - **Rich Interactions**: `data`, `kanban`, `canvas`
 
-Desktop-only examples that rely on native menus, tray, or global shortcuts (`desktop`) are not listed in `web/examples.json`.
+Desktop-only examples that rely on native menus, tray, or global shortcuts (`desktop`) and the standalone `motion*` animation fixtures (`motion`, `motion_flip`, `motion_layout`, `motion_overlays`) are in `examples/src/` and not listed in `web/examples.json`.
 
 ## Web Capability Boundaries
 

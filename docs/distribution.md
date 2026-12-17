@@ -2,7 +2,7 @@
 
 ## Install a precompiled SDK
 
-Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + `SHA256SUMS`) are published on [GitHub Releases](https://github.com/hewel/glui/releases) whenever a `v*` tag is pushed (via [`.github/workflows/release.yml`](../.github/workflows/release.yml)). The `glui` and `gluic` executables in the archive already contain the native runtime and patched compiler (`GLUI v8`); installing them does not use Cargo, Rust, Erlang, or Node.js.
+Precompiled Linux `x86_64` SDK archives (`glui-<version>-linux-x86_64.tar.gz` + `SHA256SUMS`) are published on [GitHub Releases](https://github.com/hewel/glui/releases) whenever a `v*` tag is pushed (via `.github/workflows/release.yml`). The `glui` and `gluic` executables in the archive already contain the native runtime and patched compiler (`GLUI v8`); installing them does not use Cargo, Rust, Erlang, or Node.js.
 
 ### One-line installer (Linux x86_64)
 
@@ -14,11 +14,11 @@ glui test --project counter-app
 glui dev --project counter-app
 ```
 
-[`scripts/install.sh`](../scripts/install.sh) resolves the latest GitHub Release (or a specific version via `--version 0.3.0` / `GLUI_VERSION`), verifies the archive against `SHA256SUMS`, installs it with `glui toolchain install`, and activates the installed version (pass `--no-activate` to keep the current version active). For offline installs, pass `--archive <tarball> --checksums <SHA256SUMS>`.
+[`scripts/install.sh`](https://github.com/hewel/glui/blob/main/scripts/install.sh) resolves the latest GitHub Release (or a specific version via `--version 0.3.0` / `GLUI_VERSION`), verifies the archive against `SHA256SUMS`, installs it with `glui toolchain install`, and activates the installed version (pass `--no-activate` to keep the current version active). For offline installs, pass `--archive <tarball> --checksums <SHA256SUMS>`.
 
 ### Manual archive install
 
-Download the SDK archive and `SHA256SUMS` from [GitHub Releases](https://github.com/hewel/glui/releases) (or the `native-desktop` CI artifacts for macOS/Windows development builds), verify the SHA-256 digest, extract `glui-sdk/`, and install it directly:
+Download the SDK archive and `SHA256SUMS` from [GitHub Releases](https://github.com/hewel/glui/releases) (macOS and Windows users can stage a local SDK from source via `./glui sdk ./glui-sdk`), verify the SHA-256 digest, extract `glui-sdk/`, and install it directly:
 
 On Linux or macOS, from the directory containing the extracted SDK:
 
@@ -52,9 +52,9 @@ git tag v0.3.0
 git push origin v0.3.0
 ```
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) verifies that the tag matches `sdk-version`, runs the workspace test suite, validates the installed SDK and Linux packagers (`bin`, `deb`, `rpm`, `appimage`), tests `scripts/install.sh` against the archive, and publishes `glui-<version>-linux-x86_64.tar.gz`, `SHA256SUMS`, and `install.sh` to GitHub Releases. Tags containing a hyphen (such as `v0.3.0-rc.1`) are marked as prereleases.
+`.github/workflows/release.yml` verifies that the tag matches `sdk-version`, runs the workspace test suite, validates the installed SDK and Linux packagers (`bin`, `deb`, `rpm`, `appimage`), tests `scripts/install.sh` against the archive, and publishes `glui-<version>-linux-x86_64.tar.gz`, `SHA256SUMS`, and `install.sh` to GitHub Releases. Tags containing a hyphen (such as `v0.3.0-rc.1`) are marked as prereleases.
 
-The first native build may fetch the pinned `gleam_stdlib` package from Hex; project dependencies resolve normally. The SDK bundles the `glui` source package. `new` points the project at that local version so its API does not silently change when switching tools. If removing an SDK version, update any project dependencies that still refer to its `packages/glui` directory.
+The first native build may fetch the pinned `gleam_stdlib` package from Hex; project dependencies resolve normally. The SDK bundles both the `glui` and `glui_shadcn` source packages. `glui new` points the project at those local versions so APIs do not silently change when switching tools. If removing an SDK version, update any project dependencies that still refer to its `packages/glui` or `packages/glui_shadcn` directories.
 
 Install another archive with `glui toolchain install DIRECTORY`. `toolchain list` marks the active SDK, `toolchain use VERSION` switches it, `toolchain current` prints it, and `toolchain remove VERSION` removes an inactive version. Archives stay side-by-side under `GLUI_HOME`; installing does not replace an active version. To create an SDK from source on the target OS and CPU, run `./glui sdk DIRECTORY` in the checkout. Use Git Bash for the source scripts on Windows.
 
@@ -62,7 +62,7 @@ Install another archive with `glui toolchain install DIRECTORY`. `toolchain list
 
 The default module is `main`; use `--entry module/name` for a different entry. Both the checkout and the SDK create projects from `templates/starter/`.
 
-In a source checkout, `./glui` uses the project in the current directory or falls back to `examples/` (default entry `todos`, except `test` which runs all scenarios). Run `./glui test --project examples` for all scenarios. Example bytecode goes to the checkout's `build/` instead of `build/native/`. `scripts/build.sh` builds the patched compiler and the `glui` binary from `crates/runtime/`; `./glui check --entry gallery` needs only the compiler.
+In a source checkout, `./glui` uses the project in the current directory or falls back to `examples/` (default entry `todos`, except `test` which runs all scenarios). Run `./glui test --project examples` for all scenarios. Example bytecode goes to the checkout's `build/` instead of `build/native/`. `scripts/build.sh` builds the patched compiler and the `glui` binary from `crates/runtime/`; `./glui check --entry showcase` needs only the compiler.
 
 ```sh
 glui check --project counter-app
@@ -76,7 +76,7 @@ glui i18n --input locales --output src/messages.gleam --default en --check
 
 `preview` is an alias for `dev` on the selected entry. `glui lsp` launches the SDK's Gleam language server for your editor; run it with the project's working directory. `glui i18n` generates a typed Gleam message module from Fluent (`.ftl`) catalogs (`--check` fails if the file is missing or out of date). `test` runs `test/**/*.smoke` in path order, or just the matching scenario when given `--entry`. `diagnostics` emits compiler diagnostics on stderr on a failed build and a JSON package report on stdout on success. The installed SDK uses optimized precompiled tools (and accepts `--release` as a no-op). In a checkout, `run`, `dev`, `preview`, `bench`, and `package` also use the optimized runtime without `--release`.
 
-For automation, set `GLUI_DIAGNOSTICS_OUTPUT` and `GLUI_PERF_OUTPUT` to separate absolute paths. Native compiler diagnostics (`source: "glui"`) and enabled runtime telemetry (`type` identifies the event) append as NDJSON with `schema_version: 1` instead of mixing with human stderr. `GLUI_SLOT_TRACE` has its own destination; each `slot_trace` record carries `schema_version: 1`, `type: "slot_trace"` and a `session` ID for grouping turns across windows. See [machine-readable streams](testing-and-debugging.md#machine-readable-streams).
+For automation, set `GLUI_DIAGNOSTICS_OUTPUT` and `GLUI_PERF_OUTPUT` to separate absolute paths. Native compiler diagnostics (`source: "glui"`) and enabled runtime telemetry (`type` identifies the event) append as NDJSON with `schema_version: 1` instead of mixing with human stderr. `GLUI_SLOT_TRACE` has its own destination; each `slot_trace` record carries `schema_version: 1`, `type: "slot_trace"` and a `session` ID for grouping turns across windows. See [Testing, Debugging & Performance](https://github.com/hewel/glui/blob/main/docs/testing-and-debugging.md#machine-readable-streams).
 
 The `diagnostics` and `bench` stdout reports also include `schema_version: 1`. The package `format` remains `6`; `bench` reports the same CPU timing as both `cpu_present_us` and `present_us`.
 
