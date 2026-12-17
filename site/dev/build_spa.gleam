@@ -37,15 +37,6 @@ fn build_spa() -> Result(Nil, String) {
     }),
   )
 
-  // Cloudflare Pages / Netlify SPA fallback for all non-file routes
-  let redirects = "/* /index.html 200\n"
-  use _ <- result.try(
-    simplifile.write(out_dir <> "/_redirects", redirects)
-    |> result.map_error(fn(e) {
-      "write _redirects failed: " <> simplifile.describe_error(e)
-    }),
-  )
-
   let robots = "User-agent: *\nAllow: /\n"
   simplifile.write(out_dir <> "/robots.txt", robots)
   |> result.map_error(fn(e) {

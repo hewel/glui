@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: 'Deploy built site/dist to Cloudflare Pages (requires repository secrets/vars)'
+        description: 'Deploy built site/dist to Cloudflare Workers Static Assets (requires repository secrets/vars)'
         type: boolean
         default: true
 
@@ -65,7 +65,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Deploy site/dist to Cloudflare Pages
+      - name: Deploy site/dist to Cloudflare Workers Static Assets
         if: >-
           (github.event_name != 'workflow_dispatch' || inputs.deploy) &&
           vars.CLOUDFLARE_SITE_PROJECT != ''
@@ -73,4 +73,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy site/dist --project-name=${{ vars.CLOUDFLARE_SITE_PROJECT }} --branch=${{ vars.CLOUDFLARE_SITE_BRANCH || 'main' }}
+          command: deploy --config site/wrangler.jsonc --name ${{ vars.CLOUDFLARE_SITE_PROJECT }}
