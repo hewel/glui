@@ -1,0 +1,74 @@
+name: deploy-site
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - '.github/workflows/deploy-site.yml'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy built site/dist to Cloudflare Pages (requires repository secrets/vars)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-site-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Erlang and Gleam
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '27'
+          gleam-version: '1.19.2'
+
+      - name: Cache Gleam and Lustre build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            site/build
+            site/.lustre
+          key: glui-site-${{ runner.os }}-${{ hashFiles('site/manifest.toml') }}
+          restore-keys: |
+            glui-site-${{ runner.os }}-
+
+      - name: Typecheck site
+        run: |
+          cd site
+          gleam check
+          gleam check --target erlang
+
+      - name: Build static site
+        run: ./site/build.sh
+
+      - name: Upload site dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-dist
+          path: site/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Deploy site/dist to Cloudflare Pages
+        if: >-
+          (github.event_name != 'workflow_dispatch' || inputs.deploy) &&
+          vars.CLOUDFLARE_SITE_PROJECT != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy site/dist --project-name=${{ vars.CLOUDFLARE_SITE_PROJECT }} --branch=${{ vars.CLOUDFLARE_SITE_BRANCH || 'main' }}
