@@ -239,6 +239,13 @@ pub const toggle = m.Spring(moderate_ms)
 
 pub const press = m.Spring(180)
 
+pub fn pulse() -> m.Clip {
+  m.clip(from: [m.opacity(100)], steps: [
+    m.step(to: [m.opacity(45)], over: m.Tween(900, m.EaseInOut)),
+    m.step(to: [m.opacity(100)], over: m.Tween(900, m.EaseInOut)),
+  ])
+}
+
 pub fn duration_ms(duration: Duration, reduced_motion: Bool) -> Int {
   case reduced_motion, duration {
     True, _ -> 0

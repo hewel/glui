@@ -14,9 +14,11 @@ import glui/headless/menu
 import glui/headless/menubar
 import glui/headless/part
 import glui/headless/popover
+import glui/headless/presence
 import glui/headless/select as h_select
 import glui/headless/tabs
 import glui/headless/toast as h_toast
+import glui/headless/tooltip as h_tooltip
 import glui/headless/ui
 import glui/markdown
 import glui/time
@@ -239,15 +241,18 @@ pub fn command_config(id: String, query: String) {
 }
 
 pub fn member_config(id: String, selected: Option(String)) {
-  h_select.config(
-    id,
-    collection.from_items([
-      Item("alex", "Alex Morgan", False),
-      Item("sam", "Sam Lee (unavailable)", True),
-      Item("jo", "Jo Chen", False),
-      Item("mia", "Mia Patel", False),
-    ]),
-    selected,
+  h_select.Config(
+    ..h_select.config(
+      id,
+      collection.from_items([
+        Item("alex", "Alex Morgan", False),
+        Item("sam", "Sam Lee (unavailable)", True),
+        Item("jo", "Jo Chen", False),
+        Item("mia", "Mia Patel", False),
+      ]),
+      selected,
+    ),
+    exit: presence.AfterMotion,
   )
 }
 
@@ -256,11 +261,14 @@ pub fn language_config(m: MenuValues) {
     list.map(["Gleam", "Rust", "TypeScript", "Elixir"], fn(name) {
       Item(name, name, False)
     })
-  combobox.config(
-    "language",
-    combobox.filter_items(options, m.query),
-    m.query,
-    m.language,
+  combobox.Config(
+    ..combobox.config(
+      "language",
+      combobox.filter_items(options, m.query),
+      m.query,
+      m.language,
+    ),
+    exit: presence.AfterMotion,
   )
 }
 
@@ -272,7 +280,7 @@ pub fn checked(value: Bool) {
 }
 
 pub fn bar_menu(control: Control, dark: Bool, contrast: Bool) {
-  case control {
+  let base = case control {
     Go ->
       menu.config(
         "go",
@@ -291,12 +299,13 @@ pub fn bar_menu(control: Control, dark: Bool, contrast: Bool) {
         ),
       ])
   }
+  menu.Config(..base, exit: presence.AfterMotion)
 }
 
 pub fn menu_config(control: Control, m: MenuValues) {
   let pin = menu.checkbox_item_entry("pin", "Pinned", checked(m.pinned), False)
   let remove = menu.action_item("remove", "Clear selection", m.member == None)
-  case control {
+  let base = case control {
     Actions ->
       menu.config("actions", [
         menu.action_item("inspect", "Show selection", False),
@@ -313,15 +322,25 @@ pub fn menu_config(control: Control, m: MenuValues) {
       ])
     _ -> menu.context_config("context", [pin, remove])
   }
+  menu.Config(..base, exit: presence.AfterMotion)
 }
 
 pub fn dialog_config(control: Control) {
-  case control {
+  let base = case control {
     Modal -> dialog.config("dialog")
     Confirm -> dialog.alert_config("confirm")
     Drawer -> dialog.config("sheet")
     _ -> dialog.config("jump")
   }
+  dialog.Config(..base, exit: presence.AfterMotion)
+}
+
+pub fn popover_config(id: String) {
+  popover.Config(..popover.config(id), exit: presence.AfterMotion)
+}
+
+pub fn tooltip_config(id: String) {
+  h_tooltip.Config(..h_tooltip.config(id), exit: presence.AfterMotion)
 }
 
 fn config(m: Model, control: Control) {
@@ -335,8 +354,8 @@ fn config(m: Model, control: Control) {
     Search -> Some(ui.CommandConfig(command_config("search", m.search)))
     Jump | Modal | Confirm | Drawer ->
       Some(ui.DialogConfig(dialog_config(control), None))
-    Help -> Some(ui.PopoverConfig(popover.config("help"), None))
-    DatePopup -> Some(ui.PopoverConfig(popover.config("date"), None))
+    Help -> Some(ui.PopoverConfig(popover_config("help"), None))
+    DatePopup -> Some(ui.PopoverConfig(popover_config("date"), None))
     Go | View ->
       Some(ui.MenuConfig(bar_menu(control, m.dark, m.contrast), None))
     More -> Some(ui.MenuConfig(menu_config(control, menus), Some(Actions)))

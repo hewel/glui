@@ -39,6 +39,7 @@ click_id member-trigger
 see Sam Lee (unavailable)
 key member-trigger | ArrowDown
 key member-trigger | Enter
+await_motion
 absent Sam Lee (unavailable)
 see Jo Chen
 see Editor
@@ -78,6 +79,7 @@ focused search-input
 input_at search-input | overlay
 key search-input | Enter
 await_idle
+await_motion
 see Open dialog
 absent Jump to section
 
@@ -87,23 +89,27 @@ await_idle
 see Example dialog
 key dialog-done | Escape
 await_idle
+await_motion
 absent Example dialog
 click_id confirm-trigger
 await_idle
 see Reset appearance?
 click_id confirm-cancel
+await_motion
 absent Reset appearance?
 click_id side-item-left
 click_id sheet-trigger
 await_idle
 see This panel opens from the left edge.
 click_id sheet-done
+await_motion
 absent Example sheet
 click_id help-trigger
 await_idle
 see Anchored popover
 dispatch help-content | pointer_down_outside
 await_idle
+await_motion
 absent Anchored popover
 click_id showcase-notice-trigger
 see Persistent notice
@@ -112,6 +118,7 @@ absent Persistent notice
 focus overview-tip-trigger
 see Go to Overview
 key overview-tip-trigger | Escape
+await_motion
 absent Go to Overview
 click_id toast-success
 see Changes saved
@@ -126,11 +133,19 @@ see text("Plain text")
 key example-tab-preview | ArrowRight
 see text("Hello, world!")
 click_id single-trigger-keys
-see Use the arrow keys to move between headings.
+await_motion
+changed
+a11y Button | * | expanded=true
+a11y * | Use the arrow keys to move between headings.
 click_id single-trigger-keys
-absent Use the arrow keys to move between headings.
+await_motion
+changed
+a11y Button | * | expanded=false
 click_id details-trigger
-see Additional details are visible.
+await_motion
+changed
+a11y Button | * | expanded=true
+a11y * | Additional details are visible.
 click_id pages-next
 see Item 11
 

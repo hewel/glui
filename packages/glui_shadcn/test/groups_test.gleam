@@ -6,6 +6,7 @@ import glui/headless/accordion as disclosure
 import glui/headless/collection.{Item}
 import glui/headless/slider as range
 import glui/headless/toggle_group.{Multiple, Single}
+import glui/motion as m
 import glui/style as s
 import glui_shadcn/accordion
 import glui_shadcn/radio_group as radio
@@ -50,6 +51,15 @@ fn no_handlers(node: Node(msg)) {
     Decorated(child, _) | Styled(child, _) -> no_handlers(child)
     Handle(_, event, _, _) -> panic as { "Unexpected handler: " <> event }
     _ -> Nil
+  }
+}
+
+fn has_style(node: Node(msg), style: s.Style) -> Bool {
+  case node {
+    Decorated(child, _) | Handle(child, _, _, _) -> has_style(child, style)
+    Styled(child, styles) ->
+      list.contains(styles, style) || has_style(child, style)
+    _ -> False
   }
 }
 
@@ -228,11 +238,23 @@ fn accordions() {
     )
   let assert [first, second] = children(single)
   let assert [open, body] = children(first)
-  let assert [closed, Column([])] = children(second)
+  let assert [closed, hidden_body] = children(second)
   assert attr(open, "a11y_expanded") == "true"
   assert attr(closed, "a11y_expanded") == "false"
   assert attr(open, "a11y_controls") == attr(body, "id")
   assert attr(body, "a11y_labelled_by") == attr(open, "id")
+  assert attr(body, "inert") == "false"
+  assert has_style(body, s.collapse(open: True, over: t.enter))
+  assert attr(hidden_body, "a11y_hidden") == "true"
+  assert attr(hidden_body, "inert") == "true"
+  assert has_style(hidden_body, s.collapse(open: False, over: t.enter))
+  let assert [_, open_chevron] = children(open)
+  let assert [_, closed_chevron] = children(closed)
+  assert attr(open_chevron, "image") == "icon:chevron_down"
+  assert has_style(open_chevron, s.rotate(180))
+  assert has_style(open_chevron, s.transition(m.Rotate, over: t.toggle))
+  assert attr(closed_chevron, "image") == "icon:chevron_down"
+  assert has_style(closed_chevron, s.rotate(0))
   let assert Handle(_, "click", _, click) = closed
   assert click("") == #(["b"], True)
   let multiple =

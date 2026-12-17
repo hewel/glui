@@ -163,17 +163,30 @@ fn collapsibles() {
   assert expand("") == #(True, True)
   let assert Styled(Row([_, down]), _) = visual(closed)
   assert attr(down, "image") == "icon:chevron_down"
-  assert panel.content("more", False, body) == Column([])
+  let assert Styled(_, down_styles) = visual(down)
+  assert list.contains(down_styles, s.rotate(0))
+  assert list.contains(down_styles, s.transition(m.Rotate, over: t.toggle))
+  let hidden = panel.content("more", False, body)
+  assert attr(hidden, "role") == "region"
+  assert attr(hidden, "a11y_hidden") == "true"
+  assert attr(hidden, "inert") == "true"
+  let assert Styled(Column(hidden_children), hidden_styles) = visual(hidden)
+  assert hidden_children == body
+  assert list.contains(hidden_styles, s.collapse(open: False, over: t.enter))
   let assert Styled(Column([Handle(open, "click", False, collapse), region]), _) =
     panel.collapsible("more", "Details", True, False, identity, body)
   assert attr(open, "a11y_expanded") == "true"
   assert collapse("") == #(False, True)
   let assert Styled(Row([_, up]), _) = visual(open)
-  assert attr(up, "image") == "icon:chevron_up"
+  assert attr(up, "image") == "icon:chevron_down"
+  let assert Styled(_, up_styles) = visual(up)
+  assert list.contains(up_styles, s.rotate(180))
   assert attr(region, "role") == "region"
   assert attr(region, "id") == attr(open, "a11y_controls")
   assert attr(region, "a11y_labelled_by") == attr(open, "id")
-  let assert Styled(Column(children), _) = visual(region)
+  assert attr(region, "inert") == "false"
+  let assert Styled(Column(children), open_styles) = visual(region)
   assert children == body
+  assert list.contains(open_styles, s.collapse(open: True, over: t.enter))
   disabled(panel.trigger("more", True, True, identity, [Text("Details")]))
 }

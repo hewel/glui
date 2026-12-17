@@ -132,58 +132,67 @@ pub fn view(m: MenuValues, store) {
 }
 
 pub fn layers(store, m: MenuValues, width, height) {
-  case ui.top_layer(store) {
-    Some(Actions) | Some(More) -> {
-      let p = parts(store, Actions, m)
-      let assert [inspect, pin, list, grid, more, remove] =
-        state.menu_config(Actions, m).entries
-      let panel =
-        dropdown.content(p, [
-          dropdown.item(p, inspect.item, None),
-          dropdown.checkbox_item(p, pin.item, state.checked(m.pinned), None),
-          dropdown.separator(),
-          dropdown.label("Layout"),
-          dropdown.radio_item(p, list.item, m.layout == "list", None),
-          dropdown.radio_item(p, grid.item, m.layout == "grid", None),
-          dropdown.separator(),
-          dropdown.sub_trigger(p, more.item, "more"),
-          dropdown.item_with(
-            p,
-            remove.item,
-            None,
-            dropdown.Destructive,
-            dropdown.styles(),
-          ),
-        ])
-      case ui.is_layer_open(store, More) {
-        False -> [panel]
-        True -> {
-          let sub = parts(store, More, m)
-          [panel, dropdown.sub_content(sub, dropdown.entries(sub))]
-        }
-      }
-    }
-    Some(Context) -> {
-      let p = parts(store, Context, m)
-      let panel = context_menu.content(p, dropdown.entries(p))
-      case menu.anchor_point(p) {
-        None -> [
-          anchor.attach(
-            panel,
-            anchor.Id("context-trigger"),
-            anchor.placement(anchor.Bottom),
-          ),
-        ]
-        Some(#(x, y)) -> [
-          panel
-          |> glui.style([
-            s.w_px(220),
-            s.left(int.clamp(x, 0, int.max(0, width - 220))),
-            s.top(int.clamp(y, 0, int.max(0, height - 112))),
+  let actions = parts(store, Actions, m)
+  let more = parts(store, More, m)
+  let context = parts(store, Context, m)
+  list.flatten([
+    case menu.mounted(actions) {
+      False -> []
+      True -> {
+        let assert [inspect, pin, list, grid, sub_item, remove] =
+          state.menu_config(Actions, m).entries
+        [
+          dropdown.content(actions, [
+            dropdown.item(actions, inspect.item, None),
+            dropdown.checkbox_item(
+              actions,
+              pin.item,
+              state.checked(m.pinned),
+              None,
+            ),
+            dropdown.separator(),
+            dropdown.label("Layout"),
+            dropdown.radio_item(actions, list.item, m.layout == "list", None),
+            dropdown.radio_item(actions, grid.item, m.layout == "grid", None),
+            dropdown.separator(),
+            dropdown.sub_trigger(actions, sub_item.item, "more"),
+            dropdown.item_with(
+              actions,
+              remove.item,
+              None,
+              dropdown.Destructive,
+              dropdown.styles(),
+            ),
           ]),
         ]
       }
-    }
-    _ -> []
-  }
+    },
+    case menu.mounted(more) {
+      False -> []
+      True -> [dropdown.sub_content(more, dropdown.entries(more))]
+    },
+    case menu.mounted(context) {
+      False -> []
+      True -> {
+        let panel = context_menu.content(context, dropdown.entries(context))
+        case menu.anchor_point(context) {
+          None -> [
+            anchor.attach(
+              panel,
+              anchor.Id("context-trigger"),
+              anchor.placement(anchor.Bottom),
+            ),
+          ]
+          Some(#(x, y)) -> [
+            panel
+            |> glui.style([
+              s.w_px(220),
+              s.left(int.clamp(x, 0, int.max(0, width - 220))),
+              s.top(int.clamp(y, 0, int.max(0, height - 112))),
+            ]),
+          ]
+        }
+      }
+    },
+  ])
 }

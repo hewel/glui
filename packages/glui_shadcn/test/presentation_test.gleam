@@ -4,6 +4,7 @@ import gleam/option.{None, Some}
 import glui.{
   type Node, Attribute, Column, Decorated, Handle, Input, Row, Styled, Text,
 }
+import glui/motion as m
 import glui/style as s
 import glui_shadcn/alert
 import glui_shadcn/avatar
@@ -209,6 +210,11 @@ fn surfaces() {
     [skeleton.skeleton(48, 32), skeleton.circle(36), skeleton.line(75)],
     fn(node) {
       assert attr(node, "a11y_hidden") == Some("true")
+      let assert Styled(_, styles) = node
+      assert list.contains(
+        styles,
+        s.animate(t.pulse(), playback: m.DecorativeLoop),
+      )
     },
   )
   let area =

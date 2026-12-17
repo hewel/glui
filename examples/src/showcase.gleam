@@ -2,6 +2,8 @@ import gleam/list
 import gleam/option.{None, Some}
 import glui
 import glui/effect
+import glui/headless/dialog as h_dialog
+import glui/headless/menu as h_menu
 import glui/headless/menubar as h_bar
 import glui/headless/toast as h_toast
 import glui/headless/ui
@@ -221,23 +223,33 @@ fn page(item: #(Section, Samples, ui.State(state.Control))) {
 }
 
 fn layers(store, a: Samples, query, dark, contrast, width, height) {
-  case ui.top_layer(store) {
-    Some(Jump) -> [
-      command.command_dialog(
-        ui.dialog(store, Jump, state.dialog_config(Jump), Ui),
-        ui.command(store, Search, state.command_config("search", query), Ui),
-        "Jump to section",
-        "Search sections…",
-        "No matching sections",
-      ),
-    ]
-    Some(control) if control == Go || control == View -> {
-      let parts =
-        ui.menu(store, control, state.bar_menu(control, dark, contrast), Ui)
-      [dropdown_menu.content(parts, dropdown_menu.entries(parts))]
-    }
-    Some(state.Context) | Some(state.Actions) | Some(state.More) ->
-      menus.layers(store, a.menus, width, height)
-    _ -> overlays.layers(store, a.side)
-  }
+  let jump = ui.dialog(store, Jump, state.dialog_config(Jump), Ui)
+  let go = ui.menu(store, Go, state.bar_menu(Go, dark, contrast), Ui)
+  let view_menu = ui.menu(store, View, state.bar_menu(View, dark, contrast), Ui)
+  list.flatten([
+    case h_dialog.parts_mounted(jump) {
+      False -> []
+      True -> [
+        command.command_dialog(
+          jump,
+          ui.command(store, Search, state.command_config("search", query), Ui),
+          "Jump to section",
+          "Search sections…",
+          "No matching sections",
+        ),
+      ]
+    },
+    case h_menu.mounted(go) {
+      False -> []
+      True -> [dropdown_menu.content(go, dropdown_menu.entries(go))]
+    },
+    case h_menu.mounted(view_menu) {
+      False -> []
+      True -> [
+        dropdown_menu.content(view_menu, dropdown_menu.entries(view_menu)),
+      ]
+    },
+    menus.layers(store, a.menus, width, height),
+    overlays.layers(store, a.side),
+  ])
 }

@@ -1,6 +1,7 @@
 import gleam/list
 import glui.{type Node}
 import glui/headless/collapsible as headless
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
@@ -31,14 +32,20 @@ pub fn trigger_with(
   content: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  let image = case open {
-    True -> "icon:chevron_up"
-    False -> "icon:chevron_down"
+  let angle = case open {
+    True -> 180
+    False -> 0
   }
   let chevron =
     glui.column([])
-    |> glui.attr("image", image)
-    |> glui.style([t.text(t.MutedForeground), s.w_px(16), s.h_px(16)])
+    |> glui.attr("image", "icon:chevron_down")
+    |> glui.style([
+      t.text(t.MutedForeground),
+      s.w_px(16),
+      s.h_px(16),
+      s.rotate(angle),
+      s.transition(m.Rotate, over: t.toggle),
+    ])
   let row =
     glui.row(list.append(content, [chevron]))
     |> glui.style(control.compose(
@@ -79,9 +86,11 @@ pub fn content_with(
       s.w_percent(100),
       t.gap(t.Space2),
       t.padding_x(t.Space2),
+      s.collapse(open: open, over: t.enter),
       ..styles.content
     ])
-  headless.content_if_open(id, open, body)
+    |> glui.inert(!open)
+  headless.content(id, open)(body)
 }
 
 pub fn collapsible(

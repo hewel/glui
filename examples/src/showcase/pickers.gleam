@@ -3,7 +3,6 @@ import glui
 import glui/assets
 import glui/color
 import glui/date
-import glui/headless/popover
 import glui/headless/ui
 import glui/style as s
 import glui/time
@@ -49,7 +48,7 @@ fn avatars() {
 }
 
 pub fn view(p: Media, store) {
-  let parts = ui.popover(store, DatePopup, popover.config("date"), Ui)
+  let parts = ui.popover(store, DatePopup, state.popover_config("date"), Ui)
   let swatches = [
     color.from_rgb(37, 99, 235),
     color.from_rgb(13, 148, 136),

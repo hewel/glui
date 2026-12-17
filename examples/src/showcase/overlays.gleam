@@ -1,9 +1,9 @@
 import gleam/list
 import gleam/option.{Some}
 import glui
+import glui/headless/dialog as h_dialog
 import glui/headless/disclosure
 import glui/headless/popover as h_popover
-import glui/headless/tooltip as h_tooltip
 import glui/headless/ui
 import glui/style as s
 import glui_shadcn/alert
@@ -30,7 +30,7 @@ fn strip(children) {
 
 fn tip(store, id, title, section) {
   tooltip.text(
-    ui.tooltip(store, Tip(id), h_tooltip.config(id), Ui),
+    ui.tooltip(store, Tip(id), state.tooltip_config(id), Ui),
     button.outline(title, Navigate(section)),
     "Go to " <> state.title(section),
   )
@@ -42,7 +42,7 @@ fn feedback(id, label, title, tone) {
 }
 
 fn help(store) {
-  ui.popover(store, Help, h_popover.config("help"), Ui)
+  ui.popover(store, Help, state.popover_config("help"), Ui)
 }
 
 pub fn view(side, store) {
@@ -99,7 +99,7 @@ pub fn view(side, store) {
       tip(store, "forms-tip", "Forms", Forms),
       tip(store, "data-tip", "Data", Data),
       hover_card.attach(
-        ui.tooltip(store, Tip("profile"), h_tooltip.config("profile"), Ui),
+        ui.tooltip(store, Tip("profile"), state.tooltip_config("profile"), Ui),
         button.ghost("Keyboard shortcuts", state.open(state.Jump)),
         [small("Command dialog"), muted("Press Ctrl+K to jump to a section.")],
       ),
@@ -130,15 +130,19 @@ pub fn layers(store, side) {
   let parts = fn(control) {
     ui.dialog(store, control, state.dialog_config(control), Ui)
   }
-  case ui.top_layer(store) {
-    Some(Modal) -> {
-      let p = parts(Modal)
-      [
-        dialog.content(p, [
+  let modal = parts(Modal)
+  let confirm = parts(Confirm)
+  let drawer = parts(Drawer)
+  let popover_parts = help(store)
+  list.flatten([
+    case h_dialog.parts_mounted(modal) {
+      False -> []
+      True -> [
+        dialog.content(modal, [
           dialog.header([
-            dialog.title(p, "Example dialog"),
+            dialog.title(modal, "Example dialog"),
             dialog.description(
-              p,
+              modal,
               "Focus stays inside this dialog until you close it.",
             ),
           ]),
@@ -147,61 +151,65 @@ pub fn layers(store, side) {
           ]),
         ]),
       ]
-    }
-    Some(Confirm) -> {
-      let p = parts(Confirm)
-      [
-        alert_dialog.content(p, [
+    },
+    case h_dialog.parts_mounted(confirm) {
+      False -> []
+      True -> [
+        alert_dialog.content(confirm, [
           alert_dialog.header([
-            alert_dialog.title(p, "Reset appearance?"),
+            alert_dialog.title(confirm, "Reset appearance?"),
             alert_dialog.description(
-              p,
+              confirm,
               "This restores light mode and standard contrast.",
             ),
           ]),
           alert_dialog.footer([
-            alert_dialog.cancel(p, "Cancel") |> glui.id("confirm-cancel"),
+            alert_dialog.cancel(confirm, "Cancel") |> glui.id("confirm-cancel"),
             alert_dialog.action("Reset", state.Reset),
           ]),
         ]),
       ]
-    }
-    Some(Drawer) -> {
-      let p = parts(Drawer)
-      let edge = case side {
-        "top" -> sheet.Top
-        "bottom" -> sheet.Bottom
-        "left" -> sheet.Left
-        _ -> sheet.Right
+    },
+    case h_dialog.parts_mounted(drawer) {
+      False -> []
+      True -> {
+        let edge = case side {
+          "top" -> sheet.Top
+          "bottom" -> sheet.Bottom
+          "left" -> sheet.Left
+          _ -> sheet.Right
+        }
+        [
+          sheet.content(drawer, edge, [
+            sheet.header([
+              sheet.title(drawer, "Example sheet"),
+              sheet.description(
+                drawer,
+                "This panel opens from the " <> side <> " edge.",
+              ),
+            ]),
+            sheet.footer([
+              button.outline("Close", state.close(Drawer))
+              |> glui.id("sheet-done"),
+            ]),
+          ]),
+        ]
       }
-      [
-        sheet.content(p, edge, [
-          sheet.header([
-            sheet.title(p, "Example sheet"),
-            sheet.description(
-              p,
-              "This panel opens from the " <> side <> " edge.",
-            ),
-          ]),
-          sheet.footer([
-            button.outline("Close", state.close(Drawer))
-            |> glui.id("sheet-done"),
-          ]),
-        ]),
+    },
+    case h_popover.parts_mounted(popover_parts) {
+      False -> []
+      True -> [
+        popover.content(popover_parts, [
+          small("Anchored popover"),
+          muted("Click outside to dismiss."),
+          button.outline(
+            "Done",
+            Ui(ui.Popover(Help, h_popover.Close(disclosure.Trigger))),
+          )
+            |> glui.id("help-done"),
+        ])
+        |> glui.label("Popover example"),
       ]
-    }
-    Some(Help) -> [
-      popover.content(help(store), [
-        small("Anchored popover"),
-        muted("Click outside to dismiss."),
-        button.outline(
-          "Done",
-          Ui(ui.Popover(Help, h_popover.Close(disclosure.Trigger))),
-        )
-          |> glui.id("help-done"),
-      ])
-      |> glui.label("Popover example"),
-    ]
-    _ -> []
-  }
+    },
+  ])
 }

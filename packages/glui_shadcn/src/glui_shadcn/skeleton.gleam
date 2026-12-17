@@ -1,5 +1,6 @@
 import gleam/int
 import glui.{type Node}
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/tokens as t
 
@@ -61,6 +62,7 @@ fn surface(
     width,
     s.h_px(int.max(0, height)),
     t.rounded(radius),
+    s.animate(t.pulse(), playback: m.DecorativeLoop),
     ..overrides
   ])
 }

@@ -2,6 +2,7 @@ import gleam/list
 import glui.{type Node}
 import glui/headless/accordion as headless
 import glui/headless/collection
+import glui/motion as m
 import glui/style.{type Style} as s
 import glui_shadcn/internal/control
 import glui_shadcn/tokens as t
@@ -82,14 +83,20 @@ pub fn trigger_with(
   children: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  let image = case headless.is_expanded(parts, item.id) {
-    True -> "icon:chevron_up"
-    False -> "icon:chevron_down"
+  let angle = case headless.is_expanded(parts, item.id) {
+    True -> 180
+    False -> 0
   }
   let chevron =
     glui.column([])
-    |> glui.attr("image", image)
-    |> glui.style([t.text(t.MutedForeground), s.w_px(16), s.h_px(16)])
+    |> glui.attr("image", "icon:chevron_down")
+    |> glui.style([
+      t.text(t.MutedForeground),
+      s.w_px(16),
+      s.h_px(16),
+      s.rotate(angle),
+      s.transition(m.Rotate, over: t.toggle),
+    ])
   let row =
     glui.row(list.append(children, [chevron]))
     |> glui.style([
@@ -102,6 +109,7 @@ pub fn trigger_with(
       t.text(t.Foreground),
       s.text_px(t.text_px(t.TextSm)),
       s.weight(t.weight_value(t.Medium)),
+      control.feedback(),
       s.hover([t.bg(t.Accent)]),
       t.focus_visible(),
       control.disabled(),
@@ -124,22 +132,20 @@ pub fn content_with(
   children: List(Node(msg)),
   styles: Styles,
 ) -> Node(msg) {
-  case headless.is_expanded(parts, item_id) {
-    False -> glui.column([])
-    True -> {
-      let body =
-        glui.style(glui.column(children), [
-          s.stretch(),
-          s.start(),
-          s.w_percent(100),
-          t.gap(t.Space2),
-          t.padding_y(t.Space2),
-          s.text_px(t.text_px(t.TextSm)),
-          ..styles.content
-        ])
-      headless.content(parts, item_id)(body)
-    }
-  }
+  let expanded = headless.is_expanded(parts, item_id)
+  let body =
+    glui.style(glui.column(children), [
+      s.stretch(),
+      s.start(),
+      s.w_percent(100),
+      t.gap(t.Space2),
+      t.padding_y(t.Space2),
+      s.text_px(t.text_px(t.TextSm)),
+      s.collapse(open: expanded, over: t.enter),
+      ..styles.content
+    ])
+    |> glui.inert(!expanded)
+  headless.content(parts, item_id)(body)
 }
 
 pub fn accordion(
