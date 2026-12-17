@@ -8,12 +8,12 @@ use anyrender::{Glyph, GlyphPixelSnap, ImageRenderer, PaintScene, recording::Gly
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Point, Rect, Vec2};
 use peniko::{Color, Fill};
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Copy)]
 struct Placement {
-    aligned: bool,
-    translating: bool,
+    native_snap: bool,
     snap: GlyphPixelSnap,
 }
 
@@ -29,26 +29,22 @@ impl Placement {
             snap
         };
         Self {
-            aligned,
-            translating,
+            native_snap: aligned && !translating && !cfg!(target_vendor = "apple"),
             snap,
         }
     }
 
     fn split(self, p: Point) -> (Vec2, Vec2, [u8; 2]) {
         let quarter = |v: f64| (v * 4. + 0.5).floor() / 4.;
-        let (x, y) = if self.translating {
-            (quarter(p.x), quarter(p.y))
-        } else if self.aligned && !cfg!(target_vendor = "apple") {
-            // anyrender snaps x independently of baseline hinting.
-            let y = if self.snap.snaps_baseline() {
-                (p.y + 0.5).floor()
-            } else {
-                p.y
-            };
-            (quarter(p.x), y)
+        let x = quarter(p.x);
+        // Match anyrender's aligned non-Apple baseline policy. Apple and
+        // transformed runs keep fractional baselines, even with a snap hint.
+        let y = if !self.native_snap {
+            quarter(p.y)
+        } else if self.snap.snaps_baseline() {
+            (p.y + 0.5).floor()
         } else {
-            (p.x, p.y)
+            p.y
         };
         let origin = Vec2::new(x.floor(), y.floor());
         let phase = Vec2::new(x, y) - origin;
@@ -76,14 +72,59 @@ struct Entry {
     rect: [u32; 4],
     offset: Vec2,
 }
-struct Page {
-    surface: Surface,
-    mask: bool,
+
+// Bound even tiny glyphs by page, so a full lookup budget always recycles
+// one shelf allocator, never the entire atlas (4 mask + 2 color pages).
+const SLOTS_PER_PAGE: usize = 8192;
+const EMPTY_LIMIT: usize = 2048;
+
+#[derive(Default)]
+struct Shelf {
     x: u32,
     y: u32,
     height: u32,
+    slots: usize,
     used: u64,
     ordered: bool,
+}
+
+impl Shelf {
+    fn place(&mut self, edge: u32, w: u32, h: u32) -> Option<[u32; 4]> {
+        if self.slots == SLOTS_PER_PAGE {
+            return None;
+        }
+        let wrap = self.x + w > edge;
+        let y = if wrap { self.y + self.height } else { self.y };
+        if y + h > edge {
+            return None;
+        }
+        if wrap {
+            self.x = 0;
+            self.y = y;
+            self.height = 0;
+        }
+        let pos = [self.x, y, w, h];
+        self.x += w;
+        self.height = self.height.max(h);
+        self.slots += 1;
+        Some(pos)
+    }
+
+    fn reset(&mut self, index: usize, frame: u64, entries: &mut FastMap<Key, Option<Entry>>) {
+        entries.retain(|_, entry| entry.is_none_or(|e| e.page != index));
+        // The old dirty pixels must survive until raster flushes them before
+        // the first ordered copy. Subsequent writes stay ordered until begin.
+        *self = Self {
+            ordered: self.used == frame,
+            ..Self::default()
+        };
+    }
+}
+
+struct Page {
+    surface: Surface,
+    mask: bool,
+    shelf: Shelf,
     pixels: Vec<u8>,
     dirty: Option<[u32; 4]>,
 }
@@ -108,28 +149,13 @@ impl Page {
         );
         1
     }
-
-    fn place(&mut self, w: u32, h: u32) -> Option<[u32; 4]> {
-        let edge = self.surface.texture.width();
-        if self.x + w > edge {
-            self.y += self.height;
-            self.x = 0;
-            self.height = 0;
-        }
-        if self.y + h > edge {
-            return None;
-        }
-        let pos = [self.x, self.y, w, h];
-        self.x += w;
-        self.height = self.height.max(h);
-        Some(pos)
-    }
 }
 
 #[derive(Default)]
 pub(super) struct Atlas {
     pages: Vec<Page>,
     entries: FastMap<Key, Option<Entry>>,
+    empty: VecDeque<Key>,
     pub uploads: u32,
     #[cfg(test)]
     pub per_glyph: bool,
@@ -154,8 +180,13 @@ fn translating_glyph_keys_are_bounded() {
     };
     assert_eq!(count(PureTranslate, 0.), 4);
     assert_eq!(count(PureTranslate, 4.), 16);
-    assert_eq!(count(Static, 0.), 240);
-    assert_eq!(count(GeneralTransform, 0.), 240);
+    let unsnapped = if cfg!(target_vendor = "apple") {
+        4
+    } else {
+        240
+    };
+    assert_eq!(count(Static, 0.), unsnapped);
+    assert_eq!(count(GeneralTransform, 0.), unsnapped);
     let place = |t, motion| Placement::new(t, motion, GlyphPixelSnap::Baseline);
     let moving = place(Affine::IDENTITY, PureTranslate);
     assert_eq!(moving.snap, GlyphPixelSnap::None);
@@ -165,18 +196,133 @@ fn translating_glyph_keys_are_bounded() {
     );
     let p = Point::new(0.33, 0.61);
     for t in [Affine::rotate(0.1), Affine::scale(-1.)] {
-        assert_eq!(place(t, PureTranslate).split(p).1, p.to_vec2());
+        assert_eq!(place(t, PureTranslate).split(p).1, Vec2::new(0.25, 0.5));
     }
     let (origin, phase, _) = place(Affine::IDENTITY, Static).split(p);
     let expected = if cfg!(target_vendor = "apple") {
-        p
+        Point::new(0.25, 0.5)
     } else {
         Point::new(0.25, 1.)
     };
     assert_eq!(origin + phase, expected.to_vec2());
 }
 
+#[test]
+fn fractional_phases_carry_into_the_origin() {
+    use MotionHint::*;
+    let aligned = Placement::new(Affine::IDENTITY, Static, GlyphPixelSnap::Baseline);
+    let rotated = Placement::new(Affine::rotate(0.3), GeneralTransform, GlyphPixelSnap::None);
+    for (placement, bins) in [
+        (
+            Placement {
+                native_snap: false,
+                ..aligned
+            },
+            16,
+        ),
+        (
+            Placement {
+                native_snap: true,
+                ..aligned
+            },
+            4,
+        ),
+        (rotated, 16),
+    ] {
+        let mut phases = std::collections::HashSet::new();
+        for i in -64..64 {
+            for j in -64..64 {
+                let p = Point::new(f64::from(i) / 57., f64::from(j) / 61.);
+                let (origin, phase, key) = placement.split(p);
+                assert!(key.iter().all(|v| v % 64 == 0));
+                assert_eq!(phase * 256., Vec2::new(key[0].into(), key[1].into()));
+                let delta = origin + phase - p.to_vec2();
+                assert!(delta.x.abs() <= 0.125);
+                assert!(delta.y.abs() <= if bins == 4 { 0.5 } else { 0.125 });
+                phases.insert(key);
+            }
+        }
+        assert_eq!(phases.len(), bins);
+        assert_eq!(
+            placement.split(Point::new(0.9, -0.1)),
+            (Vec2::new(1., 0.), Vec2::ZERO, [0, 0])
+        );
+    }
+}
+
+#[test]
+fn empty_and_resident_pressure_reclaim_only_their_own_slots() {
+    let key = |id: usize| Key {
+        font: 1,
+        index: 0,
+        id: id as u32,
+        size: 12f32.to_bits(),
+        snap: GlyphPixelSnap::None,
+        embolden: [0; 2],
+        coords: 0,
+        matrix: [0; 4],
+        glyph_matrix: [0; 6],
+        phase: [0; 2],
+        tile: [0; 2],
+    };
+    let mut atlas = Atlas::default();
+    let mut shelves = [Shelf::default(), Shelf::default()];
+    for (page, shelf) in shelves.iter_mut().enumerate() {
+        shelf.used = 10 + page as u64;
+        for i in 0..SLOTS_PER_PAGE {
+            let rect = shelf.place(1024, 8, 8).unwrap();
+            atlas.insert(
+                key(page * SLOTS_PER_PAGE + i),
+                Some(Entry {
+                    page,
+                    rect,
+                    offset: Vec2::ZERO,
+                }),
+            );
+        }
+        assert!(shelf.place(1024, 8, 8).is_none());
+    }
+    let empty = 2 * SLOTS_PER_PAGE;
+    for i in 0..=EMPTY_LIMIT {
+        atlas.insert(key(empty + i), None);
+    }
+    assert!(!atlas.entries.contains_key(&key(empty)));
+    assert!(matches!(atlas.entries.get(&key(empty + 1)), Some(None)));
+    assert_eq!(atlas.entries.len(), empty + EMPTY_LIMIT);
+
+    shelves[0].reset(0, 11, &mut atlas.entries);
+    assert!(!shelves[0].ordered);
+    assert_eq!(shelves[0].place(1024, 8, 8), Some([0, 0, 8, 8]));
+    assert_eq!(atlas.entries.len(), SLOTS_PER_PAGE + EMPTY_LIMIT);
+    for i in 0..SLOTS_PER_PAGE {
+        assert!(!atlas.entries.contains_key(&key(i)));
+        let live = atlas.entries[&key(SLOTS_PER_PAGE + i)].unwrap();
+        assert_eq!(live.page, 1);
+        assert_eq!(
+            live.rect,
+            [(i % 128 * 8) as u32, (i / 128 * 8) as u32, 8, 8]
+        );
+    }
+
+    shelves[1].reset(1, 11, &mut atlas.entries);
+    assert!(shelves[1].ordered);
+    assert_eq!(shelves[1].place(1024, 256, 256), Some([0, 0, 256, 256]));
+    assert_eq!(atlas.entries.len(), EMPTY_LIMIT);
+}
+
 impl Atlas {
+    fn insert(&mut self, key: Key, entry: Option<Entry>) {
+        // Only empty tiles have no page to reclaim them. Expire those FIFO
+        // without a second hash lookup on resident hits.
+        if entry.is_none() {
+            if self.empty.len() == EMPTY_LIMIT {
+                self.entries.remove(&self.empty.pop_front().unwrap());
+            }
+            self.empty.push_back(key);
+        }
+        self.entries.insert(key, entry);
+    }
+
     #[cfg(test)]
     pub fn bytes(&self, mask: bool) -> usize {
         self.pages.iter().filter(|p| p.mask == mask).count() << 20
@@ -189,10 +335,15 @@ impl Atlas {
     pub fn begin(&mut self) {
         self.uploads = 0;
         for p in &mut self.pages {
-            p.ordered = false;
+            p.shelf.ordered = false;
         }
     }
     fn allocate(&mut self, gpu: &Gpu, mask: bool, w: u32, h: u32) -> (usize, [u32; 4]) {
+        let (edge, format, limit) = if mask {
+            (1024, TextureFormat::R8Unorm, 4)
+        } else {
+            (512, TextureFormat::Rgba8Unorm, 2)
+        };
         let mut count = 0;
         let mut oldest = None;
         for (i, page) in self
@@ -201,48 +352,34 @@ impl Atlas {
             .enumerate()
             .filter(|(_, p)| p.mask == mask)
         {
-            if let Some(r) = page.place(w, h) {
+            if let Some(r) = page.shelf.place(edge, w, h) {
                 return (i, r);
             }
             count += 1;
-            if oldest.is_none_or(|(_, frame)| page.used < frame) {
-                oldest = Some((i, page.used));
+            if oldest.is_none_or(|(_, frame)| page.shelf.used < frame) {
+                oldest = Some((i, page.shelf.used));
             }
         }
-        let index = if count < if mask { 4 } else { 2 } {
-            let (edge, format) = if mask {
-                (1024, TextureFormat::R8Unorm)
-            } else {
-                (512, TextureFormat::Rgba8Unorm)
-            };
+        let index = if count < limit {
             self.pages.push(Page {
                 surface: gpu.surface(edge, edge, format, TextureUsages::COPY_DST),
                 mask,
-                x: 0,
-                y: 0,
-                height: 0,
-                used: 0,
-                ordered: false,
+                shelf: Shelf::default(),
                 pixels: Vec::new(),
                 dirty: None,
             });
             self.pages.len() - 1
         } else {
-            let (i, stamp) = oldest.unwrap();
-            self.entries
-                .retain(|_, entry| entry.is_none_or(|e| e.page != i));
-            let p = &mut self.pages[i];
-            p.x = 0;
-            p.y = 0;
-            p.height = 0;
-            p.ordered = stamp == gpu.frame;
+            let (i, _) = oldest.unwrap();
+            self.pages[i].shelf.reset(i, gpu.frame, &mut self.entries);
             #[cfg(test)]
             {
                 self.resets += 1;
             }
             i
         };
-        (index, self.pages[index].place(w, h).unwrap())
+        // A padded tile is at most 256x256, smaller than either page size.
+        (index, self.pages[index].shelf.place(edge, w, h).unwrap())
     }
 
     pub fn run(
@@ -312,15 +449,12 @@ impl Atlas {
                             Rect::new(tx.into(), ty.into(), (tx + STEP).into(), (ty + STEP).into())
                                 .intersect(bounds);
                         let e = self.raster(gpu, run, &key, linear, phase, tile, copies);
-                        if self.entries.len() >= 8192 {
-                            self.entries.clear();
-                        }
-                        self.entries.insert(key, e);
+                        self.insert(key, e);
                         e
                     };
                     if let Some(e) = entry {
                         let page = &mut self.pages[e.page];
-                        page.used = gpu.frame;
+                        page.shelf.used = gpu.frame;
                         let [u, v, w, h] = e.rect;
                         let rect = Rect::from_origin_size(
                             (e.offset + origin).to_point(),
@@ -403,7 +537,7 @@ impl Atlas {
         // Preserve the pre-eviction pixels for draws before the first ordered
         // copy. Keep the mirror current even for copies: a later frame's dirty
         // rectangle can span occupied space between two shelves.
-        if p.ordered {
+        if p.shelf.ordered {
             self.uploads += p.flush(gpu, copies);
         }
         let [x, y, ..] = rect;
@@ -436,7 +570,7 @@ impl Atlas {
                 dst.copy_from_slice(src);
             }
         }
-        if p.ordered {
+        if p.shelf.ordered {
             p.surface
                 .upload(gpu, rect, &p.pixels[offset..], stride, true, copies);
             self.uploads += 1;
