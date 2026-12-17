@@ -1,0 +1,7 @@
+build/
+dist/
+priv/static/assets/
+
+#Added automatically by Lustre Dev Tools
+/.lustre
+/dist
