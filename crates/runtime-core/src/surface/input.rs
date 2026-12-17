@@ -1,6 +1,7 @@
 use super::Point;
 pub use crate::app::input::protocol::{
-    ElementState, Key, KeyCode, Modifiers, MouseButton, PointerId, PointerKind, WheelPhase,
+    ElementState, Key, KeyCode, KeyLocation, ModifierDetails, ModifierSides, Modifiers, MouseButton,
+    PointerId, PointerKind, WheelPhase,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub enum InputDisposition {
 #[derive(Clone, Copy)]
 pub enum SurfaceInput<'a> {
     Keyboard(SurfaceKey<'a>),
+    ModifiersChanged(Modifiers, ModifierDetails),
     Pointer(SurfacePointer),
     Wheel(SurfaceWheel),
     Focus(bool),
@@ -21,8 +23,13 @@ pub struct SurfaceKey<'a> {
     /// Platform spelling, e.g. DOM `KeyA`, when supplied by the adapter.
     pub code: Option<&'a str>,
     pub logical_key: Key<'a>,
+    pub key_without_modifiers: Key<'a>,
+    pub location: KeyLocation,
     pub text: Option<&'a str>,
+    /// Host-provided text including modifier effects, independent of editor insertion.
+    pub text_with_all_modifiers: Option<&'a str>,
     pub modifiers: Modifiers,
+    pub modifier_details: ModifierDetails,
     pub repeat: bool,
     pub state: ElementState,
 }

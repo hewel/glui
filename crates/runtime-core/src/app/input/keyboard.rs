@@ -129,7 +129,9 @@ impl Input {
             key = rest;
         }
         let key = if key == "Space" { " " } else { key };
-        let logical_key = if named(key) {
+        let logical_key = if key == "Dead" {
+            Key::Dead(None)
+        } else if named(key) {
             Key::Named(key)
         } else {
             Key::Character(key)
@@ -138,16 +140,18 @@ impl Input {
             physical_key: KeyCode(0),
             logical_key,
             key_without_modifiers: logical_key,
+            location: super::KeyLocation::Unknown,
+            text_with_all_modifiers: None,
             text: matches!(logical_key, Key::Character(_)).then_some(key),
             state: ElementState::Pressed,
             repeat: false,
         };
-        self.modifiers = modifiers;
+        self.update_modifiers(app, modifiers, Default::default());
         self.key(app, None, &event)?;
         self.settle_headless(app)?;
         event.state = ElementState::Released;
         self.key(app, None, &event)?;
-        self.modifiers = Modifiers::default();
+        self.update_modifiers(app, Modifiers::default(), Default::default());
         self.settle_headless(app)
     }
 
@@ -168,12 +172,16 @@ impl Input {
         code: Option<&str>,
         text: Option<&str>,
     ) -> Result<EventOutcome> {
-        let (active, modifiers) = self
-            .playback
-            .as_ref()
-            .map_or((self.active, self.modifiers), |playback| {
-                (playback.active, playback.modifiers)
-            });
+        let (active, modifiers, modifier_details) = self.playback.as_ref().map_or(
+            (self.active, self.modifiers, self.modifier_details),
+            |playback| {
+                (
+                    playback.active,
+                    playback.modifiers,
+                    playback.modifier_details,
+                )
+            },
+        );
         if !active {
             return Ok(EventOutcome::default());
         }
@@ -182,6 +190,10 @@ impl Input {
         let raw = SurfaceKey {
             physical_key: event.physical_key,
             logical_key: event.logical_key,
+            key_without_modifiers: event.key_without_modifiers,
+            location: event.location,
+            text_with_all_modifiers: event.text_with_all_modifiers,
+            modifier_details,
             code,
             text,
             modifiers,
@@ -205,6 +217,10 @@ impl Input {
             };
             match owner {
                 Owner::Surface(t) if !paused => {
+                    if pressed && event.repeat && (app.painter.is_composing() || self.ime.composing)
+                    {
+                        return Ok(EventOutcome::default());
+                    }
                     // The initial press owns the sequence even if its target is gone.
                     return Ok(EventOutcome::new(app.surface_key(t, raw), true));
                 }
@@ -627,6 +643,7 @@ fn chord(key: Key<'_>, modifiers: Modifiers) -> String {
             }
         }
         Key::Named(key) => data.push_str(key),
+        Key::Dead(_) => data.push_str("Dead"),
     }
     data
 }

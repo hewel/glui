@@ -71,6 +71,36 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
+/// `None` means the host cannot determine the state of this side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModifierSides {
+    pub left_control: Option<bool>,
+    pub right_control: Option<bool>,
+    pub left_shift: Option<bool>,
+    pub right_shift: Option<bool>,
+    pub left_alt: Option<bool>,
+    pub right_alt: Option<bool>,
+    pub left_meta: Option<bool>,
+    pub right_meta: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModifierDetails {
+    pub sides: ModifierSides,
+    pub caps_lock: Option<bool>,
+    pub num_lock: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyLocation {
+    Standard,
+    Left,
+    Right,
+    Numpad,
+    #[default]
+    Unknown,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ElementState {
     Pressed,
@@ -112,16 +142,19 @@ pub enum WheelDelta {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyCode(pub u64);
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key<'a> {
     Named(&'a str),
     Character(&'a str),
+    Dead(Option<char>),
 }
 pub struct KeyEvent<'a> {
     pub physical_key: KeyCode,
     pub logical_key: Key<'a>,
     pub key_without_modifiers: Key<'a>,
+    pub location: KeyLocation,
     pub text: Option<&'a str>,
+    pub text_with_all_modifiers: Option<&'a str>,
     pub state: ElementState,
     pub repeat: bool,
 }
@@ -156,6 +189,10 @@ pub enum InputEvent<'a> {
     ThemeChanged(bool),
     Focused(bool),
     ModifiersChanged(Modifiers),
+    PlatformModifiers {
+        modifiers: Modifiers,
+        details: ModifierDetails,
+    },
     KeyboardInput(KeyEvent<'a>),
     /// Raw spelling/text can differ from what the default editor should insert.
     PlatformKey {

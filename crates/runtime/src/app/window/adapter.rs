@@ -2,8 +2,8 @@ use super::{App, input};
 use anyhow::Result;
 use input::{
     CompositionEvent, ElementState, EventOutcome, Host, HostAction, Input, InputEvent, Key,
-    KeyCode, KeyEvent, Mode, Modifiers, MouseButton, PointerId, PointerKind, Viewport, WheelDelta,
-    WheelPhase,
+    KeyCode, KeyEvent, KeyLocation, Mode, ModifierDetails, ModifierSides, Modifiers, MouseButton,
+    PointerId, PointerKind, Viewport, WheelDelta, WheelPhase,
 };
 use kurbo::Point;
 use winit::{
@@ -127,8 +127,52 @@ fn key(key: &keyboard::Key) -> Key<'_> {
     match key {
         keyboard::Key::Named(named) => Key::Named(name(*named)),
         keyboard::Key::Character(text) => Key::Character(text),
-        keyboard::Key::Dead(_) => Key::Named("Dead"),
+        keyboard::Key::Dead(ch) => Key::Dead(*ch),
         keyboard::Key::Unidentified(_) => Key::Named("Unidentified"),
+    }
+}
+
+fn location(value: keyboard::KeyLocation) -> KeyLocation {
+    match value {
+        keyboard::KeyLocation::Standard => KeyLocation::Standard,
+        keyboard::KeyLocation::Left => KeyLocation::Left,
+        keyboard::KeyLocation::Right => KeyLocation::Right,
+        keyboard::KeyLocation::Numpad => KeyLocation::Numpad,
+    }
+}
+
+fn modifiers(event: event::Modifiers) -> InputEvent<'static> {
+    fn side(active: bool, state: keyboard::ModifiersKeyState) -> Option<bool> {
+        if !active {
+            Some(false)
+        } else {
+            // Both sides can be held; knowing one is down doesn't rule out the other.
+            (state == keyboard::ModifiersKeyState::Pressed).then_some(true)
+        }
+    }
+    let state = event.state();
+    let modifiers = Modifiers {
+        control: state.control_key(),
+        shift: state.shift_key(),
+        alt: state.alt_key(),
+        meta: state.meta_key(),
+    };
+    let sides = ModifierSides {
+        left_control: side(modifiers.control, event.lcontrol_state()),
+        right_control: side(modifiers.control, event.rcontrol_state()),
+        left_shift: side(modifiers.shift, event.lshift_state()),
+        right_shift: side(modifiers.shift, event.rshift_state()),
+        left_alt: side(modifiers.alt, event.lalt_state()),
+        right_alt: side(modifiers.alt, event.ralt_state()),
+        left_meta: side(modifiers.meta, event.lsuper_state()),
+        right_meta: side(modifiers.meta, event.rsuper_state()),
+    };
+    InputEvent::PlatformModifiers {
+        modifiers,
+        details: ModifierDetails {
+            sides,
+            ..Default::default()
+        },
     }
 }
 
@@ -172,15 +216,7 @@ pub(super) fn event(
         WindowEvent::ScaleFactorChanged { .. } => InputEvent::ScaleFactorChanged,
         WindowEvent::ThemeChanged(theme) => InputEvent::ThemeChanged(theme == Theme::Dark),
         WindowEvent::Focused(active) => InputEvent::Focused(active),
-        WindowEvent::ModifiersChanged(modifiers) => {
-            let m = modifiers.state();
-            InputEvent::ModifiersChanged(Modifiers {
-                control: m.control_key(),
-                shift: m.shift_key(),
-                alt: m.alt_key(),
-                meta: m.meta_key(),
-            })
-        }
+        WindowEvent::ModifiersChanged(event) => modifiers(event),
         WindowEvent::KeyboardInput {
             ref event,
             is_synthetic: false,
@@ -190,6 +226,8 @@ pub(super) fn event(
                 physical_key: physical(event.physical_key),
                 logical_key: key(&event.logical_key),
                 key_without_modifiers: key(&event.key_without_modifiers),
+                location: location(event.location),
+                text_with_all_modifiers: event.text_with_all_modifiers.as_deref(),
                 text: event.text.as_deref(),
                 state: state(event.state),
                 repeat: event.repeat,
@@ -300,4 +338,48 @@ pub(super) fn event(
         _ => return Ok(EventOutcome::default()),
     };
     input.event(app, &Desktop(window), event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dead_key_and_location() {
+        assert_eq!(key(&keyboard::Key::Dead(Some('~'))), Key::Dead(Some('~')));
+        use keyboard::KeyLocation as Native;
+        assert_eq!(location(Native::Standard), KeyLocation::Standard);
+        assert_eq!(location(Native::Left), KeyLocation::Left);
+        assert_eq!(location(Native::Right), KeyLocation::Right);
+        assert_eq!(location(Native::Numpad), KeyLocation::Numpad);
+    }
+
+    #[test]
+    fn unknown_side_is_not_a_release_while_modifier_is_active() {
+        use keyboard::{ModifiersKeys as Keys, ModifiersState as State};
+        let event = event::Modifiers::new(
+            State::CONTROL | State::SHIFT | State::META,
+            Keys::LCONTROL | Keys::LSHIFT | Keys::RSHIFT | Keys::RMETA,
+        );
+        let InputEvent::PlatformModifiers { details, .. } = modifiers(event) else {
+            panic!()
+        };
+        assert_eq!(
+            details,
+            ModifierDetails {
+                sides: ModifierSides {
+                    left_control: Some(true),
+                    right_control: None,
+                    left_shift: Some(true),
+                    right_shift: Some(true),
+                    left_alt: Some(false),
+                    right_alt: Some(false),
+                    left_meta: None,
+                    right_meta: Some(true),
+                },
+                caps_lock: None,
+                num_lock: None,
+            }
+        );
+    }
 }

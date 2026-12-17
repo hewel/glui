@@ -53,6 +53,7 @@ pub struct Input {
     pub scrollbar_drag: Option<ScrollbarDrag>,
     pub cursor: Cursor,
     pub modifiers: Modifiers,
+    pub modifier_details: ModifierDetails,
     owners: Vec<(KeyCode, keyboard::Owner)>,
     surface_capture: Option<crate::MountToken>,
     held_buttons: u32,
@@ -164,8 +165,10 @@ impl Input {
             InputEvent::ThemeChanged(theme) => self.theme(app, theme)?,
             InputEvent::Focused(active) => self.window_focus(app, host, active)?,
             InputEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = modifiers;
-                false
+                self.update_modifiers(app, modifiers, ModifierDetails::default())
+            }
+            InputEvent::PlatformModifiers { modifiers, details } => {
+                self.update_modifiers(app, modifiers, details)
             }
             InputEvent::PlatformKey { event, code, text } => {
                 let outcome = self.route_key(app, Some(host), &event, Some(code), text)?;
@@ -186,6 +189,20 @@ impl Input {
             event => return self.pointer_event(app, host, event),
         };
         self.finish_event(app, host, EventOutcome::new(changed, false))
+    }
+
+    fn update_modifiers(
+        &mut self,
+        app: &mut App<impl AppBackend>,
+        modifiers: Modifiers,
+        details: ModifierDetails,
+    ) -> bool {
+        if self.modifiers == modifiers && self.modifier_details == details {
+            return false;
+        }
+        self.modifiers = modifiers;
+        self.modifier_details = details;
+        self.active && !app.tools.paused() && app.surface_modifiers(modifiers, details)
     }
 
     fn finish_event(
@@ -215,6 +232,7 @@ impl Input {
                 playback.lost_focus = true;
                 playback.position = None;
                 playback.modifiers = Modifiers::default();
+                playback.modifier_details = ModifierDetails::default();
                 self.pointer.wheel = None;
                 self.owners.clear();
             }
@@ -238,6 +256,7 @@ impl Input {
             self.cancel_pointer(app, scale)?;
             self.update_hover(app, None, scale)?;
             self.modifiers = Modifiers::default();
+            self.modifier_details = ModifierDetails::default();
             self.owners.clear();
         }
         app.event("focus", if active { "true" } else { "false" })?;

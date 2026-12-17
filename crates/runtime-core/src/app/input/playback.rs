@@ -1,6 +1,6 @@
 use super::{
-    EventOutcome, Host, Input, InputEvent, Modifiers, MouseButton, PointerId, PointerKind,
-    Position, logical_size,
+    EventOutcome, Host, Input, InputEvent, ModifierDetails, Modifiers, MouseButton, PointerId,
+    PointerKind, Position, logical_size,
 };
 use crate::app::App;
 use crate::app::AppBackend;
@@ -11,6 +11,7 @@ pub struct PlaybackInput {
     pub position: Option<Position>,
     pub active: bool,
     pub modifiers: Modifiers,
+    pub modifier_details: ModifierDetails,
     pub lost_focus: bool,
     buttons_changed: bool,
     released: Vec<(MouseButton, Option<PointerId>)>,
@@ -25,6 +26,7 @@ impl Input {
             position: self.pointer.position,
             active: self.active,
             modifiers: self.modifiers,
+            modifier_details: self.modifier_details,
             ..PlaybackInput::default()
         })
     }
@@ -56,7 +58,14 @@ impl Input {
             }
             InputEvent::ThemeChanged(theme) => self.playback_input().theme = Some(theme),
             InputEvent::ModifiersChanged(modifiers) => {
-                self.playback_input().modifiers = modifiers;
+                let playback = self.playback_input();
+                playback.modifiers = modifiers;
+                playback.modifier_details = ModifierDetails::default();
+            }
+            InputEvent::PlatformModifiers { modifiers, details } => {
+                let playback = self.playback_input();
+                playback.modifiers = modifiers;
+                playback.modifier_details = details;
             }
             InputEvent::PointerEntered { position, .. }
             | InputEvent::PointerMoved { position, .. } => {
@@ -112,6 +121,7 @@ impl Input {
         self.silent_hover = true;
         self.active = playback.active;
         self.modifiers = playback.modifiers;
+        self.modifier_details = playback.modifier_details;
         if !self.active {
             self.announced_focus = None;
         } else if playback.lost_focus {

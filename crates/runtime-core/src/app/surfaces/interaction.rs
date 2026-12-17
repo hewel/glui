@@ -93,6 +93,27 @@ impl<B: AppBackend> App<B> {
             }
         }
     }
+    pub(in crate::app) fn surface_modifiers(
+        &mut self,
+        modifiers: Modifiers,
+        details: ModifierDetails,
+    ) -> bool {
+        let Some(id) = self.focused else {
+            return false;
+        };
+        let r = &self.effects.surfaces;
+        let Some(m) = r.at(&self.scene, id) else {
+            return false;
+        };
+        m.interaction.focused
+            && m.eligible(&self.scene, &self.painter, r.occluded).is_some()
+            && m.instance
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .input(SurfaceInput::ModifiersChanged(modifiers, details))
+                == InputDisposition::Consumed
+    }
     pub(in crate::app) fn surface_key(&mut self, token: MountToken, event: SurfaceKey<'_>) -> bool {
         let r = &mut self.effects.surfaces;
         let hidden = r.occluded;

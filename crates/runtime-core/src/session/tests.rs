@@ -240,6 +240,8 @@ fn press(key: Key<'_>) -> InputEvent<'_> {
         physical_key: KeyCode(1),
         logical_key: key,
         key_without_modifiers: key,
+        location: Default::default(),
+        text_with_all_modifiers: None,
         text: None,
         state: ElementState::Pressed,
         repeat: false,

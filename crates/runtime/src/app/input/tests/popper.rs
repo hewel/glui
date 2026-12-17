@@ -627,6 +627,8 @@ fn nested_layer_escape_closes_only_top_layer() -> Result<()> {
         physical_key: KeyCode(1),
         logical_key: Key::Named("Escape"),
         key_without_modifiers: Key::Named("Escape"),
+        location: Default::default(),
+        text_with_all_modifiers: None,
         text: None,
         state: ElementState::Pressed,
         repeat: false,

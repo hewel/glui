@@ -24,6 +24,8 @@ fn key(state: ElementState, repeat: bool) -> InputEvent<'static> {
         physical_key: KeyCode(7),
         logical_key: Key::Character("c"),
         key_without_modifiers: Key::Character("c"),
+        location: KeyLocation::Unknown,
+        text_with_all_modifiers: None,
         text: Some("c"),
         repeat,
         state,
@@ -163,6 +165,133 @@ fn gui_frame_records_damage_and_clipped_dev_panel() -> Result<()> {
     s.prepare_frame()?.record_into(&mut list);
     // The focused surface can have its own focus ring.
     assert_eq!(list.rings.len() + 1, damage_rings);
+    Ok(())
+}
+
+#[test]
+fn surface_receives_platform_key_metadata() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    const MODS: Modifiers = Modifiers {
+        control: true,
+        shift: false,
+        alt: false,
+        meta: false,
+    };
+    let details = ModifierDetails {
+        sides: ModifierSides {
+            right_control: Some(true),
+            ..Default::default()
+        },
+        caps_lock: Some(false),
+        num_lock: Some(true),
+    };
+    s.handle(InputEvent::PlatformModifiers {
+        modifiers: MODS,
+        details,
+    })?;
+    probe.0.lock().unwrap().observe_key = Some(|k| {
+        assert_eq!(k.logical_key, Key::Dead(Some('^')));
+        assert_eq!(k.key_without_modifiers, Key::Character("ê"));
+        assert_eq!(k.location, KeyLocation::Numpad);
+        assert_eq!(k.text, Some("^"));
+        assert_eq!(k.text_with_all_modifiers, Some("\u{1e}"));
+        assert_eq!(k.modifiers, MODS);
+        assert_eq!(k.modifier_details.sides.right_control, Some(true));
+        assert_eq!(k.modifier_details.caps_lock, Some(false));
+        assert_eq!(k.modifier_details.num_lock, Some(true));
+    });
+    s.handle(InputEvent::PlatformKey {
+        code: "Numpad6",
+        text: Some("^"),
+        event: KeyEvent {
+            physical_key: KeyCode(6),
+            logical_key: Key::Dead(Some('^')),
+            key_without_modifiers: Key::Character("ê"),
+            location: KeyLocation::Numpad,
+            text: None,
+            text_with_all_modifiers: Some("\u{1e}"),
+            repeat: false,
+            state: ElementState::Pressed,
+        },
+    })?;
+    assert_eq!(probe.0.lock().unwrap().keys, [("Dead".into(), true, false)]);
+    Ok(())
+}
+
+#[test]
+fn only_live_focused_surface_receives_modifier_transitions() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    let modifiers = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let details = ModifierDetails {
+        caps_lock: Some(true),
+        ..Default::default()
+    };
+    s.handle(InputEvent::ModifiersChanged(modifiers))?;
+    for _ in 0..2 {
+        s.handle(InputEvent::PlatformModifiers { modifiers, details })?;
+    }
+    s.handle(InputEvent::Focused(false))?;
+    assert_eq!(s.input.modifier_details, ModifierDetails::default());
+    s.handle(InputEvent::ModifiersChanged(modifiers))?;
+    s.handle(InputEvent::Focused(true))?;
+    s.app.focused = None;
+    s.handle(InputEvent::ModifiersChanged(Modifiers::default()))?;
+    assert_eq!(
+        probe.0.lock().unwrap().modifiers,
+        [
+            (modifiers, ModifierDetails::default()),
+            (modifiers, details),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn playback_tracks_modifiers_without_notifying_the_surface() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    let modifiers = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let details = ModifierDetails {
+        caps_lock: Some(true),
+        ..Default::default()
+    };
+    s.app.enable_tools();
+    s.app.record("second".into(), Duration::ZERO);
+    s.app.debug_key("F10")?;
+    assert!(s.app.tools.paused());
+    s.handle(InputEvent::PlatformModifiers { modifiers, details })?;
+    assert!(probe.0.lock().unwrap().modifiers.is_empty());
+    s.app.debug_key("Escape")?;
+    s.input.restore_playback(&mut s.app, &s.host)?;
+    assert_eq!(s.input.modifiers, modifiers);
+    assert_eq!(s.input.modifier_details, details);
+    assert!(probe.0.lock().unwrap().modifiers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn composing_suppresses_surface_repeat_but_closes_the_press() -> Result<()> {
+    let (mut s, probe) = start(surface_package())?;
+    s.handle(key(ElementState::Pressed, false))?;
+    s.handle(InputEvent::Composition(Ime::Enabled))?;
+    s.handle(InputEvent::Composition(Ime::Preedit("文".into(), None)))?;
+    assert_eq!(
+        s.handle(key(ElementState::Pressed, true))?,
+        EventOutcome::default()
+    );
+    assert!(s.handle(key(ElementState::Released, false))?.consumed);
+    s.handle(InputEvent::Composition(Ime::Commit("文".into())))?;
+    s.handle(key(ElementState::Pressed, true))?;
+    s.handle(key(ElementState::Released, false))?;
+    assert_eq!(
+        probe.0.lock().unwrap().keys,
+        [("c".into(), true, false), ("c".into(), false, false),]
+    );
     Ok(())
 }
 

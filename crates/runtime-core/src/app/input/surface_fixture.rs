@@ -60,6 +60,8 @@ pub struct Observations {
     pub restored: Vec<Option<String>>,
     pub focus: Vec<bool>,
     pub keys: Vec<(String, bool, bool)>,
+    pub observe_key: Option<fn(SurfaceKey<'_>)>,
+    pub modifiers: Vec<(Modifiers, ModifierDetails)>,
     pub pointers: Vec<SurfacePointer>,
     pub wheels: Vec<SurfaceWheel>,
     pub commits: Vec<String>,
@@ -116,9 +118,16 @@ impl HostedSurface for Probe {
         }
         match event {
             SurfaceInput::Focus(value) => s.focus.push(value),
+            SurfaceInput::ModifiersChanged(modifiers, details) => {
+                s.modifiers.push((modifiers, details))
+            }
             SurfaceInput::Keyboard(key) => {
+                if let Some(observe) = s.observe_key {
+                    observe(key);
+                }
                 let value = match key.logical_key {
                     Key::Character(value) => value,
+                    Key::Dead(_) => "Dead",
                     Key::Named(value) if value.starts_with('F') || value == "Escape" => value,
                     _ => return InputDisposition::Unhandled,
                 };

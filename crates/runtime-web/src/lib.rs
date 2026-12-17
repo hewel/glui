@@ -295,10 +295,12 @@ mod browser {
 
         fn keyboard(&mut self, event: &KeyboardEvent, state: ElementState) -> Result<(), JsValue> {
             let key = event.key();
-            if self
-                .proxy
-                .phase
-                .suppress_key(&key, event.is_composing(), event.key_code())
+            // Keyup must close a press owned before composition began.
+            if state == ElementState::Pressed
+                && self
+                    .proxy
+                    .phase
+                    .suppress_key(&key, event.is_composing(), event.key_code())
             {
                 return Ok(());
             }
@@ -308,6 +310,8 @@ mod browser {
             let keyboard = input::Keyboard {
                 key: &key,
                 code: &event.code(),
+                location: input::location(event.location()),
+                details: input::locks(|name| event.get_modifier_state(name)),
                 state,
                 repeat: event.repeat(),
                 modifiers: Modifiers {
@@ -404,6 +408,8 @@ mod browser {
                 input::Keyboard {
                     key,
                     code: key,
+                    location: Default::default(),
+                    details: Default::default(),
                     state: ElementState::Pressed,
                     repeat: false,
                     modifiers: Modifiers::default(),

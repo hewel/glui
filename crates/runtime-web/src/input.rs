@@ -1,26 +1,50 @@
 use crate::WebHost;
 use anyhow::Result;
 use glui_runtime_core::{
-    Cursor, EditCommand, ElementState, EventOutcome, InputEvent, Key, KeyCode, KeyEvent, Modifiers,
-    MouseButton, PointerId, PointerKind, Viewport, WheelDelta, WheelPhase,
+    Cursor, EditCommand, ElementState, EventOutcome, InputEvent, Key, KeyCode, KeyEvent,
+    KeyLocation, ModifierDetails, Modifiers, MouseButton, PointerId, PointerKind, Viewport,
+    WheelDelta, WheelPhase,
 };
 use peniko::kurbo::Point;
 
 macro_rules! named {
     ($($key:ident)*) => {
         fn logical(key: &str) -> Key<'_> {
-            match key {
-                $(stringify!($key))|* => Key::Named(key),
-                _ => Key::Character(key),
+            if key == "Dead" {
+                Key::Dead(None)
+            } else if matches!(key, $(stringify!($key))|*) {
+                Key::Named(key)
+            } else {
+                Key::Character(key)
             }
         }
     };
 }
 glui_runtime_core::named_keys!(named);
 
+pub(crate) fn location(value: u32) -> KeyLocation {
+    match value {
+        0 => KeyLocation::Standard,
+        1 => KeyLocation::Left,
+        2 => KeyLocation::Right,
+        3 => KeyLocation::Numpad,
+        _ => KeyLocation::Unknown,
+    }
+}
+
+pub(crate) fn locks(state: impl Fn(&str) -> bool) -> ModifierDetails {
+    ModifierDetails {
+        caps_lock: Some(state("CapsLock")),
+        num_lock: Some(state("NumLock")),
+        ..Default::default()
+    }
+}
+
 pub(crate) struct Keyboard<'a> {
     pub key: &'a str,
     pub code: &'a str,
+    pub location: KeyLocation,
+    pub details: ModifierDetails,
     pub repeat: bool,
     pub state: ElementState,
     pub modifiers: Modifiers,
@@ -51,17 +75,24 @@ impl Keyboard<'_> {
             self.code
         }
         .hash(&mut hash);
-        host.handle(InputEvent::ModifiersChanged(m))?;
+        host.handle(InputEvent::PlatformModifiers {
+            modifiers: m,
+            details: self.details,
+        })?;
+        // DOM key is the layout-resolved value, not necessarily inserted text.
+        let text = match key {
+            Key::Character(value) if self.state == ElementState::Pressed => Some(value),
+            _ => None,
+        };
         let outcome = host.handle(InputEvent::PlatformKey {
             code: self.code,
-            text: (self.state == ElementState::Pressed
-                && self.key.chars().count() == 1
-                && !shortcut)
-                .then_some(self.key),
+            text: text.filter(|value| !shortcut && value.chars().count() == 1),
             event: KeyEvent {
                 physical_key: KeyCode(hash.finish()),
                 logical_key: key,
                 key_without_modifiers: plain,
+                location: self.location,
+                text_with_all_modifiers: text,
                 // Only DOM input owns printable text. Core still sees key bindings.
                 text: None,
                 state: self.state,
@@ -124,12 +155,12 @@ fn wheel_delta(view: Viewport, mode: u32, x: f64, y: f64, shift: bool) -> WheelD
 pub(crate) fn wheel(
     host: &mut WebHost,
     position: Point,
-    modifiers: Modifiers,
+    (modifiers, details): (Modifiers, ModifierDetails),
     mode: u32,
     x: f64,
     y: f64,
 ) -> Result<EventOutcome> {
-    host.handle(InputEvent::ModifiersChanged(modifiers))?;
+    host.handle(InputEvent::PlatformModifiers { modifiers, details })?;
     use glui_runtime_core::{SurfaceWheel, WheelUnit};
     let view = host.viewport();
     let (unit, scale) = match mode {
@@ -206,7 +237,7 @@ impl Input {
         name: &str,
         pointer: Pointer,
         position: Option<Point>,
-        modifiers: Modifiers,
+        (modifiers, details): (Modifiers, ModifierDetails),
     ) -> Result<EventOutcome> {
         if self.capture.is_some_and(|p| p.id != pointer.id) {
             return Ok(EventOutcome::default());
@@ -216,7 +247,7 @@ impl Input {
         if matches!(name, "lostpointercapture" | "pointerup") && self.capture.is_none() {
             return Ok(EventOutcome::default());
         }
-        host.handle(InputEvent::ModifiersChanged(modifiers))?;
+        host.handle(InputEvent::PlatformModifiers { modifiers, details })?;
         let kind = pointer.kind;
         if matches!(name, "pointercancel" | "lostpointercapture")
             || (name == "pointerup" && position.is_none())
@@ -263,7 +294,7 @@ pub(crate) fn sample(
     host: &WebHost,
     canvas: &web_sys::HtmlCanvasElement,
     event: &web_sys::MouseEvent,
-) -> (Option<Point>, Modifiers) {
+) -> (Option<Point>, (Modifiers, ModifierDetails)) {
     let rect = canvas.get_bounding_client_rect();
     let point = position(
         host.viewport(),
@@ -276,7 +307,10 @@ pub(crate) fn sample(
         alt: event.alt_key(),
         meta: event.meta_key(),
     };
-    (point, modifiers)
+    (
+        point,
+        (modifiers, locks(|name| event.get_modifier_state(name))),
+    )
 }
 
 #[cfg(test)]
@@ -326,6 +360,8 @@ mod tests {
         Keyboard {
             key,
             code,
+            location: location(0),
+            details: locks(|_| false),
             state: ElementState::Pressed,
             repeat: false,
             modifiers: Modifiers::default(),
@@ -357,18 +393,45 @@ mod tests {
         )?;
         host.paint(Instant::now())?;
         key("Tab", "Tab").send(&mut host)?;
+        probe.0.lock().unwrap().observe_key = Some(|k| {
+            assert_eq!(k.text, None);
+            assert_eq!(
+                k.logical_key,
+                Key::Character(k.text_with_all_modifiers.unwrap())
+            );
+            assert_eq!(k.modifier_details.caps_lock, Some(false));
+            assert_eq!(k.modifier_details.num_lock, Some(true));
+        });
         for c in ["c", "x", "v"] {
-            assert!(primary(c, &format!("Key{c}"), false).send(&mut host)?);
+            let code = format!("Key{c}");
+            let mut event = primary(c, &code, false);
+            event.details = locks(|name| name == "NumLock");
+            assert!(event.send(&mut host)?);
         }
         let geometry = *probe.0.lock().unwrap().geometry.last().unwrap();
         let at = geometry.local_to_window * Point::new(12., 12.);
-        assert!(wheel(&mut host, at, Modifiers::default(), 2, 0., 1.)?.prevent_default);
+        assert!(wheel(&mut host, at, Default::default(), 2, 0., 1.)?.prevent_default);
         let s = probe.0.lock().unwrap();
         assert_eq!(s.keys.len(), 3);
         assert_eq!(s.wheels[0].unit, WheelUnit::Page);
         assert_eq!(s.wheels[0].position, Point::new(12., 12.));
         assert_eq!(s.wheels[0].delta.y, -1.);
         Ok(())
+    }
+
+    #[test]
+    fn dom_dead_keys_and_locations() {
+        assert_eq!(logical("Dead"), Key::Dead(None));
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(location),
+            [
+                KeyLocation::Standard,
+                KeyLocation::Left,
+                KeyLocation::Right,
+                KeyLocation::Numpad,
+                KeyLocation::Unknown,
+            ]
+        );
     }
 
     #[test]
@@ -504,7 +567,7 @@ mod tests {
                     Ok(wheel(
                         &mut host,
                         Point::new(20., 20.),
-                        Modifiers::default(),
+                        Default::default(),
                         mode,
                         0.,
                         y,
@@ -535,8 +598,8 @@ mod tests {
             ..Default::default()
         };
         let at = Point::new(15., 20.);
-        assert!(!wheel(&mut host, at, ctrl, 0, 0., 50.)?.prevent_default);
-        assert!(!wheel(&mut host, at, Modifiers::default(), 0, 0., -1.)?.prevent_default);
+        assert!(!wheel(&mut host, at, (ctrl, Default::default()), 0, 0., 50.)?.prevent_default);
+        assert!(!wheel(&mut host, at, Default::default(), 0, 0., -1.)?.prevent_default);
         let view = viewport(130., 70., 2.)?;
         for (x, y) in [(0., 1.), (1., 0.)] {
             let WheelDelta::PixelDelta(delta) = wheel_delta(view, 2, x, y, true) else {
@@ -580,7 +643,7 @@ mod tests {
             ("lostpointercapture", None),
             ("pointerleave", Some("default")),
         ] {
-            input.pointer(&mut host, name, mouse, at, Modifiers::default())?;
+            input.pointer(&mut host, name, mouse, at, Default::default())?;
             assert_eq!(input.cursor_change(host.cursor()), cursor, "{name}");
         }
         assert!(input.capture.is_none());
@@ -603,7 +666,7 @@ mod tests {
                             name,
                             pointer,
                             Some(Point::new(x, y)),
-                            Modifiers::default(),
+                            Default::default(),
                         )
                     };
                     assert!(send(&mut input, &mut host, "pointerdown", 10.)?.consumed);
@@ -635,7 +698,7 @@ mod tests {
                         wheel(
                             &mut host,
                             Point::new(20., 20.),
-                            Modifiers::default(),
+                            Default::default(),
                             0,
                             0.,
                             -1.
